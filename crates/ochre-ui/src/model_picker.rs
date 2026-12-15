@@ -3,7 +3,7 @@
 //! Reasoning column, and a footer for speed, Ultracode and permissions.
 
 use ochre_core::{PermissionMode, ProviderKind};
-use ochre_engine::models::{ModelInfo, ModelOption};
+use ochre_wire::models::{ModelInfo, ModelOption};
 use ochre_i18n::{jsx, t};
 use rune::{Color, El, Icon, Key, Tx, col, el, row, text};
 use rune_kit::{Kit, Placement, TextArea, TextInput, popover};

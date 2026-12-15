@@ -3,7 +3,7 @@
 //! fallback model and the text generation model.
 
 use ochre_core::ProviderKind;
-use ochre_engine::models::ModelInfo;
+use ochre_wire::models::ModelInfo;
 use rune::{El, row};
 use rune_kit::Kit;
 

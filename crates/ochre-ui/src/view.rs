@@ -4503,7 +4503,7 @@ pub(crate) fn model_options_for(
     provider: ochre_core::ProviderKind,
     instance: Option<&str>,
     model: Option<&str>,
-) -> Vec<ochre_engine::models::ModelOption> {
+) -> Vec<ochre_wire::models::ModelOption> {
     let catalog = ochre.models_for(provider, instance);
     let found = match model {
         Some(m) => catalog.iter().find(|x| x.slug == m),

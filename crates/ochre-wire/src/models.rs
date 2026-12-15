@@ -1,0 +1,85 @@
+//! The models a provider offers, as a picker shows them.
+
+use ochre_core::ProviderKind;
+use serde::{Deserialize, Serialize};
+
+/// One model the picker offers.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub slug: String,
+    pub name: String,
+    /// In the provider's current lineup (older ones are still selectable).
+    pub current: bool,
+    pub default: bool,
+    pub options: Vec<ModelOption>,
+}
+
+/// A per-model setting, e.g. Reasoning (select) or Fast Mode (boolean).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
+    /// `select` or `boolean`.
+    pub kind: String,
+    pub choices: Vec<Choice>,
+    /// T3's descriptor role: `reasoning` (the picker's Reasoning column) or `mode`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+    #[serde(default, rename = "isDefault")]
+    pub is_default: bool,
+}
+
+/// A model's display name as its provider reports it, as T3's picker labels it: OpenCode's
+/// "opencode-go/GLM-5.3-Flash" is "GLM-5.3-Flash" from the "opencode-go" provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelName {
+    pub slug: String,
+    pub name: String,
+    /// The upstream provider, unless it is the agent's own (T3's `subProviderLabelFor`).
+    pub sub_provider: Option<String>,
+}
+
+/// An ACP model's display name: OpenCode's names carry their upstream provider, which T3 shows
+/// apart (`subProviderLabelFor`); other agents' names are used as given.
+pub fn display_name(kind: ProviderKind, slug: &str, reported: &str) -> ModelName {
+    if kind == ProviderKind::OpenCode {
+        return ModelName::opencode(slug, reported);
+    }
+    ModelName {
+        slug: slug.to_owned(),
+        name: if reported.trim().is_empty() {
+            slug
+        } else {
+            reported.trim()
+        }
+        .to_owned(),
+        // T3 shows a Pi model's own provider apart (`subProvider`).
+        sub_provider: (kind == ProviderKind::Pi)
+            .then(|| slug.split_once('/').map(|(p, _)| p.to_owned()))
+            .flatten(),
+    }
+}
+
+impl ModelName {
+    /// From an OpenCode model id (`provider/model`) and the name its ACP server gives it.
+    pub fn opencode(slug: &str, reported: &str) -> ModelName {
+        let provider = slug.split_once('/').map(|(p, _)| p);
+        let name = provider
+            .and_then(|p| reported.strip_prefix(p)?.strip_prefix('/'))
+            .unwrap_or(reported)
+            .trim();
+        ModelName {
+            slug: slug.to_owned(),
+            name: if name.is_empty() { slug } else { name }.to_owned(),
+            sub_provider: provider
+                .filter(|p| !p.eq_ignore_ascii_case("opencode"))
+                .map(str::to_owned),
+        }
+    }
+}

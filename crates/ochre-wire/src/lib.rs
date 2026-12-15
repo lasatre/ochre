@@ -22,6 +22,7 @@ pub mod issues;
 pub mod keybindings;
 mod message;
 mod methods;
+pub mod models;
 pub mod policy;
 pub mod port_scanner;
 pub mod pr_page;
