@@ -708,31 +708,37 @@ impl AppState {
                 let Ok(Some(paths)) = picked else {
                     return;
                 };
-                let sources = paths
-                    .into_iter()
-                    .map(|p| {
-                        let name = p
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned());
-                        let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                        let text = if size > FILE_LIMIT {
-                            Err(format!(
-                                "That file is {} KB. Theme files are only a few KB, so this one was not read (limit {} KB).",
-                                size / 1024,
-                                FILE_LIMIT / 1024
-                            ))
-                        } else {
-                            std::fs::read_to_string(&p).map_err(|_| {
-                                t!("Could not read that file. Paste the JSON below instead.")
-                            })
-                        };
-                        (name, text)
-                    })
-                    .collect();
+                let sources = read_theme_files(paths);
                 state.import_themes(sources);
             },
         );
     }
+}
+
+/// Reads theme files for import: `(file name, text)`, with T3's wording when one is unusable.
+fn read_theme_files(
+    paths: Vec<std::path::PathBuf>,
+) -> Vec<(Option<String>, Result<String, String>)> {
+    paths
+        .into_iter()
+        .map(|p| {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+            let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            let text = if !p.is_file() || p.extension().is_none_or(|e| !e.eq_ignore_ascii_case("json")) {
+                Err(t!("That is not a theme file."))
+            } else if size > FILE_LIMIT {
+                Err(format!(
+                    "That file is {} KB. Theme files are only a few KB, so this one was not read (limit {} KB).",
+                    size / 1024,
+                    FILE_LIMIT / 1024
+                ))
+            } else {
+                std::fs::read_to_string(&p)
+                    .map_err(|_| t!("Could not read that file. Paste the JSON below instead."))
+            };
+            (name, text)
+        })
+        .collect()
 }
 
 // ---- the editor panel -------------------------------------------------------------------
@@ -1349,6 +1355,9 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .radius(kit.radius.lg)
                 .border(1.0, kit.c.border_muted)
                 .border_dash(4.0, 3.0)
+                .on_drop_files(|state: &mut AppState, paths: &[std::path::PathBuf], _| {
+                    state.import_themes(read_theme_files(paths.to_vec()));
+                })
                 .child(
                     col()
                         .grow(1.0)
@@ -1358,7 +1367,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                                 .color(kit.c.text_base),
                         )
                         .child(
-                            text(t!("T3 Code, Ochre or VS Code .json files"))
+                            text(t!("Drop Ochre or VS Code .json files"))
                                 .font(kit.ty.small)
                                 .color(kit.c.text_muted),
                         ),
@@ -1419,6 +1428,9 @@ pub(crate) fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     let Some(id) = state.theme_remove.clone() else {
         return;
     };
+    if crate::theme_collections::remove_dialog(state, kit, overlays, &id) {
+        return;
+    }
     let label = theme::theme(&id).label.clone();
     let body = col()
         .w_full()

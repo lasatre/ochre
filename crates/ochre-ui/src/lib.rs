@@ -132,6 +132,7 @@ mod terminal_view;
 mod terminals;
 mod text_generators_ui;
 mod theme;
+mod theme_collections;
 mod theme_editor;
 mod theme_search;
 mod thread_find;

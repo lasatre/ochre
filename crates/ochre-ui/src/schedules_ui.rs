@@ -137,6 +137,9 @@ pub(crate) struct ScheduleEditor {
     /// 0 a new thread each run, 1 one thread, 2 one thread with fresh sessions.
     destination: usize,
     bound: Option<ThreadId>,
+    /// T3's destination thread combobox: open, and what it searches for.
+    thread_open: bool,
+    thread_search: TextEdit,
     provider: ProviderKind,
     model: Option<String>,
     /// 0 at a time, 1 once, 2 every interval, 3 on webhook.
@@ -184,6 +187,8 @@ impl ScheduleEditor {
             checkout: TextEdit::default(),
             destination: 0,
             bound: None,
+            thread_open: false,
+            thread_search: TextEdit::default(),
             provider: settings.default_provider,
             model: settings.default_model.clone(),
             kind: 0,
@@ -314,7 +319,7 @@ impl ScheduleEditor {
         let Some(project) = self.project.clone() else {
             return Err(t!("Add a title, prompt, project, and model."));
         };
-        if prompt.is_empty() {
+        if prompt.is_empty() || self.name.text.trim().is_empty() {
             return Err(t!("Add a title, prompt, project, and model."));
         }
         let schedule = match self.kind {
@@ -657,6 +662,153 @@ fn task_row(state: &AppState, t: &ScheduledTask, now: Millis, kit: &Kit) -> El {
         )
 }
 
+/// T3's `DestinationThreadPicker`: choose the existing thread a task posts to, from a
+/// searchable list of every thread; leaving it empty lets the first run start the thread.
+fn thread_picker(state: &AppState, kit: &Kit, e: &ScheduleEditor, current: Option<&str>) -> El {
+    let shown = current.map_or_else(|| t!("Start a thread on the first run"), str::to_owned);
+    let trigger = row()
+        .key("schedule-thread")
+        .role("button")
+        .label(t!("Destination thread"))
+        .focusable(true)
+        .w_full()
+        .h(30.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .border(1.0, kit.c.border_strong)
+        .hover(kit.c.hover)
+        .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+            let e = editor(state);
+            e.thread_open = !e.thread_open;
+            if e.thread_open {
+                tx.focus_when_shown("schedule-thread-search", false);
+            }
+        })
+        .child(
+            text(shown)
+                .font(kit.ty.ui)
+                .color(kit.c.text_base)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint));
+    let mut out = col().w_full().gap(6.0).child(trigger);
+    if !e.thread_open {
+        return out;
+    }
+    let words = e.thread_search.text.trim().to_lowercase();
+    let mut list = col()
+        .key("schedule-thread-list")
+        .w_full()
+        .max_h(180.0)
+        .scroll(rune::ScrollSpec::default());
+    let mut any = false;
+    for summary in state.threads.iter().filter(|s| crate::sidebar::listed(s)) {
+        let project = state
+            .projects
+            .iter()
+            .find(|p| p.id == summary.thread.project_id)
+            .map_or("", |p| p.name.as_str());
+        let title = summary.thread.title.clone();
+        if !words.is_empty()
+            && !title.to_lowercase().contains(&words)
+            && !project.to_lowercase().contains(&words)
+        {
+            continue;
+        }
+        any = true;
+        let (id, project_id) = (summary.thread.id.clone(), summary.thread.project_id.clone());
+        let picked = e.bound.as_ref() == Some(&summary.thread.id);
+        list = list.child(
+            row()
+                .key(format!("schedule-thread-{}", summary.thread.id))
+                .role("button")
+                .label(title.clone())
+                .focusable(true)
+                .w_full()
+                .min_h(30.0)
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(move |state: &mut AppState| {
+                    let e = editor(state);
+                    e.bound = Some(id.clone());
+                    e.project = Some(project_id.clone());
+                    e.thread_open = false;
+                })
+                .child(
+                    text(title)
+                        .font(kit.ty.ui)
+                        .color(kit.c.text_base)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(project.to_owned())
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                )
+                .children(
+                    picked.then(|| crate::view::glyph(&icons::CHECK, 14.0, kit.c.icon_muted)),
+                ),
+        );
+    }
+    if !any {
+        list = list.child(
+            text(t!("No threads found."))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .py(6.0),
+        );
+    }
+    if e.bound.is_some() {
+        list = list.child(
+            row()
+                .key("schedule-thread-clear")
+                .role("button")
+                .label(t!("Start a thread on the first run"))
+                .focusable(true)
+                .w_full()
+                .min_h(30.0)
+                .px(8.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(|state: &mut AppState| {
+                    let e = editor(state);
+                    e.bound = None;
+                    e.thread_open = false;
+                })
+                .child(
+                    text(t!("Start a thread on the first run"))
+                        .font(kit.ty.ui)
+                        .color(kit.c.text_muted),
+                ),
+        );
+    }
+    let _ = state;
+    out = out
+        .child(
+            TextInput::new(&e.thread_search)
+                .label(t!("Search all threads…"))
+                .placeholder(t!("Search all threads…"))
+                .width(None)
+                .on_edit(|state: &mut AppState| &mut editor(state).thread_search)
+                .build(kit)
+                .key("schedule-thread-search"),
+        )
+        .child(list);
+    out
+}
+
 fn field(label: &str, kit: &Kit) -> El {
     text(label.to_owned())
         .font(kit.ty.small_medium)
@@ -882,6 +1034,9 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .build(kit),
         )
         .child(help(&destination_help, kit))
+        .children(
+            (e.destination != 0).then(|| thread_picker(state, kit, e, bound_title.as_deref())),
+        )
         .children(
             (e.destination != 0)
                 .then(|| help(&jsx!("Deleting the thread also deletes this task."), kit)),

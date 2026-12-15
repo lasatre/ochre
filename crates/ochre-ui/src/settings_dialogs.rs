@@ -54,6 +54,10 @@ pub(crate) struct Extra {
     /// The keybindings problems already warned about, so each shows once.
     pub(crate) keybindings_warned: String,
     pub(crate) cli_path: crate::cli_path::CliPath,
+    /// The variant each theme collection's card shows for light and for dark.
+    pub(crate) theme_variants: std::collections::HashMap<String, (Option<String>, Option<String>)>,
+    /// The themes ticked in the remove-from-collection dialog.
+    pub(crate) theme_remove_sel: std::collections::BTreeSet<String>,
     pub(crate) mcp_use: crate::mcp_use_ui::McpUse,
 }
 
