@@ -7,26 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use super::document::{PolicyClient, PolicyDocument};
-
-/// Why the policy cannot be used; startup stops with this message.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "Ochre cannot use the managed policy at {path}: {reason}. It will not start until an administrator fixes this."
-)]
-pub struct PolicyError {
-    pub path: String,
-    pub reason: String,
-}
-
-impl PolicyError {
-    pub fn new(path: impl Into<String>, reason: impl Into<String>) -> Self {
-        Self {
-            path: path.into(),
-            reason: reason.into(),
-        }
-    }
-}
+use ochre_wire::policy::{PolicyClient, PolicyDocument, PolicyError};
 
 /// The exit code of an owner that refused a policy (T3's `SERVER_EXIT_CODE_MANAGED_POLICY`).
 pub const EXIT_CODE_MANAGED_POLICY: u8 = 77;

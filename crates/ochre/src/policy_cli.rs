@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use clap::Subcommand;
-use ochre_engine::policy::{ManagedPolicy, list_manageable_settings, windows_adml, windows_admx};
+use ochre_engine::policy::{list_manageable_settings, windows_adml, windows_admx};
 use ochre_mcp::Endpoint;
 
 #[derive(Subcommand)]
@@ -62,7 +62,7 @@ pub fn describe_running(
 pub fn run(rt: &tokio::runtime::Runtime, cmd: PolicyCmd) -> anyhow::Result<()> {
     match cmd {
         PolicyCmd::Show => {
-            let policy = ManagedPolicy::load_system()?;
+            let policy = ochre_engine::policy::load_system()?;
             println!("{}", policy.describe());
             let endpoint = crate::owner::read_endpoint();
             let alive = match &endpoint {
@@ -79,7 +79,7 @@ pub fn run(rt: &tokio::runtime::Runtime, cmd: PolicyCmd) -> anyhow::Result<()> {
             if !file.exists() {
                 bail!("No policy file at {}.", file.display());
             }
-            println!("{}", ManagedPolicy::load_file(&file)?.describe());
+            println!("{}", ochre_engine::policy::load_file(&file)?.describe());
         }
         PolicyCmd::Settings => {
             for (path, value) in list_manageable_settings() {
@@ -122,7 +122,7 @@ pub fn write_templates(directory: &Path) -> anyhow::Result<Vec<PathBuf>> {
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
     use super::*;
-    use ochre_engine::policy::{LoadedPolicy, PolicyDocument};
+    use ochre_engine::policy::{LoadedPolicy, ManagedPolicy, PolicyDocument};
 
     fn policy(org: &str) -> ManagedPolicy {
         let doc =

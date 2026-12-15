@@ -66,13 +66,13 @@ fn dev_path() -> Option<PathBuf> {
 }
 
 fn load(fake: &Fake) -> Result<ManagedPolicy, PolicyError> {
-    ManagedPolicy::load_with(fake, &dev_path())
+    load_with(fake, &dev_path())
 }
 
 #[test]
 fn a_missing_file_means_no_policy() {
     let dir = tempfile::tempdir().unwrap();
-    let policy = ManagedPolicy::load_file(&dir.path().join("policy.json")).unwrap();
+    let policy = load_file(&dir.path().join("policy.json")).unwrap();
     assert!(!policy.is_managed());
     assert!(policy.summary().is_none());
 }
@@ -96,7 +96,7 @@ fn a_policy_file_on_disk_loads_and_summarizes() {
         .to_string(),
     )
     .unwrap();
-    let policy = ManagedPolicy::load_file(&file).unwrap();
+    let policy = load_file(&file).unwrap();
     let summary = policy.summary().unwrap();
     assert_eq!(summary.organization, "Example Corp");
     assert_eq!(summary.locked_settings, vec!["auto_titles"]);
@@ -131,7 +131,7 @@ fn files_it_cannot_fully_enforce_stop_startup_with_t3s_message() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("policy.json");
         std::fs::write(&file, &text).unwrap();
-        let err = ManagedPolicy::load_file(&file).expect_err(&text);
+        let err = load_file(&file).expect_err(&text);
         let message = err.to_string();
         assert!(
             message.starts_with(&format!(

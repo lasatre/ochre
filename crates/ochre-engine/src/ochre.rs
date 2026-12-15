@@ -545,8 +545,7 @@ impl Ochre {
     }
 
     pub async fn with_store(config: Config, store: Store) -> Result<Self, OchreError> {
-        let policy = crate::policy::ManagedPolicy::load_system()
-            .map_err(|e| OchreError::Policy(e.to_string()))?;
+        let policy = crate::policy::load_system().map_err(|e| OchreError::Policy(e.to_string()))?;
         Self::with_policy(config, store, policy).await
     }
 

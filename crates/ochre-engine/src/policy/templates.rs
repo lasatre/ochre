@@ -1,8 +1,8 @@
 //! The Group Policy template (T3's `policyTemplates.ts`, Windows part): `ochre.admx` and its
 //! en-US `ochre.adml`. There is no macOS profile; Ochre is a Windows app today.
 
-use super::providers::KNOWN_DRIVERS;
 use super::source::{REGISTRY_GROUPS_PUBLIC, REGISTRY_KEY};
+use ochre_wire::policy::KNOWN_DRIVERS;
 
 struct Policy {
     id: &'static str,
