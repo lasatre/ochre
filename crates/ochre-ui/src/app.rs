@@ -183,7 +183,7 @@ pub(crate) enum Incoming {
     /// A usage summary answered (the `seq` of its request).
     Usage {
         seq: u64,
-        result: Result<ochre_engine::usage::Summary, String>,
+        result: Result<ochre_wire::usage::Summary, String>,
     },
     /// An agent's sessions were listed (after an import or delete, with its toast).
     AcpSessions {

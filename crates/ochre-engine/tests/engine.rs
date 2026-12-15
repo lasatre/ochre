@@ -3956,10 +3956,14 @@ async fn live_usage_summary() {
     for pass in 0..2 {
         let t = std::time::Instant::now();
         let s = ochre
-            .usage_summary(ochre_engine::usage::Window::days(30, now))
+            .usage_summary(ochre_engine::usage::Window::days(
+                30,
+                now,
+                &ochre_engine::usage::LocalZone,
+            ))
             .await
             .unwrap();
-        let v = ochre_engine::usage::View::new(&s, &[], None);
+        let v = ochre_engine::usage::View::new(&s, &[], None, &ochre_engine::usage::LocalZone);
         eprintln!(
             "pass {pass}: {:?} buckets={} cost=${:.2} tokens={} records={} sessions={} pricing={:?}/{}",
             t.elapsed(),

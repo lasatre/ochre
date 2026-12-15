@@ -6,9 +6,9 @@
 use ochre_i18n::{Msg, jsx, msg, t};
 use std::collections::BTreeMap;
 
-use ochre_engine::usage::limits::{LimitWindow, Limits};
-use ochre_engine::usage::{ModelRow, Summary, View, Window};
 use ochre_wire::usage::Provider;
+use ochre_wire::usage::limits::{LimitWindow, Limits};
+use ochre_wire::usage::{ModelRow, Summary, View, Window};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch, TextInput,
@@ -436,7 +436,7 @@ fn section_title(t: &str, kit: &Kit) -> El {
 
 fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
     let hidden = state.settings.usage_page.hidden_providers.clone();
-    let v = View::new(s, &hidden, None);
+    let v = View::new(s, &hidden, None, &crate::usage::LocalZone);
     let cost = metric == Metric::Cost;
     let dim = if state.usage_page.loading { 0.4 } else { 1.0 };
     let mut page = col().w_full().gap(24.0).opacity(dim);
@@ -1373,11 +1373,11 @@ fn limits_view(state: &AppState, kit: &Kit) -> El {
         // T3 says nothing of an account without limits unless the provider said why.
         let silent = matches!(
             l.unavailable,
-            Some((ochre_engine::usage::limits::Unavailable::Unsupported, None))
+            Some((ochre_wire::usage::limits::Unavailable::Unsupported, None))
         ) || (l.external_usage.is_some()
             && matches!(
                 l.unavailable,
-                Some((ochre_engine::usage::limits::Unavailable::Unsupported, _))
+                Some((ochre_wire::usage::limits::Unavailable::Unsupported, _))
             ));
         if let Some(n) = l.notice().filter(|_| !silent) {
             notices.push(format!("{}: {n}", p.label()));
@@ -1545,7 +1545,7 @@ fn provider_limits(p: Provider, l: &Limits, now: i64, reveal: bool, kit: &Kit) -
                     .child(rune::icon(i, 14.0).color(kit.c.icon_muted)),
             );
         }
-        let resets = ochre_engine::usage::limits::resets_in(w, now).unwrap_or_default();
+        let resets = ochre_wire::usage::limits::resets_in(w, now).unwrap_or_default();
         let elapsed = w.elapsed(now).map(|e| ((1.0 - e) * 100.0).round() as i64);
         let tip = match elapsed {
             Some(time_left) => t!(
@@ -1699,7 +1699,12 @@ fn model_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     if state.usage_metric() == Metric::Limits {
         return;
     }
-    let all = View::new(summary, &state.settings.usage_page.hidden_providers, None);
+    let all = View::new(
+        summary,
+        &state.settings.usage_page.hidden_providers,
+        None,
+        &crate::usage::LocalZone,
+    );
     let Some(m) = all
         .models
         .iter()
@@ -1708,7 +1713,7 @@ fn model_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     else {
         return;
     };
-    let only = View::new(summary, &[], Some((p, &model)));
+    let only = View::new(summary, &[], Some((p, &model)), &crate::usage::LocalZone);
     let unknown = m.cost_unknown();
     let cost_tab = state.usage_metric() == Metric::Cost && !unknown;
     let priced_tokens = m.total_tokens.saturating_sub(m.unpriced_tokens);
@@ -2169,7 +2174,7 @@ pub(crate) fn composer_limits(state: &AppState, kit: &Kit) -> Option<El> {
                                 }))
                                 .child(
                                     text(
-                                        ochre_engine::usage::limits::resets_in(w, *at)
+                                        ochre_wire::usage::limits::resets_in(w, *at)
                                             .unwrap_or_default(),
                                     )
                                     .font(kit.ty.caption())
@@ -2334,9 +2339,9 @@ impl AppState {
         let now = chrono::Utc::now().timestamp_millis();
         let days = self.settings.usage_page.window_days;
         let window = if days <= 1 {
-            Window::past_day(now)
+            Window::past_day(now, &crate::usage::LocalZone)
         } else {
-            Window::days(days, now)
+            Window::days(days, now, &crate::usage::LocalZone)
         };
         self.usage_page.seq += 1;
         self.usage_page.loading = true;

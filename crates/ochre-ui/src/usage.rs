@@ -10,6 +10,25 @@ use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app::AppState;
+
+/// This computer's time zone, in which a usage window's days are cut.
+pub(crate) struct LocalZone;
+
+impl ochre_wire::usage::Zone for LocalZone {
+    fn date_of(&self, ts: i64) -> Option<chrono::NaiveDate> {
+        Local
+            .timestamp_millis_opt(ts)
+            .earliest()
+            .map(|t| t.date_naive())
+    }
+
+    fn start_of(&self, day: chrono::NaiveDate) -> Option<i64> {
+        Local
+            .from_local_datetime(&day.and_hms_opt(0, 0, 0).unwrap_or_default())
+            .earliest()
+            .map(|t| t.timestamp_millis())
+    }
+}
 use crate::icons;
 use crate::view::glyph;
 

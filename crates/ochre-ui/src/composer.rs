@@ -60,7 +60,7 @@ pub(crate) struct ComposerState {
     pub(crate) limits: Option<(
         ochre_wire::usage::Provider,
         i64,
-        ochre_engine::usage::limits::Limits,
+        ochre_wire::usage::limits::Limits,
     )>,
     /// What failed sending from a side pane (the main thread's goes to the banner).
     pub(crate) error: Option<String>,

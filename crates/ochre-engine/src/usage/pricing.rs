@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::{Record, Speed};
 pub use ochre_wire::usage::PriceOverride;
+pub use ochre_wire::usage::pricing::{CostSource, PricingInfo, PricingStatus};
 
 pub const RATES_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
@@ -276,15 +277,6 @@ pub struct Priced {
     pub savings: f64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum CostSource {
-    ProviderReported,
-    ModelPriced,
-    #[default]
-    Unpriced,
-}
-
 fn category_costs(r: &Rates, rec: &Record) -> [f64; 4] {
     let t = &rec.totals;
     let one_hour = rec.cache_1h.min(t.cache_creation) as f64;
@@ -374,25 +366,6 @@ pub fn price(
         premium: premium * scale,
         savings: rec.totals.cached_input as f64 * (rates.input - rates.cache_read),
     }
-}
-
-/// How fresh the table is (T3's `UsagePricing`).
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PricingInfo {
-    pub status: PricingStatus,
-    pub source: String,
-    pub fetched_at: Option<i64>,
-    pub known_models: usize,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PricingStatus {
-    Fresh,
-    Cached,
-    #[default]
-    Unavailable,
 }
 
 #[derive(Serialize, Deserialize)]
