@@ -14,92 +14,14 @@ use std::time::Duration;
 
 use ochre_core::{CommandError, ProviderKind};
 use ochre_terminal::{SpawnOptions, Terminal};
-use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 use crate::{Ochre, OchreError, Update};
+pub use ochre_wire::auth::{AuthKind, AuthMethod, AuthState, Interaction, Phase, Target};
 
 const FLOW_TIMEOUT: Duration = Duration::from_secs(300);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// How a method signs in (T3's `ProviderAuthMethod.type`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum AuthKind {
-    /// The agent signs in itself, perhaps through a browser link it hands over.
-    Agent,
-    /// The agent's login command, run in a terminal.
-    Terminal {
-        args: Vec<String>,
-        env: BTreeMap<String, String>,
-    },
-    /// Environment variables the user sets on the agent.
-    Credentials {
-        vars: Vec<String>,
-        link: Option<String>,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct AuthMethod {
-    pub id: String,
-    pub name: String,
-    pub description: Option<String>,
-    pub kind: AuthKind,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    #[default]
-    Idle,
-    Starting,
-    Waiting,
-    Verifying,
-    Succeeded,
-    Failed,
-    Cancelled,
-}
-
-/// What the sign-in waits on from the user.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Interaction {
-    #[default]
-    None,
-    /// The login terminal ([`Ochre::auth_terminal`]).
-    Terminal,
-    /// A link to open in the browser.
-    Browser { url: String, message: String },
-    /// A Google sign-in link, and a field for the code its page shows (Antigravity).
-    Code { url: String, message: String },
-}
-
-/// A provider's sign-in, as the setup screen shows it.
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct AuthState {
-    pub phase: Phase,
-    pub message: Option<String>,
-    /// `None` until discovered.
-    pub methods: Option<Vec<AuthMethod>>,
-    pub discovering: bool,
-    pub interaction: Interaction,
-    /// A sign-in finished here and nothing about the launch changed since.
-    pub signed_in: bool,
-    pub can_logout: bool,
-    /// The agent lists its own sessions (`sessionCapabilities.list`).
-    pub can_list_sessions: bool,
-}
-
-impl AuthState {
-    pub fn active(&self) -> bool {
-        matches!(
-            self.phase,
-            Phase::Starting | Phase::Waiting | Phase::Verifying
-        )
-    }
-}
 
 #[derive(Default)]
 pub(crate) struct Entry {
@@ -115,22 +37,6 @@ pub(crate) struct Entry {
 }
 
 pub(crate) type Flows = std::sync::Mutex<HashMap<String, Entry>>;
-
-/// Who signs in: an added ACP agent, or a built-in CLI.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Target {
-    Agent(String),
-    Builtin(ProviderKind),
-}
-
-impl Target {
-    pub fn key(&self) -> String {
-        match self {
-            Target::Agent(id) => format!("acp:{id}"),
-            Target::Builtin(kind) => format!("{kind:?}"),
-        }
-    }
-}
 
 /// The login command of a built-in CLI.
 fn builtin_login(kind: ProviderKind) -> Option<(&'static str, Vec<&'static str>)> {

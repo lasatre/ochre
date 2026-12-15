@@ -3,8 +3,8 @@
 //! the browser link a sign-in hands over.
 
 use ochre_core::ProviderKind;
-use ochre_engine::acp_auth::{AuthKind, AuthState, Interaction, Phase, Target};
 use ochre_i18n::{jsx, t};
+use ochre_wire::auth::{AuthKind, AuthState, Interaction, Phase, Target};
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
@@ -149,7 +149,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
             Button::new(jsx!("Cancel"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Outline)
-                .on_press(move |state: &mut AppState| state.ochre.cancel_sign_in(&t))
+                .on_press(move |state: &mut AppState| state.cancel_sign_in(&t))
                 .build(kit)
                 .key(format!("auth-cancel-{key}")),
         );
@@ -313,7 +313,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                                                 ochre_engine::source_control::Cta::None,
                                             );
                                         }
-                                        state.ochre.answer_sign_in_link(&t1, true);
+                                        state.answer_sign_in_link(&t1, true);
                                     })
                                     .build(kit)
                                     .key(format!("auth-open-{key}")),
@@ -324,7 +324,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                                     .variant(ButtonVariant::Outline)
                                     .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                                         tx.copy(copy_url.clone());
-                                        state.ochre.answer_sign_in_link(&t2, true);
+                                        state.answer_sign_in_link(&t2, true);
                                     })
                                     .build(kit)
                                     .key(format!("auth-copy-{key}")),
@@ -465,7 +465,7 @@ impl AppState {
         let Some(target) = target_of_key(key) else {
             return;
         };
-        let s = self.ochre.auth_state(&target);
+        let s = self.auth_state(&target);
         // A sign-in that ended changes the provider's status line too.
         if let Target::Builtin(kind) = &target
             && !s.active()
@@ -505,17 +505,22 @@ impl AppState {
             .map(|a| a.id.clone())
             .collect();
         for id in ids {
-            self.ochre.discover_auth(&id, false);
+            self.discover_auth(&id, false);
             self.refresh_auth(&Target::Agent(id).key());
         }
     }
 
     pub(crate) fn start_sign_in(&mut self, target: &Target) {
         let method = self.auth_method_picks.get(&target.key()).cloned();
-        if let Err(e) = self.ochre.start_sign_in(target.clone(), method) {
+        let started =
+            self.call_engine::<ochre_wire::method::AuthStart>(ochre_wire::auth::StartParams {
+                target: target.clone(),
+                method,
+            });
+        if let Err(e) = started {
             self.toast(
                 t!("Provider sign-in failed. Try again."),
-                Some(e.to_string()),
+                Some(e),
                 true,
                 ochre_engine::source_control::Cta::None,
             );
@@ -524,13 +529,16 @@ impl AppState {
 
     pub(crate) fn sign_out(&mut self, target: &Target) {
         self.auth_sign_out_confirm = None;
-        let (ochre, target) = (self.ochre.clone(), target.clone());
+        let (client, target) = (self.client.clone(), target.clone());
         self.spawn_message(async move {
-            match ochre.sign_out(&target).await {
-                Ok(()) => crate::app::Incoming::Done,
+            match client
+                .call::<ochre_wire::method::AuthSignOut>(ochre_wire::auth::TargetParams { target })
+                .await
+            {
+                Ok(_) => crate::app::Incoming::Done,
                 Err(e) => crate::app::Incoming::Toast {
                     title: t!("Could not sign out"),
-                    description: Some(e.to_string()),
+                    description: Some(crate::client_calls::engine_text(&e)),
                 },
             }
         });

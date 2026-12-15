@@ -713,6 +713,63 @@ mod handlers {
         Ok(Empty {})
     }
 
+    pub async fn auth_state(
+        ctx: &Ctx,
+        p: ochre_wire::auth::TargetParams,
+    ) -> Result<ochre_wire::auth::AuthState, WireError> {
+        Ok(ctx.ochre.auth_state(&p.target))
+    }
+
+    pub async fn auth_discover(
+        ctx: &Ctx,
+        p: ochre_wire::auth::DiscoverParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.discover_auth(&p.id, p.refresh);
+        Ok(Empty {})
+    }
+
+    pub async fn auth_start(
+        ctx: &Ctx,
+        p: ochre_wire::auth::StartParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.start_sign_in(p.target, p.method).map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn auth_cancel(
+        ctx: &Ctx,
+        p: ochre_wire::auth::TargetParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.cancel_sign_in(&p.target);
+        Ok(Empty {})
+    }
+
+    pub async fn auth_answer_link(
+        ctx: &Ctx,
+        p: ochre_wire::auth::AnswerLink,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.answer_sign_in_link(&p.target, p.accepted);
+        Ok(Empty {})
+    }
+
+    pub async fn auth_sign_out(
+        ctx: &Ctx,
+        p: ochre_wire::auth::TargetParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.sign_out(&p.target).await.map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn auth_submit_code(
+        ctx: &Ctx,
+        p: ochre_wire::auth::SubmitCode,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .submit_sign_in_code(&p.target, &p.code)
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
     pub async fn access_list(ctx: &Ctx, _: Empty) -> Result<AccessList, WireError> {
         Ok(ctx.ochre.access().list(now_ms()))
     }

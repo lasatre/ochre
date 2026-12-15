@@ -2,6 +2,7 @@
 //! it needs. The scope table ([`crate::METHODS`]), the typed method structs a client calls with
 //! and the host's dispatcher are all expanded from [`method_table!`], so they cannot drift.
 
+use crate::auth::{AnswerLink, AuthState, DiscoverParams, StartParams, SubmitCode, TargetParams};
 use crate::cleanup::CleanupReport;
 use crate::keybindings::{Keybindings, Rule, Upsert};
 use crate::models::LoadModels;
@@ -116,6 +117,13 @@ macro_rules! method_table {
             provider_status: ProviderStatusMethod(StatusParams) -> ProviderStatus, Operate;
             provider_update_check: ProviderUpdateCheck(UpdateCheck) -> UpdateFound, Operate;
             provider_update_run: ProviderUpdateRun(UpdateRun) -> Empty, Admin;
+            auth_state: AuthStateMethod(TargetParams) -> AuthState, Read;
+            auth_discover: AuthDiscover(DiscoverParams) -> Empty, Operate;
+            auth_start: AuthStart(StartParams) -> Empty, Admin;
+            auth_cancel: AuthCancel(TargetParams) -> Empty, Admin;
+            auth_answer_link: AuthAnswerLink(AnswerLink) -> Empty, Admin;
+            auth_sign_out: AuthSignOut(TargetParams) -> Empty, Admin;
+            auth_submit_code: AuthSubmitCode(SubmitCode) -> Empty, Admin;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

@@ -205,7 +205,7 @@ pub(crate) fn agents_section(state: &AppState, kit: &Kit) -> El {
         let account = crate::auth_ui::account_rows(
             state,
             kit,
-            &ochre_engine::acp_auth::Target::Agent(a.id.clone()),
+            &ochre_wire::auth::Target::Agent(a.id.clone()),
         );
         for (i, r) in account.into_iter().enumerate() {
             rows.insert(1 + i, r);
@@ -306,7 +306,7 @@ pub(crate) fn add_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         return;
     };
     if let Some(id) = &add.signing_in {
-        let target = ochre_engine::acp_auth::Target::Agent(id.clone());
+        let target = ochre_wire::auth::Target::Agent(id.clone());
         let s = state
             .auth_states
             .get(&target.key())
@@ -583,8 +583,8 @@ impl AppState {
                     add.added.push(agent_id);
                     add.signing_in = Some(agent.id.clone());
                 }
-                self.ochre.discover_auth(&agent.id, true);
-                self.refresh_auth(&ochre_engine::acp_auth::Target::Agent(agent.id).key());
+                self.discover_auth(&agent.id, true);
+                self.refresh_auth(&ochre_wire::auth::Target::Agent(agent.id).key());
             }
             Err(e) => {
                 if let Some(add) = self.acp_add.as_mut() {
@@ -703,7 +703,7 @@ pub(crate) struct SessionsView {
 
 /// Native sessions: list the agent's own conversations in a project and import or delete them.
 pub(crate) fn sessions_rows(state: &AppState, kit: &Kit, agent: &AcpAgent) -> Vec<El> {
-    let key = ochre_engine::acp_auth::Target::Agent(agent.id.clone()).key();
+    let key = ochre_wire::auth::Target::Agent(agent.id.clone()).key();
     if !state
         .auth_states
         .get(&key)

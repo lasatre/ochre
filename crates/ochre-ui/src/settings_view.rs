@@ -1651,7 +1651,7 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                         crate::auth_ui::account_rows(
                             state,
                             kit,
-                            &ochre_engine::acp_auth::Target::Builtin(kind),
+                            &ochre_wire::auth::Target::Builtin(kind),
                         )
                     })
                     .into_iter()

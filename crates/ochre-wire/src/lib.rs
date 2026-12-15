@@ -7,6 +7,7 @@
 
 mod access;
 pub mod acp_registry;
+pub mod auth;
 pub mod background;
 pub mod browser_profile;
 pub mod cleanup;

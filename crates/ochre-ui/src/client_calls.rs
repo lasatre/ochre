@@ -36,6 +36,38 @@ impl AppState {
             .map_err(|e| engine_text(&e))
     }
 
+    pub(crate) fn auth_state(
+        &self,
+        target: &ochre_wire::auth::Target,
+    ) -> ochre_wire::auth::AuthState {
+        self.call_text::<ochre_wire::method::AuthStateMethod>(ochre_wire::auth::TargetParams {
+            target: target.clone(),
+        })
+        .unwrap_or_default()
+    }
+
+    pub(crate) fn discover_auth(&self, id: &str, refresh: bool) {
+        let _ =
+            self.call_text::<ochre_wire::method::AuthDiscover>(ochre_wire::auth::DiscoverParams {
+                id: id.to_owned(),
+                refresh,
+            });
+    }
+
+    pub(crate) fn cancel_sign_in(&self, target: &ochre_wire::auth::Target) {
+        let _ = self.call_text::<ochre_wire::method::AuthCancel>(ochre_wire::auth::TargetParams {
+            target: target.clone(),
+        });
+    }
+
+    pub(crate) fn answer_sign_in_link(&self, target: &ochre_wire::auth::Target, accepted: bool) {
+        let _ =
+            self.call_text::<ochre_wire::method::AuthAnswerLink>(ochre_wire::auth::AnswerLink {
+                target: target.clone(),
+                accepted,
+            });
+    }
+
     pub(crate) fn install_theme(
         &self,
         theme: ochre_wire::themes::Theme,

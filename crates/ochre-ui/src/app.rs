@@ -680,7 +680,7 @@ pub(crate) struct AppState {
     pub(crate) acp_status: BTreeMap<String, (bool, Option<String>, Option<String>)>,
     /// Each provider's sign-in, by target key; the method picked on its Account row; a sign-out
     /// waiting for its yes.
-    pub(crate) auth_states: std::collections::HashMap<String, ochre_engine::acp_auth::AuthState>,
+    pub(crate) auth_states: std::collections::HashMap<String, ochre_wire::auth::AuthState>,
     pub(crate) auth_method_picks: std::collections::HashMap<String, String>,
     pub(crate) auth_sign_out_confirm: Option<String>,
     /// Antigravity's runtime installation, its key and project fields, and the remove dialog.
@@ -3238,7 +3238,7 @@ impl AppState {
         {
             self.cs_mut().edit.replace_text("");
             self.composer_changed();
-            self.sign_out(&ochre_engine::acp_auth::Target::Builtin(
+            self.sign_out(&ochre_wire::auth::Target::Builtin(
                 ochre_core::ProviderKind::Antigravity,
             ));
             return;

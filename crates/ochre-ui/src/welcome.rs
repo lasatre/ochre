@@ -4,8 +4,8 @@
 //! Projects (`welcome_projects.rs`) the second.
 
 use ochre_core::ProviderKind;
-use ochre_engine::acp_auth::Target;
 use ochre_i18n::{jsx, t};
+use ochre_wire::auth::Target;
 use rune::{El, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 

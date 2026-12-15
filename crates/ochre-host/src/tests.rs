@@ -1314,3 +1314,31 @@ async fn provider_updates_are_checked_and_run_by_method_for_the_providers_that_h
         "Only Claude Code, Codex and Muse Code can be updated from here."
     );
 }
+
+#[tokio::test]
+async fn a_sign_in_is_read_and_cancelled_by_target_and_needs_admin_to_change() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let target = json!({ "type": "builtin", "id": "pi" });
+    let state = call(&ctx, "auth_state", json!({ "target": target }))
+        .await
+        .unwrap();
+    assert_eq!(state["phase"], "idle");
+    assert_eq!(state["signed_in"], false);
+    call(&ctx, "auth_cancel", json!({ "target": target }))
+        .await
+        .unwrap();
+    let (mut reader, mut rx) = session(&ochre, Scopes::only([Scope::Read]));
+    reader
+        .client_message(request(1, "auth_cancel", json!({ "target": target })))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+}

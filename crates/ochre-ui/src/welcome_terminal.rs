@@ -6,7 +6,7 @@ use ochre_i18n::{jsx, t};
 use std::path::Path;
 
 use ochre_core::ProviderKind;
-use ochre_engine::acp_auth::Target;
+use ochre_wire::auth::Target;
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 

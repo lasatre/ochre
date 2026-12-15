@@ -49,8 +49,8 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
     let installing = s.installing();
     let auth_active = state
         .auth_states
-        .get(&ochre_engine::acp_auth::Target::Builtin(KIND).key())
-        .is_some_and(ochre_engine::acp_auth::AuthState::active);
+        .get(&ochre_wire::auth::Target::Builtin(KIND).key())
+        .is_some_and(ochre_wire::auth::AuthState::active);
     let mut controls = row().gap(8.0).center_y();
     if installing {
         controls = controls.child(
@@ -185,7 +185,7 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
                 state.settings.antigravity.auth_method = id.to_owned();
                 state.save_settings();
                 state.check_providers(true);
-                state.refresh_auth(&ochre_engine::acp_auth::Target::Builtin(KIND).key());
+                state.refresh_auth(&ochre_wire::auth::Target::Builtin(KIND).key());
             },
         ),
     ));
@@ -230,7 +230,7 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
     rows.extend(crate::auth_ui::account_rows(
         state,
         kit,
-        &ochre_engine::acp_auth::Target::Builtin(KIND),
+        &ochre_wire::auth::Target::Builtin(KIND),
     ));
     rows
 }
@@ -342,13 +342,18 @@ impl AppState {
     }
 
     /// The code from the Antigravity page, for the running Google sign-in.
-    pub(crate) fn submit_auth_code(&mut self, target: &ochre_engine::acp_auth::Target) {
+    pub(crate) fn submit_auth_code(&mut self, target: &ochre_wire::auth::Target) {
         let code = self.auth_code_edit.text.clone();
-        match self.ochre.submit_sign_in_code(target, &code) {
-            Ok(()) => self.auth_code_edit = TextEdit::default(),
+        let submitted =
+            self.call_engine::<ochre_wire::method::AuthSubmitCode>(ochre_wire::auth::SubmitCode {
+                target: target.clone(),
+                code,
+            });
+        match submitted {
+            Ok(_) => self.auth_code_edit = TextEdit::default(),
             Err(e) => self.toast(
                 t!("Provider sign-in failed. Try again."),
-                Some(e.to_string()),
+                Some(e),
                 true,
                 ochre_engine::source_control::Cta::None,
             ),
