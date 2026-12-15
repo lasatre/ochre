@@ -197,6 +197,21 @@ fn the_scope_table_has_no_duplicates() {
 }
 
 #[test]
+fn every_method_struct_agrees_with_the_scope_table() {
+    use crate::{Method, method};
+    assert_eq!(<method::Send as Method>::NAME, "send");
+    assert_eq!(
+        scope_of(<method::Send as Method>::NAME),
+        Some(<method::Send as Method>::SCOPE)
+    );
+    assert_eq!(
+        scope_of(<method::FileRead as Method>::NAME),
+        Some(Scope::Files)
+    );
+    assert_eq!(METHODS.len(), 19);
+}
+
+#[test]
 fn the_shell_stream_leaves_item_events_to_thread_subscriptions() {
     let (state, thread) = sample();
     let upsert = Event::ThreadUpserted {

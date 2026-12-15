@@ -1,0 +1,80 @@
+//! The method table: one row per wire method, with its parameter and result types and the scope
+//! it needs. The scope table ([`crate::METHODS`]), the typed method structs a client calls with
+//! and the host's dispatcher are all expanded from [`method_table!`], so they cannot drift.
+
+use crate::scope::Scope;
+use crate::{
+    AccessList, CreateGrantParams, CreatedGrant, DispatchParams, FileDiff, FilePathParams,
+    IdParams, ListThreadsParams, RespondParams, SendParams, SendResult, TerminalFrame,
+    TerminalOpenParams, TerminalParams, TerminalWriteParams, ThreadDiffParams, ThreadParams,
+    ThreadSummary, ThreadView,
+};
+use crate::{Entry, ReadFile, Revoked};
+use ochre_core::Request;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// A method with no parameters or no result worth naming: `{}` on the wire.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Empty {}
+
+/// One wire method, as a type, so a client call is checked against it.
+pub trait Method {
+    const NAME: &'static str;
+    const SCOPE: Scope;
+    type Params: Serialize + DeserializeOwned + Send + 'static;
+    type Result: Serialize + DeserializeOwned + Send + 'static;
+}
+
+/// Calls `$callback! { name: Type(Params) -> Result, Scope; ... }` with every row. `name` is the
+/// method's wire name and, in the host, the name of its handler function.
+#[macro_export]
+macro_rules! method_table {
+    ($callback:ident) => {
+        $callback! {
+            ping: Ping(Empty) -> Empty, Read;
+            list_threads: ListThreads(ListThreadsParams) -> Vec<ThreadSummary>, Read;
+            read_thread: ReadThread(ThreadParams) -> ThreadView, Read;
+            pending_requests: PendingRequests(Option<ThreadParams>) -> Vec<Request>, Read;
+            thread_diff: ThreadDiff(ThreadDiffParams) -> Vec<FileDiff>, Read;
+            terminal_read: TerminalRead(TerminalParams) -> TerminalFrame, Read;
+            dispatch: Dispatch(DispatchParams) -> Empty, Operate;
+            send: Send(SendParams) -> SendResult, Operate;
+            respond_request: RespondRequest(RespondParams) -> Empty, Operate;
+            terminal_open: TerminalOpen(TerminalOpenParams) -> TerminalFrame, Operate;
+            terminal_write: TerminalWrite(TerminalWriteParams) -> Empty, Operate;
+            terminal_resize: TerminalResize(TerminalOpenParams) -> Empty, Operate;
+            file_list: FileList(FilePathParams) -> Vec<Entry>, Files;
+            file_read: FileRead(FilePathParams) -> ReadFile, Files;
+            access_list: AccessListMethod(Empty) -> AccessList, Admin;
+            access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
+            access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;
+            access_revoke_grant: AccessRevokeGrant(IdParams) -> Empty, Admin;
+            access_revoke_others: AccessRevokeOthers(Empty) -> Revoked, Admin;
+        }
+    };
+}
+
+macro_rules! define_methods {
+    ($($name:ident: $ty:ident($params:ty) -> $result:ty, $scope:ident;)*) => {
+        /// The typed methods, one struct each.
+        pub mod method {
+            use super::*;
+            $(
+                pub struct $ty;
+                impl Method for $ty {
+                    const NAME: &'static str = stringify!($name);
+                    const SCOPE: Scope = Scope::$scope;
+                    type Params = $params;
+                    type Result = $result;
+                }
+            )*
+        }
+
+        /// Every wire method and the scope it needs. A method missing here is refused with
+        /// `unknown-method`.
+        pub const METHODS: &[(&str, Scope)] = &[$((stringify!($name), Scope::$scope)),*];
+    };
+}
+
+method_table!(define_methods);

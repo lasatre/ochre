@@ -2,12 +2,14 @@
 //! [`ochre_wire::METHODS`]; `Session` checks it before this runs.
 
 use crate::terminal;
+use ochre_core::Request;
 use ochre_core::{CommandError, ThreadId};
 use ochre_engine::{Ochre, OchreError};
 use ochre_wire::{
-    CreateGrantParams, DispatchParams, FilePathParams, IdParams, ListThreadsParams, RespondParams,
-    Scopes, SendParams, TerminalOpenParams, TerminalParams, TerminalWriteParams, ThreadDiffParams,
-    ThreadParams, WireError,
+    AccessList, CreateGrantParams, CreatedGrant, DispatchParams, Empty, Entry, FileDiff,
+    FilePathParams, IdParams, ListThreadsParams, ReadFile, RespondParams, Revoked, Scopes,
+    SendParams, SendResult, TerminalFrame, TerminalOpenParams, TerminalParams, TerminalWriteParams,
+    ThreadDiffParams, ThreadParams, ThreadSummary, ThreadView, WireError,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -52,31 +54,15 @@ pub fn access_error(e: ochre_engine::access::AccessError) -> WireError {
     }
 }
 
-/// Every method [`call`] answers, for the test that keeps it level with the scope table.
-#[cfg(test)]
-pub const DISPATCHED: &[&str] = &[
-    "ping",
-    "list_threads",
-    "read_thread",
-    "pending_requests",
-    "thread_diff",
-    "terminal_read",
-    "dispatch",
-    "send",
-    "respond_request",
-    "terminal_open",
-    "terminal_write",
-    "terminal_resize",
-    "file_list",
-    "file_read",
-    "access_list",
-    "access_create_grant",
-    "access_revoke_session",
-    "access_revoke_grant",
-    "access_revoke_others",
-];
-
+/// No parameters may be sent as `null` or `{}`.
 fn params<T: DeserializeOwned>(value: Value) -> Result<T, WireError> {
+    let value = if value.is_null() {
+        serde_json::from_value::<T>(Value::Null)
+            .map(|_| Value::Null)
+            .unwrap_or_else(|_| json!({}))
+    } else {
+        value
+    };
     serde_json::from_value(value).map_err(|e| WireError::new("invalid", e.to_string()))
 }
 
@@ -101,143 +87,168 @@ fn workspace(ochre: &Ochre, thread_id: &ThreadId) -> Result<std::path::PathBuf, 
         .ok_or_else(|| WireError::new("not-found", format!("thread {thread_id}")))
 }
 
-pub async fn call(ctx: &Ctx, method: &str, raw: Value) -> Result<Value, WireError> {
-    let ochre = &ctx.ochre;
-    match method {
-        "ping" => ok(json!({})),
-        "list_threads" => {
-            let p: ListThreadsParams = params(raw)?;
-            ok(ochre.list_threads(None, p.include_archived))
-        }
-        "read_thread" => {
-            let p: ThreadParams = params(raw)?;
-            ochre.read_thread(&p.thread_id).map(ok).unwrap_or_else(|| {
-                Err(WireError::new(
-                    "not-found",
-                    format!("thread {}", p.thread_id),
-                ))
-            })
-        }
-        "pending_requests" => {
-            let p: Option<ThreadParams> = if raw.is_null() {
-                None
-            } else {
-                Some(params(raw)?)
-            };
-            ok(ochre.pending_requests(p.as_ref().map(|p| &p.thread_id)))
-        }
-        "thread_diff" => {
-            let p: ThreadDiffParams = params(raw)?;
-            ok(ochre
-                .diff_all(&p.thread_id, p.turn_id.as_ref(), p.ignore_whitespace)
-                .await
-                .map_err(error)?)
-        }
-        "dispatch" => {
-            let p: DispatchParams = params(raw)?;
-            ochre.dispatch(p.command).await.map_err(error)?;
-            ok(json!({}))
-        }
-        "send" => {
-            let p: SendParams = params(raw)?;
-            let turn = ochre.send(&p.thread_id, &p.text).await.map_err(error)?;
-            ok(json!({ "turn_id": turn }))
-        }
-        "respond_request" => {
-            let p: RespondParams = params(raw)?;
-            ochre
-                .respond(&p.request_id, p.decision)
-                .await
-                .map_err(error)?;
-            ok(json!({}))
-        }
-        "terminal_open" => {
-            let p: TerminalOpenParams = params(raw)?;
-            let term = ochre
-                .open_terminal(&p.thread_id, &p.terminal_id, p.cols, p.rows)
-                .map_err(error)?;
-            attach(ctx, &p.thread_id, &p.terminal_id);
-            ok(terminal::frame(&p.thread_id, &p.terminal_id, &term))
-        }
-        "terminal_read" => {
-            let p: TerminalParams = params(raw)?;
-            let term = ochre
-                .terminal(&p.thread_id, &p.terminal_id)
-                .ok_or_else(|| {
-                    WireError::new("not-found", format!("terminal {}", p.terminal_id))
-                })?;
-            attach(ctx, &p.thread_id, &p.terminal_id);
-            ok(terminal::frame(&p.thread_id, &p.terminal_id, &term))
-        }
-        "terminal_write" => {
-            let p: TerminalWriteParams = params(raw)?;
-            let term = ochre
-                .terminal(&p.thread_id, &p.terminal_id)
-                .ok_or_else(|| {
-                    WireError::new("not-found", format!("terminal {}", p.terminal_id))
-                })?;
-            term.write(p.data.as_bytes())
-                .map_err(|e| WireError::new("invalid", e.to_string()))?;
-            ok(json!({}))
-        }
-        "terminal_resize" => {
-            let p: TerminalOpenParams = params(raw)?;
-            let term = ochre
-                .terminal(&p.thread_id, &p.terminal_id)
-                .ok_or_else(|| {
-                    WireError::new("not-found", format!("terminal {}", p.terminal_id))
-                })?;
-            term.resize(p.cols, p.rows)
-                .map_err(|e| WireError::new("invalid", e.to_string()))?;
-            ok(json!({}))
-        }
-        "file_list" => {
-            let p: FilePathParams = params(raw)?;
-            let root = workspace(ochre, &p.thread_id)?;
-            let entries =
-                blocking(move || ochre_engine::workspace::list_dir(&root, &p.path)).await?;
-            ok(entries)
-        }
-        "file_read" => {
-            let p: FilePathParams = params(raw)?;
-            let root = workspace(ochre, &p.thread_id)?;
-            let file = blocking(move || ochre_engine::workspace::read_file(&root, &p.path)).await?;
-            ok(file)
-        }
-        "access_list" => ok(ochre.access().list(now_ms())),
-        "access_create_grant" => {
-            let p: CreateGrantParams = params(raw)?;
-            let created = ochre
-                .access()
-                .create_grant(now_ms(), &ctx.scopes, p.label, &p.scopes)
-                .map_err(access_error)?;
-            ok(created)
-        }
-        "access_revoke_session" => {
-            let p: IdParams = params(raw)?;
-            ochre
-                .access()
-                .revoke_session(now_ms(), &p.id)
-                .map_err(access_error)?;
-            ok(json!({}))
-        }
-        "access_revoke_grant" => {
-            let p: IdParams = params(raw)?;
-            ochre
-                .access()
-                .revoke_grant(now_ms(), &p.id)
-                .map_err(access_error)?;
-            ok(json!({}))
-        }
-        "access_revoke_others" => {
-            let ended = ochre
-                .access()
-                .revoke_other_sessions(now_ms(), ctx.session_id.as_deref());
-            ok(json!({ "revoked": ended }))
-        }
-        other => Err(WireError::new("unknown-method", other)),
+/// The method handlers, one function per row of [`ochre_wire::method_table!`], named as the
+/// method is on the wire.
+mod handlers {
+    use super::*;
+
+    pub async fn ping(_: &Ctx, _: Empty) -> Result<Empty, WireError> {
+        Ok(Empty {})
+    }
+
+    pub async fn list_threads(
+        ctx: &Ctx,
+        p: ListThreadsParams,
+    ) -> Result<Vec<ThreadSummary>, WireError> {
+        Ok(ctx.ochre.list_threads(None, p.include_archived))
+    }
+
+    pub async fn read_thread(ctx: &Ctx, p: ThreadParams) -> Result<ThreadView, WireError> {
+        ctx.ochre
+            .read_thread(&p.thread_id)
+            .ok_or_else(|| WireError::new("not-found", format!("thread {}", p.thread_id)))
+    }
+
+    pub async fn pending_requests(
+        ctx: &Ctx,
+        p: Option<ThreadParams>,
+    ) -> Result<Vec<Request>, WireError> {
+        Ok(ctx.ochre.pending_requests(p.as_ref().map(|p| &p.thread_id)))
+    }
+
+    pub async fn thread_diff(ctx: &Ctx, p: ThreadDiffParams) -> Result<Vec<FileDiff>, WireError> {
+        ctx.ochre
+            .diff_all(&p.thread_id, p.turn_id.as_ref(), p.ignore_whitespace)
+            .await
+            .map_err(error)
+    }
+
+    pub async fn dispatch(ctx: &Ctx, p: DispatchParams) -> Result<Empty, WireError> {
+        ctx.ochre.dispatch(p.command).await.map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn send(ctx: &Ctx, p: SendParams) -> Result<SendResult, WireError> {
+        let turn_id = ctx.ochre.send(&p.thread_id, &p.text).await.map_err(error)?;
+        Ok(SendResult { turn_id })
+    }
+
+    pub async fn respond_request(ctx: &Ctx, p: RespondParams) -> Result<Empty, WireError> {
+        ctx.ochre
+            .respond(&p.request_id, p.decision)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn terminal_open(
+        ctx: &Ctx,
+        p: TerminalOpenParams,
+    ) -> Result<TerminalFrame, WireError> {
+        let term = ctx
+            .ochre
+            .open_terminal(&p.thread_id, &p.terminal_id, p.cols, p.rows)
+            .map_err(error)?;
+        attach(ctx, &p.thread_id, &p.terminal_id);
+        Ok(terminal::frame(&p.thread_id, &p.terminal_id, &term))
+    }
+
+    pub async fn terminal_read(ctx: &Ctx, p: TerminalParams) -> Result<TerminalFrame, WireError> {
+        let term = open(ctx, &p.thread_id, &p.terminal_id)?;
+        attach(ctx, &p.thread_id, &p.terminal_id);
+        Ok(terminal::frame(&p.thread_id, &p.terminal_id, &term))
+    }
+
+    pub async fn terminal_write(ctx: &Ctx, p: TerminalWriteParams) -> Result<Empty, WireError> {
+        open(ctx, &p.thread_id, &p.terminal_id)?
+            .write(p.data.as_bytes())
+            .map_err(|e| WireError::new("invalid", e.to_string()))?;
+        Ok(Empty {})
+    }
+
+    pub async fn terminal_resize(ctx: &Ctx, p: TerminalOpenParams) -> Result<Empty, WireError> {
+        open(ctx, &p.thread_id, &p.terminal_id)?
+            .resize(p.cols, p.rows)
+            .map_err(|e| WireError::new("invalid", e.to_string()))?;
+        Ok(Empty {})
+    }
+
+    pub async fn file_list(ctx: &Ctx, p: FilePathParams) -> Result<Vec<Entry>, WireError> {
+        let root = workspace(&ctx.ochre, &p.thread_id)?;
+        blocking(move || ochre_engine::workspace::list_dir(&root, &p.path)).await
+    }
+
+    pub async fn file_read(ctx: &Ctx, p: FilePathParams) -> Result<ReadFile, WireError> {
+        let root = workspace(&ctx.ochre, &p.thread_id)?;
+        blocking(move || ochre_engine::workspace::read_file(&root, &p.path)).await
+    }
+
+    pub async fn access_list(ctx: &Ctx, _: Empty) -> Result<AccessList, WireError> {
+        Ok(ctx.ochre.access().list(now_ms()))
+    }
+
+    pub async fn access_create_grant(
+        ctx: &Ctx,
+        p: CreateGrantParams,
+    ) -> Result<CreatedGrant, WireError> {
+        ctx.ochre
+            .access()
+            .create_grant(now_ms(), &ctx.scopes, p.label, &p.scopes)
+            .map_err(access_error)
+    }
+
+    pub async fn access_revoke_session(ctx: &Ctx, p: IdParams) -> Result<Empty, WireError> {
+        ctx.ochre
+            .access()
+            .revoke_session(now_ms(), &p.id)
+            .map_err(access_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn access_revoke_grant(ctx: &Ctx, p: IdParams) -> Result<Empty, WireError> {
+        ctx.ochre
+            .access()
+            .revoke_grant(now_ms(), &p.id)
+            .map_err(access_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn access_revoke_others(ctx: &Ctx, _: Empty) -> Result<Revoked, WireError> {
+        let revoked = ctx
+            .ochre
+            .access()
+            .revoke_other_sessions(now_ms(), ctx.session_id.as_deref());
+        Ok(Revoked { revoked })
+    }
+
+    fn open(
+        ctx: &Ctx,
+        thread_id: &ThreadId,
+        terminal_id: &str,
+    ) -> Result<Arc<ochre_engine::terminal::Terminal>, WireError> {
+        ctx.ochre
+            .terminal(thread_id, terminal_id)
+            .ok_or_else(|| WireError::new("not-found", format!("terminal {terminal_id}")))
     }
 }
+
+macro_rules! define_call {
+    ($($name:ident: $ty:ident($params:ty) -> $result:ty, $scope:ident;)*) => {
+        /// Runs one method. The caller has checked the scope.
+        pub async fn call(ctx: &Ctx, method: &str, raw: Value) -> Result<Value, WireError> {
+            match method {
+                $(
+                    <ochre_wire::method::$ty as ochre_wire::Method>::NAME => {
+                        ok(handlers::$name(ctx, params(raw)?).await?)
+                    }
+                )*
+                other => Err(WireError::new("unknown-method", other)),
+            }
+        }
+    };
+}
+
+ochre_wire::method_table!(define_call);
 
 fn attach(ctx: &Ctx, thread_id: &ThreadId, terminal_id: &str) {
     ctx.attached

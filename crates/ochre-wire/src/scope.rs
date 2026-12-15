@@ -71,32 +71,8 @@ impl Scopes {
     }
 }
 
-/// Every wire method and the scope it needs. A method missing here is refused with
-/// `unknown-method`; a test keeps this table and the host's dispatcher in step.
-pub const METHODS: &[(&str, Scope)] = &[
-    ("ping", Scope::Read),
-    ("list_threads", Scope::Read),
-    ("read_thread", Scope::Read),
-    ("pending_requests", Scope::Read),
-    ("thread_diff", Scope::Read),
-    ("terminal_read", Scope::Read),
-    ("dispatch", Scope::Operate),
-    ("send", Scope::Operate),
-    ("respond_request", Scope::Operate),
-    ("terminal_open", Scope::Operate),
-    ("terminal_write", Scope::Operate),
-    ("terminal_resize", Scope::Operate),
-    ("file_list", Scope::Files),
-    ("file_read", Scope::Files),
-    ("access_list", Scope::Admin),
-    ("access_create_grant", Scope::Admin),
-    ("access_revoke_session", Scope::Admin),
-    ("access_revoke_grant", Scope::Admin),
-    ("access_revoke_others", Scope::Admin),
-];
-
 pub fn scope_of(method: &str) -> Option<Scope> {
-    METHODS
+    crate::methods::METHODS
         .iter()
         .find(|(name, _)| *name == method)
         .map(|(_, scope)| *scope)

@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "tests")]
 
-use crate::methods::{Ctx, DISPATCHED, call};
+use crate::methods::{Ctx, call};
 use crate::{Scopes, Session, router};
 use ochre_core::{
     Command, Event, ItemId, PermissionMode, ProjectId, ProviderKind, ThreadId, TurnId,
@@ -567,15 +567,6 @@ async fn a_terminal_opens_resizes_and_reports_a_frame() {
         }]
     ));
     ochre.close_terminal(&t, "term-1");
-}
-
-#[test]
-fn every_wire_method_has_a_scope_and_a_handler() {
-    let mut scoped: Vec<_> = METHODS.iter().map(|(name, _)| *name).collect();
-    let mut handled = DISPATCHED.to_vec();
-    scoped.sort_unstable();
-    handled.sort_unstable();
-    assert_eq!(scoped, handled);
 }
 
 #[tokio::test]

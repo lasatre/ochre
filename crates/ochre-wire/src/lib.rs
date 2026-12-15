@@ -8,6 +8,7 @@
 mod access;
 mod dto;
 mod message;
+mod methods;
 mod replica;
 mod scope;
 mod terminal;
@@ -15,8 +16,9 @@ mod terminal;
 pub use access::*;
 pub use dto::*;
 pub use message::*;
+pub use methods::{Empty, METHODS, Method, method};
 pub use replica::Replica;
-pub use scope::{METHODS, Scope, Scopes, scope_of};
+pub use scope::{Scope, Scopes, scope_of};
 pub use terminal::*;
 
 /// Bumped when a message changes shape. The host sends it in [`ServerMessage::Hello`]; a client

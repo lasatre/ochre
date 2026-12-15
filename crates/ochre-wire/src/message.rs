@@ -289,3 +289,15 @@ pub struct PairParams {
     #[serde(default)]
     pub scopes: Option<Vec<crate::scope::Scope>>,
 }
+
+/// What `send` returns.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendResult {
+    pub turn_id: TurnId,
+}
+
+/// What `access_revoke_others` returns: how many sessions ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revoked {
+    pub revoked: usize,
+}
