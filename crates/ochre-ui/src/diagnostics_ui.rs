@@ -5,7 +5,8 @@ use ochre_i18n::{jsx, t};
 use std::collections::HashSet;
 use std::time::Duration;
 
-use ochre_engine::trace_diagnostics::TraceDiagnostics;
+use ochre_wire::method;
+use ochre_wire::trace_diagnostics::TraceDiagnostics;
 use rune::{El, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner};
 
@@ -50,11 +51,16 @@ impl AppState {
         let page = &mut *self.diagnostics;
         page.seq += 1;
         page.loading = true;
-        let (ochre, seq) = (self.ochre.clone(), page.seq);
+        let (client, seq) = (self.client.clone(), page.seq);
         self.spawn_message(async move {
+            let data = client
+                .call::<method::TraceDiagnosticsMethod>(Default::default())
+                .await;
             Incoming::TraceDiagnostics {
                 seq,
-                data: Box::new(ochre.trace_diagnostics().await),
+                data: Box::new(
+                    data.unwrap_or_else(|error| TraceDiagnostics::failed(&error.to_string())),
+                ),
             }
         });
     }
@@ -430,7 +436,11 @@ fn trace_section(state: &AppState, kit: &Kit, now: i64) -> El {
             &t!("Open logs folder"),
             false,
             |state, tx| {
-                let dir = state.ochre.logs_dir();
+                let dir = state
+                    .client
+                    .call_blocking::<method::LogsDir>(Default::default())
+                    .map(|dir| std::path::PathBuf::from(dir.path))
+                    .unwrap_or_default();
                 state.diagnostics.open_error = tx
                     .open_path(dir)
                     .err()

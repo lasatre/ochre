@@ -7,7 +7,7 @@ mod client;
 mod link;
 mod update;
 
-pub use client::{Client, ClientError, ThreadWatch};
+pub use client::{Client, ClientError, ThreadWatch, TopicWatch};
 pub use link::{Link, LinkEnd};
 pub use update::ClientUpdate;
 

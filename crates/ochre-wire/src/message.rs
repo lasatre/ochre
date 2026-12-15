@@ -341,4 +341,8 @@ pub struct TopicParams {
 /// What `bootstrap` returns: the slices a client keeps beside the replica, read once at connect
 /// and refreshed on a [`Reread`]. Empty until a step moves a slice onto the wire.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Slices {}
+pub struct Slices {
+    /// The last worktree cleanup sweep (Settings, Cleanup).
+    #[serde(default)]
+    pub cleanup_report: Option<crate::cleanup::CleanupReport>,
+}

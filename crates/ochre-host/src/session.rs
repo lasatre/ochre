@@ -43,7 +43,7 @@ impl Session {
         out: mpsc::Sender<ServerMessage>,
     ) -> Self {
         Self {
-            ctx: Ctx::new(ochre, scopes.clone(), session_id),
+            ctx: Ctx::new(ochre, scopes.clone(), session_id, out.clone()),
             scopes,
             out,
             cursor: None,

@@ -28,6 +28,8 @@ pub mod antigravity;
 pub mod cleanup;
 #[path = "delegation.rs"]
 pub mod delegation;
+#[path = "feed_sources.rs"]
+mod feed_sources;
 #[path = "forge_ops.rs"]
 pub mod forge_ops;
 #[path = "html_render/facade.rs"]
@@ -657,6 +659,7 @@ impl Ochre {
                 workflows: std::sync::OnceLock::new(),
             }),
         };
+        ochre.register_feeds();
         for cmd in recover {
             ochre.dispatch(cmd).await?;
         }
@@ -769,7 +772,9 @@ impl Ochre {
             Ok(reading) => reading,
             Err(e) => {
                 tracing::warn!(error = %e, "host resources task failed");
-                std::sync::Arc::new(crate::host_resources::Reading::unknown())
+                std::sync::Arc::new(crate::host_resources::Reading::unknown(
+                    crate::host_resources::now_ms(),
+                ))
             }
         }
     }
@@ -1175,7 +1180,7 @@ impl Ochre {
             .await
             .unwrap_or_else(|e| crate::process_monitor::SignalResult {
                 pid,
-                signal: signal.name(),
+                signal: signal.name().to_owned(),
                 signaled: false,
                 message: Some(e.to_string()),
             })

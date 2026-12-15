@@ -12,6 +12,15 @@ async fn client() -> (Client, crate::LinkEnd) {
         end.incoming.recv().await,
         Some(ClientMessage::Subscribe { since: None })
     );
+    // Every client reads its slices at connect.
+    let Some(ClientMessage::Request { id, method, .. }) = end.incoming.recv().await else {
+        panic!("the bootstrap request");
+    };
+    assert_eq!(method, "bootstrap");
+    end.outgoing
+        .send(ServerMessage::ok(id, serde_json::json!({})))
+        .await
+        .unwrap();
     (client, end)
 }
 

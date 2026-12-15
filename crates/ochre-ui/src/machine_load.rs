@@ -5,8 +5,9 @@
 
 use std::sync::Arc;
 
-use ochre_engine::host_resources::{HostResourcesGuard, Level, Reading};
+use ochre_client::TopicWatch;
 use ochre_i18n::t;
+use ochre_wire::host_resources::{self, Level, Reading};
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -16,7 +17,7 @@ use crate::settings_view::format_bytes;
 /// What the block holds while it is on screen.
 #[derive(Default)]
 pub(crate) struct MachineLoad {
-    guard: Option<HostResourcesGuard>,
+    guard: Option<TopicWatch>,
     seen_seq: u64,
     next_check: f64,
     reading: Option<Arc<Reading>>,
@@ -129,16 +130,18 @@ impl AppState {
             **held = MachineLoad::default();
             return true;
         }
-        let host = self.ochre.host_resources().clone();
         let held = &mut self.machine_load;
         if held.guard.is_none() {
-            held.guard = Some(host.subscribe());
+            held.guard = Some(self.client.watch_topic(host_resources::TOPIC));
         }
-        let seq = host.seq();
         let mut changed = false;
-        if seq != held.seen_seq {
-            held.seen_seq = seq;
-            held.reading = host.latest();
+        if let Some((_, feed)) = self
+            .client
+            .topic_as::<host_resources::Feed>(host_resources::TOPIC)
+            && feed.seq != held.seen_seq
+        {
+            held.seen_seq = feed.seq;
+            held.reading = feed.reading.map(Arc::new);
             changed = true;
         }
         let clock = self.clock;
@@ -223,7 +226,7 @@ fn usage_row(r: Row, kit: &Kit) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ochre_engine::host_resources::{Pressure, Snapshot};
+    use ochre_wire::host_resources::{Pressure, Snapshot};
 
     const GB: u64 = 1024 * 1024 * 1024;
 

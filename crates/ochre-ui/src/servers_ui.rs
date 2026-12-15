@@ -3,15 +3,17 @@
 //! hover button, stopping. The scanner polls only while the block is on screen, and the UI
 //! repaints only when the list it shows changed.
 
+use ochre_client::TopicWatch;
 use ochre_core::ThreadId;
-use ochre_engine::port_scanner::{DiscoveredLocalServer, PortScannerGuard, StopError};
 use ochre_i18n::{jsx, t};
+use ochre_wire::port_scanner::{self, DiscoveredLocalServer, StopError};
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
 use crate::view::glyph;
+use ochre_wire::method;
 
 /// T3's `SERVER_PAGE_COUNT`.
 const PAGE: usize = 4;
@@ -19,7 +21,7 @@ const PAGE: usize = 4;
 /// What the block holds while it is on screen.
 #[derive(Default)]
 pub(crate) struct Servers {
-    guard: Option<PortScannerGuard>,
+    guard: Option<TopicWatch>,
     seen_seq: u64,
     for_thread: Option<ThreadId>,
     /// This thread's servers from the scanner's latest list.
@@ -106,13 +108,18 @@ impl AppState {
             held.seen_seq = u64::MAX;
         }
         if held.guard.is_none() {
-            held.guard = Some(self.ochre.retain_port_scanner());
+            held.guard = Some(self.client.watch_topic(port_scanner::TOPIC));
             held.seen_seq = u64::MAX;
         }
-        let (seq, latest) = self.ochre.polled_servers();
+        let seq = self.client.topic_arrivals(port_scanner::TOPIC);
         let mut changed = false;
         if seq != held.seen_seq {
             held.seen_seq = seq;
+            let latest = self
+                .client
+                .topic_as::<port_scanner::Feed>(port_scanner::TOPIC)
+                .map(|(_, feed)| feed.servers)
+                .unwrap_or_default();
             let list: Vec<DiscoveredLocalServer> = thread_id
                 .as_ref()
                 .map(|id| {
@@ -155,11 +162,18 @@ impl AppState {
             return;
         }
         self.servers.stopping = Some((pid, port));
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = tokio::task::spawn_blocking(move || ochre.stop_local_server(pid, port))
+            let result = client
+                .call::<method::ServerStop>(port_scanner::StopParams { pid, port })
                 .await
-                .unwrap_or(Err(StopError::SignalFailed));
+                .map(|_| ())
+                .map_err(|error| match error {
+                    ochre_client::ClientError::Wire(e) => {
+                        StopError::from_code(&e.code).unwrap_or(StopError::SignalFailed)
+                    }
+                    _ => StopError::SignalFailed,
+                });
             Incoming::ServerStopped(result)
         });
     }
@@ -338,7 +352,7 @@ fn more_row(hidden: usize, kit: &Kit) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ochre_engine::port_scanner::{AgentOwner, TerminalOwner};
+    use ochre_wire::port_scanner::{AgentOwner, TerminalOwner};
 
     fn server(port: u16, terminal: bool, name: Option<&str>) -> DiscoveredLocalServer {
         let thread_id = ThreadId::from("t");

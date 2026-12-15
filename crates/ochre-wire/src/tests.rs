@@ -298,3 +298,42 @@ fn a_replica_follows_snapshot_then_events_and_ignores_replays() {
     replica.apply(&ServerMessage::Synchronized { seq: 6 });
     assert!(replica.synchronized);
 }
+
+#[test]
+fn the_diagnostics_data_round_trips_and_a_refused_stop_keeps_its_code() {
+    use crate::port_scanner::{DiscoveredLocalServer, Feed, StopError};
+    let feed = Feed {
+        seq: 3,
+        servers: vec![DiscoveredLocalServer {
+            host: "localhost".into(),
+            port: 3000,
+            url: "http://localhost:3000".into(),
+            process_name: Some("node".into()),
+            pid: Some(7),
+            terminal: None,
+            agent: None,
+        }],
+    };
+    let back: Feed = serde_json::from_value(serde_json::to_value(&feed).unwrap()).unwrap();
+    assert_eq!(back.servers, feed.servers);
+    for error in [
+        StopError::NotFound,
+        StopError::SharedGroup,
+        StopError::Unsupported,
+        StopError::SignalFailed,
+    ] {
+        assert_eq!(StopError::from_code(error.code()), Some(error));
+    }
+    assert_eq!(StopError::from_code("invalid"), None);
+    // A pressure kind's name is a string key, so it survives the wire.
+    let mut pressure = crate::host_resources::Pressure::default();
+    pressure.severe_since.insert("disk".into(), 9);
+    let back: crate::host_resources::Pressure =
+        serde_json::from_value(serde_json::to_value(&pressure).unwrap()).unwrap();
+    assert_eq!(back, pressure);
+    roundtrip(&crate::reclaim::Status {
+        database_bytes: 1,
+        reclaimable_bytes: 2,
+        incremental_vacuum_enabled: true,
+    });
+}

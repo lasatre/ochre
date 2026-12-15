@@ -9,57 +9,16 @@ use std::time::Duration;
 
 use ochre_core::{Millis, Project, ProjectId, Thread, ThreadId, WorktreeRef};
 use ochre_git::cleanup::{self as git, KeepWhen};
-use serde::{Deserialize, Serialize};
 
 use super::{Ochre, Update, is_inside};
 use crate::settings::WorktreeCleanup;
+pub use ochre_wire::cleanup::{CleanupEntry, CleanupOutcome, CleanupReport, CleanupTrigger};
 
 const DAY_MS: Millis = 86_400_000;
 /// Folders nothing uses are reported only once they are an hour old.
 const ORPHAN_GRACE_MS: Millis = 3_600_000;
 const REPORT_ENTRY_LIMIT: usize = 200;
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CleanupOutcome {
-    Removed,
-    Kept,
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CleanupTrigger {
-    Automatic,
-    Manual,
-}
-
-/// One worktree the sweep looked at (T3's `StorageCleanupReportEntry`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CleanupEntry {
-    pub outcome: CleanupOutcome,
-    pub reason: String,
-    pub path: String,
-    pub project_path: Option<String>,
-    /// The thread it belongs to; `None` for a folder no thread uses.
-    pub thread_title: Option<String>,
-    pub bytes: Option<u64>,
-}
-
-/// What one sweep did (T3's `StorageCleanupReport`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CleanupReport {
-    pub trigger: CleanupTrigger,
-    pub finished_at: Millis,
-    pub entries: Vec<CleanupEntry>,
-    /// Entries past the report's limit.
-    pub omitted: usize,
-    pub removed: usize,
-    pub kept: usize,
-    pub failed: usize,
-    pub bytes_freed: u64,
-}
 
 /// A thread deleted just now, whose worktree the on-delete rule may remove.
 #[derive(Clone, Debug)]

@@ -82,7 +82,9 @@ pub(crate) enum Incoming {
     /// Start's project import finished.
     WelcomeImported(Box<crate::welcome_projects::Outcome>),
     /// A "Delete now" sweep finished.
-    CleanupDone(ochre_engine::cleanup::CleanupReport),
+    CleanupDone(Option<ochre_wire::cleanup::CleanupReport>),
+    /// A slice of the client was read again.
+    ClientChanged,
     /// A thread was deleted; the worktree removal asked for with it failed (path, why).
     ThreadDeleted(Option<(String, String)>),
     /// Background work that only reports failure finished.
@@ -116,7 +118,7 @@ pub(crate) enum Incoming {
     /// The Diagnostics page's trace read answered (the `seq` of its request).
     TraceDiagnostics {
         seq: u64,
-        data: Box<ochre_engine::trace_diagnostics::TraceDiagnostics>,
+        data: Box<ochre_wire::trace_diagnostics::TraceDiagnostics>,
     },
     /// A copied trace id's check mark timed out.
     TraceIdCopyDone(String),
@@ -134,7 +136,7 @@ pub(crate) enum Incoming {
     /// The Diagnostics page's reading of the process tree finished.
     ProcessRead,
     /// Stopping a thread's dev server finished.
-    ServerStopped(Result<(), ochre_engine::port_scanner::StopError>),
+    ServerStopped(Result<(), ochre_wire::port_scanner::StopError>),
     /// A page's icon was fetched (`None`: it could not be).
     FaviconReady {
         origin: String,
@@ -171,8 +173,8 @@ pub(crate) enum Incoming {
     /// A signal to a process finished.
     ProcessSignaled {
         start_time_ms: u64,
-        signal: ochre_engine::process_monitor::ProcessSignal,
-        result: ochre_engine::process_monitor::SignalResult,
+        signal: ochre_wire::process_monitor::ProcessSignal,
+        result: ochre_wire::process_monitor::SignalResult,
     },
     /// A pull request page read finished.
     Pr(Box<crate::pr_page::Reply>),
@@ -505,14 +507,7 @@ pub(crate) struct AppState {
     pub(crate) finds: Box<crate::thread_find::Finds>,
     pub(crate) ochre: Ochre,
     pub(crate) rt: Handle,
-    /// This window's link to the engine; nothing reads through it yet (ADR-033).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "nothing reads through the client until Phase 7.3's later steps"
-        )
-    )]
+    /// This window's link to the engine (ADR-033); areas move onto it step by step.
     pub(crate) client: ochre_client::Client,
     #[cfg_attr(
         not(test),
@@ -1124,6 +1119,23 @@ impl AppState {
                 wake();
             }
         });
+        // A slice the client keeps (settings, reports) was read again: paint what it holds now.
+        let mut slices = self.client.listen();
+        let (sender, wake) = (self.sender.clone(), self.wake.clone());
+        let _slices = self.rt.spawn(async move {
+            loop {
+                match slices.recv().await {
+                    Ok(ochre_client::ClientUpdate::Reread(_)) => {
+                        if sender.send(Incoming::ClientChanged).is_err() {
+                            break;
+                        }
+                        wake();
+                    }
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        });
     }
 
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
@@ -1314,14 +1326,15 @@ impl AppState {
                     self.drain_prompt_links(tx);
                     changed = true;
                 }
+                Incoming::ClientChanged => changed = true,
                 Incoming::CleanupDone(report) => {
                     changed = true;
                     self.cleanup_pending = false;
-                    if let Some(failure) = report
-                        .entries
-                        .iter()
-                        .find(|e| e.outcome == ochre_engine::cleanup::CleanupOutcome::Failed)
-                    {
+                    if let Some(failure) = report.as_ref().and_then(|r| {
+                        r.entries
+                            .iter()
+                            .find(|e| e.outcome == ochre_wire::cleanup::CleanupOutcome::Failed)
+                    }) {
                         self.toast(
                             t!("Cleanup failed"),
                             Some(failure.reason.clone()),
@@ -4713,8 +4726,13 @@ impl AppState {
             return;
         }
         self.cleanup_pending = true;
-        let ochre = self.ochre.clone();
-        self.spawn_message(async move { Incoming::CleanupDone(ochre.run_cleanup().await) });
+        let client = self.client.clone();
+        self.spawn_message(async move {
+            let report = client
+                .call::<ochre_wire::method::CleanupRun>(Default::default())
+                .await;
+            Incoming::CleanupDone(report.ok())
+        });
     }
 
     // ---- Command palette. ----

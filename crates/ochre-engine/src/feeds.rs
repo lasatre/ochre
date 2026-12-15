@@ -11,6 +11,15 @@ struct Topic {
     watchers: usize,
     start: Hook,
     stop: Hook,
+    source: Option<Source>,
+}
+
+/// What a topic says while watched: `version` is cheap and moves when `read` would answer
+/// something new, so a pump asks `read` only then.
+#[derive(Clone)]
+pub struct Source {
+    pub version: Arc<dyn Fn() -> u64 + Send + Sync>,
+    pub read: Arc<dyn Fn() -> serde_json::Value + Send + Sync>,
 }
 
 #[derive(Clone, Default)]
@@ -36,6 +45,32 @@ impl Feeds {
         start: impl Fn() + Send + Sync + 'static,
         stop: impl Fn() + Send + Sync + 'static,
     ) {
+        self.register_with(topic, start, stop, None);
+    }
+
+    /// [`Self::register`] for a topic whose data is sent to the watching sockets.
+    pub fn register_source(
+        &self,
+        topic: &str,
+        start: impl Fn() + Send + Sync + 'static,
+        stop: impl Fn() + Send + Sync + 'static,
+        version: impl Fn() -> u64 + Send + Sync + 'static,
+        read: impl Fn() -> serde_json::Value + Send + Sync + 'static,
+    ) {
+        let source = Source {
+            version: Arc::new(version),
+            read: Arc::new(read),
+        };
+        self.register_with(topic, start, stop, Some(source));
+    }
+
+    fn register_with(
+        &self,
+        topic: &str,
+        start: impl Fn() + Send + Sync + 'static,
+        stop: impl Fn() + Send + Sync + 'static,
+        source: Option<Source>,
+    ) {
         let mut topics = self.topics.lock().unwrap_or_else(|e| e.into_inner());
         let watchers = topics.get(topic).map_or(0, |t| t.watchers);
         topics.insert(
@@ -44,8 +79,17 @@ impl Feeds {
                 watchers,
                 start: Arc::new(start),
                 stop: Arc::new(stop),
+                source,
             },
         );
+    }
+
+    pub fn source(&self, topic: &str) -> Option<Source> {
+        self.topics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(topic)
+            .and_then(|t| t.source.clone())
     }
 
     pub fn is_offered(&self, topic: &str) -> bool {

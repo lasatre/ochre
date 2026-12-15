@@ -19,7 +19,7 @@ pub mod github_page;
 pub mod github_pr;
 mod github_stack;
 pub mod host_power;
-pub mod host_pressure;
+pub use ochre_wire::host_pressure;
 pub mod host_resources;
 pub mod html_render;
 pub mod issues;

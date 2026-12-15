@@ -5,23 +5,47 @@ use crate::terminal;
 use ochre_core::Request;
 use ochre_core::{CommandError, ThreadId};
 use ochre_engine::{Ochre, OchreError};
+use ochre_wire::cleanup::CleanupReport;
+use ochre_wire::port_scanner::StopParams;
+use ochre_wire::process_monitor::{History, HistoryParams, SignalParams, SignalResult};
+use ochre_wire::reclaim::DatabaseStorage;
+use ochre_wire::trace_diagnostics::TraceDiagnostics;
 use ochre_wire::{
     AccessList, CreateGrantParams, CreatedGrant, DispatchParams, Empty, Entry, FileDiff,
-    FilePathParams, IdParams, ListThreadsParams, ReadFile, RespondParams, Revoked, Scopes,
-    SendParams, SendResult, Slices, TerminalFrame, TerminalOpenParams, TerminalParams,
-    TerminalWriteParams, ThreadDiffParams, ThreadParams, ThreadSummary, ThreadView, TopicParams,
-    WireError,
+    FilePathParams, HostPath, IdParams, ListThreadsParams, Push, ReadFile, RespondParams, Revoked,
+    Scopes, SendParams, SendResult, ServerMessage, Slices, TerminalFrame, TerminalOpenParams,
+    TerminalParams, TerminalWriteParams, ThreadDiffParams, ThreadParams, ThreadSummary, ThreadView,
+    TopicParams, WireError,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
 
 /// Terminals a socket opened or read, whose output it is pushed.
 pub type Attached = Arc<Mutex<BTreeSet<(ThreadId, String)>>>;
 
-/// The topics a socket watches; dropping a guard stops its share of the work.
-pub type Topics = Arc<Mutex<BTreeMap<String, ochre_engine::feeds::Guard>>>;
+/// One watched topic: the engine's guard keeps the sampler running and the task sends what it
+/// reads; dropping this stops both.
+pub struct Watch {
+    _guard: ochre_engine::feeds::Guard,
+    pump: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if let Some(pump) = &self.pump {
+            pump.abort();
+        }
+    }
+}
+
+/// The topics a socket watches.
+pub type Topics = Arc<Mutex<BTreeMap<String, Watch>>>;
+
+/// How often a watched topic is asked whether it changed; asking is a counter compare.
+const TOPIC_TICK: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Clone)]
 pub struct Ctx {
@@ -30,18 +54,26 @@ pub struct Ctx {
     pub topics: Topics,
     /// How far the shell stream has been sent, once the client subscribed to it.
     pub synced: Arc<tokio::sync::watch::Sender<Option<u64>>>,
+    /// The socket's outgoing messages, for what the host pushes on its own.
+    pub out: mpsc::Sender<ServerMessage>,
     pub scopes: Scopes,
     /// The paired session behind the socket; `None` for the owner.
     pub session_id: Option<String>,
 }
 
 impl Ctx {
-    pub fn new(ochre: Ochre, scopes: Scopes, session_id: Option<String>) -> Self {
+    pub fn new(
+        ochre: Ochre,
+        scopes: Scopes,
+        session_id: Option<String>,
+        out: mpsc::Sender<ServerMessage>,
+    ) -> Self {
         Self {
             ochre,
             attached: Attached::default(),
             topics: Topics::default(),
             synced: Arc::new(tokio::sync::watch::channel(None).0),
+            out,
             scopes,
             session_id,
         }
@@ -116,19 +148,26 @@ mod handlers {
         Ok(Empty {})
     }
 
-    pub async fn bootstrap(_: &Ctx, _: Empty) -> Result<Slices, WireError> {
-        Ok(Slices {})
+    pub async fn bootstrap(ctx: &Ctx, _: Empty) -> Result<Slices, WireError> {
+        Ok(Slices {
+            cleanup_report: ctx.ochre.cleanup_report(),
+        })
     }
 
     pub async fn topic_subscribe(ctx: &Ctx, p: TopicParams) -> Result<Empty, WireError> {
         let mut topics = ctx.topics.lock().unwrap_or_else(|e| e.into_inner());
         if let std::collections::btree_map::Entry::Vacant(slot) = topics.entry(p.topic) {
-            let guard = ctx
-                .ochre
-                .feeds()
+            let feeds = ctx.ochre.feeds();
+            let guard = feeds
                 .acquire(slot.key())
                 .map_err(|e| WireError::new("not-found", format!("topic {}", e.0)))?;
-            slot.insert(guard);
+            let pump = feeds
+                .source(slot.key())
+                .map(|source| tokio::spawn(pump(slot.key().clone(), source, ctx.out.clone())));
+            slot.insert(Watch {
+                _guard: guard,
+                pump,
+            });
         }
         Ok(Empty {})
     }
@@ -228,6 +267,82 @@ mod handlers {
         blocking(move || ochre_engine::workspace::read_file(&root, &p.path)).await
     }
 
+    pub async fn trace_diagnostics(ctx: &Ctx, _: Empty) -> Result<TraceDiagnostics, WireError> {
+        Ok(ctx.ochre.trace_diagnostics().await)
+    }
+
+    pub async fn process_sample_now(ctx: &Ctx, _: Empty) -> Result<Empty, WireError> {
+        let monitor = ctx.ochre.process_monitor().clone();
+        let _ = tokio::task::spawn_blocking(move || monitor.sample_now()).await;
+        Ok(Empty {})
+    }
+
+    pub async fn process_retry(ctx: &Ctx, _: Empty) -> Result<Empty, WireError> {
+        let monitor = ctx.ochre.process_monitor().clone();
+        let _ = tokio::task::spawn_blocking(move || monitor.retry()).await;
+        Ok(Empty {})
+    }
+
+    pub async fn process_history(ctx: &Ctx, p: HistoryParams) -> Result<History, WireError> {
+        Ok(ctx
+            .ochre
+            .process_monitor()
+            .history(p.window_ms, p.bucket_ms))
+    }
+
+    pub async fn process_signal(ctx: &Ctx, p: SignalParams) -> Result<SignalResult, WireError> {
+        Ok(ctx
+            .ochre
+            .signal_process(p.pid, p.start_time_ms, p.signal)
+            .await)
+    }
+
+    pub async fn server_stop(ctx: &Ctx, p: StopParams) -> Result<Empty, WireError> {
+        let ochre = ctx.ochre.clone();
+        tokio::task::spawn_blocking(move || ochre.stop_local_server(p.pid, p.port))
+            .await
+            .map_err(|e| WireError::new("internal", e.to_string()))?
+            .map_err(|e| WireError::new(e.code(), e.message()))?;
+        Ok(Empty {})
+    }
+
+    pub async fn database_storage(ctx: &Ctx, _: Empty) -> Result<DatabaseStorage, WireError> {
+        ctx.ochre
+            .database_storage()
+            .map_err(|e| WireError::new("internal", e))
+    }
+
+    pub async fn database_reclaim_request(ctx: &Ctx, _: Empty) -> Result<Empty, WireError> {
+        ctx.ochre
+            .request_database_reclaim()
+            .map_err(|e| WireError::new("internal", e))?;
+        Ok(Empty {})
+    }
+
+    pub async fn database_reclaim_cancel(ctx: &Ctx, _: Empty) -> Result<Empty, WireError> {
+        ctx.ochre.cancel_database_reclaim();
+        Ok(Empty {})
+    }
+
+    pub async fn database_notice_dismiss(ctx: &Ctx, _: Empty) -> Result<Empty, WireError> {
+        ctx.ochre.dismiss_database_notice();
+        Ok(Empty {})
+    }
+
+    pub async fn cleanup_run(ctx: &Ctx, _: Empty) -> Result<CleanupReport, WireError> {
+        Ok(ctx.ochre.run_cleanup().await)
+    }
+
+    pub async fn cleanup_report(ctx: &Ctx, _: Empty) -> Result<Option<CleanupReport>, WireError> {
+        Ok(ctx.ochre.cleanup_report())
+    }
+
+    pub async fn logs_dir(ctx: &Ctx, _: Empty) -> Result<HostPath, WireError> {
+        Ok(HostPath {
+            path: ctx.ochre.logs_dir().to_string_lossy().into_owned(),
+        })
+    }
+
     pub async fn access_list(ctx: &Ctx, _: Empty) -> Result<AccessList, WireError> {
         Ok(ctx.ochre.access().list(now_ms()))
     }
@@ -294,6 +409,29 @@ macro_rules! define_call {
 }
 
 ochre_wire::method_table!(define_call);
+
+/// Sends a topic's data now and again each time it changes, until aborted.
+async fn pump(
+    topic: String,
+    source: ochre_engine::feeds::Source,
+    out: mpsc::Sender<ServerMessage>,
+) {
+    let mut sent = None;
+    loop {
+        let version = (source.version)();
+        if sent != Some(version) {
+            sent = Some(version);
+            let push = Push::Topic {
+                topic: topic.clone(),
+                data: (source.read)(),
+            };
+            if out.send(ServerMessage::Push { push }).await.is_err() {
+                return;
+            }
+        }
+        tokio::time::sleep(TOPIC_TICK).await;
+    }
+}
 
 fn attach(ctx: &Ctx, thread_id: &ThreadId, terminal_id: &str) {
     ctx.attached

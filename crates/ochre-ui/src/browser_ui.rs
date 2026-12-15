@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ochre_client::TopicWatch;
 use ochre_core::ThreadId;
-use ochre_engine::port_scanner::PortScannerGuard;
 use ochre_engine::preview::{
     Download, HistoryEntry, NavStatus, PreviewTab, TabReport, resolve_address_bar_input,
 };
@@ -209,7 +209,7 @@ pub(crate) struct Browser {
     closed_profiles: HashMap<String, String>,
     /// "Recently used" of the open thread's project.
     pub(crate) recent: Vec<HistoryEntry>,
-    guard: Option<PortScannerGuard>,
+    guard: Option<TopicWatch>,
     servers_seq: u64,
     pub(crate) servers: Vec<ochre_engine::preview::PreviewableServer>,
     next_check: f64,
@@ -1451,7 +1451,7 @@ impl AppState {
             return changed;
         }
         if self.browser.guard.is_none() {
-            self.browser.guard = Some(self.ochre.retain_port_scanner());
+            self.browser.guard = Some(self.client.watch_topic(ochre_wire::port_scanner::TOPIC));
             self.browser.servers_seq = u64::MAX;
         }
         // T3 probes the addresses project scripts name, so a server shows only when it answers.
@@ -1465,9 +1465,14 @@ impl AppState {
             })
             .unwrap_or_default();
         self.ochre.set_preview_server_urls(&configured);
-        let (seq, latest) = self.ochre.polled_servers();
+        let seq = self.client.topic_arrivals(ochre_wire::port_scanner::TOPIC);
         if seq != self.browser.servers_seq {
             self.browser.servers_seq = seq;
+            let latest = self
+                .client
+                .topic_as::<ochre_wire::port_scanner::Feed>(ochre_wire::port_scanner::TOPIC)
+                .map(|(_, feed)| feed.servers)
+                .unwrap_or_default();
             let list = ochre_engine::preview::merge_servers(&latest, &configured);
             if list != self.browser.servers {
                 self.browser.servers = list;

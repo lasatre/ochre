@@ -7,9 +7,10 @@
 //! Not ported: the heaviest-agent list and Force stop (they need per-agent readings), the
 //! per-thread marker for those agents, and the notice's multi-machine wording.
 
-use ochre_engine::host_pressure::{Hide, hide, shown_kinds};
-use ochre_engine::host_resources::{HostResourcesGuard, Pressure};
+use ochre_client::TopicWatch;
 use ochre_i18n::{jsx, t};
+use ochre_wire::host_pressure::{Hide, hide, shown_kinds};
+use ochre_wire::host_resources::{self, Pressure};
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -21,7 +22,7 @@ use crate::theme::Look;
 /// What the notice holds.
 #[derive(Default)]
 pub(crate) struct PressureNotice {
-    guard: Option<HostResourcesGuard>,
+    guard: Option<TopicWatch>,
     seen_seq: u64,
     next_check: f64,
     pressure: Option<Pressure>,
@@ -90,16 +91,18 @@ impl AppState {
             **held = PressureNotice::default();
             return true;
         }
-        let host = self.ochre.host_resources().clone();
         let held = &mut self.pressure_notice;
         if held.guard.is_none() {
-            held.guard = Some(host.subscribe());
+            held.guard = Some(self.client.watch_topic(host_resources::TOPIC));
         }
-        let seq = host.pressure_seq();
         let mut changed = false;
-        if seq != held.seen_seq {
-            held.seen_seq = seq;
-            held.pressure = host.latest().map(|r| r.pressure.clone());
+        if let Some((_, feed)) = self
+            .client
+            .topic_as::<host_resources::Feed>(host_resources::TOPIC)
+            && feed.pressure_seq != held.seen_seq
+        {
+            held.seen_seq = feed.pressure_seq;
+            held.pressure = feed.reading.map(|r| r.pressure);
             changed = true;
         }
         // A timed hide ends on its own, so the kinds are re-read every tick.
@@ -117,11 +120,30 @@ impl AppState {
         let shown = held.shown.clone();
         let now = crate::view::now_millis().max(0) as u64;
         self.set_appearance(true, |a| {
-            a.host_pressure_dismissals =
-                hide(&a.host_pressure_dismissals, &shown, &pressure, how, now);
+            a.host_pressure_dismissals = hide(
+                &a.host_pressure_dismissals,
+                &shown,
+                &pressure,
+                how,
+                now,
+                tomorrow_morning(now),
+            );
         });
         self.recompute_pressure_shown();
     }
+}
+
+/// 9:00 the next local day, the default "Tomorrow" snooze.
+fn tomorrow_morning(now: u64) -> u64 {
+    use chrono::{Duration, Local, TimeZone};
+    const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+    let Some(at) = Local.timestamp_millis_opt(now as i64).single() else {
+        return now + DAY_MS;
+    };
+    let next = (at.date_naive() + Duration::days(1))
+        .and_hms_opt(9, 0, 0)
+        .and_then(|t| Local.from_local_datetime(&t).earliest());
+    next.map_or(now + DAY_MS, |t| t.timestamp_millis() as u64)
 }
 
 /// The notice above the sidebar footer: its details when open, then the pill.

@@ -4,7 +4,10 @@
 
 use crate::trace::backup_path;
 use chrono::{DateTime, TimeZone, Utc};
-use serde::Serialize;
+pub use ochre_wire::trace_diagnostics::{
+    FailureSummary, LogEvent, RecentFailure, SpanOccurrence, SpanSummary, TraceDiagnostics,
+    TraceError, TraceErrorKind,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::BufRead;
@@ -21,98 +24,6 @@ pub fn rotated_paths(path: &Path, max_files: u32) -> Vec<PathBuf> {
         .map(|index| backup_path(path, index))
         .chain([path.to_owned()])
         .collect()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TraceErrorKind {
-    TraceFileNotFound,
-    TraceFileReadFailed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct TraceError {
-    pub kind: TraceErrorKind,
-    pub message: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SpanSummary {
-    pub name: String,
-    pub count: u64,
-    pub failure_count: u64,
-    pub total_duration_ms: f64,
-    pub average_duration_ms: f64,
-    pub max_duration_ms: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FailureSummary {
-    pub name: String,
-    pub cause: String,
-    pub count: u64,
-    pub last_seen_at: String,
-    pub trace_id: String,
-    pub span_id: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecentFailure {
-    pub name: String,
-    pub cause: String,
-    pub duration_ms: f64,
-    pub ended_at: String,
-    pub trace_id: String,
-    pub span_id: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SpanOccurrence {
-    pub name: String,
-    pub duration_ms: f64,
-    pub ended_at: String,
-    pub trace_id: String,
-    pub span_id: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LogEvent {
-    pub span_name: String,
-    pub level: String,
-    pub message: String,
-    pub seen_at: String,
-    pub trace_id: String,
-    pub span_id: String,
-}
-
-/// T3's `ServerTraceDiagnosticsResult`; an absent `Option` is JSON null.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TraceDiagnostics {
-    pub trace_file_path: String,
-    pub scanned_file_paths: Vec<String>,
-    pub read_at: String,
-    pub record_count: u64,
-    pub parse_error_count: u64,
-    pub first_span_at: Option<String>,
-    pub last_span_at: Option<String>,
-    pub failure_count: u64,
-    pub interruption_count: u64,
-    pub slow_span_threshold_ms: u64,
-    pub slow_span_count: u64,
-    pub log_level_counts: std::collections::BTreeMap<String, u64>,
-    pub top_spans_by_count: Vec<SpanSummary>,
-    pub slowest_spans: Vec<SpanOccurrence>,
-    pub common_failures: Vec<FailureSummary>,
-    pub latest_failures: Vec<RecentFailure>,
-    pub latest_warning_and_error_logs: Vec<LogEvent>,
-    pub partial_failure: Option<bool>,
-    pub error: Option<TraceError>,
 }
 
 fn iso(ms: i64) -> String {

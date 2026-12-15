@@ -8,9 +8,11 @@ use ochre_i18n::{jsx, t};
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use ochre_engine::process_monitor::{
-    History, ProcessCategory, ProcessEntry, ProcessMonitorGuard, ProcessSignal, ProcessSnapshot,
-    ProcessSummary, Status as MonitorStatus,
+use ochre_client::TopicWatch;
+use ochre_wire::method;
+use ochre_wire::process_monitor::{
+    self as monitor_data, Health, History, ProcessCategory, ProcessEntry, ProcessSignal,
+    ProcessSnapshot, ProcessSummary, SignalResult, Status as MonitorStatus,
 };
 use rune::{Color, El, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
@@ -35,8 +37,9 @@ const CHART_BARS_HEIGHT: f32 = 108.0;
 
 /// The process sections' state.
 pub(crate) struct ProcessPanel {
-    guard: Option<ProcessMonitorGuard>,
+    guard: Option<TopicWatch>,
     snapshot: Option<Arc<ProcessSnapshot>>,
+    health: Option<Health>,
     seen_seq: u64,
     next_check: f64,
     history: Option<History>,
@@ -56,6 +59,7 @@ impl Default for ProcessPanel {
         Self {
             guard: None,
             snapshot: None,
+            health: None,
             seen_seq: 0,
             next_check: 0.0,
             history: None,
@@ -82,31 +86,34 @@ impl AppState {
             if panel.guard.is_some() {
                 panel.guard = None;
                 panel.snapshot = None;
+                panel.health = None;
                 panel.history = None;
                 panel.seen_seq = 0;
                 panel.confirm_kill = None;
             }
             return false;
         }
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let panel = &mut self.diagnostics.processes;
-        let monitor = ochre.process_monitor();
         if panel.guard.is_none() {
-            panel.guard = Some(ochre.process_monitor_subscribe());
+            panel.guard = Some(client.watch_topic(monitor_data::TOPIC));
             panel.history_at = f64::NEG_INFINITY;
             // The host state shows what the machine is doing now.
             self.host_reading_due();
         }
         let panel = &mut self.diagnostics.processes;
         let mut changed = false;
-        let seq = monitor.seq();
-        if seq != panel.seen_seq {
-            panel.seen_seq = seq;
-            panel.snapshot = monitor.latest();
+        let arrivals = client.topic_arrivals(monitor_data::TOPIC);
+        if arrivals != panel.seen_seq {
+            panel.seen_seq = arrivals;
+            if let Some((_, feed)) = client.topic_as::<monitor_data::Feed>(monitor_data::TOPIC) {
+                panel.snapshot = feed.snapshot.map(Arc::new);
+                panel.health = Some(feed.health);
+            }
             changed = true;
         }
         if panel.snapshot.is_some() && clock - panel.history_at >= HISTORY_REFRESH_SECONDS {
-            panel.read_history(&ochre, clock);
+            panel.read_history(&client, clock);
             changed = true;
         }
         crate::app::wake_every(clock, &mut self.diagnostics.processes.next_check, 0.5, tx);
@@ -118,9 +125,11 @@ impl AppState {
         if std::mem::replace(&mut self.diagnostics.processes.refreshing, true) {
             return;
         }
-        let monitor = self.ochre.process_monitor().clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let _ = tokio::task::spawn_blocking(move || monitor.sample_now()).await;
+            let _ = client
+                .call::<method::ProcessSampleNow>(Default::default())
+                .await;
             Incoming::ProcessRead
         });
     }
@@ -135,9 +144,11 @@ impl AppState {
         if std::mem::replace(&mut self.diagnostics.processes.retrying, true) {
             return;
         }
-        let monitor = self.ochre.process_monitor().clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let _ = tokio::task::spawn_blocking(move || monitor.retry()).await;
+            let _ = client
+                .call::<method::ProcessRetry>(Default::default())
+                .await;
             Incoming::ProcessRead
         });
     }
@@ -151,9 +162,21 @@ impl AppState {
         {
             return;
         }
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = ochre.signal_process(pid, start_time_ms, signal).await;
+            let result = client
+                .call::<method::ProcessSignalMethod>(monitor_data::SignalParams {
+                    pid,
+                    start_time_ms,
+                    signal,
+                })
+                .await
+                .unwrap_or_else(|error| SignalResult {
+                    pid,
+                    signal: signal.name().to_owned(),
+                    signaled: false,
+                    message: Some(error.to_string()),
+                });
             Incoming::ProcessSignaled {
                 start_time_ms,
                 signal,
@@ -166,7 +189,7 @@ impl AppState {
         &mut self,
         start_time_ms: u64,
         signal: ProcessSignal,
-        result: ochre_engine::process_monitor::SignalResult,
+        result: SignalResult,
     ) {
         self.diagnostics
             .processes
@@ -192,18 +215,23 @@ impl AppState {
     }
 
     fn set_history_window(&mut self, index: usize) {
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let clock = self.clock;
         let panel = &mut self.diagnostics.processes;
         panel.window = index;
-        panel.read_history(&ochre, clock);
+        panel.read_history(&client, clock);
     }
 }
 
 impl ProcessPanel {
-    fn read_history(&mut self, ochre: &ochre_engine::Ochre, clock: f64) {
+    fn read_history(&mut self, client: &ochre_client::Client, clock: f64) {
         let (_, window_ms, bucket_ms) = WINDOWS[self.window];
-        self.history = Some(ochre.process_monitor().history(window_ms, bucket_ms));
+        self.history = client
+            .call_blocking::<method::ProcessHistory>(monitor_data::HistoryParams {
+                window_ms,
+                bucket_ms,
+            })
+            .ok();
         self.history_at = clock;
     }
 }
@@ -649,9 +677,12 @@ fn format_micros(value: u64) -> String {
 
 fn host_section(state: &AppState, kit: &Kit) -> El {
     let host = state.host_reading();
-    let monitor = state.ochre.process_monitor();
-    let health = monitor.health();
     let panel = &state.diagnostics.processes;
+    let health = panel.health.unwrap_or(Health {
+        status: MonitorStatus::Starting,
+        collection_micros: 0,
+        restarts: 0,
+    });
     let unknown = || t!("Unknown");
     let flag = |value: Option<bool>, yes: String, no: String| match value {
         Some(true) => yes,

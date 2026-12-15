@@ -5,14 +5,14 @@
 //! service pause (Ochre has none), "Removing superseded events" (the event log trims itself to a
 //! window on every commit) and "Rebuilding the search index" (thread search keeps no index).
 
+pub use ochre_wire::reclaim::Status;
 use rusqlite::{Connection, OpenFlags};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// A reclaim is recommended at this much unused space even when automatic shrinking is on.
-pub const DATABASE_COMPACTION_RECOMMENDED_BYTES: u64 = 1024 * 1024 * 1024;
+pub use ochre_wire::reclaim::DATABASE_COMPACTION_RECOMMENDED_BYTES;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DoctorError {
@@ -39,13 +39,6 @@ fn in_use_message(pid: Option<u32>) -> String {
 
 pub fn database_path(home: &Path) -> PathBuf {
     home.join("ochre.sqlite")
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Status {
-    pub database_bytes: u64,
-    pub reclaimable_bytes: u64,
-    pub incremental_vacuum_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

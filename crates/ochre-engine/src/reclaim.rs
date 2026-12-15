@@ -7,8 +7,9 @@
 //! supervisor; the person quits and reopens it).
 
 use crate::Ochre;
-use crate::doctor::{self, DATABASE_COMPACTION_RECOMMENDED_BYTES, DoctorError, Status};
+use crate::doctor::{self, DoctorError, Status};
 use crate::host_resources;
+pub use ochre_wire::reclaim::{DatabaseStorage, reclaim_minutes, should_recommend};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -22,42 +23,6 @@ fn failure_path(home: &Path) -> PathBuf {
 
 fn dismissed_path(home: &Path) -> PathBuf {
     home.join("reclaim-notice-dismissed")
-}
-
-/// What Settings shows about the database's freed space.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DatabaseStorage {
-    pub status: Status,
-    /// Why the last repair started from Settings failed.
-    pub failure: Option<String>,
-    /// A request is waiting for the next start.
-    pub requested: bool,
-    pub dismissed: bool,
-}
-
-impl DatabaseStorage {
-    /// Offered only on a database without automatic shrinking that holds at least 1 GiB of
-    /// freed pages.
-    pub fn recommended(&self) -> bool {
-        should_recommend(&self.status)
-    }
-
-    /// Offline minutes the repair takes, at 30 s per GiB of live data.
-    pub fn minutes(&self) -> u64 {
-        reclaim_minutes(&self.status)
-    }
-}
-
-pub fn should_recommend(status: &Status) -> bool {
-    !status.incremental_vacuum_enabled
-        && status.reclaimable_bytes >= DATABASE_COMPACTION_RECOMMENDED_BYTES
-}
-
-pub fn reclaim_minutes(status: &Status) -> u64 {
-    let live = status
-        .database_bytes
-        .saturating_sub(status.reclaimable_bytes);
-    live.div_ceil(2 * 1024 * 1024 * 1024).max(1)
 }
 
 pub fn storage(home: &Path) -> Result<DatabaseStorage, DoctorError> {

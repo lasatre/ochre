@@ -2,7 +2,8 @@ use crate::link::Link;
 use crate::update::ClientUpdate;
 use ochre_core::{Project, Request, ThreadId};
 use ochre_wire::{
-    ClientMessage, Method, Push, Replica, ServerMessage, ThreadSummary, ThreadView, WireError,
+    ClientMessage, Method, Push, Replica, Reread, ServerMessage, Slices, ThreadSummary, ThreadView,
+    WireError,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -42,11 +43,24 @@ struct Inner {
     replica: Mutex<Replica>,
     /// How many holders watch each thread.
     watches: Mutex<HashMap<ThreadId, usize>>,
+    /// The slices read at connect and refreshed on a `Reread` (D6 of the plan, ADR-033).
+    slices: Mutex<Arc<Slices>>,
+    topics: Mutex<Topics>,
+    runtime: tokio::runtime::Handle,
     #[cfg_attr(
         target_arch = "wasm32",
         expect(dead_code, reason = "no timers in the browser build")
     )]
     timeout: Option<Duration>,
+}
+
+/// What the host sends on the topics this client watches: how many holders each has, and the
+/// latest data with a counter that moves on every arrival.
+#[derive(Default)]
+struct Topics {
+    holders: HashMap<String, usize>,
+    latest: HashMap<String, (u64, Value)>,
+    arrivals: u64,
 }
 
 /// A handle on one link; cloning is cheap and every clone shares the link and its replica.
@@ -78,6 +92,9 @@ impl Client {
             synced: watch::channel(false).0,
             replica: Mutex::default(),
             watches: Mutex::default(),
+            slices: Mutex::default(),
+            topics: Mutex::default(),
+            runtime: runtime.clone(),
             timeout,
         });
         let reader = inner.clone();
@@ -96,6 +113,10 @@ impl Client {
         });
         let client = Self { inner };
         let _ = client.send(ClientMessage::Subscribe { since: None });
+        let first = client.clone();
+        runtime.spawn(async move {
+            first.refresh_slices().await;
+        });
         client
     }
 
@@ -180,6 +201,96 @@ impl Client {
         }
     }
 
+    /// Reads the host's slices again (`bootstrap`) and keeps them.
+    async fn refresh_slices(&self) {
+        if let Ok(slices) = self
+            .call::<ochre_wire::method::Bootstrap>(Default::default())
+            .await
+        {
+            *self.inner.slices.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(slices);
+        }
+    }
+
+    /// The slices as of the last read; cheap, so the render path may call it every frame.
+    pub fn slices(&self) -> Arc<Slices> {
+        self.inner
+            .slices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// [`Self::call`] for code that cannot await, run on a helper thread so it works inside and
+    /// outside a runtime. Scaffolding on the in-process link: a call site that needs it has not
+    /// been turned into a spawn plus an incoming message yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn call_blocking<M: Method>(&self, params: M::Params) -> Result<M::Result, ClientError> {
+        let (client, runtime) = (self.clone(), self.inner.runtime.clone());
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || runtime.block_on(client.call::<M>(params)))
+                .join()
+                .unwrap_or(Err(ClientError::Closed))
+        })
+    }
+
+    /// Starts the host's sampler for `topic` and sends its data here until every holder of the
+    /// returned guard is dropped. The data is read with [`Self::topic`].
+    pub fn watch_topic(&self, topic: &str) -> TopicWatch {
+        let first = {
+            let mut topics = self.inner.topics.lock().unwrap_or_else(|e| e.into_inner());
+            let count = topics.holders.entry(topic.to_owned()).or_default();
+            *count += 1;
+            *count == 1
+        };
+        if first {
+            self.topic_request("topic_subscribe", topic);
+        }
+        TopicWatch {
+            client: self.clone(),
+            topic: topic.to_owned(),
+        }
+    }
+
+    /// The latest data of a watched topic and a counter that changes whenever data arrives;
+    /// `None` until the first arrives.
+    pub fn topic(&self, topic: &str) -> Option<(u64, Value)> {
+        self.inner
+            .topics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .latest
+            .get(topic)
+            .cloned()
+    }
+
+    /// The topic's data as `T`, with its arrival counter.
+    pub fn topic_as<T: serde::de::DeserializeOwned>(&self, topic: &str) -> Option<(u64, T)> {
+        let (seq, value) = self.topic(topic)?;
+        Some((seq, serde_json::from_value(value).ok()?))
+    }
+
+    /// Only the arrival counter, for a tick that wants to know whether to read at all.
+    pub fn topic_arrivals(&self, topic: &str) -> u64 {
+        self.inner
+            .topics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .latest
+            .get(topic)
+            .map_or(0, |(seq, _)| *seq)
+    }
+
+    /// A request nobody waits for: the answer is dropped when it arrives.
+    fn topic_request(&self, method: &str, topic: &str) {
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let _ = self.send(ClientMessage::Request {
+            id,
+            method: method.to_owned(),
+            params: serde_json::json!({ "topic": topic }),
+        });
+    }
+
     fn replica<T>(&self, read: impl FnOnce(&Replica) -> T) -> T {
         read(&self.inner.replica.lock().unwrap_or_else(|e| e.into_inner()))
     }
@@ -245,6 +356,40 @@ pub struct ThreadWatch {
     thread_id: ThreadId,
 }
 
+/// One holder's interest in a topic; the host stops its sampler when the last is dropped.
+pub struct TopicWatch {
+    client: Client,
+    topic: String,
+}
+
+impl Drop for TopicWatch {
+    fn drop(&mut self) {
+        let last = {
+            let mut topics = self
+                .client
+                .inner
+                .topics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match topics.holders.get_mut(&self.topic) {
+                Some(count) if *count > 1 => {
+                    *count -= 1;
+                    false
+                }
+                Some(_) => {
+                    topics.holders.remove(&self.topic);
+                    topics.latest.remove(&self.topic);
+                    true
+                }
+                None => false,
+            }
+        };
+        if last {
+            self.client.topic_request("topic_unsubscribe", &self.topic);
+        }
+    }
+}
+
 impl Drop for ThreadWatch {
     fn drop(&mut self) {
         let last = {
@@ -290,7 +435,7 @@ impl Inner {
     }
 
     /// Applies one message from the host to the replica, then tells listeners.
-    fn take_in(&self, message: ServerMessage) {
+    fn take_in(self: &Arc<Self>, message: ServerMessage) {
         match &message {
             ServerMessage::Response {
                 id,
@@ -344,7 +489,22 @@ impl Inner {
         }
     }
 
-    fn push(&self, push: Push) {
+    fn push(self: &Arc<Self>, push: Push) {
+        if let Push::Reread { topic } = &push
+            && Self::in_slices(topic)
+        {
+            // The slice is read again first, so a listener that reacts reads the new one.
+            let (inner, topic) = (self.clone(), topic.clone());
+            self.runtime.spawn(async move {
+                Client {
+                    inner: inner.clone(),
+                }
+                .refresh_slices()
+                .await;
+                inner.announce(ClientUpdate::Reread(topic));
+            });
+            return;
+        }
         self.announce(match push {
             Push::TextDelta {
                 thread_id,
@@ -372,8 +532,24 @@ impl Inner {
             Push::PromptSuggestion { thread_id } => ClientUpdate::PromptSuggestion(thread_id),
             Push::PromptLink => ClientUpdate::PromptLink,
             Push::Reach => ClientUpdate::Reach,
-            Push::Topic { topic, data } => ClientUpdate::Topic { topic, data },
+            Push::Topic { topic, data } => {
+                let mut topics = self.topics.lock().unwrap_or_else(|e| e.into_inner());
+                // Data that arrives after the last holder left is not kept.
+                if topics.holders.contains_key(&topic) {
+                    topics.arrivals += 1;
+                    let at = topics.arrivals;
+                    topics.latest.insert(topic.clone(), (at, data.clone()));
+                }
+                ClientUpdate::Topic { topic, data }
+            }
             Push::Reread { topic } => ClientUpdate::Reread(topic),
         });
+    }
+}
+
+impl Inner {
+    /// Whether a `Reread` of this topic is one of the slices `bootstrap` returns.
+    fn in_slices(topic: &Reread) -> bool {
+        matches!(topic, Reread::Cleanup)
     }
 }

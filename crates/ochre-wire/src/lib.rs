@@ -6,12 +6,19 @@
 //! to live in `ochre-engine`.
 
 mod access;
+pub mod cleanup;
 mod dto;
+pub mod host_pressure;
+pub mod host_resources;
 mod message;
 mod methods;
+pub mod port_scanner;
+pub mod process_monitor;
+pub mod reclaim;
 mod replica;
 mod scope;
 mod terminal;
+pub mod trace_diagnostics;
 
 pub use access::*;
 pub use dto::*;

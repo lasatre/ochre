@@ -92,3 +92,9 @@ pub struct FileDiff {
     /// The file's unified diff; empty for binary files and pure mode changes.
     pub patch: String,
 }
+
+/// A folder on the host, for display and for the host's own "open" (a phone has no such folder).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostPath {
+    pub path: String,
+}

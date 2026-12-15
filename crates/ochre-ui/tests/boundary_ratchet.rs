@@ -29,6 +29,9 @@ fn count(source: &str) -> (usize, usize) {
             continue;
         }
         paths += line.matches("ochre_engine::").count();
+        // A blocking client call is scaffolding that stands in for a facade call until its site
+        // is turned into a spawn and a message.
+        calls += line.matches(".call_blocking").count();
         let mut rest: &str = line;
         while let Some(at) = rest.find("ochre.") {
             let before = rest[..at].chars().next_back();
@@ -89,9 +92,10 @@ fn ratchet_path() -> PathBuf {
 fn counting_finds_calls_and_paths() {
     let (calls, paths) = count(
         "self.ochre.read(|s| 1);\nlet x = state.ochre.list_threads(None);\nmy_ochre.send(1);\n\
-         // ochre.skipped()\nuse ochre_engine::Ochre;\nochre.field;\n#[cfg(test)]\nmod t {}\nochre.test();",
+         // ochre.skipped()\nuse ochre_engine::Ochre;\nochre.field;\nclient.call_blocking::<M>(1);\n\
+         #[cfg(test)]\nmod t {}\nochre.test();",
     );
-    assert_eq!((calls, paths), (2, 1));
+    assert_eq!((calls, paths), (3, 1));
 }
 
 #[test]

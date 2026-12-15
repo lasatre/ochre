@@ -3411,9 +3411,9 @@ pub(crate) fn format_bytes(value: u64) -> String {
 
 /// T3's Maintenance "Cleanup": "Delete now" and the last run's results.
 fn cleanup_run_section(state: &AppState, kit: &Kit) -> El {
-    use ochre_engine::cleanup::CleanupOutcome;
+    use ochre_wire::cleanup::CleanupOutcome;
     let has_rules = state.settings.any_cleanup();
-    let report = state.ochre.cleanup_report();
+    let report = state.client.slices().cleanup_report.clone();
     let now = chrono::Utc::now().timestamp_millis();
     let description = if !has_rules {
         t!("Turn on a cleanup rule to use this.")

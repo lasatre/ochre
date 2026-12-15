@@ -2,14 +2,19 @@
 //! it needs. The scope table ([`crate::METHODS`]), the typed method structs a client calls with
 //! and the host's dispatcher are all expanded from [`method_table!`], so they cannot drift.
 
+use crate::cleanup::CleanupReport;
+use crate::port_scanner::StopParams;
+use crate::process_monitor::{History, HistoryParams, SignalParams, SignalResult};
+use crate::reclaim::DatabaseStorage;
 use crate::scope::Scope;
+use crate::trace_diagnostics::TraceDiagnostics;
 use crate::{
     AccessList, CreateGrantParams, CreatedGrant, DispatchParams, FileDiff, FilePathParams,
     IdParams, ListThreadsParams, RespondParams, SendParams, SendResult, Slices, TerminalFrame,
     TerminalOpenParams, TerminalParams, TerminalWriteParams, ThreadDiffParams, ThreadParams,
     ThreadSummary, ThreadView, TopicParams,
 };
-use crate::{Entry, ReadFile, Revoked};
+use crate::{Entry, HostPath, ReadFile, Revoked};
 use ochre_core::Request;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -49,6 +54,19 @@ macro_rules! method_table {
             terminal_resize: TerminalResize(TerminalOpenParams) -> Empty, Operate;
             file_list: FileList(FilePathParams) -> Vec<Entry>, Files;
             file_read: FileRead(FilePathParams) -> ReadFile, Files;
+            trace_diagnostics: TraceDiagnosticsMethod(Empty) -> TraceDiagnostics, Read;
+            process_sample_now: ProcessSampleNow(Empty) -> Empty, Read;
+            process_retry: ProcessRetry(Empty) -> Empty, Read;
+            process_history: ProcessHistory(HistoryParams) -> History, Read;
+            process_signal: ProcessSignalMethod(SignalParams) -> SignalResult, Operate;
+            server_stop: ServerStop(StopParams) -> Empty, Operate;
+            database_storage: DatabaseStorageMethod(Empty) -> DatabaseStorage, Read;
+            database_reclaim_request: DatabaseReclaimRequest(Empty) -> Empty, Admin;
+            database_reclaim_cancel: DatabaseReclaimCancel(Empty) -> Empty, Admin;
+            database_notice_dismiss: DatabaseNoticeDismiss(Empty) -> Empty, Admin;
+            cleanup_run: CleanupRun(Empty) -> CleanupReport, Admin;
+            cleanup_report: CleanupReportMethod(Empty) -> Option<CleanupReport>, Read;
+            logs_dir: LogsDir(Empty) -> HostPath, Read;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

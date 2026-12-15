@@ -463,10 +463,15 @@ async fn bootstrap_answers_and_topics_start_and_stop_with_their_watchers() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (_home, ochre) = engine().await;
-    let ctx = Ctx::new(ochre.clone(), Scopes::owner(), None);
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
     assert_eq!(
         call(&ctx, "bootstrap", Value::Null).await.unwrap(),
-        json!({})
+        json!({ "cleanup_report": null })
     );
     let live = Arc::new(AtomicUsize::new(0));
     let (up, down) = (live.clone(), live.clone());
@@ -479,7 +484,12 @@ async fn bootstrap_answers_and_topics_start_and_stop_with_their_watchers() {
             down.fetch_sub(1, Ordering::SeqCst);
         },
     );
-    let other = Ctx::new(ochre.clone(), Scopes::owner(), None);
+    let other = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
     for ctx in [&ctx, &other] {
         call(ctx, "topic_subscribe", json!({ "topic": "load" }))
             .await
@@ -606,7 +616,12 @@ async fn files_and_diffs_stay_inside_the_thread_workspace() {
         .await
         .unwrap();
     let t = thread(&ochre, &p).await;
-    let ctx = Ctx::new(ochre.clone(), Scopes::owner(), None);
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
     let read = call(
         &ctx,
         "file_read",
@@ -643,7 +658,12 @@ async fn a_terminal_opens_resizes_and_reports_a_frame() {
         .await
         .unwrap();
     let t = thread(&ochre, &p).await;
-    let ctx = Ctx::new(ochre.clone(), Scopes::owner(), None);
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
     let open = json!({ "thread_id": t, "terminal_id": "term-1", "cols": 60, "rows": 12 });
     let frame = call(&ctx, "terminal_open", open.clone()).await.unwrap();
     assert_eq!(
@@ -708,7 +728,12 @@ async fn a_terminal_opens_resizes_and_reports_a_frame() {
 #[tokio::test]
 async fn no_scoped_method_is_unknown_to_the_dispatcher() {
     let (_home, ochre) = engine().await;
-    let ctx = Ctx::new(ochre, Scopes::owner(), None);
+    let ctx = Ctx::new(
+        ochre,
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
     for (method, _) in METHODS {
         if let Err(e) = call(&ctx, method, Value::Null).await {
             assert_ne!(e.code, "unknown-method", "{method}");
@@ -893,4 +918,99 @@ async fn the_hello_is_the_same_on_both_links() {
     let client = local_client(&ochre, Scopes::owner()).await;
     let hello = client.hello().await.unwrap();
     assert_eq!(*hello, socket_side.hello());
+}
+
+#[tokio::test]
+async fn watched_topics_push_their_data_and_a_new_watch_starts_again() {
+    let (_home, ochre) = engine().await;
+    let (out, mut rx) = mpsc::channel(64);
+    let ctx = Ctx::new(ochre, Scopes::owner(), None, out);
+    for topic in ["process-monitor", "host-resources", "port-scanner"] {
+        for _ in 0..2 {
+            call(&ctx, "topic_subscribe", json!({ "topic": topic }))
+                .await
+                .unwrap();
+            let data = loop {
+                let message = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if let ServerMessage::Push {
+                    push: Push::Topic { topic: got, data },
+                } = message
+                    && got == topic
+                {
+                    break data;
+                }
+            };
+            assert!(data.get("seq").is_some(), "{topic}: {data}");
+            call(&ctx, "topic_unsubscribe", json!({ "topic": topic }))
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_diagnostics_methods_answer_and_a_refused_stop_has_a_code() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(ochre, Scopes::owner(), None, mpsc::channel(8).0);
+    let storage = call(&ctx, "database_storage", Value::Null).await.unwrap();
+    assert!(storage["status"]["database_bytes"].is_u64(), "{storage}");
+    let logs = call(&ctx, "logs_dir", Value::Null).await.unwrap();
+    assert!(logs["path"].as_str().is_some_and(|p| !p.is_empty()));
+    assert_eq!(
+        call(&ctx, "cleanup_report", Value::Null).await.unwrap(),
+        Value::Null
+    );
+    let history = call(
+        &ctx,
+        "process_history",
+        json!({ "window_ms": 60_000, "bucket_ms": 15_000 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(history["window_ms"], 60_000);
+    let refused = call(&ctx, "server_stop", json!({ "pid": 4_000_000, "port": 9 }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "server-not-found");
+    assert!(scope_of_is("server_stop", Scope::Operate));
+    assert!(scope_of_is("database_reclaim_request", Scope::Admin));
+    assert!(scope_of_is("process_history", Scope::Read));
+}
+
+fn scope_of_is(method: &str, scope: Scope) -> bool {
+    METHODS
+        .iter()
+        .any(|(name, s)| *name == method && *s == scope)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_watches_a_topic_reads_slices_and_may_block_on_the_local_link() {
+    let (_home, ochre) = engine().await;
+    let client = local_client(&ochre, Scopes::owner()).await;
+    client.synced().await;
+    assert!(client.slices().cleanup_report.is_none());
+    let watch = client.watch_topic("port-scanner");
+    let mut updates = client.listen();
+    loop {
+        if let ochre_client::ClientUpdate::Topic { topic, .. } = updates.recv().await.unwrap()
+            && topic == "port-scanner"
+        {
+            break;
+        }
+    }
+    assert!(client.topic_arrivals("port-scanner") > 0);
+    assert!(
+        client
+            .topic_as::<ochre_wire::port_scanner::Feed>("port-scanner")
+            .is_some()
+    );
+    drop(watch);
+    assert_eq!(client.topic_arrivals("port-scanner"), 0);
+    let stored = client
+        .call_blocking::<ochre_wire::method::DatabaseStorageMethod>(ochre_wire::Empty {})
+        .unwrap();
+    assert!(!stored.requested);
 }

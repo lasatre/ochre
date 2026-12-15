@@ -3,8 +3,9 @@
 //! rows, no copyable command, and "restart" is Ochre's next start (the request waits until
 //! the app is quit and opened again).
 
-use ochre_engine::reclaim::DatabaseStorage;
 use ochre_i18n::{jsx, t};
+use ochre_wire::method;
+use ochre_wire::reclaim::DatabaseStorage;
 use rune::{El, el, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
@@ -24,7 +25,10 @@ fn format_gib(bytes: u64) -> String {
 impl AppState {
     /// Reads the database's page counts and the repair markers (Settings opens, or one changes).
     pub(crate) fn refresh_database_storage(&mut self) {
-        self.database_notice.storage = self.ochre.database_storage().ok();
+        self.database_notice.storage = self
+            .client
+            .call_blocking::<method::DatabaseStorageMethod>(Default::default())
+            .ok();
     }
 
     pub(crate) fn request_reclaim(&mut self) {
@@ -32,8 +36,11 @@ impl AppState {
         let Some(storage) = self.database_notice.storage.clone() else {
             return;
         };
-        match self.ochre.request_database_reclaim() {
-            Ok(()) => self.toast(
+        match self
+            .client
+            .call_blocking::<method::DatabaseReclaimRequest>(Default::default())
+        {
+            Ok(_) => self.toast(
                 t!(
                     "Reclaiming {amount}",
                     amount = format_gib(storage.status.reclaimable_bytes)
@@ -47,7 +54,7 @@ impl AppState {
             ),
             Err(reason) => self.toast(
                 t!("Could not reclaim space"),
-                Some(reason),
+                Some(reason.to_string()),
                 true,
                 ochre_engine::source_control::Cta::None,
             ),
@@ -86,7 +93,9 @@ pub(crate) fn section_if_recommended(
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Small)
             .on_press(|state: &mut AppState| {
-                state.ochre.cancel_database_reclaim();
+                let _ = state
+                    .client
+                    .call_blocking::<method::DatabaseReclaimCancel>(Default::default());
                 state.refresh_database_storage();
             })
             .build(kit)
@@ -109,7 +118,9 @@ pub(crate) fn section_if_recommended(
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
                     .on_press(|state: &mut AppState| {
-                        state.ochre.dismiss_database_notice();
+                        let _ = state
+                            .client
+                            .call_blocking::<method::DatabaseNoticeDismiss>(Default::default());
                         state.refresh_database_storage();
                     })
                     .build(kit)

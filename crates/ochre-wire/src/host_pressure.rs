@@ -67,19 +67,8 @@ pub fn shown_kinds(dismissals: &[Dismissal], p: &Pressure, now: u64) -> Vec<&'st
         .collect()
 }
 
-/// 9:00 the next local day, the default "Tomorrow" snooze.
-fn tomorrow_morning(now: u64) -> u64 {
-    use chrono::{Duration, Local, TimeZone};
-    let Some(at) = Local.timestamp_millis_opt(now as i64).single() else {
-        return now + 24 * HOUR_MS;
-    };
-    let next = (at.date_naive() + Duration::days(1))
-        .and_hms_opt(9, 0, 0)
-        .and_then(|t| Local.from_local_datetime(&t).earliest());
-    next.map_or(now + 24 * HOUR_MS, |t| t.timestamp_millis() as u64)
-}
-
-/// Hides the kinds the notice displayed, dropping hides that have expired. `shown` is what the
+/// Hides the kinds the notice displayed, dropping hides that have expired. `tomorrow` is 9:00
+/// the next local day, which only the caller's clock and time zone know. `shown` is what the
 /// notice showed, not recomputed: a hide expiring between render and press would otherwise hide
 /// a kind the user never saw.
 pub fn hide(
@@ -88,6 +77,7 @@ pub fn hide(
     p: &Pressure,
     how: Hide,
     now: u64,
+    tomorrow: u64,
 ) -> Vec<Dismissal> {
     let added: Vec<Dismissal> = shown
         .iter()
@@ -97,7 +87,7 @@ pub fn hide(
                 kind: (*kind).to_owned(),
                 since,
                 until: match how {
-                    Hide::Tomorrow => Some(tomorrow_morning(now)),
+                    Hide::Tomorrow => Some(tomorrow),
                     Hide::Hour => Some(now + HOUR_MS),
                     Hide::UntilClear if since.is_none() => Some(now + HOUR_MS),
                     Hide::UntilClear => None,
@@ -130,7 +120,7 @@ mod tests {
                 "cpu" => p.cpu = Level::Severe,
                 _ => p.io = Level::Severe,
             }
-            since.insert(*kind, *at);
+            since.insert((*kind).to_owned(), *at);
         }
         p.severe_since = since;
         p
@@ -147,7 +137,7 @@ mod tests {
     #[test]
     fn until_it_clears_covers_one_episode() {
         let p = severe(&[("disk", 1_000)]);
-        let hidden = hide(&[], &["disk"], &p, Hide::UntilClear, 2_000);
+        let hidden = hide(&[], &["disk"], &p, Hide::UntilClear, 2_000, 0);
         assert_eq!(hidden[0].until, None);
         assert!(shown_kinds(&hidden, &p, 3_000_000).is_empty());
         // The problem cleared and returned: a new episode shows again.
@@ -158,10 +148,17 @@ mod tests {
     #[test]
     fn a_timed_hide_returns_when_it_is_due() {
         let p = severe(&[("memory", 1_000)]);
-        let hidden = hide(&[], &["memory"], &p, Hide::Hour, 10_000);
+        let hidden = hide(&[], &["memory"], &p, Hide::Hour, 10_000, 0);
         assert!(shown_kinds(&hidden, &p, 10_000 + HOUR_MS - 1).is_empty());
         assert_eq!(shown_kinds(&hidden, &p, 10_000 + HOUR_MS), ["memory"]);
-        let tomorrow = hide(&[], &["memory"], &p, Hide::Tomorrow, 10_000);
+        let tomorrow = hide(
+            &[],
+            &["memory"],
+            &p,
+            Hide::Tomorrow,
+            10_000,
+            10_000 + 20 * HOUR_MS,
+        );
         let until = tomorrow[0].until.unwrap_or(0);
         assert!(until > 10_000 + 3 * HOUR_MS && until <= 10_000 + 34 * HOUR_MS);
         assert!(shown_kinds(&tomorrow, &p, 10_000 + HOUR_MS).is_empty());
@@ -170,18 +167,18 @@ mod tests {
     #[test]
     fn hiding_one_kind_leaves_the_others_and_drops_expired_hides() {
         let p = severe(&[("memory", 1), ("disk", 1)]);
-        let first = hide(&[], &["memory"], &p, Hide::UntilClear, 100);
+        let first = hide(&[], &["memory"], &p, Hide::UntilClear, 100, 0);
         assert_eq!(shown_kinds(&first, &p, 200), ["disk"]);
         let old = vec![Dismissal {
             kind: "io".into(),
             since: Some(1),
             until: Some(50),
         }];
-        let next = hide(&old, &["disk"], &p, Hide::Hour, 100);
+        let next = hide(&old, &["disk"], &p, Hide::Hour, 100, 0);
         assert_eq!(next.len(), 1);
         assert_eq!(next[0].kind, "disk");
         // Hiding again replaces the earlier hide of that kind.
-        let again = hide(&next, &["disk"], &p, Hide::UntilClear, 200);
+        let again = hide(&next, &["disk"], &p, Hide::UntilClear, 200, 0);
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].until, None);
     }

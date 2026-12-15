@@ -24,7 +24,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use ochre_core::ThreadId;
-use serde::Serialize;
+pub use ochre_wire::port_scanner::{AgentOwner, DiscoveredLocalServer, StopError, TerminalOwner};
 
 /// T3's `T3CODE_PORT_DISCOVERY`: `0` turns off listener discovery; configured URLs are still
 /// probed.
@@ -50,85 +50,6 @@ pub const CONFIGURED_LOCAL_SERVER_URLS_MAX_ITEMS: usize = 32;
 /// A browser an agent's tool drives listens only for DevTools, which is not a page to preview.
 const DEVTOOLS_PORT_ARGUMENT: &str = "--remote-debugging-port=";
 const MAX_ANCESTRY_DEPTH: usize = 64;
-
-// ---- The wire shape (T3's `DiscoveredLocalServer`) ----------------------------------------
-
-/// A terminal that started a server.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalOwner {
-    pub thread_id: ThreadId,
-    pub terminal_id: String,
-}
-
-/// The thread whose agent started a server.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentOwner {
-    pub thread_id: ThreadId,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiscoveredLocalServer {
-    pub host: String,
-    pub port: u16,
-    pub url: String,
-    pub process_name: Option<String>,
-    pub pid: Option<u32>,
-    pub terminal: Option<TerminalOwner>,
-    pub agent: Option<AgentOwner>,
-}
-
-impl DiscoveredLocalServer {
-    pub fn is_owned(&self) -> bool {
-        self.terminal.is_some() || self.agent.is_some()
-    }
-
-    /// Whether `thread_id` started it: its terminal or its agent.
-    pub fn belongs_to(&self, thread_id: &ThreadId) -> bool {
-        self.terminal
-            .as_ref()
-            .is_some_and(|t| &t.thread_id == thread_id)
-            || self
-                .agent
-                .as_ref()
-                .is_some_and(|a| &a.thread_id == thread_id)
-    }
-}
-
-/// T3's `PreviewStopLocalServerError` reasons; the UI words them.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StopError {
-    NotFound,
-    SharedGroup,
-    Unsupported,
-    SignalFailed,
-}
-
-impl StopError {
-    /// T3's messages, with "T3 Code" as Ochre. The UI shows these translated.
-    pub fn message(&self) -> &'static str {
-        match self {
-            StopError::NotFound => "This server is no longer running.",
-            StopError::SharedGroup => {
-                "This server shares a process group with Ochre, an agent, or a terminal shell, so it can't be stopped on its own."
-            }
-            StopError::Unsupported => {
-                "Stopping servers is not supported on this environment's platform."
-            }
-            StopError::SignalFailed => "The server's processes could not be signaled.",
-        }
-    }
-}
-
-impl std::fmt::Display for StopError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.message())
-    }
-}
-
-impl std::error::Error for StopError {}
 
 // ---- Owners ---------------------------------------------------------------------------------
 
