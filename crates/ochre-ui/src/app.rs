@@ -310,6 +310,8 @@ pub(crate) enum Incoming {
     },
     /// The "Link pull request" dialog's link finished.
     LinkPrDone(Result<(), String>),
+    /// Regenerate title finished for each thread: `Ok(true)` when the title was kept.
+    TitlesRegenerated(Vec<Result<bool, String>>),
     /// The engine's message search answered (`None` when it failed).
     MessageHits {
         key: String,
@@ -1160,6 +1162,12 @@ impl AppState {
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
         }
+        self.keybindings_warning_tick();
+        let before = self.toasts.len();
+        if let Some(at) = self.toast_tick() {
+            tx.wake_at(at);
+        }
+        changed |= self.toasts.len() != before;
         if let Some(after) = self.notify_tick() {
             tx.wake_after(after);
             changed = true;
@@ -1703,6 +1711,10 @@ impl AppState {
                 } => {
                     changed = true;
                     self.cs_mut_of(&pane).pr_search = Some((query, result));
+                }
+                Incoming::TitlesRegenerated(outcomes) => {
+                    changed = true;
+                    self.titles_regenerated(&outcomes);
                 }
                 Incoming::LinkPrDone(result) => {
                     changed = true;
@@ -4880,6 +4892,32 @@ impl AppState {
                 }
             }
             PaletteAction::LinkPullRequest => self.open_link_pr(tx),
+            PaletteAction::FindInBrowser => {
+                self.close_palette(tx);
+                self.find_in_browser(tx);
+            }
+            PaletteAction::CopyThreadReference => {
+                self.copy_thread_reference(tx);
+                self.close_palette(tx);
+            }
+            PaletteAction::FocusNext | PaletteAction::FocusPrevious => {
+                self.close_palette(tx);
+                self.cycle_focus(action == PaletteAction::FocusPrevious, tx);
+            }
+            PaletteAction::ProjectSettings => {
+                let project = self.draft_project.clone().or_else(|| {
+                    self.thread
+                        .as_ref()
+                        .map(|t| t.summary.thread.project_id.clone())
+                });
+                if let Some(id) = project.or_else(|| self.projects.first().map(|p| p.id.clone())) {
+                    self.open_project_settings(id);
+                }
+            }
+            PaletteAction::UseInAnotherApp => {
+                self.close_palette(tx);
+                self.open_mcp_use();
+            }
             PaletteAction::RestartSession => self.restart_agent_session(),
             PaletteAction::OpenSettingsPage(index) => {
                 self.open_settings();
@@ -4997,6 +5035,98 @@ impl AppState {
                 wake();
             }
         });
+    }
+
+    /// T3's "Regenerate title": asks for each thread's title again, then says what changed.
+    pub(crate) fn regenerate_titles(&mut self, ids: Vec<ThreadId>) {
+        let previous: Vec<(ThreadId, String)> = ids
+            .into_iter()
+            .map(|id| {
+                let title = self
+                    .threads
+                    .iter()
+                    .find(|s| s.thread.id == id)
+                    .map(|s| s.thread.title.clone())
+                    .unwrap_or_default();
+                (id, title)
+            })
+            .collect();
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            let tasks: Vec<_> = previous
+                .into_iter()
+                .map(|(id, before)| {
+                    let ochre = ochre.clone();
+                    tokio::spawn(async move {
+                        ochre
+                            .regenerate_title(&id)
+                            .await
+                            .map(|after| after == before)
+                            .map_err(|error| error.to_string())
+                    })
+                })
+                .collect();
+            let mut outcomes = Vec::new();
+            for task in tasks {
+                outcomes.push(task.await.unwrap_or_else(|e| Err(e.to_string())));
+            }
+            Incoming::TitlesRegenerated(outcomes)
+        });
+    }
+
+    /// T3's `titleRegenerationToast`: failures first, then how many titles were kept.
+    pub(crate) fn titles_regenerated(&mut self, outcomes: &[Result<bool, String>]) {
+        let total = outcomes.len();
+        let failures: Vec<&String> = outcomes.iter().filter_map(|o| o.as_ref().err()).collect();
+        if let Some(first) = failures.first() {
+            let title = if total == 1 {
+                t!("Failed to regenerate thread title")
+            } else {
+                t!(
+                    "{total, plural, one {Failed to regenerate {failed} of {total} thread titles} other {Failed to regenerate {failed} of {total} thread titles}}",
+                    failed = failures.len(),
+                    total = total
+                )
+            };
+            let message = (*first).clone();
+            self.toast(
+                title,
+                Some(message),
+                true,
+                ochre_engine::source_control::Cta::None,
+            );
+            return;
+        }
+        let kept = outcomes.iter().filter(|o| matches!(o, Ok(true))).count();
+        if kept == 0 {
+            return;
+        }
+        if total == 1 {
+            self.toast(
+                t!("Title kept"),
+                Some(t!("The current title already fits this thread.")),
+                false,
+                ochre_engine::source_control::Cta::None,
+            );
+        } else if kept == total {
+            self.toast(
+                t!("Titles kept"),
+                Some(t!("The current titles already fit these threads.")),
+                false,
+                ochre_engine::source_control::Cta::None,
+            );
+        } else {
+            self.toast(
+                t!(
+                    "{total, plural, one {Kept {kept} of {total} titles} other {Kept {kept} of {total} titles}}",
+                    kept = kept,
+                    total = total
+                ),
+                Some(t!("Those titles already fit their threads.")),
+                false,
+                ochre_engine::source_control::Cta::None,
+            );
+        }
     }
 
     pub(crate) fn spawn_unit(
@@ -5337,14 +5467,7 @@ impl AppState {
             Some("tools") => self.thread_tools = Some(thread_id),
             Some("turn-into-project") => self.turn_into_project(thread_id),
             Some("retitle") => {
-                let ochre = self.ochre.clone();
-                self.spawn_unit(async move {
-                    ochre
-                        .regenerate_title(&thread_id)
-                        .await
-                        .map(|_| ())
-                        .map_err(|error| error.to_string())
-                });
+                self.regenerate_titles(vec![thread_id]);
             }
             Some("delete") => self.request_delete(thread_id),
             Some("pin") => self.shelve(thread_id, ochre_engine::ShelfAction::Pin),

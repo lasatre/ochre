@@ -1014,6 +1014,60 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
     body
 }
 
+impl AppState {
+    pub(crate) fn open_keybindings_file(&mut self, path: &std::path::Path, tx: &mut Tx) {
+        let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+        if let Err(e) = tx.open_url(&url) {
+            self.toast(
+                t!("Unable to open keybindings file"),
+                Some(if e.to_string().is_empty() {
+                    t!("The keybindings file was not opened.")
+                } else {
+                    e.to_string()
+                }),
+                true,
+                Cta::None,
+            );
+        }
+    }
+
+    /// T3's `KeybindingsUpdateToast`: a warning when the file holds rules that cannot be used,
+    /// once for each distinct problem.
+    pub(crate) fn keybindings_warning_tick(&mut self) {
+        let kb = self.ochre.keybindings();
+        let signature = kb
+            .issues
+            .iter()
+            .map(|i| format!("{:?}:{}", i.index, i.message))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if signature == self.extra.keybindings_warned {
+            return;
+        }
+        self.extra.keybindings_warned = signature;
+        let Some(first) = kb.issues.first() else {
+            return;
+        };
+        let message = match first.index {
+            Some(n) => t!(
+                "keybindings.json, rule {n}: {message}",
+                n = n + 1,
+                message = first.message
+            ),
+            None => t!("keybindings.json: {message}", message = first.message),
+        };
+        self.toast_with(
+            t!("Invalid keybindings configuration"),
+            Some(message),
+            false,
+            vec![(
+                t!("Open keybindings.json"),
+                crate::fanout::ToastAction::OpenKeybindingsFile,
+            )],
+        );
+    }
+}
+
 pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
     let page = &state.keybindings_page;
     let kb = state.ochre.keybindings();
@@ -1050,19 +1104,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                 .control_size(ControlSize::Small)
                 .variant(IconButtonVariant::Ghost)
                 .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-                    let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
-                    if let Err(e) = tx.open_url(&url) {
-                        state.toast(
-                            t!("Unable to open keybindings file"),
-                            Some(if e.to_string().is_empty() {
-                                t!("The keybindings file was not opened.")
-                            } else {
-                                e.to_string()
-                            }),
-                            true,
-                            Cta::None,
-                        );
-                    }
+                    state.open_keybindings_file(&path, tx);
                 })
                 .build(kit)
                 .key("kb-open-file")

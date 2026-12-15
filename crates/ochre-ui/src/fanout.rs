@@ -211,6 +211,8 @@ pub(crate) fn started_title(count: usize) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ToastAction {
     OpenThread(ThreadId),
+    /// T3's "Open keybindings.json" on the invalid-configuration warning.
+    OpenKeybindingsFile,
     AllowRetry {
         key: String,
         thread: ThreadId,
@@ -722,6 +724,10 @@ impl AppState {
     pub(crate) fn run_toast_action(&mut self, action: &ToastAction, toast: u64, tx: &mut Tx) {
         match action {
             ToastAction::OpenThread(thread) => self.select_thread(thread.clone(), tx),
+            ToastAction::OpenKeybindingsFile => {
+                let path = self.ochre.keybindings().path.clone();
+                self.open_keybindings_file(&path, tx);
+            }
             ToastAction::AllowRetry { key, thread } => {
                 self.fanout.retry_confirm = Some(RetryConfirm {
                     key: key.clone(),

@@ -8,6 +8,7 @@ pub(crate) mod keys;
 pub(crate) mod links;
 pub(crate) mod toast;
 pub(crate) mod uia;
+pub(crate) mod user_path;
 pub(crate) mod window;
 
 use windows::Win32::Foundation::HWND;

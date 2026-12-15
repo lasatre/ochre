@@ -272,6 +272,7 @@ impl AppState {
     /// The window gained or lost focus. Gaining it clears the badge (T3's clear on focus).
     pub(crate) fn notify_focus_changed(&mut self, focused: bool) {
         self.window_focused = focused;
+        self.toasts_focus_changed(focused);
         if focused && !self.notifier.pending.is_empty() {
             self.notifier.pending.clear();
             self.notifier.out.badge(0);

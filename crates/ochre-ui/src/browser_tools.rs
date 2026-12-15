@@ -443,6 +443,11 @@ impl AppState {
         true
     }
 
+    /// Whether a browser tab is open in the right panel, for the palette's find row.
+    pub(crate) fn browser_find_available(&self) -> bool {
+        self.active_browser_id().is_some()
+    }
+
     /// `preview.find`.
     pub(crate) fn find_in_browser(&mut self, tx: &mut Tx) -> bool {
         let Some(id) = self.active_browser_id() else {

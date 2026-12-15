@@ -568,7 +568,18 @@ pub(crate) struct ToastItem {
     pub(crate) loading: bool,
     /// An action that copies text: its label and the text.
     pub(crate) copy: Option<(String, String)>,
+    /// T3's `threadRef`: the toast shows only while this thread is open.
+    pub(crate) thread: Option<ochre_core::ThreadId>,
+    /// An error's full text is showing (T3's "Show details").
+    pub(crate) expanded: bool,
+    /// The error text was copied (T3's check mark).
+    pub(crate) copied: bool,
 }
+
+/// T3's `ERROR_DESCRIPTION_CLAMP_MIN_CHARS`: an error description this long is clamped.
+const CLAMP_FROM: usize = 180;
+/// About four lines of a toast's description.
+const CLAMPED_CHARS: usize = 140;
 
 // ---- Behavior ------------------------------------------------------------------------------
 
@@ -592,6 +603,9 @@ impl AppState {
             until,
             loading: false,
             copy: None,
+            thread: None,
+            expanded: false,
+            copied: false,
         });
     }
 
@@ -623,6 +637,9 @@ impl AppState {
             until: None,
             loading: false,
             copy: None,
+            thread: None,
+            expanded: false,
+            copied: false,
         };
         edit(&mut item);
         self.toasts.push(item);
@@ -693,8 +710,6 @@ impl AppState {
         {
             self.git.success = None;
         }
-        self.toasts
-            .retain(|t| t.until.is_none_or(|u| self.clock < u));
         if self.git.loading || self.git.running.is_some() {
             return Some(self.clock + 1.0);
         }
@@ -708,9 +723,47 @@ impl AppState {
         let next = [
             Some(self.git.local_at + LOCAL_SECS),
             self.git.success.as_ref().map(|s| s.2),
-            self.toasts.iter().filter_map(|t| t.until).reduce(f64::min),
         ];
         next.into_iter().flatten().reduce(f64::min)
+    }
+
+    /// Drops toasts whose time is up and returns when the next one is due. T3 counts a toast's
+    /// time only while the window is visible and focused, so nothing expires unseen.
+    pub(crate) fn toast_tick(&mut self) -> Option<f64> {
+        if !self.window_focused {
+            return None;
+        }
+        self.toasts
+            .retain(|t| t.until.is_none_or(|u| self.clock < u));
+        self.toasts.iter().filter_map(|t| t.until).reduce(f64::min)
+    }
+
+    /// The window lost or regained focus: the clock on every timed toast stops and resumes.
+    pub(crate) fn toasts_focus_changed(&mut self, focused: bool) {
+        if !focused {
+            self.extra.toasts_paused_at.get_or_insert(self.clock);
+        } else if let Some(at) = self.extra.toasts_paused_at.take() {
+            let away = (self.clock - at).max(0.0);
+            for toast in &mut self.toasts {
+                if let Some(until) = &mut toast.until {
+                    *until += away;
+                }
+            }
+        }
+    }
+
+    /// A toast about a thread: shown only while that thread is open (T3's `threadRef`).
+    pub(crate) fn toast_in_thread(
+        &mut self,
+        title: impl Into<String>,
+        description: Option<String>,
+        error: bool,
+    ) {
+        self.toast(title, description, error, Cta::None);
+        let open = self.selected.clone();
+        if let Some(toast) = self.toasts.last_mut() {
+            toast.thread = open;
+        }
     }
 
     /// Looks up the pull request of one listed thread folder that has gone stale (each one
@@ -905,7 +958,7 @@ impl AppState {
                         excluded: BTreeSet::new(),
                     });
                 }
-                self.toast(t!("Action failed"), Some(e.message), true, Cta::None);
+                self.toast_in_thread(t!("Action failed"), Some(e.message), true);
             }
         }
         self.refresh_git(true);
@@ -953,7 +1006,7 @@ impl AppState {
                 self.git.success =
                     Some((title.into(), Some(description), self.clock + SUCCESS_SECS));
             }
-            Err(e) => self.toast(t!("Pull failed"), Some(e), true, Cta::None),
+            Err(e) => self.toast_in_thread(t!("Pull failed"), Some(e), true),
         }
         self.refresh_git(true);
     }
@@ -972,7 +1025,7 @@ impl AppState {
     pub(crate) fn git_initialized(&mut self, result: Result<(), String>) {
         self.git.initializing = false;
         if let Err(e) = result {
-            self.toast(t!("Git initialization failed"), Some(e), true, Cta::None);
+            self.toast_in_thread(t!("Git initialization failed"), Some(e), true);
         }
         self.sync_refs(true);
         self.refresh_git(true);
@@ -2791,7 +2844,18 @@ fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .pin(None, Some(16.0), Some(16.0), None)
         .gap(12.0);
     for t in &state.toasts {
+        // T3: a toast about a thread shows only while that thread is open.
+        if t.thread
+            .as_ref()
+            .is_some_and(|x| state.selected.as_ref() != Some(x))
+        {
+            continue;
+        }
         let id = t.id;
+        let long_error = t.error
+            && t.description
+                .as_ref()
+                .is_some_and(|d| d.chars().count() >= CLAMP_FROM);
         let mut toast = rune_kit::Toast::new(format!("toast-{id}"), t.title.clone())
             .on_close(move |state: &mut AppState| state.toasts.retain(|x| x.id != id));
         toast = if t.loading {
@@ -2802,7 +2866,14 @@ fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             toast.lead(glyph(&icons::INFO, 16.0, kit.c.icon_muted))
         };
         if let Some(d) = &t.description {
-            toast = toast.description(d.clone());
+            if long_error && t.expanded {
+                // The full text is in the panel below.
+            } else if long_error {
+                let clamped: String = d.chars().take(CLAMPED_CHARS).collect();
+                toast = toast.description(format!("{}…", clamped.trim_end()));
+            } else {
+                toast = toast.description(d.clone());
+            }
         }
         let cta = t.cta.clone();
         let label = match &cta {
@@ -2850,9 +2921,111 @@ fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 },
             );
         }
-        region = region.child(toast.build(kit));
+        let mut built = toast.build(kit);
+        if t.error
+            && let Some(description) = t.description.clone()
+        {
+            built = built.child(error_extras(
+                kit,
+                id,
+                &description,
+                long_error,
+                t.expanded,
+                t.copied,
+            ));
+        }
+        region = region.child(built);
     }
     overlays.push(region);
+}
+
+/// An error toast's "Show details" / "Hide details" toggle, its full text, and "Copy error".
+fn error_extras(
+    kit: &Kit,
+    id: u64,
+    description: &str,
+    long: bool,
+    expanded: bool,
+    copied: bool,
+) -> El {
+    let label = if copied {
+        t!("Copied error")
+    } else {
+        t!("Copy error")
+    };
+    let text_to_copy = description.to_owned();
+    let copy = crate::view::icon_action_tx(
+        if copied { &icons::CHECK } else { &icons::COPY },
+        label,
+        kit,
+        move |state: &mut AppState, tx: &mut Tx| {
+            tx.copy(text_to_copy.clone());
+            if let Some(t) = state.toasts.iter_mut().find(|t| t.id == id) {
+                t.copied = true;
+            }
+        },
+    )
+    .key(format!("toast-{id}-copy"));
+    let mut bar = row().w_full().pl(28.0).center_y().justify_between();
+    if long {
+        bar = bar.child(
+            row()
+                .key(format!("toast-{id}-details"))
+                .role("button")
+                .label(if expanded {
+                    t!("Hide details")
+                } else {
+                    t!("Show details")
+                })
+                .focusable(true)
+                .gap(4.0)
+                .center_y()
+                .child(glyph(
+                    if expanded {
+                        &icons::CHEVRON_UP
+                    } else {
+                        &icons::CHEVRON_DOWN
+                    },
+                    14.0,
+                    kit.c.icon_muted,
+                ))
+                .child(
+                    text(if expanded {
+                        t!("Hide details")
+                    } else {
+                        t!("Show details")
+                    })
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+                )
+                .on_press(move |state: &mut AppState| {
+                    if let Some(t) = state.toasts.iter_mut().find(|t| t.id == id) {
+                        t.expanded = !t.expanded;
+                    }
+                }),
+        );
+    } else {
+        bar = bar.child(el());
+    }
+    let mut column = col().w_full().gap(6.0);
+    if long && expanded {
+        column = column.child(
+            col()
+                .key(format!("toast-{id}-text"))
+                .w_full()
+                .max_h(160.0)
+                .pl(28.0)
+                .scroll(rune::ScrollSpec::default())
+                .child(
+                    text(description)
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted)
+                        .wrap()
+                        .w_full(),
+                ),
+        );
+    }
+    column.child(bar.child(copy))
 }
 
 trait Commits {

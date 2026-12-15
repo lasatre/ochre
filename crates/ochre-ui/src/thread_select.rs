@@ -166,16 +166,7 @@ impl AppState {
                 }
             }
             "retitle" => {
-                for id in ids {
-                    let ochre = self.ochre.clone();
-                    self.spawn_unit(async move {
-                        ochre
-                            .regenerate_title(&id)
-                            .await
-                            .map(|_| ())
-                            .map_err(|error| error.to_string())
-                    });
-                }
+                self.regenerate_titles(ids);
             }
             "mark-unread" => {
                 let unread: Vec<ThreadId> = threads

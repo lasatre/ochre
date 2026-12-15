@@ -499,6 +499,7 @@ fn agents_band(state: &AppState, kit: &Kit, groups: &Groups) -> El {
                 ),
         );
     }
+    rows.extend(crate::cli_path::welcome_row(state, kit));
     if let Some(terminal) = page.and_then(|p| p.terminal.as_deref()) {
         rows.push(crate::welcome_terminal::panel(state, kit, terminal));
     }

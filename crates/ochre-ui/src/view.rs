@@ -783,7 +783,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
             .thread
             .as_ref()
             .map(|thread| non_empty_title(&thread.summary))
-            .unwrap_or_else(|| "Ochre".into())
+            .unwrap_or_else(|| t!("No active thread"))
     };
     let header_project = project.or(draft_project);
     let mut header = row()
@@ -881,13 +881,13 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
             .padding(28.0)
             .gap(8.0)
             .child(
-                text(t!("Your coding agents, in one place"))
+                text(t!("Pick a thread to continue"))
                     .font(kit.ty.ui_medium)
                     .color(kit.c.text_base),
             )
             .child(
                 text(t!(
-                    "Select a thread, or compose a new one from the sidebar."
+                    "Select an existing thread or create a new one to get started."
                 ))
                 .font(kit.ty.ui)
                 .color(kit.c.text_muted),

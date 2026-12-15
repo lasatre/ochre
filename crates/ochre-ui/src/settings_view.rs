@@ -1388,6 +1388,7 @@ fn about_section(state: &AppState, kit: &Kit) -> El {
         "",
         organization_row(state, kit)
             .into_iter()
+            .chain(crate::cli_path::settings_row(state, kit))
             .chain([
                 settings_row(
                     kit,

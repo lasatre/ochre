@@ -63,6 +63,17 @@ pub(crate) enum PaletteAction {
     RestartSession,
     /// A Settings page, found by searching its name.
     OpenSettingsPage(usize),
+    /// T3's "Find on page in browser".
+    FindInBrowser,
+    /// T3's "Copy PR link" / "Copy thread".
+    CopyThreadReference,
+    /// T3's "Focus Next Workspace Area" / "Focus Previous Workspace Area".
+    FocusNext,
+    FocusPrevious,
+    /// T3's "Project settings".
+    ProjectSettings,
+    /// T3's "Use T3 Code in another app (MCP)".
+    UseInAnotherApp,
 }
 
 /// What picking a row does.
@@ -311,6 +322,36 @@ fn actions(state: &AppState) -> Vec<Row> {
     );
     list.push(
         row_of(
+            t!("Use Ochre in another app (MCP)"),
+            Glyph::Icon(&icons::PLUG),
+            Target::Action(PaletteAction::UseInAnotherApp),
+        )
+        .keywords("mcp connect agent claude codex cursor server tools another app integration"),
+    );
+    for (title, action, command) in [
+        (
+            t!("Focus Next Workspace Area"),
+            PaletteAction::FocusNext,
+            "workspace.focusNext",
+        ),
+        (
+            t!("Focus Previous Workspace Area"),
+            PaletteAction::FocusPrevious,
+            "workspace.focusPrevious",
+        ),
+    ] {
+        list.push(
+            row_of(
+                title.clone(),
+                Glyph::Icon(&icons::MONITOR),
+                Target::Action(action),
+            )
+            .keywords(format!("{title} accessibility navigation focus F6"))
+            .bound(state, command),
+        );
+    }
+    list.push(
+        row_of(
             t!("Open pull requests"),
             Glyph::Icon(&icons::GIT_PR),
             Target::Action(PaletteAction::OpenPullRequests),
@@ -350,6 +391,19 @@ fn actions(state: &AppState) -> Vec<Row> {
             .keywords("pin unpin project favorite"),
         );
     }
+    if let Some(project) = current_project(state).or_else(|| state.projects.first()) {
+        list.push(
+            row_of(
+                t!("Project settings"),
+                Glyph::Icon(&icons::FOLDER),
+                Target::Action(PaletteAction::ProjectSettings),
+            )
+            .detail(project.name.clone())
+            .keywords(
+                "project settings name icon scripts model workspace grouping checkout remove",
+            ),
+        );
+    }
     if let Some(thread) = &state.thread {
         let title = non_empty_title(&thread.summary);
         if thread.summary.thread.archived {
@@ -380,6 +434,45 @@ fn actions(state: &AppState) -> Vec<Row> {
             .keywords("find search messages plans")
             .bound(state, "chat.find"),
         );
+        if state.browser_find_available() {
+            list.push(
+                row_of(
+                    t!("Find on page in browser"),
+                    Glyph::Icon(&icons::SEARCH),
+                    Target::Action(PaletteAction::FindInBrowser),
+                )
+                .keywords("find search browser preview page")
+                .bound(state, "preview.find"),
+            );
+        }
+        {
+            let pr = state.git.status.as_ref().and_then(|s| s.pr.as_ref());
+            let (title, detail, keywords) = match pr {
+                Some(pr) => (
+                    t!("Copy PR link"),
+                    pr.url.clone(),
+                    "copy pull request link reference",
+                ),
+                None => (
+                    t!("Copy thread"),
+                    format!(
+                        "{} (thread {})",
+                        thread.summary.thread.title, thread.summary.thread.id
+                    ),
+                    "copy thread thread id reference",
+                ),
+            };
+            list.push(
+                row_of(
+                    title,
+                    Glyph::Icon(&icons::LINK),
+                    Target::Action(PaletteAction::CopyThreadReference),
+                )
+                .detail(detail)
+                .keywords(keywords)
+                .bound(state, "thread.copyReference"),
+            );
+        }
         list.push(
             row_of(
                 t!("Link pull request to thread"),

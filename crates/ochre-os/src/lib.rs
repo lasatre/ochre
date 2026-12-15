@@ -30,6 +30,32 @@ pub fn hard_link_count(path: &std::path::Path) -> Option<u32> {
     }
 }
 
+/// The user's `PATH` as the registry stores it (`%VARIABLES%` unexpanded); `None` when unset or
+/// off Windows.
+pub fn user_path() -> Option<String> {
+    #[cfg(windows)]
+    {
+        win::user_path::read()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Replaces the user's `PATH` and tells running programs it changed. Off Windows it fails.
+pub fn set_user_path(value: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::user_path::write(value)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = value;
+        Err("Only Windows keeps a user PATH.".into())
+    }
+}
+
 /// A desktop notification with the tag and group Windows replaces by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toast {

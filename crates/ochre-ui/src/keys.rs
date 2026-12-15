@@ -360,14 +360,7 @@ impl AppState {
                 let Some(id) = self.selected.clone() else {
                     return false;
                 };
-                let ochre = self.ochre.clone();
-                self.spawn_unit(async move {
-                    ochre
-                        .regenerate_title(&id)
-                        .await
-                        .map(|_| ())
-                        .map_err(|error| error.to_string())
-                });
+                self.regenerate_titles(vec![id]);
             }
             "thread.undo" => {
                 if self.undo.is_none() {

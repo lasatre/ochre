@@ -49,6 +49,12 @@ pub(crate) struct Extra {
     pub(crate) generators: crate::text_generators_ui::Generators,
     pub(crate) scm: crate::scm_hosts_ui::Hosts,
     pub(crate) secrets: crate::secrets_ui::Secrets,
+    /// When the window lost focus, while timed toasts are paused.
+    pub(crate) toasts_paused_at: Option<f64>,
+    /// The keybindings problems already warned about, so each shows once.
+    pub(crate) keybindings_warned: String,
+    pub(crate) cli_path: crate::cli_path::CliPath,
+    pub(crate) mcp_use: crate::mcp_use_ui::McpUse,
 }
 
 pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
@@ -56,6 +62,7 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     quit_hint(state, kit, overlays);
     crate::text_generators_ui::dialogs(state, kit, overlays);
     crate::secrets_ui::dialogs(state, kit, overlays);
+    crate::mcp_use_ui::dialog(state, kit, overlays);
 }
 
 impl AppState {
