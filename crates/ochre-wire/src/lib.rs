@@ -7,6 +7,7 @@
 
 mod access;
 pub mod background;
+pub mod browser_profile;
 pub mod cleanup;
 mod dto;
 pub mod forge;
