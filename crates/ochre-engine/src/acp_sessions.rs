@@ -1,7 +1,6 @@
 //! An ACP agent's own sessions (T3's `AcpRegistrySessions.ts`): list them, import one as an
 //! Ochre thread with its history (replayed by `session/load`), or delete it at the agent.
 
-use serde::Serialize;
 use serde_json::{Value, json};
 
 use ochre_core::{
@@ -11,32 +10,7 @@ use ochre_core::{
 
 use crate::acp_auth::Conn;
 use crate::{Ochre, OchreError};
-
-/// One of the agent's sessions (`session/list`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct NativeSession {
-    pub session_id: String,
-    pub cwd: String,
-    pub title: Option<String>,
-    pub updated_at: Option<String>,
-    /// The Ochre thread it was imported as.
-    pub thread_id: Option<ThreadId>,
-}
-
-/// What the agent can do with its sessions (T3's `nativeSessions` flags).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct SessionCapabilities {
-    pub list: bool,
-    pub load: bool,
-    pub delete: bool,
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct SessionPage {
-    pub sessions: Vec<NativeSession>,
-    pub next_cursor: Option<String>,
-    pub capabilities: SessionCapabilities,
-}
+pub use ochre_wire::acp_sessions::{NativeSession, SessionCapabilities, SessionPage};
 
 fn capabilities(init: &Value) -> SessionCapabilities {
     let c = &init["agentCapabilities"];

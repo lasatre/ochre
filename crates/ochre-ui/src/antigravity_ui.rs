@@ -3,8 +3,8 @@
 //! with its key or Google Cloud project, and the Account row.
 
 use ochre_core::ProviderKind;
-use ochre_engine::antigravity::{AUTH_METHODS, InstallPhase, InstallState};
 use ochre_i18n::{jsx, t};
+use ochre_wire::antigravity::{AUTH_METHODS, InstallPhase, InstallState};
 use rune::{El, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
 
@@ -57,7 +57,7 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
             Button::new(jsx!("Cancel installation"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Outline)
-                .on_press(|state: &mut AppState| state.ochre.cancel_antigravity_install())
+                .on_press(|state: &mut AppState| state.cancel_antigravity_install())
                 .build(kit)
                 .key("ag-install-cancel"),
         );
@@ -274,42 +274,63 @@ pub(crate) fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 impl AppState {
     /// The runtime's installation and the setting fields, read when Settings opens.
     pub(crate) fn refresh_antigravity(&mut self) {
-        self.antigravity_install = self.ochre.antigravity_install();
+        self.antigravity_install = self.antigravity_state();
+        let key = self
+            .call_text::<ochre_wire::method::AntigravityApiKey>(Default::default())
+            .ok()
+            .and_then(|k| k.key);
         let s = &self.settings.antigravity;
         self.antigravity_edits = [
-            crate::app::seeded_edit(self.ochre.antigravity_api_key().as_deref()),
+            crate::app::seeded_edit(key.as_deref()),
             crate::app::seeded_edit(s.gcp_project.as_deref()),
             crate::app::seeded_edit(s.gcp_location.as_deref()),
         ];
         // Google's current release, so setup can offer an update (at most hourly).
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            ochre.check_antigravity_release(false).await;
+            let _ = client
+                .call::<ochre_wire::method::AntigravityReleaseCheck>(Default::default())
+                .await;
             crate::app::Incoming::Done
         });
     }
 
     pub(crate) fn install_antigravity(&mut self) {
-        if let Err(e) = self.ochre.install_antigravity() {
+        if let Err(e) =
+            self.call_engine::<ochre_wire::method::AntigravityInstallRun>(Default::default())
+        {
             self.toast(
                 t!("Provider setup failed. Try again."),
-                Some(e.to_string()),
+                Some(e),
                 true,
                 ochre_engine::source_control::Cta::None,
             );
         }
-        self.antigravity_install = self.ochre.antigravity_install();
+        self.antigravity_install = self.antigravity_state();
+    }
+
+    /// The managed runtime's installation, read from the host.
+    pub(crate) fn antigravity_state(&self) -> ochre_wire::antigravity::InstallState {
+        self.call_text::<ochre_wire::method::AntigravityInstall>(Default::default())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn cancel_antigravity_install(&self) {
+        let _ = self.call_text::<ochre_wire::method::AntigravityInstallCancel>(Default::default());
     }
 
     pub(crate) fn remove_antigravity(&mut self) {
         self.antigravity_remove_confirm = false;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            match ochre.remove_antigravity_runtime().await {
-                Ok(()) => crate::app::Incoming::Done,
+            match client
+                .call::<ochre_wire::method::AntigravityRemove>(Default::default())
+                .await
+            {
+                Ok(_) => crate::app::Incoming::Done,
                 Err(e) => crate::app::Incoming::Toast {
                     title: t!("Provider setup failed."),
-                    description: Some(e.to_string()),
+                    description: Some(crate::client_calls::engine_text(&e)),
                 },
             }
         });
@@ -320,13 +341,13 @@ impl AppState {
         let value = self.antigravity_edits[slot].text.trim().to_owned();
         match slot {
             0 => {
-                if let Err(e) = self
-                    .ochre
-                    .set_antigravity_api_key(Some(value.as_str()).filter(|v| !v.is_empty()))
-                {
+                let key = Some(value.clone()).filter(|v| !v.is_empty());
+                if let Err(e) = self.call_engine::<ochre_wire::method::AntigravityApiKeySet>(
+                    ochre_wire::antigravity::ApiKey { key },
+                ) {
                     self.toast(
                         t!("Could not save the API key"),
-                        Some(e.to_string()),
+                        Some(e),
                         true,
                         ochre_engine::source_control::Cta::None,
                     );

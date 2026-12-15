@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use clap::Subcommand;
-use ochre_engine::policy::{list_manageable_settings, windows_adml, windows_admx};
+use ochre_engine::policy::{windows_adml, windows_admx};
 use ochre_mcp::Endpoint;
+use ochre_wire::policy::list_manageable_settings;
 
 #[derive(Subcommand)]
 pub enum PolicyCmd {
@@ -122,7 +123,7 @@ pub fn write_templates(directory: &Path) -> anyhow::Result<Vec<PathBuf>> {
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
     use super::*;
-    use ochre_engine::policy::{LoadedPolicy, ManagedPolicy, PolicyDocument};
+    use ochre_wire::policy::{LoadedPolicy, ManagedPolicy, PolicyDocument};
 
     fn policy(org: &str) -> ManagedPolicy {
         let doc =

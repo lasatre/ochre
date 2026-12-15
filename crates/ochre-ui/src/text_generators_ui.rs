@@ -122,13 +122,16 @@ impl AppState {
         }
         editor.busy = true;
         editor.error = None;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
         std::thread::spawn(move || {
-            let saved = id.as_deref().and_then(|id| ochre.text_generator_key(id));
-            let key = (!typed.is_empty()).then_some(typed.clone()).or(saved);
-            let checked =
-                ochre_engine::text_generators::list_models(kind, &base_url, key.as_deref());
+            let checked = list_models(
+                &client,
+                kind,
+                &base_url,
+                id.clone(),
+                (!typed.is_empty()).then_some(typed.clone()),
+            );
             let outcome: Box<dyn FnOnce(&mut AppState) + Send> =
                 Box::new(move |state| match checked {
                     Ok(_) => {
@@ -139,18 +142,20 @@ impl AppState {
                             base_url,
                             enabled: true,
                         };
-                        match state
-                            .ochre
-                            .save_text_generator(generator, (!typed.is_empty()).then_some(typed))
-                        {
-                            Ok(()) => {
+                        match state.call_engine::<ochre_wire::method::TextGeneratorSave>(
+                            ochre_wire::text_generators::SaveGenerator {
+                                generator,
+                                key: (!typed.is_empty()).then_some(typed),
+                            },
+                        ) {
+                            Ok(_) => {
                                 state.settings = state.read_settings();
                                 state.extra.generators.editor = None;
                             }
                             Err(error) => {
                                 if let Some(editor) = state.extra.generators.editor.as_mut() {
                                     editor.busy = false;
-                                    editor.error = Some(error.to_string());
+                                    editor.error = Some(error);
                                 }
                             }
                         }
@@ -179,14 +184,16 @@ impl AppState {
         else {
             return;
         };
-        let key = self.ochre.text_generator_key(id);
+        let client = self.client.clone();
         let id = id.to_owned();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
         std::thread::spawn(move || {
-            let listed = ochre_engine::text_generators::list_models(
+            let listed = list_models(
+                &client,
                 generator.kind,
                 &generator.base_url,
-                key.as_deref(),
+                Some(id.clone()),
+                None,
             );
             let apply: Box<dyn FnOnce(&mut AppState) + Send> = Box::new(move |state| {
                 if let Ok(models) = listed {
@@ -206,11 +213,10 @@ impl AppState {
             query: TextEdit::default(),
         }));
         let (kind, base_url) = (generator.kind, generator.base_url.clone());
-        let key = self.ochre.text_generator_key(&generator.id);
+        let (client, id) = (self.client.clone(), generator.id.clone());
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
         std::thread::spawn(move || {
-            let listed =
-                ochre_engine::text_generators::list_models(kind, &base_url, key.as_deref());
+            let listed = list_models(&client, kind, &base_url, Some(id), None);
             let apply: Box<dyn FnOnce(&mut AppState) + Send> = Box::new(move |state| {
                 if let Some(listing) = state.extra.generators.listing.as_mut() {
                     listing.result = Some(listed);
@@ -221,6 +227,27 @@ impl AppState {
             }
         });
     }
+}
+
+/// The model ids a service lists; the host fetches them with the typed key, else the saved one.
+fn list_models(
+    client: &ochre_client::Client,
+    kind: GeneratorKind,
+    base_url: &str,
+    id: Option<String>,
+    key: Option<String>,
+) -> Result<Vec<String>, String> {
+    client
+        .call_blocking::<ochre_wire::method::TextGeneratorModels>(
+            ochre_wire::text_generators::ListModels {
+                kind,
+                base_url: base_url.to_owned(),
+                id,
+                key,
+            },
+        )
+        .map(|ids| ids.models)
+        .map_err(|e| e.message())
 }
 
 /// The Text generators section.
@@ -557,7 +584,12 @@ fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .variant(ButtonVariant::Danger)
                 .on_press(move |state: &mut AppState| {
                     let id = state.extra.generators.removing.take().unwrap_or_default();
-                    if state.ochre.remove_text_generator(&id).is_ok() {
+                    if state
+                        .call_text::<ochre_wire::method::TextGeneratorRemove>(
+                            ochre_wire::IdParams { id },
+                        )
+                        .is_ok()
+                    {
                         state.settings = state.read_settings();
                     }
                 })

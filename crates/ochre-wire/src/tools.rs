@@ -81,7 +81,7 @@ pub enum DefinedBy {
 }
 
 /// A server after project and thread choices, before `${VAR}` expansion.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListedServer {
     pub name: String,
     pub summary: String,
@@ -89,6 +89,86 @@ pub struct ListedServer {
     /// On by the settings and the project, before the thread's switch.
     pub settings_enabled: bool,
     pub enabled: bool,
-    #[serde(skip)]
+    #[serde(skip, default = "no_transport")]
     pub transport: McpTransport,
+}
+
+/// A skill a thread can use or not (T3's `tools.list` skill row).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedSkill {
+    pub name: String,
+    /// On by the settings and the project, before the thread's switch.
+    pub settings_enabled: bool,
+    pub enabled: bool,
+}
+
+/// What a thread (or a project's new threads) gets: T3's `tools.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolsList {
+    pub mcp_servers: Vec<ListedServer>,
+    pub skills: Vec<ListedSkill>,
+}
+
+/// `tools_list`: a thread's tools, or with no thread a project's new threads (or the settings').
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolsListParams {
+    #[serde(default)]
+    pub thread_id: Option<ochre_core::ThreadId>,
+    #[serde(default)]
+    pub project_id: Option<ochre_core::ProjectId>,
+}
+
+/// `tools_list`'s answer: a listed server's transport is not part of its serialization (agents
+/// read the list too), so it travels beside it, one per server in order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolsListed {
+    pub list: ToolsList,
+    pub transports: Vec<McpTransport>,
+}
+
+impl ToolsListed {
+    pub fn new(mut list: ToolsList) -> Self {
+        let transports = list
+            .mcp_servers
+            .iter_mut()
+            .map(|s| s.transport.clone())
+            .collect();
+        Self { list, transports }
+    }
+
+    /// The list with each server's transport put back.
+    pub fn into_list(self) -> ToolsList {
+        let Self {
+            mut list,
+            transports,
+        } = self;
+        for (server, transport) in list.mcp_servers.iter_mut().zip(transports) {
+            server.transport = transport;
+        }
+        list
+    }
+}
+
+/// `mcp_server_save`: adds, replaces or (with no `server`) removes an MCP server; see the
+/// engine's `mcp_server_save`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveServer {
+    #[serde(default)]
+    pub project_id: Option<ochre_core::ProjectId>,
+    #[serde(default)]
+    pub previous: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub server: Option<serde_json::Value>,
+    /// `{ "secret": value }` stores a typed value as a secret (the Tools page does; agents do not).
+    #[serde(default)]
+    pub typed_secrets: bool,
+}
+
+fn no_transport() -> McpTransport {
+    McpTransport::Stdio {
+        command: String::new(),
+        args: vec![],
+        env: vec![],
+    }
 }

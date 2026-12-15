@@ -45,7 +45,7 @@ fn provider_label(state: &AppState, target: &Target) -> String {
 /// Antigravity's key methods connect rather than sign in (T3's credential wording).
 fn key_method(state: &AppState, target: &Target) -> bool {
     *target == Target::Builtin(ProviderKind::Antigravity)
-        && !ochre_engine::antigravity::browser_method(&state.settings.antigravity.auth_method)
+        && !ochre_wire::antigravity::browser_method(&state.settings.antigravity.auth_method)
 }
 
 /// T3's description line for the Account row.

@@ -2,6 +2,11 @@
 //! it needs. The scope table ([`crate::METHODS`]), the typed method structs a client calls with
 //! and the host's dispatcher are all expanded from [`method_table!`], so they cannot drift.
 
+use crate::acp_registry::{
+    AddLocal, AddRegistry, AgentStatus, SearchParams, SearchResult, StatusParams as AcpStatusParams,
+};
+use crate::acp_sessions::{DeleteParams, ImportParams, Imported, ListParams, SessionPage};
+use crate::antigravity::{ApiKey, InstallState, ReleaseCheck};
 use crate::auth::{AnswerLink, AuthState, DiscoverParams, StartParams, SubmitCode, TargetParams};
 use crate::cleanup::CleanupReport;
 use crate::keybindings::{Keybindings, Rule, Upsert};
@@ -12,8 +17,11 @@ use crate::providers::{ProviderStatus, StatusParams, UpdateCheck, UpdateFound, U
 use crate::reclaim::DatabaseStorage;
 use crate::scheduled::{Delivery, EnableParams, RunStarted, ScheduledTask, TaskInput};
 use crate::scope::Scope;
+use crate::settings::AcpAgent;
+use crate::text_generators::{ListModels, ModelIds, SaveGenerator};
 use crate::themes::openvsx::Extension;
 use crate::themes::{Icon, Installed, Theme, ThemeIds, ThemeSearch};
+use crate::tools::{SaveServer, ToolsListParams, ToolsListed};
 use crate::trace_diagnostics::TraceDiagnostics;
 use crate::usage::{Summary, Window};
 use crate::workflows::{
@@ -124,6 +132,26 @@ macro_rules! method_table {
             auth_answer_link: AuthAnswerLink(AnswerLink) -> Empty, Admin;
             auth_sign_out: AuthSignOut(TargetParams) -> Empty, Admin;
             auth_submit_code: AuthSubmitCode(SubmitCode) -> Empty, Admin;
+            acp_agents_status: AcpAgentsStatus(AcpStatusParams) -> Vec<AgentStatus>, Read;
+            acp_registry_search: AcpRegistrySearch(SearchParams) -> Vec<SearchResult>, Operate;
+            acp_registry_add: AcpRegistryAdd(AddRegistry) -> AcpAgent, Admin;
+            acp_local_add: AcpLocalAdd(AddLocal) -> AcpAgent, Admin;
+            acp_agent_remove: AcpAgentRemove(IdParams) -> Empty, Admin;
+            acp_sessions: AcpSessions(ListParams) -> SessionPage, Operate;
+            acp_session_import: AcpSessionImport(ImportParams) -> Imported, Operate;
+            acp_session_delete: AcpSessionDelete(DeleteParams) -> Empty, Operate;
+            antigravity_install: AntigravityInstall(Empty) -> InstallState, Read;
+            antigravity_release_check: AntigravityReleaseCheck(ReleaseCheck) -> Empty, Operate;
+            antigravity_install_run: AntigravityInstallRun(Empty) -> Empty, Admin;
+            antigravity_install_cancel: AntigravityInstallCancel(Empty) -> Empty, Admin;
+            antigravity_remove: AntigravityRemove(Empty) -> Empty, Admin;
+            antigravity_api_key: AntigravityApiKey(Empty) -> ApiKey, Admin;
+            antigravity_api_key_set: AntigravityApiKeySet(ApiKey) -> Empty, Admin;
+            tools_list: ToolsListMethod(ToolsListParams) -> ToolsListed, Read;
+            mcp_server_save: McpServerSave(SaveServer) -> Empty, Admin;
+            text_generator_models: TextGeneratorModels(ListModels) -> ModelIds, Operate;
+            text_generator_save: TextGeneratorSave(SaveGenerator) -> Empty, Admin;
+            text_generator_remove: TextGeneratorRemove(IdParams) -> Empty, Admin;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

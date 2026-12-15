@@ -72,3 +72,29 @@ pub fn check_base_url(url: &str) -> Result<String, String> {
     }
     Ok(trimmed.to_owned())
 }
+
+/// `text_generator_models`: the model ids a service lists. With no `key` the generator's saved
+/// key is used when `id` names one, so the key never has to leave the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListModels {
+    pub kind: GeneratorKind,
+    pub base_url: String,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// `text_generator_save`: a generator, and its key when one was typed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveGenerator {
+    pub generator: TextGenerator,
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// The model ids a service listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelIds {
+    pub models: Vec<String>,
+}

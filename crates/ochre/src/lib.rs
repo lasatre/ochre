@@ -12,7 +12,7 @@ pub mod service;
 /// `SERVER_EXIT_CODE_MANAGED_POLICY`), else 1.
 pub fn exit_code_for(error: &anyhow::Error) -> u8 {
     let policy = error.chain().any(|cause| {
-        cause.is::<ochre_engine::policy::PolicyError>()
+        cause.is::<ochre_wire::policy::PolicyError>()
             || matches!(
                 cause.downcast_ref::<ochre_engine::OchreError>(),
                 Some(ochre_engine::OchreError::Policy(_))

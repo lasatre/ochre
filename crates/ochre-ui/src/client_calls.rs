@@ -129,6 +129,7 @@ impl AppState {
 impl AppState {
     /// The effective settings, read from the host again so a change just made is in it.
     pub(crate) fn read_settings(&self) -> ochre_wire::settings::Settings {
+        self.tools_cache.clear();
         self.client.refresh_blocking();
         self.client.settings()
     }
@@ -203,5 +204,67 @@ pub(crate) fn engine_text(e: &ochre_client::ClientError) -> String {
             format!("{}: {}", w.code.replace('-', " "), w.message)
         }
         other => other.message(),
+    }
+}
+
+/// The tools lists the render path asked for, by thread and project.
+type ToolsKey = (Option<ochre_core::ThreadId>, Option<ochre_core::ProjectId>);
+
+#[derive(Default)]
+pub(crate) struct ToolsCache(
+    std::sync::Mutex<
+        std::collections::HashMap<ToolsKey, std::sync::Arc<ochre_wire::tools::ToolsList>>,
+    >,
+);
+
+impl ToolsCache {
+    pub(crate) fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+impl AppState {
+    /// What a thread (or, with no thread, a project's new threads) gets: MCP servers and skills.
+    pub(crate) fn tools_list(
+        &self,
+        thread_id: Option<&ochre_core::ThreadId>,
+        project_id: Option<&ochre_core::ProjectId>,
+    ) -> std::sync::Arc<ochre_wire::tools::ToolsList> {
+        let key = (thread_id.cloned(), project_id.cloned());
+        if let Some(list) = self
+            .tools_cache
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+        {
+            return list.clone();
+        }
+        let list = self
+            .call_text::<ochre_wire::method::ToolsListMethod>(ochre_wire::tools::ToolsListParams {
+                thread_id: key.0.clone(),
+                project_id: key.1.clone(),
+            })
+            .map(ochre_wire::tools::ToolsListed::into_list)
+            .unwrap_or(ochre_wire::tools::ToolsList {
+                mcp_servers: vec![],
+                skills: vec![],
+            });
+        let list = std::sync::Arc::new(list);
+        self.tools_cache
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, list.clone());
+        list
+    }
+
+    /// Saves an MCP server (or with no `server` removes it); the error is what the page shows.
+    pub(crate) fn save_mcp_server_via_client(
+        &self,
+        params: ochre_wire::tools::SaveServer,
+    ) -> Result<(), String> {
+        self.call_engine::<ochre_wire::method::McpServerSave>(params)
+            .map(|_| ())
     }
 }

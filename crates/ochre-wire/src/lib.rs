@@ -7,9 +7,12 @@
 
 mod access;
 pub mod acp_registry;
+pub mod acp_sessions;
+pub mod antigravity;
 pub mod auth;
 pub mod background;
 pub mod browser_profile;
+pub mod claude_models;
 pub mod cleanup;
 mod dto;
 pub mod forge;

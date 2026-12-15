@@ -1342,3 +1342,120 @@ async fn a_sign_in_is_read_and_cancelled_by_target_and_needs_admin_to_change() {
     };
     assert_eq!(error.unwrap().code, "forbidden");
 }
+
+#[tokio::test]
+async fn agents_tools_and_text_generators_are_managed_by_method_and_need_admin() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let local = call(
+        &ctx,
+        "acp_local_add",
+        json!({ "label": "Mine", "command": "mine-agent", "args": ["--acp"] }),
+    )
+    .await
+    .unwrap();
+    let id = local["id"].as_str().unwrap().to_owned();
+    assert_eq!(local["label"], "Mine");
+    let refused = call(
+        &ctx,
+        "acp_local_add",
+        json!({ "label": "", "command": "wrapper.cmd" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "invalid");
+    let status = call(&ctx, "acp_agents_status", json!({ "ids": [id] }))
+        .await
+        .unwrap();
+    assert_eq!(status[0]["id"], id.as_str());
+    assert_eq!(status[0]["ready"], false, "{status}");
+    call(&ctx, "acp_agent_remove", json!({ "id": id }))
+        .await
+        .unwrap();
+    assert_eq!(ochre.settings().acp_agents.len(), 0);
+    let missing = call(&ctx, "acp_agent_remove", json!({ "id": id }))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "not-found");
+
+    call(
+        &ctx,
+        "mcp_server_save",
+        json!({
+            "name": "docs",
+            "server": { "command": "docs-server", "args": ["--stdio"] },
+            "typed_secrets": false,
+        }),
+    )
+    .await
+    .unwrap();
+    let listed = call(&ctx, "tools_list", json!({})).await.unwrap();
+    assert_eq!(listed["list"]["mcp_servers"][0]["name"], "docs");
+    assert_eq!(listed["transports"][0]["command"], "docs-server");
+    assert!(listed["list"]["mcp_servers"][0].get("transport").is_none());
+    call(&ctx, "mcp_server_save", json!({ "name": "docs" }))
+        .await
+        .unwrap();
+    let listed = call(&ctx, "tools_list", json!({})).await.unwrap();
+    assert_eq!(listed["list"]["mcp_servers"], json!([]));
+
+    call(
+        &ctx,
+        "antigravity_api_key_set",
+        json!({ "key": " sk-test " }),
+    )
+    .await
+    .unwrap();
+    let key = call(&ctx, "antigravity_api_key", json!({})).await.unwrap();
+    assert_eq!(key["key"], "sk-test");
+    call(&ctx, "antigravity_api_key_set", json!({ "key": null }))
+        .await
+        .unwrap();
+    let key = call(&ctx, "antigravity_api_key", json!({})).await.unwrap();
+    assert_eq!(key["key"], Value::Null);
+    let install = call(&ctx, "antigravity_install", json!({})).await.unwrap();
+    assert_eq!(install["phase"], "idle");
+
+    let generator = json!({
+        "id": "g1", "kind": "openaiCompatible", "name": "Local", "base_url": "http://127.0.0.1:1/v1",
+    });
+    call(
+        &ctx,
+        "text_generator_save",
+        json!({ "generator": generator, "key": "k" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ochre.text_generator_key("g1").as_deref(), Some("k"));
+    let bad = call(
+        &ctx,
+        "text_generator_models",
+        json!({ "kind": "openaiCompatible", "base_url": "ftp://nope", "id": "g1" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(bad.code, "invalid");
+    call(&ctx, "text_generator_remove", json!({ "id": "g1" }))
+        .await
+        .unwrap();
+    assert_eq!(ochre.text_generator_key("g1"), None);
+
+    let (mut reader, mut rx) = session(&ochre, Scopes::only([Scope::Read]));
+    for (method, params) in [
+        ("acp_local_add", json!({ "label": "x", "command": "x" })),
+        ("mcp_server_save", json!({ "name": "x" })),
+        ("antigravity_api_key", json!({})),
+        ("text_generator_remove", json!({ "id": "g1" })),
+    ] {
+        reader.client_message(request(1, method, params)).await;
+        let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+            unreachable!()
+        };
+        assert_eq!(error.unwrap().code, "forbidden", "{method}");
+    }
+}

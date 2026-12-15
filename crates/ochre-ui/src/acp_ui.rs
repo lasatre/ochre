@@ -4,8 +4,8 @@
 use ochre_i18n::{jsx, t};
 use std::collections::BTreeMap;
 
-use ochre_engine::acp_registry::SearchResult;
 use ochre_wire::acp_registry::DistKind;
+use ochre_wire::acp_registry::SearchResult;
 use ochre_wire::settings::{AcpAgent, AcpSource};
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Switch, TextInput};
@@ -526,13 +526,15 @@ impl AppState {
         add.searching = true;
         add.error = None;
         let query = add.query.text.clone();
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
             crate::app::Incoming::AcpSearch(
-                ochre
-                    .acp_registry_search(&query)
+                client
+                    .call::<ochre_wire::method::AcpRegistrySearch>(
+                        ochre_wire::acp_registry::SearchParams { query },
+                    )
                     .await
-                    .map_err(|e| e.to_string()),
+                    .map_err(|e| crate::client_calls::engine_text(&e)),
             )
         });
     }
@@ -560,12 +562,16 @@ impl AppState {
             agent_id.to_owned(),
             if binary { "Downloading" } else { "Preparing" },
         );
-        let (ochre, id) = (self.ochre.clone(), agent_id.to_owned());
+        let (client, id) = (self.client.clone(), agent_id.to_owned());
         self.spawn_message(async move {
-            let result = ochre
-                .add_acp_registry_agent(&id, None, DistKind::Auto)
+            let result = client
+                .call::<ochre_wire::method::AcpRegistryAdd>(ochre_wire::acp_registry::AddRegistry {
+                    agent_id: id.clone(),
+                    label: None,
+                    distribution: DistKind::Auto,
+                })
                 .await
-                .map_err(|e| e.to_string());
+                .map_err(|e| crate::client_calls::engine_text(&e));
             crate::app::Incoming::AcpAdded {
                 agent_id: id,
                 result,
@@ -610,10 +616,12 @@ impl AppState {
             .split_whitespace()
             .map(str::to_owned)
             .collect();
-        match self
-            .ochre
-            .add_local_acp_agent(&add.local_label.text, &add.local_command.text, args)
-        {
+        let params = ochre_wire::acp_registry::AddLocal {
+            label: add.local_label.text.clone(),
+            command: add.local_command.text.clone(),
+            args,
+        };
+        match self.call_engine::<ochre_wire::method::AcpLocalAdd>(params) {
             Ok(agent) => {
                 self.acp_add = None;
                 self.reload_acp_agents();
@@ -627,7 +635,11 @@ impl AppState {
                     ochre_engine::source_control::Cta::None,
                 );
             }
-            Err(e) => add.local_error = Some(e.to_string()),
+            Err(e) => {
+                if let Some(add) = self.acp_add.as_mut() {
+                    add.local_error = Some(e);
+                }
+            }
         }
     }
 
@@ -640,13 +652,16 @@ impl AppState {
     }
 
     pub(crate) fn remove_acp_agent(&mut self, id: &str) {
-        let (ochre, id) = (self.ochre.clone(), id.to_owned());
+        let (client, id) = (self.client.clone(), id.to_owned());
         self.spawn_message(async move {
-            match ochre.remove_acp_agent(&id).await {
-                Ok(()) => crate::app::Incoming::AcpRemoved,
+            match client
+                .call::<ochre_wire::method::AcpAgentRemove>(ochre_wire::IdParams { id })
+                .await
+            {
+                Ok(_) => crate::app::Incoming::AcpRemoved,
                 Err(e) => crate::app::Incoming::Toast {
                     title: t!("Could not remove the agent"),
-                    description: Some(e.to_string()),
+                    description: Some(crate::client_calls::engine_text(&e)),
                 },
             }
         });
@@ -661,11 +676,19 @@ impl AppState {
 
     /// Whether each added agent can launch (its install or command on disk).
     pub(crate) fn check_acp_agents(&mut self) {
-        self.acp_status = self
+        let ids = self
             .settings
             .acp_agents
             .iter()
-            .map(|a| (a.id.clone(), self.ochre.acp_agent_status(&a.id)))
+            .map(|a| a.id.clone())
+            .collect();
+        self.acp_status = self
+            .call_text::<ochre_wire::method::AcpAgentsStatus>(
+                ochre_wire::acp_registry::StatusParams { ids },
+            )
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| (s.id, (s.ready, s.version, s.error)))
             .collect();
     }
 
@@ -695,7 +718,7 @@ impl AppState {
 #[derive(Default)]
 pub(crate) struct SessionsView {
     pub(crate) project: Option<ochre_core::ProjectId>,
-    pub(crate) page: Option<ochre_engine::acp_sessions::SessionPage>,
+    pub(crate) page: Option<ochre_wire::acp_sessions::SessionPage>,
     pub(crate) loading: bool,
     /// Session id -> "Importing" or "Deleting", while it runs.
     pub(crate) busy: BTreeMap<String, &'static str>,
@@ -943,17 +966,30 @@ pub(crate) fn custom_models_row(state: &AppState, kit: &Kit, agent: &AcpAgent) -
     )
 }
 
+/// The agent's first page of sessions in a project.
+async fn sessions_page(
+    client: &ochre_client::Client,
+    id: &str,
+    project: &ochre_core::ProjectId,
+) -> Result<ochre_wire::acp_sessions::SessionPage, String> {
+    client
+        .call::<ochre_wire::method::AcpSessions>(ochre_wire::acp_sessions::ListParams {
+            id: id.to_owned(),
+            project: project.clone(),
+            cursor: None,
+        })
+        .await
+        .map_err(|e| crate::client_calls::engine_text(&e))
+}
+
 impl AppState {
     pub(crate) fn list_acp_sessions(&mut self, id: &str, project: ochre_core::ProjectId) {
         let v = self.acp_sessions.entry(id.to_owned()).or_default();
         v.loading = true;
         v.project = Some(project.clone());
-        let (ochre, id) = (self.ochre.clone(), id.to_owned());
+        let (client, id) = (self.client.clone(), id.to_owned());
         self.spawn_message(async move {
-            let result = ochre
-                .acp_sessions(&id, &project, None)
-                .await
-                .map_err(|e| e.to_string());
+            let result = sessions_page(&client, &id, &project).await;
             crate::app::Incoming::AcpSessions {
                 agent_id: id,
                 result,
@@ -965,7 +1001,7 @@ impl AppState {
     pub(crate) fn acp_sessions_listed(
         &mut self,
         agent_id: String,
-        result: Result<ochre_engine::acp_sessions::SessionPage, String>,
+        result: Result<ochre_wire::acp_sessions::SessionPage, String>,
         toast: Option<(String, Option<String>)>,
     ) {
         let v = self.acp_sessions.entry(agent_id).or_default();
@@ -1001,22 +1037,31 @@ impl AppState {
         &mut self,
         id: &str,
         project: ochre_core::ProjectId,
-        session: ochre_engine::acp_sessions::NativeSession,
+        session: ochre_wire::acp_sessions::NativeSession,
     ) {
         if let Some(v) = self.acp_sessions.get_mut(id) {
             v.busy.insert(session.session_id.clone(), "Importing");
         }
-        let (ochre, id) = (self.ochre.clone(), id.to_owned());
+        let (client, id) = (self.client.clone(), id.to_owned());
         self.spawn_message(async move {
-            let toast = match ochre.import_acp_session(&id, &project, &session).await {
-                Ok((_, true)) => (t!("ACP session imported"), None),
-                Ok((_, false)) => (t!("ACP session already imported"), None),
-                Err(e) => (t!("Could not import ACP session"), Some(e.to_string())),
+            let imported = client
+                .call::<ochre_wire::method::AcpSessionImport>(
+                    ochre_wire::acp_sessions::ImportParams {
+                        id: id.clone(),
+                        project: project.clone(),
+                        session,
+                    },
+                )
+                .await;
+            let toast = match imported {
+                Ok(done) if done.imported => (t!("ACP session imported"), None),
+                Ok(_) => (t!("ACP session already imported"), None),
+                Err(e) => (
+                    t!("Could not import ACP session"),
+                    Some(crate::client_calls::engine_text(&e)),
+                ),
             };
-            let result = ochre
-                .acp_sessions(&id, &project, None)
-                .await
-                .map_err(|e| e.to_string());
+            let result = sessions_page(&client, &id, &project).await;
             crate::app::Incoming::AcpSessions {
                 agent_id: id,
                 result,
@@ -1034,16 +1079,25 @@ impl AppState {
         if let Some(v) = self.acp_sessions.get_mut(id) {
             v.busy.insert(session_id.to_owned(), "Deleting");
         }
-        let (ochre, id, sid) = (self.ochre.clone(), id.to_owned(), session_id.to_owned());
+        let (client, id, session_id) = (self.client.clone(), id.to_owned(), session_id.to_owned());
         self.spawn_message(async move {
-            let toast = match ochre.delete_acp_session(&id, &project, &sid).await {
-                Ok(()) => (t!("ACP session deleted"), None),
-                Err(e) => (t!("Could not delete ACP session"), Some(e.to_string())),
+            let deleted = client
+                .call::<ochre_wire::method::AcpSessionDelete>(
+                    ochre_wire::acp_sessions::DeleteParams {
+                        id: id.clone(),
+                        project: project.clone(),
+                        session_id,
+                    },
+                )
+                .await;
+            let toast = match deleted {
+                Ok(_) => (t!("ACP session deleted"), None),
+                Err(e) => (
+                    t!("Could not delete ACP session"),
+                    Some(crate::client_calls::engine_text(&e)),
+                ),
             };
-            let result = ochre
-                .acp_sessions(&id, &project, None)
-                .await
-                .map_err(|e| e.to_string());
+            let result = sessions_page(&client, &id, &project).await;
             crate::app::Incoming::AcpSessions {
                 agent_id: id,
                 result,

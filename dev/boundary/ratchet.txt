@@ -1,13 +1,13 @@
 # file<TAB>facade calls<TAB>ochre_engine paths
 access_ui.rs	5	1
-acp_ui.rs	10	9
+acp_ui.rs	0	5
 actions.rs	4	2
 annotation_card.rs	1	1
-antigravity_ui.rs	9	4
-app.rs	58	73
+antigravity_ui.rs	0	3
+app.rs	57	70
 archive_page.rs	0	1
 attachments.rs	3	3
-auth_ui.rs	1	4
+auth_ui.rs	1	3
 background_ui.rs	2	4
 boring_sidebar.rs	0	1
 branch_banner.rs	1	0
@@ -48,7 +48,6 @@ link_pr_ui.rs	1	1
 links_ui.rs	0	3
 mcp_app_ui.rs	4	10
 message_actions.rs	3	0
-model_picker.rs	0	2
 network_ui.rs	5	1
 notify_ui.rs	3	1
 open_in.rs	2	2
@@ -94,7 +93,7 @@ source_hosts_ui.rs	3	3
 stream_filter.rs	0	1
 terminal_view.rs	0	2
 terminals.rs	6	2
-text_generators_ui.rs	5	3
+text_generators_ui.rs	1	0
 theme.rs	0	2
 theme_collections.rs	0	1
 theme_editor.rs	0	1
@@ -103,7 +102,7 @@ thread_find.rs	2	1
 thread_menu.rs	2	1
 thread_select.rs	0	2
 tool_diff.rs	0	1
-tools_ui.rs	5	0
+tools_ui.rs	3	0
 triage_ui.rs	2	3
 usage.rs	0	1
 usage_page.rs	2	3

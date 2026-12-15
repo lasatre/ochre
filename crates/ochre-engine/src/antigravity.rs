@@ -21,6 +21,9 @@ use ochre_core::{CommandError, ProviderKind, ThreadId};
 use crate::acp_registry::Source;
 use crate::provider::SessionInput;
 use crate::{Ochre, OchreError, Update};
+pub use ochre_wire::antigravity::{
+    AUTH_METHODS, InstallPhase, InstallState, Release, browser_method,
+};
 
 pub const MANIFEST_BASE: &str =
     "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
@@ -35,13 +38,6 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45 * 60);
 pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const RECORD: &str = ".install-complete.json";
 
-/// The sign-in methods (T3's `authMethod` setting), with their setting labels.
-pub const AUTH_METHODS: [(&str, &str); 4] = [
-    ("oauth-personal", "Google account"),
-    ("oauth-business", "Gemini Enterprise"),
-    ("gemini-api-key", "Gemini API key"),
-    ("agent-platform", "Agent Platform (Vertex AI)"),
-];
 pub const DEFAULT_AUTH_METHOD: &str = "oauth-personal";
 
 /// The method's name in status lines.
@@ -52,11 +48,6 @@ pub fn auth_label(method: &str) -> &'static str {
         "agent-platform" => "Agent Platform",
         _ => "Google account",
     }
-}
-
-/// Signs in through Google in the browser (the others take a key or a project).
-pub fn browser_method(method: &str) -> bool {
-    matches!(method, "oauth-personal" | "oauth-business")
 }
 
 /// The secret the API key is kept under.
@@ -154,21 +145,6 @@ pub fn source_from_env() -> Source {
             url: MANIFEST_BASE.to_owned(),
             development: false,
         },
-    }
-}
-
-/// One release in the manifest.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Release {
-    pub version: String,
-    pub url: String,
-    pub sha512: String,
-}
-
-impl Release {
-    /// The install folder's name: the first 64 hex digits of the download's SHA-512.
-    fn id(&self) -> &str {
-        &self.sha512[..64]
     }
 }
 
@@ -779,43 +755,6 @@ fn remove_dir_retrying(dir: &Path) -> bool {
         }
     }
     false
-}
-
-/// The managed runtime's installation, as setup shows it (T3's `ProviderInstallState`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InstallPhase {
-    #[default]
-    Idle,
-    Downloading,
-    Extracting,
-    Verifying,
-    Succeeded,
-    Failed,
-    Cancelled,
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct InstallState {
-    pub phase: InstallPhase,
-    pub downloaded_bytes: u64,
-    pub total_bytes: Option<u64>,
-    /// Google's current release.
-    pub version: Option<String>,
-    pub installed_version: Option<String>,
-    pub can_remove: bool,
-    pub message: Option<String>,
-    /// Google publishes a runtime for this machine.
-    pub supported: bool,
-}
-
-impl InstallState {
-    pub fn installing(&self) -> bool {
-        matches!(
-            self.phase,
-            InstallPhase::Downloading | InstallPhase::Extracting | InstallPhase::Verifying
-        )
-    }
 }
 
 #[derive(Default)]

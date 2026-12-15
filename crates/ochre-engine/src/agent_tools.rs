@@ -3,27 +3,12 @@
 //! tools make.
 
 use ochre_core::{Command, CommandError, ProjectId, ThreadId, ToolOverrides};
-use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{Ochre, OchreError};
-use crate::tools::{ListedServer, McpServer, McpTransport, McpVar, ProjectMcpServer};
+use crate::tools::{McpServer, McpTransport, McpVar, ProjectMcpServer};
 
-/// A skill a thread can use or not (T3's `tools.list` skill row).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ListedSkill {
-    pub name: String,
-    /// On by the settings and the project, before the thread's switch.
-    pub settings_enabled: bool,
-    pub enabled: bool,
-}
-
-/// What a thread (or a project's new threads) gets: T3's `tools.list`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ToolsList {
-    pub mcp_servers: Vec<ListedServer>,
-    pub skills: Vec<ListedSkill>,
-}
+pub use ochre_wire::tools::{ListedSkill, ToolsList};
 
 impl Ochre {
     /// The MCP servers and skills a thread gets, or a project's new threads (T3's `tools.list`).

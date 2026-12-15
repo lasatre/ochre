@@ -38,7 +38,7 @@ fn strip_ultrathink_prefix(prompt: &str) -> &str {
 }
 
 pub(crate) fn prompt_ultrathink(prompt: &str) -> PromptUltrathink {
-    use ochre_engine::models::is_ultrathink_prompt;
+    use ochre_wire::claude_models::is_ultrathink_prompt;
     if !is_ultrathink_prompt(prompt) {
         PromptUltrathink::None
     } else if is_ultrathink_prompt(strip_ultrathink_prefix(prompt)) {
@@ -54,7 +54,7 @@ pub(crate) fn ultrathink(state: &AppState, model: &Option<ModelInfo>) -> PromptU
     let Some(model) = model else {
         return PromptUltrathink::None;
     };
-    if ochre_engine::models::prompt_injected_efforts(Some(&model.slug)).is_empty()
+    if ochre_wire::claude_models::prompt_injected_efforts(Some(&model.slug)).is_empty()
         || state.picker_provider() != ProviderKind::ClaudeCode
     {
         return PromptUltrathink::None;

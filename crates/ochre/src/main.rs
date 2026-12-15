@@ -1696,14 +1696,14 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 let path = ochre_engine::paths::expand_home(&theme);
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-                let parsed = ochre_engine::themes::vscode::parse_import(&text)
+                let parsed = ochre_wire::themes::vscode::parse_import(&text)
                     .map_err(|e| anyhow::anyhow!(e))?;
                 let id = id.unwrap_or_else(|| {
                     path.file_stem()
-                        .map(|s| ochre_engine::themes::id_from_name(&s.to_string_lossy()))
+                        .map(|s| ochre_wire::themes::id_from_name(&s.to_string_lossy()))
                         .unwrap_or(parsed.id.clone())
                 });
-                json!({ "theme_id": id, "theme": ochre_engine::themes::to_file(&parsed) })
+                json!({ "theme_id": id, "theme": ochre_wire::themes::to_file(&parsed) })
             } else {
                 json!({ "theme_id": theme })
             };

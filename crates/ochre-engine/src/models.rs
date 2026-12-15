@@ -3,50 +3,11 @@
 //! have none yet and take a free-text model.
 
 use ochre_core::ProviderKind;
+use ochre_wire::claude_models::{Descriptor, claude, find};
+pub use ochre_wire::claude_models::{is_ultrathink_prompt, prompt_injected_efforts};
 pub use ochre_wire::models::{Choice, ModelInfo, ModelName, ModelOption, display_name};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
-
-#[derive(Deserialize)]
-struct Manifest {
-    current: Vec<String>,
-    default: String,
-    models: Vec<ManifestModel>,
-    profiles: BTreeMap<String, Profile>,
-}
-
-#[derive(Deserialize)]
-struct ManifestModel {
-    slug: String,
-    name: String,
-    #[serde(default)]
-    aliases: Vec<String>,
-    profile: String,
-}
-
-#[derive(Deserialize)]
-struct Profile {
-    #[serde(default)]
-    options: Vec<Descriptor>,
-    #[serde(default, rename = "promptInjected")]
-    prompt_injected: Vec<String>,
-    #[serde(default, rename = "effortMap")]
-    effort_map: BTreeMap<String, Option<String>>,
-    /// Option id -> choice id -> text appended to the model id (`contextWindow` `1m` -> `[1m]`).
-    #[serde(default, rename = "modelSuffixes")]
-    model_suffixes: BTreeMap<String, BTreeMap<String, String>>,
-}
-
-#[derive(Deserialize)]
-struct Descriptor {
-    id: String,
-    label: String,
-    #[serde(rename = "type")]
-    kind: String,
-    #[serde(default)]
-    options: Vec<Choice>,
-}
 
 /// An ACP agent's session choice (`_t3/session-mode`), set with `session/set_mode` when the agent
 /// has no mode config option (T3's `ACP_SESSION_MODE_OPTION_ID`).
@@ -253,28 +214,6 @@ pub fn acp_catalog(result: &serde_json::Value) -> AcpCatalog {
 /// offered as choices: they work when the prompt says so (see [`prompt_injected_efforts`]).
 const SUPPORTED_OPTIONS: [&str; 4] = ["effort", "fastMode", "thinking", "contextWindow"];
 
-fn claude() -> &'static Manifest {
-    static MANIFEST: OnceLock<Manifest> = OnceLock::new();
-    MANIFEST.get_or_init(|| {
-        // INFALLIBLE: the file is bundled and checked by `catalog_loads` below.
-        serde_json::from_str(include_str!("../resources/claude-models.json")).unwrap_or_else(|e| {
-            tracing::error!(error = %e, "bundled Claude model manifest does not parse");
-            Manifest {
-                current: vec![],
-                default: String::new(),
-                models: vec![],
-                profiles: BTreeMap::new(),
-            }
-        })
-    })
-}
-
-fn find<'a>(m: &'a Manifest, model: &str) -> Option<&'a ManifestModel> {
-    m.models
-        .iter()
-        .find(|x| x.slug == model || x.aliases.iter().any(|a| a == model))
-}
-
 /// The models a provider offers, current ones first.
 pub fn catalog(kind: ProviderKind) -> Vec<ModelInfo> {
     if kind != ProviderKind::ClaudeCode {
@@ -318,30 +257,6 @@ pub fn catalog(kind: ProviderKind) -> Vec<ModelInfo> {
     out.sort_by_key(|x| !x.current);
     out
 }
-
-/// The effort levels a Claude model takes from its prompt rather than a flag (T3's
-/// `promptInjectedValues`: Ultrathink), empty for a model without them.
-pub fn prompt_injected_efforts(model: Option<&str>) -> Vec<String> {
-    let m = claude();
-    let model = model.unwrap_or(m.default.as_str());
-    find(m, model)
-        .and_then(|x| m.profiles.get(&x.profile))
-        .map(|p| p.prompt_injected.clone())
-        .unwrap_or_default()
-}
-
-/// The word that makes Claude think harder when it is in the prompt (T3's
-/// `isClaudeUltrathinkPrompt`).
-pub fn is_ultrathink_prompt(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    lower.match_indices("ultrathink").any(|(at, word)| {
-        let before = lower[..at].chars().next_back();
-        let after = lower[at + word.len()..].chars().next();
-        let boundary = |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-        boundary(before) && boundary(after)
-    })
-}
-
 /// T3's `applyClaudePromptEffortPrefix`: a thread whose effort is the prompt-injected
 /// Ultrathink sends `Ultrathink:\n<prompt>`, except for a slash command or a prompt that
 /// already starts so.

@@ -10,6 +10,9 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 pub use ochre_wire::acp_registry::DistKind;
+pub use ochre_wire::acp_registry::{
+    BinaryTarget, Distribution, PackageDist, RegistryAgent, SearchResult,
+};
 pub use ochre_wire::hash::sha256_hex;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
@@ -30,66 +33,6 @@ pub const FIRST_CLASS_IDS: [&str; 8] = [
     "opencode-v2",
     "pi-acp",
 ];
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BinaryTarget {
-    pub archive: String,
-    pub cmd: String,
-    #[serde(default)]
-    pub sha256: Option<String>,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PackageDist {
-    pub package: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Distribution {
-    #[serde(default)]
-    pub binary: BTreeMap<String, BinaryTarget>,
-    #[serde(default)]
-    pub npx: Option<PackageDist>,
-    #[serde(default)]
-    pub uvx: Option<PackageDist>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RegistryAgent {
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub website: Option<String>,
-    #[serde(default)]
-    pub repository: Option<String>,
-    #[serde(default)]
-    pub authors: Vec<String>,
-    #[serde(default)]
-    pub license: Option<String>,
-    #[serde(default)]
-    pub distribution: Distribution,
-}
-
-/// One search result (T3's registry search row).
-#[derive(Clone, Debug, Serialize)]
-pub struct SearchResult {
-    #[serde(flatten)]
-    pub agent: RegistryAgent,
-    pub distribution: DistKind,
-    /// `sha256` when the download is checked against the registry's hash, else `registry`.
-    pub integrity: &'static str,
-}
 
 /// What an install left behind and how to launch it (T3's install receipt).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,7 +261,7 @@ pub fn search(home: &Path, source: &Source, query: &str) -> Result<Vec<SearchRes
             Some(SearchResult {
                 agent,
                 distribution,
-                integrity,
+                integrity: integrity.to_owned(),
             })
         })
         .collect())

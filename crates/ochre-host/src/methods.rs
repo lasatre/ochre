@@ -770,6 +770,202 @@ mod handlers {
         Ok(Empty {})
     }
 
+    pub async fn acp_agents_status(
+        ctx: &Ctx,
+        p: ochre_wire::acp_registry::StatusParams,
+    ) -> Result<Vec<ochre_wire::acp_registry::AgentStatus>, WireError> {
+        Ok(p.ids
+            .into_iter()
+            .map(|id| {
+                let (ready, version, error) = ctx.ochre.acp_agent_status(&id);
+                ochre_wire::acp_registry::AgentStatus {
+                    id,
+                    ready,
+                    version,
+                    error,
+                }
+            })
+            .collect())
+    }
+
+    pub async fn acp_registry_search(
+        ctx: &Ctx,
+        p: ochre_wire::acp_registry::SearchParams,
+    ) -> Result<Vec<ochre_wire::acp_registry::SearchResult>, WireError> {
+        ctx.ochre.acp_registry_search(&p.query).await.map_err(error)
+    }
+
+    pub async fn acp_registry_add(
+        ctx: &Ctx,
+        p: ochre_wire::acp_registry::AddRegistry,
+    ) -> Result<ochre_wire::settings::AcpAgent, WireError> {
+        ctx.ochre
+            .add_acp_registry_agent(&p.agent_id, p.label.as_deref(), p.distribution)
+            .await
+            .map_err(error)
+    }
+
+    pub async fn acp_local_add(
+        ctx: &Ctx,
+        p: ochre_wire::acp_registry::AddLocal,
+    ) -> Result<ochre_wire::settings::AcpAgent, WireError> {
+        ctx.ochre
+            .add_local_acp_agent(&p.label, &p.command, p.args)
+            .map_err(error)
+    }
+
+    pub async fn acp_agent_remove(ctx: &Ctx, p: IdParams) -> Result<Empty, WireError> {
+        ctx.ochre.remove_acp_agent(&p.id).await.map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn acp_sessions(
+        ctx: &Ctx,
+        p: ochre_wire::acp_sessions::ListParams,
+    ) -> Result<ochre_wire::acp_sessions::SessionPage, WireError> {
+        ctx.ochre
+            .acp_sessions(&p.id, &p.project, p.cursor)
+            .await
+            .map_err(error)
+    }
+
+    pub async fn acp_session_import(
+        ctx: &Ctx,
+        p: ochre_wire::acp_sessions::ImportParams,
+    ) -> Result<ochre_wire::acp_sessions::Imported, WireError> {
+        let (thread_id, imported) = ctx
+            .ochre
+            .import_acp_session(&p.id, &p.project, &p.session)
+            .await
+            .map_err(error)?;
+        Ok(ochre_wire::acp_sessions::Imported {
+            thread_id,
+            imported,
+        })
+    }
+
+    pub async fn acp_session_delete(
+        ctx: &Ctx,
+        p: ochre_wire::acp_sessions::DeleteParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .delete_acp_session(&p.id, &p.project, &p.session_id)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn antigravity_install(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<ochre_wire::antigravity::InstallState, WireError> {
+        Ok(ctx.ochre.antigravity_install())
+    }
+
+    pub async fn antigravity_release_check(
+        ctx: &Ctx,
+        p: ochre_wire::antigravity::ReleaseCheck,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.check_antigravity_release(p.force).await;
+        Ok(Empty {})
+    }
+
+    pub async fn antigravity_install_run(ctx: &Ctx, _: Empty) -> Result<Empty, WireError> {
+        ctx.ochre.install_antigravity().map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn antigravity_install_cancel(ctx: &Ctx, _: Empty) -> Result<Empty, WireError> {
+        ctx.ochre.cancel_antigravity_install();
+        Ok(Empty {})
+    }
+
+    pub async fn antigravity_remove(ctx: &Ctx, _: Empty) -> Result<Empty, WireError> {
+        ctx.ochre
+            .remove_antigravity_runtime()
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn antigravity_api_key(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<ochre_wire::antigravity::ApiKey, WireError> {
+        Ok(ochre_wire::antigravity::ApiKey {
+            key: ctx.ochre.antigravity_api_key(),
+        })
+    }
+
+    pub async fn antigravity_api_key_set(
+        ctx: &Ctx,
+        p: ochre_wire::antigravity::ApiKey,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .set_antigravity_api_key(p.key.as_deref())
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn tools_list(
+        ctx: &Ctx,
+        p: ochre_wire::tools::ToolsListParams,
+    ) -> Result<ochre_wire::tools::ToolsListed, WireError> {
+        Ok(ochre_wire::tools::ToolsListed::new(
+            ctx.ochre
+                .tools_list(p.thread_id.as_ref(), p.project_id.as_ref()),
+        ))
+    }
+
+    pub async fn mcp_server_save(
+        ctx: &Ctx,
+        p: ochre_wire::tools::SaveServer,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .mcp_server_save(
+                p.project_id.as_ref(),
+                p.previous.as_deref(),
+                &p.name,
+                p.server.as_ref(),
+                p.typed_secrets,
+            )
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn text_generator_models(
+        ctx: &Ctx,
+        p: ochre_wire::text_generators::ListModels,
+    ) -> Result<ochre_wire::text_generators::ModelIds, WireError> {
+        let key = p.key.filter(|k| !k.trim().is_empty()).or_else(|| {
+            p.id.as_deref()
+                .and_then(|id| ctx.ochre.text_generator_key(id))
+        });
+        let (kind, base_url) = (p.kind, p.base_url);
+        let models = tokio::task::spawn_blocking(move || {
+            ochre_engine::text_generators::list_models(kind, &base_url, key.as_deref())
+        })
+        .await
+        .map_err(|e| WireError::new("internal", e.to_string()))?
+        .map_err(|e| WireError::new("invalid", e))?;
+        Ok(ochre_wire::text_generators::ModelIds { models })
+    }
+
+    pub async fn text_generator_save(
+        ctx: &Ctx,
+        p: ochre_wire::text_generators::SaveGenerator,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .save_text_generator(p.generator, p.key)
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn text_generator_remove(ctx: &Ctx, p: IdParams) -> Result<Empty, WireError> {
+        ctx.ochre.remove_text_generator(&p.id).map_err(error)?;
+        Ok(Empty {})
+    }
+
     pub async fn access_list(ctx: &Ctx, _: Empty) -> Result<AccessList, WireError> {
         Ok(ctx.ochre.access().list(now_ms()))
     }

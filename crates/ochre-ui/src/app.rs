@@ -106,7 +106,7 @@ pub(crate) enum Incoming {
         error: String,
     },
     /// The ACP Registry search answered.
-    AcpSearch(Result<Vec<ochre_engine::acp_registry::SearchResult>, String>),
+    AcpSearch(Result<Vec<ochre_wire::acp_registry::SearchResult>, String>),
     /// A registry agent was installed and added, or why not.
     AcpAdded {
         agent_id: String,
@@ -188,7 +188,7 @@ pub(crate) enum Incoming {
     /// An agent's sessions were listed (after an import or delete, with its toast).
     AcpSessions {
         agent_id: String,
-        result: Result<ochre_engine::acp_sessions::SessionPage, String>,
+        result: Result<ochre_wire::acp_sessions::SessionPage, String>,
         toast: Option<(String, Option<String>)>,
     },
     /// A secret card's answer was handed over; on failure the typed values come back.
@@ -684,7 +684,10 @@ pub(crate) struct AppState {
     pub(crate) auth_method_picks: std::collections::HashMap<String, String>,
     pub(crate) auth_sign_out_confirm: Option<String>,
     /// Antigravity's runtime installation, its key and project fields, and the remove dialog.
-    pub(crate) antigravity_install: ochre_engine::antigravity::InstallState,
+    pub(crate) antigravity_install: ochre_wire::antigravity::InstallState,
+    /// `tools_list` answers, read once per render path; cleared when the settings, the catalog or
+    /// a thread's own switches may have changed.
+    pub(crate) tools_cache: crate::client_calls::ToolsCache,
     pub(crate) antigravity_edits: [TextEdit; 3],
     pub(crate) antigravity_remove_confirm: bool,
     /// The code a Google code sign-in waits for.
@@ -1013,6 +1016,7 @@ impl AppState {
             auth_method_picks: Default::default(),
             auth_sign_out_confirm: None,
             antigravity_install: Default::default(),
+            tools_cache: Default::default(),
             antigravity_edits: Default::default(),
             antigravity_remove_confirm: false,
             auth_code_edit: TextEdit::default(),
@@ -1224,6 +1228,12 @@ impl AppState {
         };
         let mut refresh = false;
         while let Ok(message) = inbox.try_recv() {
+            if matches!(
+                message,
+                Incoming::Update(Update::Committed(_) | Update::Settings | Update::Catalog)
+            ) {
+                self.tools_cache.clear();
+            }
             match message {
                 Incoming::Update(Update::Committed(events)) => {
                     changed = true;
@@ -1386,7 +1396,7 @@ impl AppState {
                     changed = true;
                 }
                 Incoming::Update(Update::Antigravity) => {
-                    self.antigravity_install = self.ochre.antigravity_install();
+                    self.antigravity_install = self.antigravity_state();
                     if !self.antigravity_install.installing() {
                         self.check_provider(ProviderKind::Antigravity, false);
                     }

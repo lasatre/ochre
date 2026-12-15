@@ -3101,7 +3101,7 @@ async fn registry_agents_install_checked_and_run_as_instances() {
     let found = ochre.acp_registry_search("agent").await.unwrap();
     let ids: Vec<_> = found
         .iter()
-        .map(|r| (r.agent.id.as_str(), r.integrity))
+        .map(|r| (r.agent.id.as_str(), r.integrity.as_str()))
         .collect();
     assert_eq!(ids, [("fake-agent", "sha256")]);
 

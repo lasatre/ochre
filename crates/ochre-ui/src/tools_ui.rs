@@ -152,7 +152,7 @@ pub(crate) fn tools_page(
     row_of: impl Fn(&Kit, &str, Option<&str>, El) -> El,
 ) -> El {
     let project = state.settings_project.clone();
-    let list = state.ochre.tools_list(None, project.as_ref());
+    let list = state.tools_list(None, project.as_ref());
     let mut servers = vec![];
     for s in &list.mcp_servers {
         let name = s.name.clone();
@@ -435,10 +435,13 @@ impl AppState {
         let server = e.server();
         let old = e.editing.clone();
         let project = self.settings_project.clone();
-        let result = self
-            .ochre
-            .mcp_server_save(project.as_ref(), old.as_deref(), &name, Some(&server), true)
-            .map_err(|e| e.to_string());
+        let result = self.save_mcp_server_via_client(ochre_wire::tools::SaveServer {
+            project_id: project,
+            previous: old,
+            name,
+            server: Some(server),
+            typed_secrets: true,
+        });
         self.after_tools_change(result);
     }
 
@@ -447,10 +450,13 @@ impl AppState {
             return;
         };
         let project = self.settings_project.clone();
-        let result = self
-            .ochre
-            .mcp_server_update(project.as_ref(), &name, None)
-            .map_err(|e| e.to_string());
+        let result = self.save_mcp_server_via_client(ochre_wire::tools::SaveServer {
+            project_id: project,
+            previous: None,
+            name,
+            server: None,
+            typed_secrets: false,
+        });
         self.after_tools_change(result);
     }
 
@@ -475,10 +481,13 @@ impl AppState {
             server = ServerEditor::new(Some(name), Some(&s.transport)).server();
             server["enabled"] = json!(on);
         }
-        let result = self
-            .ochre
-            .mcp_server_save(project.as_ref(), None, name, Some(&server), true)
-            .map_err(|e| e.to_string());
+        let result = self.save_mcp_server_via_client(ochre_wire::tools::SaveServer {
+            project_id: project,
+            previous: None,
+            name: name.to_owned(),
+            server: Some(server),
+            typed_secrets: true,
+        });
         self.after_tools_change(result);
     }
 
@@ -514,7 +523,7 @@ pub(crate) fn thread_tools_dialog(state: &AppState, kit: &Kit, overlays: &mut Ve
     let Some(thread_id) = &state.thread_tools else {
         return;
     };
-    let list = state.ochre.tools_list(Some(thread_id), None);
+    let list = state.tools_list(Some(thread_id), None);
     let busy = state.ochre.read(|s| s.open_turn(thread_id).is_some());
     let overrides = state
         .ochre
