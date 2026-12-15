@@ -85,3 +85,15 @@ headless `ochre ui` run on the same home.
 `settings-parity.json` walks the settings pages the T3 parity audit changed (`general`, `threads`,
 `diffs`, `source-control`, `providers`, `archive`, `about`, `licenses`, `license-open`); snap a tall
 window (`--size 1280x2600`) so a long page shows whole. Seed an archived thread for `archive`.
+
+## Equivalence run (Phase 7.3)
+
+`run-all.sh --record` runs every script that needs no extra seeding (about 23) against a throwaway
+home with one project and one thread, and writes normalized element trees to the git-ignored
+`dev/ui-scripts/baseline/`; `run-all.sh --check` runs again and diffs. Run `--record` on the commit
+before a change and `--check` after it: any difference in structure, keys or text is a regression
+(fractional layout values, clock times, ids and amounts are masked). Scripts that name ids of other
+seeding are skipped, as are `diagnostics-host` and `sharing-access` (pids, timings, secrets).
+`dev/boundary/ratchet.txt` and `cargo test -p ochre-ui --test boundary_ratchet` count, per file,
+the facade calls and `ochre_engine::` paths that still tie `ochre-ui` to the engine; they may only
+fall (`OCHRE_RATCHET_UPDATE=1` rewrites the file).
