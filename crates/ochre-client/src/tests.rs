@@ -181,7 +181,7 @@ async fn pushes_become_updates() {
     host.outgoing
         .send(ServerMessage::Push {
             push: ochre_wire::Push::Reread {
-                topic: ochre_wire::Reread::Settings,
+                topic: ochre_wire::Reread::Catalog,
             },
         })
         .await
@@ -189,7 +189,7 @@ async fn pushes_become_updates() {
     assert!(matches!(updates.recv().await.unwrap(), ClientUpdate::Reach));
     assert!(matches!(
         updates.recv().await.unwrap(),
-        ClientUpdate::Reread(ochre_wire::Reread::Settings)
+        ClientUpdate::Reread(ochre_wire::Reread::Catalog)
     ));
 }
 

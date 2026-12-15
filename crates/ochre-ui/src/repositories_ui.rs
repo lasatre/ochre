@@ -247,7 +247,7 @@ impl AppState {
         let mut changed = false;
         if !self.repos.remembered_loaded {
             self.repos.remembered_loaded = true;
-            let (chosen, bases) = load_remembered(&self.ochre.config().home);
+            let (chosen, bases) = load_remembered(self.platform.data_dir());
             self.repos.remembered = chosen;
             self.repos.base_branches = bases;
         }
@@ -333,13 +333,15 @@ impl AppState {
             if stale && !self.repos.settings_loading {
                 self.repos.settings_loading = true;
                 let ochre = self.ochre.clone();
+                let policy = self.client.policy();
                 let clock = self.clock;
                 self.spawn_message(async move {
-                    let data =
-                        tokio::task::spawn_blocking(move || settings_data(&ochre, &project, clock))
-                            .await
-                            .ok()
-                            .flatten();
+                    let data = tokio::task::spawn_blocking(move || {
+                        settings_data(&ochre, &policy, &project, clock)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
                     match data {
                         Some(data) => Incoming::Repos(Loaded::Settings(Box::new(data))),
                         None => Incoming::Repos(Loaded::Done(Ok(()))),
@@ -496,7 +498,7 @@ impl AppState {
             "base_branches": self.repos.base_branches,
         });
         let _ = std::fs::write(
-            self.ochre.config().home.join(REMEMBERED_FILE),
+            self.platform.data_dir().join(REMEMBERED_FILE),
             file.to_string(),
         );
     }
@@ -538,9 +540,9 @@ impl AppState {
             return false;
         };
         if self
-            .ochre
-            .managed_policy()
-            .denied_by(ochre_engine::policy::Capability::WorktreeLayoutCommands)
+            .client
+            .policy()
+            .denied_by(ochre_wire::policy::Capability::WorktreeLayoutCommands)
             .is_some()
         {
             return false;
@@ -807,6 +809,7 @@ fn load_remembered(home: &Path) -> Remembered {
 
 fn settings_data(
     ochre: &ochre_engine::Ochre,
+    policy: &ochre_wire::policy::ManagedPolicy,
     project: &ProjectId,
     clock: f64,
 ) -> Option<SettingsData> {
@@ -815,9 +818,8 @@ fn settings_data(
         folders: ochre.project_folders(project).ok()?,
         suggested: ochre.suggested_folders(project).unwrap_or_default(),
         layout: ochre.layout_commands(project).unwrap_or_default(),
-        policy_denial: ochre
-            .managed_policy()
-            .capability_denial(ochre_engine::policy::Capability::WorktreeLayoutCommands),
+        policy_denial: policy
+            .capability_denial(ochre_wire::policy::Capability::WorktreeLayoutCommands),
         loaded_at: clock,
     })
 }

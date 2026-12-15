@@ -173,7 +173,7 @@ impl ScheduleEditor {
                 .find(|p| p.archived_at.is_none())
                 .map(|p| p.id.clone())
         });
-        let settings = state.ochre.settings();
+        let settings = state.read_settings();
         let next_hour = local(now_ms() + 3_600_000)
             .map(|t| t.format("%Y-%m-%d %H:00").to_string())
             .unwrap_or_default();
@@ -1258,7 +1258,7 @@ fn webhook_fields(state: &AppState, e: &ScheduleEditor, mut body: El, kit: &Kit)
     body = match path {
         None => body.child(help(&jsx!("The URL appears after you save."), kit)),
         Some(path) => {
-            let port = state.ochre.config().mcp_port;
+            let port = state.client.host_info().mcp_port;
             let url = format!("http://127.0.0.1:{port}{path}");
             let (copy, id) = (url.clone(), e.id.clone().unwrap_or_default());
             body.child(

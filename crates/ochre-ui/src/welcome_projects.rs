@@ -449,7 +449,7 @@ impl AppState {
 
     /// Called when Welcome opens: a stored selection or Settings' shortcut reads history at once.
     pub(crate) fn welcome_projects_open(&mut self, review: bool) {
-        let stored = load_selection(&self.ochre.config().home);
+        let stored = load_selection(self.platform.data_dir());
         let t3_found = self.ochre.t3_database_found();
         self.import_status = None;
         let Some(band) = self.band_mut() else {
@@ -520,7 +520,7 @@ impl AppState {
             return;
         }
         match self.ochre.answer_usage_access(&[(Provider::Claude, true)]) {
-            Ok(()) => self.settings = self.ochre.settings(),
+            Ok(()) => self.settings = self.read_settings(),
             // Discovery goes ahead either way; Usage asks again.
             Err(error) => self.toast(
                 t!("Could not save usage access"),
@@ -555,7 +555,7 @@ impl AppState {
         };
         // The page keeps its own copy, so a failed write cannot undo a choice.
         if let Ok(json) = serde_json::to_vec(&stored) {
-            let _ = std::fs::write(selection_file(&self.ochre.config().home), json);
+            let _ = std::fs::write(selection_file(self.platform.data_dir()), json);
         }
         if let Some(band) = self.band_mut() {
             band.selection = Some(stored);
@@ -719,7 +719,7 @@ impl AppState {
         self.welcome_end_terminal();
         self.welcome = None;
         if !keep {
-            let _ = std::fs::remove_file(selection_file(&self.ochre.config().home));
+            let _ = std::fs::remove_file(selection_file(self.platform.data_dir()));
         }
         self.refresh();
         if let Some(project) = landing {

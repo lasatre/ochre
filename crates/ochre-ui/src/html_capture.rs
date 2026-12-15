@@ -260,7 +260,7 @@ impl AppState {
         let spec = ViewSpec {
             tab_id: "html-capture".to_owned(),
             zoom: 1.0,
-            data_dir: Some(self.ochre.config().home.join("browser").join("capture")),
+            data_dir: Some(self.platform.data_dir().join("browser").join("capture")),
             incognito: true,
             sandbox: Some(Sandbox {
                 proxy_port,

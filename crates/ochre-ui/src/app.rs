@@ -509,13 +509,6 @@ pub(crate) struct AppState {
     pub(crate) rt: Handle,
     /// This window's link to the engine (ADR-033); areas move onto it step by step.
     pub(crate) client: ochre_client::Client,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "nothing reads through the platform until Phase 7.3's later steps"
-        )
-    )]
     pub(crate) platform: std::sync::Arc<dyn crate::platform::Platform>,
     pub(crate) sender: Sender<Incoming>,
     inbox: Option<Receiver<Incoming>>,
@@ -797,7 +790,7 @@ impl AppState {
             .find(|summary| crate::sidebar::listed(summary))
             .map(|summary| summary.thread.id.clone());
         let thread = selected.as_ref().and_then(|id| ochre.read_thread(id));
-        let settings = ochre.settings();
+        let settings = client.settings();
         let custom_search_url = settings.browser.custom_search_url.clone();
         crate::theme::set_custom(&ochre.custom_themes());
         let acp_edits = crate::acp_ui::agent_edits(&settings.acp_agents);
@@ -816,8 +809,8 @@ impl AppState {
         };
         let mut picker_model = TextEdit::default();
         picker_model.replace_text(draft_model.as_deref().unwrap_or(""));
-        let memory = crate::composer_memory::ComposerMemory::open(&ochre.config().home);
-        let terminal_layouts = crate::terminals::Layouts::open(&ochre.config().home);
+        let memory = crate::composer_memory::ComposerMemory::open(platform.data_dir());
+        let terminal_layouts = crate::terminals::Layouts::open(platform.data_dir());
         let mut state = Self {
             fresh_armed: BTreeSet::new(),
             keep_history: BTreeSet::new(),
@@ -831,7 +824,7 @@ impl AppState {
             app_waiting: Vec::new(),
             html_stale_images: Vec::new(),
             snaps: Default::default(),
-            voice: Box::new(crate::voice_ui::Voice::new(&ochre.config().home)),
+            voice: Box::new(crate::voice_ui::Voice::new(platform.data_dir())),
             lightbox: None,
             drop_hover: false,
             memory,
@@ -1382,7 +1375,7 @@ impl AppState {
                 }
                 Incoming::Update(Update::UsageLimits | Update::Reach) => changed = true,
                 Incoming::Update(Update::Themes | Update::Settings) => {
-                    self.settings = self.ochre.settings();
+                    self.settings = self.read_settings();
                     crate::theme::set_custom(&self.client.custom_themes());
                     changed = true;
                 }
@@ -3886,26 +3879,15 @@ impl AppState {
     }
 
     fn refresh_endpoint(&mut self) {
-        self.endpoint = None;
-        let Ok(bytes) = std::fs::read(self.ochre.config().home.join("endpoint.json")) else {
-            return;
-        };
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-            return;
-        };
-        let port = value
-            .get("port")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let Some(token) = value.get("token").and_then(serde_json::Value::as_str) else {
-            return;
-        };
-        if (1..=u64::from(u16::MAX)).contains(&port) {
-            self.endpoint = Some(EndpointInfo {
-                url: format!("http://127.0.0.1:{port}/mcp"),
-                token: token.to_owned(),
+        self.endpoint = self
+            .client
+            .call_blocking::<ochre_wire::method::EndpointInfoMethod>(Default::default())
+            .ok()
+            .flatten()
+            .map(|e| EndpointInfo {
+                url: e.url,
+                token: e.token,
             });
-        }
     }
 
     fn webhook_from_edits(&self) -> Option<Webhook> {
@@ -4158,14 +4140,13 @@ impl AppState {
                 self.settings.providers.insert(*kind, p);
             }
         }
-        match self.ochre.update_settings(self.settings.clone()) {
+        match self.update_settings_via_client() {
             Ok(()) => self.settings_error = None,
             Err(error) => {
-                self.settings_error = Some(error.to_string());
-                // A write the managed policy refused leaves the page showing what applies.
-                if matches!(error, ochre_engine::OchreError::Policy(_)) {
-                    self.settings = self.ochre.settings();
-                }
+                self.settings_error = Some(error);
+                // A write the policy refused, or one that raced another, leaves the page
+                // showing what applies.
+                self.settings = self.read_settings();
             }
         }
         crate::theme::set_diff_scheme(self.settings.diffs.color_scheme);

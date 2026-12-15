@@ -43,7 +43,7 @@ pub(crate) fn provider_of(name: &str) -> Option<ProviderKind> {
 
 /// T3's driver id of a provider, for "Copy prompt link with repo and model".
 pub(crate) fn driver_name(kind: ProviderKind) -> &'static str {
-    ochre_engine::policy::driver_of(kind)
+    ochre_wire::policy::driver_of(kind)
 }
 
 impl AppState {
@@ -259,7 +259,7 @@ impl AppState {
             "https://github.com/{}/{}.git",
             repository.owner, repository.name
         );
-        let parent = self.ochre.config().home.join("projects");
+        let parent = std::path::PathBuf::from(self.client.host_info().home).join("projects");
         self.toast(
             t!("Cloning {repository}", repository = name),
             None,
@@ -351,7 +351,7 @@ impl AppState {
         if let Some(name) = &provider {
             let kind = provider_of(name).filter(|kind| {
                 self.settings.provider(*kind).enabled
-                    && self.ochre.managed_policy().provider_denial(*kind).is_none()
+                    && self.client.policy().provider_denial(*kind).is_none()
             });
             match kind {
                 Some(kind) => {

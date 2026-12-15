@@ -364,13 +364,7 @@ pub(crate) struct CloudDialog {
 impl AppState {
     pub(crate) fn open_cloud_dialog(&mut self, provider: Provider) {
         let name = ochre_wire::voice::key_name(provider);
-        let saved = self
-            .ochre
-            .secrets()
-            .get(&name)
-            .ok()
-            .flatten()
-            .is_some_and(|k| !k.is_empty());
+        let saved = self.secret_present(&name);
         let (active, model) = match &self.settings.voice.destination {
             Destination::Cloud {
                 provider: current,
@@ -405,13 +399,12 @@ impl AppState {
         };
         let provider = dialog.provider;
         let name = ochre_wire::voice::key_name(provider);
-        let store = self.ochre.secrets();
         let typed = dialog.key.text.trim().to_owned();
         let routed = provider == Provider::OpenRouter;
         let result = if remove {
-            store.remove(&name)
+            self.secret_remove(&name)
         } else if !typed.is_empty() {
-            store.set(&name, &typed)
+            self.secret_set(&name, &typed)
         } else {
             Ok(())
         };

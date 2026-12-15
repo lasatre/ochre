@@ -78,3 +78,71 @@ impl AppState {
         Ok(())
     }
 }
+
+impl AppState {
+    /// The effective settings, read from the host again so a change just made is in it.
+    pub(crate) fn read_settings(&self) -> ochre_wire::settings::Settings {
+        self.client.refresh_blocking();
+        self.client.settings()
+    }
+
+    /// Saves `self.settings`; the error is what the page shows.
+    pub(crate) fn update_settings_via_client(&mut self) -> Result<(), String> {
+        self.client
+            .update_settings_blocking(self.settings.clone())
+            .map_err(|e| e.message())
+    }
+
+    pub(crate) fn secret_present(&self, name: &str) -> bool {
+        secret_present(&self.client, name)
+    }
+
+    pub(crate) fn secret_set(&self, name: &str, value: &str) -> Result<(), String> {
+        secret_set(&self.client, name, value)
+    }
+
+    pub(crate) fn secret_remove(&self, name: &str) -> Result<(), String> {
+        secret_remove(&self.client, name)
+    }
+}
+
+pub(crate) fn secret_present(client: &ochre_client::Client, name: &str) -> bool {
+    client
+        .call_blocking::<ochre_wire::method::SecretHas>(ochre_wire::SecretName {
+            name: name.to_owned(),
+        })
+        .is_ok_and(|p| p.present)
+}
+
+pub(crate) fn secret_set(
+    client: &ochre_client::Client,
+    name: &str,
+    value: &str,
+) -> Result<(), String> {
+    client
+        .call_blocking::<ochre_wire::method::SecretSetMethod>(ochre_wire::SecretSet {
+            name: name.to_owned(),
+            value: value.to_owned(),
+        })
+        .map(|_| ())
+        .map_err(|e| e.message())
+}
+
+pub(crate) fn secret_remove(client: &ochre_client::Client, name: &str) -> Result<(), String> {
+    client
+        .call_blocking::<ochre_wire::method::SecretRemove>(ochre_wire::SecretName {
+            name: name.to_owned(),
+        })
+        .map(|_| ())
+        .map_err(|e| e.message())
+}
+
+/// Gives `to` the value `from` holds; false when `from` holds none.
+pub(crate) fn secret_copy(client: &ochre_client::Client, from: &str, to: &str) -> bool {
+    client
+        .call_blocking::<ochre_wire::method::SecretCopyMethod>(ochre_wire::SecretCopy {
+            from: from.to_owned(),
+            to: to.to_owned(),
+        })
+        .is_ok_and(|p| p.present)
+}

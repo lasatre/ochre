@@ -2433,7 +2433,7 @@ impl AppState {
             .collect();
         match self.ochre.answer_usage_access(&answers) {
             Ok(()) => {
-                self.settings = self.ochre.settings();
+                self.settings = self.read_settings();
                 self.load_usage();
             }
             Err(e) => self.toast(

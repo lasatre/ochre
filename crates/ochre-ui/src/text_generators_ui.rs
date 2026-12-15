@@ -144,7 +144,7 @@ impl AppState {
                             .save_text_generator(generator, (!typed.is_empty()).then_some(typed))
                         {
                             Ok(()) => {
-                                state.settings = state.ochre.settings();
+                                state.settings = state.read_settings();
                                 state.extra.generators.editor = None;
                             }
                             Err(error) => {
@@ -558,7 +558,7 @@ fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .on_press(move |state: &mut AppState| {
                     let id = state.extra.generators.removing.take().unwrap_or_default();
                     if state.ochre.remove_text_generator(&id).is_ok() {
-                        state.settings = state.ochre.settings();
+                        state.settings = state.read_settings();
                     }
                 })
                 .build(kit)

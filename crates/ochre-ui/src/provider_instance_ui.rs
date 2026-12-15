@@ -104,7 +104,7 @@ impl AppState {
             .get(&kind)
             .map(|e| e.text.trim().to_owned())
             .unwrap_or_default();
-        let store = self.ochre.secrets();
+        let client = self.client.clone();
         let mut p = self.settings.provider(kind);
         p.display_name = (!name.is_empty()).then_some(name);
         p.accent = valid_accent(&accent);
@@ -135,14 +135,12 @@ impl AppState {
                 None => {
                     let secret = provider_env_secret(kind, &name);
                     if !value.is_empty() {
-                        let _ = store.set(&secret, &row.value.text);
+                        let _ = crate::client_calls::secret_set(&client, &secret, &row.value.text);
                         row.value.replace_text("");
                     } else if let Some(old) = row.saved.as_ref().filter(|old| **old != name) {
                         // A saved value follows its variable's new name.
                         let from = provider_env_secret(kind, old);
-                        if let Ok(Some(kept)) = store.get(&from) {
-                            let _ = store.set(&secret, &kept);
-                        }
+                        crate::client_calls::secret_copy(&client, &from, &secret);
                     } else if row.saved.is_none() {
                         continue;
                     }
@@ -158,7 +156,7 @@ impl AppState {
             if matches!(p.sensitive_env.get(old), Some(SensitiveVar::Local))
                 && !keep.contains(&secret)
             {
-                let _ = store.remove(&secret);
+                let _ = crate::client_calls::secret_remove(&client, &secret);
             }
         }
         p.env = env;

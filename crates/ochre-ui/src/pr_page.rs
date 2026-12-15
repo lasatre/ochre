@@ -235,8 +235,8 @@ impl AppState {
     /// Writes the list's controls (and views) to the settings file.
     pub(crate) fn save_pr_prefs(&mut self) {
         self.settings.pull_requests.list = self.settings.pull_requests.list.normalized();
-        if let Err(error) = self.ochre.update_settings(self.settings.clone()) {
-            self.settings_error = Some(error.to_string());
+        if let Err(error) = self.update_settings_via_client() {
+            self.settings_error = Some(error);
         }
     }
 

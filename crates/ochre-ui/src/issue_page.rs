@@ -217,8 +217,8 @@ impl AppState {
 
     pub(crate) fn save_issue_prefs(&mut self) {
         self.settings.issues.list = self.settings.issues.list.normalized();
-        if let Err(error) = self.ochre.update_settings(self.settings.clone()) {
-            self.settings_error = Some(error.to_string());
+        if let Err(error) = self.update_settings_via_client() {
+            self.settings_error = Some(error);
         }
     }
 

@@ -3,7 +3,7 @@ use crate::update::ClientUpdate;
 use ochre_core::{Project, Request, ThreadId};
 use ochre_wire::{
     ClientMessage, Method, Push, Replica, Reread, ServerMessage, Slices, ThreadSummary, ThreadView,
-    WireError, keybindings::Keybindings, themes::Theme,
+    WireError, keybindings::Keybindings, policy::ManagedPolicy, settings::Settings, themes::Theme,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -48,6 +48,8 @@ struct Inner {
     /// The key rules with the defaults merged in, built once per read of the slices.
     keybindings: Mutex<Arc<Keybindings>>,
     themes: Mutex<Arc<Vec<Theme>>>,
+    /// The managed policy rebuilt from the slice.
+    policy: Mutex<Arc<ManagedPolicy>>,
     topics: Mutex<Topics>,
     runtime: tokio::runtime::Handle,
     #[cfg_attr(
@@ -108,6 +110,7 @@ impl Client {
             slices: Mutex::default(),
             keybindings: Mutex::default(),
             themes: Mutex::default(),
+            policy: Mutex::default(),
             topics: Mutex::default(),
             runtime: runtime.clone(),
             timeout,
@@ -234,7 +237,52 @@ impl Client {
             .unwrap_or_else(|e| e.into_inner()) = Arc::new(slices.keybindings.clone().with_rules());
         *self.inner.themes.lock().unwrap_or_else(|e| e.into_inner()) =
             Arc::new(slices.custom_themes.clone());
+        *self.inner.policy.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(
+            ManagedPolicy::from_document(&slices.policy.path, slices.policy.document.clone())
+                .unwrap_or_default(),
+        );
         *self.inner.slices.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(slices);
+    }
+
+    /// The effective settings as of the last read (defaults when the session may not read them).
+    pub fn settings(&self) -> Settings {
+        self.slices().settings.clone().unwrap_or_default()
+    }
+
+    /// The revision [`Self::settings`] was read at; a write that names it is refused when the
+    /// settings moved on.
+    pub fn settings_revision(&self) -> u64 {
+        self.slices().settings_revision
+    }
+
+    /// The managed policy in force on the host.
+    pub fn policy(&self) -> Arc<ManagedPolicy> {
+        self.inner
+            .policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// What the host says of itself: its data folder and MCP port.
+    pub fn host_info(&self) -> ochre_wire::HostInfo {
+        self.slices().host.clone()
+    }
+
+    /// Saves settings and keeps what the host stored, so the next read sees it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn update_settings_blocking(&self, settings: Settings) -> Result<(), ClientError> {
+        let saved = self.call_blocking::<ochre_wire::method::SettingsUpdateMethod>(
+            ochre_wire::SettingsUpdate {
+                settings,
+                revision: Some(self.settings_revision()),
+            },
+        )?;
+        let mut slices = (*self.slices()).clone();
+        slices.settings = Some(saved.settings);
+        slices.settings_revision = saved.revision;
+        self.keep(slices);
+        Ok(())
     }
 
     /// Reads the slices again, so what a change just did is what the next read sees.
@@ -630,7 +678,7 @@ impl Inner {
     fn in_slices(topic: &Reread) -> bool {
         matches!(
             topic,
-            Reread::Cleanup | Reread::Themes | Reread::Keybindings
+            Reread::Cleanup | Reread::Themes | Reread::Keybindings | Reread::Settings
         )
     }
 }

@@ -26,7 +26,7 @@ impl AppState {
 }
 
 pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
-    MANAGED.with(|m| *m.borrow_mut() = Some(state.ochre.managed_policy().clone()));
+    MANAGED.with(|m| *m.borrow_mut() = Some((*state.client.policy()).clone()));
     let diagnostics_shown =
         state.diagnostics.open && PAGES.get(state.settings_page) == Some(&"Maintenance");
     let licenses_shown =
@@ -184,7 +184,7 @@ impl AppState {
 /// The index's page list: every page whose rows come from `settings_row` / `plain_row`.
 pub(crate) fn build_page_rows(state: &AppState, kit: &Kit, page: &str) {
     PROJECT_SCOPE.set(false);
-    MANAGED.with(|m| *m.borrow_mut() = Some(state.ochre.managed_policy().clone()));
+    MANAGED.with(|m| *m.borrow_mut() = Some((*state.client.policy()).clone()));
     let mut overlays = Vec::new();
     let _ = page_content(state, kit, &mut overlays, page, false);
 }
@@ -432,7 +432,7 @@ const SCOPED_PAGES: [&str; 9] = [
 
 thread_local! {
     /// The managed policy while the settings page builds, for rows it locks.
-    static MANAGED: std::cell::RefCell<Option<ochre_engine::policy::ManagedPolicy>> =
+    static MANAGED: std::cell::RefCell<Option<ochre_wire::policy::ManagedPolicy>> =
         const { std::cell::RefCell::new(None) };
     /// A project is picked on a scoped page: rows it cannot override go inert.
     static PROJECT_SCOPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1405,7 +1405,7 @@ fn projects_import_row(kit: &Kit) -> El {
 /// T3's About page: the version and the way back to the Welcome page.
 /// T3's Organization row: shown only when a policy manages this machine.
 fn organization_row(state: &AppState, kit: &Kit) -> Option<El> {
-    let policy = state.ochre.managed_policy();
+    let policy = state.client.policy();
     let organization = policy.organization()?;
     let help = policy.support_url().map(|url| {
         let url = url.to_owned();
@@ -1668,14 +1668,14 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
 /// The rows of a provider card the managed policy owns: Enabled when the provider is not
 /// allowed, and the launch settings a pin or the permission ceiling takes over.
 fn provider_locks(state: &AppState, kind: ProviderKind, rows: Vec<El>) -> Vec<El> {
-    let policy = state.ochre.managed_policy();
+    let policy = state.client.policy();
     if !policy.is_managed() {
         return rows;
     }
     let fields = policy
         .providers()
         .locked_instance_fields()
-        .remove(ochre_engine::policy::driver_of(kind))
+        .remove(ochre_wire::policy::driver_of(kind))
         .unwrap_or_default();
     let organization = policy.organization().unwrap_or_default().to_owned();
     let locked = |name: &str| {

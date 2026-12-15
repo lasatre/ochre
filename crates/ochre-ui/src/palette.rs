@@ -910,7 +910,9 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
         }
         Some(View::NewProject) => {
             if !query.is_empty() {
-                let dir = state.ochre.config().home.join("projects").join(&query);
+                let dir = std::path::PathBuf::from(state.client.host_info().home)
+                    .join("projects")
+                    .join(&query);
                 push(
                     &mut groups,
                     msg!("New project"),

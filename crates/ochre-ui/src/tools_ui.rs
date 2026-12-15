@@ -414,7 +414,7 @@ impl AppState {
     fn after_tools_change(&mut self, result: Result<(), String>) {
         match result {
             Ok(()) => {
-                self.settings = self.ochre.settings();
+                self.settings = self.read_settings();
                 self.server_editor = None;
             }
             Err(e) => {

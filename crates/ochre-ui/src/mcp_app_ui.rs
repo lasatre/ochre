@@ -375,7 +375,7 @@ impl AppState {
         let spec = ochre_webview::ViewSpec {
             tab_id: "mcp-app-dialog".to_owned(),
             zoom: 1.0,
-            data_dir: Some(self.ochre.config().home.join("browser").join("capture")),
+            data_dir: Some(self.platform.data_dir().join("browser").join("capture")),
             incognito: true,
             sandbox: Some(ochre_webview::Sandbox {
                 proxy_port,

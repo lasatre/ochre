@@ -697,7 +697,7 @@ impl AppState {
             Some(ochre_engine::milestones::iso(crate::view::now_millis()));
         self.save_settings();
         if self.settings_error.take().is_some() {
-            self.settings = self.ochre.settings();
+            self.settings = self.read_settings();
             return false;
         }
         true
@@ -820,7 +820,7 @@ impl AppState {
                 true,
                 ochre_engine::source_control::Cta::None,
             );
-            self.settings = self.ochre.settings();
+            self.settings = self.read_settings();
             return;
         }
         match target {

@@ -654,7 +654,7 @@ impl AppState {
 
     /// Takes the engine's list of added agents (it changed outside the settings page).
     pub(crate) fn reload_acp_agents(&mut self) {
-        self.settings.acp_agents = self.ochre.settings().acp_agents;
+        self.settings.acp_agents = self.read_settings().acp_agents;
         self.acp_edits = agent_edits(&self.settings.acp_agents);
         self.check_acp_agents();
     }
