@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Record, Speed};
+pub use ochre_wire::usage::PriceOverride;
 
 pub const RATES_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
@@ -239,42 +240,28 @@ impl RateTable {
     }
 }
 
-/// A user's price for a model, per million tokens (T3's `usagePriceOverrides`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PriceOverride {
-    pub input_cost_per_million_tokens: f64,
-    pub output_cost_per_million_tokens: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_cost_per_million_tokens: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_cost_per_million_tokens: Option<f64>,
-}
-
-impl PriceOverride {
-    fn rate(&self) -> ModelRate {
-        let m = 1e-6;
-        let input = self.input_cost_per_million_tokens * m;
-        let write = self
-            .cache_write_cost_per_million_tokens
-            .map_or(input, |w| w * m);
-        let standard = Rates {
-            input,
-            output: self.output_cost_per_million_tokens * m,
-            cache_read: self
-                .cache_read_cost_per_million_tokens
-                .map_or(input, |r| r * m),
-            cache_write: write,
-            cache_write_1h: write,
-        };
-        ModelRate {
-            base: SpeedRates {
-                standard,
-                fast: None,
-                ultrafast: None,
-            },
-            tiers: vec![],
-        }
+fn override_rate(price: &PriceOverride) -> ModelRate {
+    let m = 1e-6;
+    let input = price.input_cost_per_million_tokens * m;
+    let write = price
+        .cache_write_cost_per_million_tokens
+        .map_or(input, |w| w * m);
+    let standard = Rates {
+        input,
+        output: price.output_cost_per_million_tokens * m,
+        cache_read: price
+            .cache_read_cost_per_million_tokens
+            .map_or(input, |r| r * m),
+        cache_write: write,
+        cache_write_1h: write,
+    };
+    ModelRate {
+        base: SpeedRates {
+            standard,
+            fast: None,
+            ultrafast: None,
+        },
+        tiers: vec![],
     }
 }
 
@@ -330,7 +317,7 @@ pub fn price(
     table: &RateTable,
     overrides: &BTreeMap<String, PriceOverride>,
 ) -> Priced {
-    let own = overrides.get(rec.model.trim()).map(PriceOverride::rate);
+    let own = overrides.get(rec.model.trim()).map(override_rate);
     let reported = if own.is_some() {
         None
     } else {

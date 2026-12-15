@@ -28,6 +28,7 @@ pub mod themes;
 pub mod thread_notify;
 pub mod tools;
 pub mod trace_diagnostics;
+pub mod usage;
 pub mod voice;
 
 pub use access::*;
