@@ -21,6 +21,7 @@ mod scope;
 mod terminal;
 pub mod themes;
 pub mod trace_diagnostics;
+pub mod voice;
 
 pub use access::*;
 pub use dto::*;

@@ -2,17 +2,9 @@
 //! that corrects near-misses (T3's `customWords.ts` and `resolveSpeechVocabulary`).
 
 use fancy_regex::Regex;
-use serde::{Deserialize, Serialize};
+pub use ochre_wire::voice::CustomWord;
 use std::collections::HashSet;
 use unicode_normalization::UnicodeNormalization;
-
-/// One dictionary entry: the spelling you want, and misspellings that become it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CustomWord {
-    pub term: String,
-    #[serde(default)]
-    pub aliases: Vec<String>,
-}
 
 /// T3's limits: 100 entries, 8 aliases each, 50 characters a spelling.
 pub const MAX_ENTRIES: usize = 100;

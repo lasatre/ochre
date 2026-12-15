@@ -11,51 +11,7 @@ use crate::language;
 use crate::options::TranscriptionOptions;
 use crate::words;
 use crate::{filler, wav};
-
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    OpenAi,
-    Xai,
-    OpenRouter,
-}
-
-impl Provider {
-    pub const ALL: [Provider; 3] = [Provider::OpenAi, Provider::Xai, Provider::OpenRouter];
-
-    /// T3's id (`openai`, `xai`, `openrouter`).
-    pub fn id(self) -> &'static str {
-        match self {
-            Provider::OpenAi => "openai",
-            Provider::Xai => "xai",
-            Provider::OpenRouter => "openrouter",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|p| p.id() == id)
-    }
-
-    /// T3's `CLOUD_SPEECH_LABELS`.
-    pub fn label(self) -> &'static str {
-        match self {
-            Provider::OpenAi => "OpenAI",
-            Provider::Xai => "Grok Voice Transcribe",
-            Provider::OpenRouter => "OpenRouter",
-        }
-    }
-
-    /// T3's `CLOUD_SPEECH_PROVIDER_NAMES`.
-    pub fn company(self) -> &'static str {
-        match self {
-            Provider::OpenAi => "OpenAI",
-            Provider::Xai => "xAI",
-            Provider::OpenRouter => "OpenRouter",
-        }
-    }
-}
+pub use ochre_wire::voice::CloudProvider as Provider;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {

@@ -1,25 +1,13 @@
 //! The microphone priority list (T3's `microphoneOrder.ts`): voice input uses the first
 //! connected microphone in it, System default always counts as connected.
 
-use serde::{Deserialize, Serialize};
+pub use ochre_wire::voice::MicEntry as Entry;
 
 /// A microphone the system reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Microphone {
     pub id: String,
     pub label: String,
-}
-
-/// One row of the priority list.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum Entry {
-    Default,
-    Device {
-        #[serde(rename = "deviceId")]
-        device_id: String,
-        label: String,
-    },
 }
 
 pub fn key(entry: &Entry) -> String {

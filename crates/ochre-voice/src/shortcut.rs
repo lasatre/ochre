@@ -1,38 +1,10 @@
 //! The dictation shortcut's modes (T3's `useDictationShortcut.ts`): in Auto a tap toggles and a
 //! hold records while held; Hold always ends on release; Toggle never does.
 
-use serde::{Deserialize, Serialize};
+pub use ochre_wire::voice::ShortcutMode as Mode;
 
 /// T3's `HOLD_THRESHOLD_MS`: a press held this long counts as a hold.
 pub const HOLD_THRESHOLD_MS: u64 = 300;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    #[default]
-    Auto,
-    Hold,
-    Toggle,
-}
-
-impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Auto, Mode::Hold, Mode::Toggle];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Mode::Auto => "auto",
-            Mode::Hold => "hold",
-            Mode::Toggle => "toggle",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|m| m.id() == id)
-            .unwrap_or_default()
-    }
-}
 
 /// Whether releasing the key finishes the dictation that this press started.
 pub fn finishes_on_release(mode: Mode, held_ms: u64) -> bool {

@@ -19,8 +19,7 @@ use crate::language::{Languages, WHISPER_LANGUAGES};
 /// The repository every catalog file comes from, and the revision they are pinned to.
 pub const REPOSITORY: &str = "ggerganov/whisper.cpp";
 pub const REVISION: &str = "5359861c739e955e79d9a303bcbc70fb988958b1";
-/// The model first-run setup and a fresh install select.
-pub const DEFAULT_MODEL_ID: &str = "ggml-small-q5_1";
+pub use ochre_wire::voice::DEFAULT_MODEL_ID;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Coverage {

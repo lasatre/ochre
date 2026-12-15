@@ -8,7 +8,6 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 use crate::dictation::{Backend, ErrorCode, Failure};
@@ -16,98 +15,13 @@ use crate::models::{Model, Progress, Store};
 use crate::options::TranscriptionOptions;
 use crate::{filler, gate, language, words};
 
-/// T3's `SpeechModelUnloadTimeout`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Unload {
-    Never,
-    Immediately,
-    #[serde(rename = "min_2")]
-    Min2,
-    #[serde(rename = "min_5")]
-    Min5,
-    #[serde(rename = "min_10")]
-    Min10,
-    #[default]
-    #[serde(rename = "min_15")]
-    Min15,
-    #[serde(rename = "hour_1")]
-    Hour1,
+/// Whether this build can use a graphics card at all.
+pub const GPU_BUILT: bool = cfg!(feature = "gpu");
+
+fn use_gpu(acceleration: Acceleration) -> bool {
+    GPU_BUILT && acceleration == Acceleration::Auto
 }
-
-impl Unload {
-    pub const ALL: [Unload; 7] = [
-        Unload::Never,
-        Unload::Immediately,
-        Unload::Min2,
-        Unload::Min5,
-        Unload::Min10,
-        Unload::Min15,
-        Unload::Hour1,
-    ];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Unload::Never => "never",
-            Unload::Immediately => "immediately",
-            Unload::Min2 => "min_2",
-            Unload::Min5 => "min_5",
-            Unload::Min10 => "min_10",
-            Unload::Min15 => "min_15",
-            Unload::Hour1 => "hour_1",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|u| u.id() == id)
-            .unwrap_or_default()
-    }
-
-    /// How long the model sits idle before it unloads; `None` keeps it.
-    pub fn after(self) -> Option<Duration> {
-        match self {
-            Unload::Never => None,
-            Unload::Immediately => Some(Duration::ZERO),
-            Unload::Min2 => Some(Duration::from_secs(2 * 60)),
-            Unload::Min5 => Some(Duration::from_secs(5 * 60)),
-            Unload::Min10 => Some(Duration::from_secs(10 * 60)),
-            Unload::Min15 => Some(Duration::from_secs(15 * 60)),
-            Unload::Hour1 => Some(Duration::from_secs(60 * 60)),
-        }
-    }
-}
-
-/// Whether the engine may use a graphics card (`auto`) or never (`cpu`). This build has no GPU
-/// backend unless it was built with the `gpu` feature.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Acceleration {
-    #[default]
-    Auto,
-    Cpu,
-}
-
-impl Acceleration {
-    pub fn id(self) -> &'static str {
-        match self {
-            Acceleration::Auto => "auto",
-            Acceleration::Cpu => "cpu",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Self {
-        if id == "cpu" { Self::Cpu } else { Self::Auto }
-    }
-
-    /// Whether this build can use a graphics card at all.
-    pub const GPU_BUILT: bool = cfg!(feature = "gpu");
-
-    fn use_gpu(self) -> bool {
-        Self::GPU_BUILT && self == Acceleration::Auto
-    }
-}
+pub use ochre_wire::voice::{Acceleration, Unload};
 
 struct Job {
     path: PathBuf,
@@ -143,7 +57,7 @@ static HOOKS: Once = Once::new();
 fn load(path: &std::path::Path, acceleration: Acceleration) -> Result<Loaded, String> {
     HOOKS.call_once(whisper_rs::install_logging_hooks);
     let mut params = WhisperContextParameters::default();
-    params.use_gpu(acceleration.use_gpu());
+    params.use_gpu(use_gpu(acceleration));
     let context = WhisperContext::new_with_params(path, params)
         .map_err(|e| format!("Could not load the speech model: {e}"))?;
     Ok(Loaded {
@@ -577,7 +491,7 @@ mod tests {
 
     #[test]
     fn this_build_has_no_gpu_backend_unless_asked() {
-        assert_eq!(Acceleration::GPU_BUILT, cfg!(feature = "gpu"));
+        assert_eq!(GPU_BUILT, cfg!(feature = "gpu"));
         assert_eq!(Acceleration::from_id("cpu"), Acceleration::Cpu);
         assert_eq!(Acceleration::from_id("anything"), Acceleration::Auto);
     }
