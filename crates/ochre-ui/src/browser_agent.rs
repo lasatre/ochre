@@ -276,10 +276,13 @@ impl PageLink for WindowLink {
 }
 
 impl AppState {
-    /// Makes the window the host of the agent browser tools.
-    pub(crate) fn register_agent_browser(&mut self, wake: rune::Waker) {
-        let host = WindowHost::new(self.sender.clone(), wake, self.browser.shown_tabs.clone());
-        self.ochre.set_preview_host(Some(Arc::new(host)));
+    /// The window as the host of the agent browser tools; the host runner claims the role with it.
+    pub(crate) fn agent_browser_host(&self, wake: rune::Waker) -> Arc<dyn PreviewHost> {
+        Arc::new(WindowHost::new(
+            self.sender.clone(),
+            wake,
+            self.browser.shown_tabs.clone(),
+        ))
     }
 
     /// Runs one request of the tools, on the UI thread.
@@ -592,7 +595,10 @@ impl AppState {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if *shown != now {
+            let mut tabs: Vec<String> = now.iter().cloned().collect();
+            tabs.sort();
             *shown = now;
+            self.client.host_shown(tabs);
         }
     }
 }

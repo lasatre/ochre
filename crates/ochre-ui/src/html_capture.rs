@@ -171,14 +171,13 @@ impl PageLink for CaptureLink {
 }
 
 impl AppState {
-    /// Makes the window the host of the HTML capture view.
-    pub(crate) fn register_html_host(&mut self, wake: rune::Waker) {
-        let host = WindowHtmlHost {
+    /// The window as the host of the HTML capture view; the host runner claims the role with it.
+    pub(crate) fn html_capture_host(&self, wake: rune::Waker) -> Arc<dyn HtmlHost> {
+        Arc::new(WindowHtmlHost {
             sender: self.sender.clone(),
             wake,
             proxy: self.browser.html.proxy.clone(),
-        };
-        self.ochre.set_html_host(Some(Arc::new(host)));
+        })
     }
 
     /// Runs one request of the capture drive, on the UI thread.

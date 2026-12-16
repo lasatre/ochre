@@ -1108,8 +1108,11 @@ impl AppState {
     pub(crate) fn setup(&mut self, wake: Waker) {
         self.wake = wake.clone();
         self.sync_snap_shot_hook();
-        self.register_agent_browser(wake.clone());
-        self.register_html_host(wake.clone());
+        let (preview, html) = (
+            self.agent_browser_host(wake.clone()),
+            self.html_capture_host(wake.clone()),
+        );
+        crate::host_runner::HostRunner::start(self.client.clone(), preview, html, &self.rt);
         self.warn_settings_recovered();
         let mut updates = self.ochre.subscribe();
         let sender = self.sender.clone();

@@ -8,7 +8,7 @@ auth_ui.rs	1	0
 background_ui.rs	2	1
 boring_sidebar.rs	0	1
 branches.rs	0	2
-browser_agent.rs	1	1
+browser_agent.rs	0	1
 browser_annotate.rs	1	0
 browser_auth.rs	0	1
 browser_profiles.rs	0	1
@@ -25,7 +25,8 @@ fanout.rs	2	3
 files.rs	0	1
 git_actions.rs	0	1
 goal_ui.rs	1	0
-html_capture.rs	1	5
+host_runner.rs	0	2
+html_capture.rs	0	5
 html_dialog.rs	0	5
 html_row.rs	1	0
 issue_detail.rs	2	1
