@@ -1,0 +1,7 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},
+{"t":0.8,"type":"tap","key":"new-thread"},
+{"t":1.4,"type":"mark","name":"draft"},
+{"t":1.6,"type":"tap","key":"composer"},
+{"t":1.8,"type":"type","text":"a brand new thread","every":0.01},
+{"t":2.2,"type":"key","name":"Enter"},
+{"t":6.0,"type":"mark","name":"created"}]}

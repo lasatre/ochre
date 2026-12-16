@@ -8,6 +8,9 @@
 //!   `ask2` adds a second, multi-select question.
 //! - `OCHRE_FAKE_CLAUDE_GUIDE=<file>`: the JSON a review guide run returns (one bare stop by default);
 //!   `OCHRE_FAKE_CLAUDE_ONESHOT_LOG=<file>` records the flags, folder and prompt of the last guide run.
+//! - `stream:<chunks>[:<ms>]`: streams a reply of that many text deltas (a word each, `ms` apart,
+//!   2 by default) and ends the turn, for watching a long reply arrive.
+//! - `bulk:<n>`: shows `n` tool calls with 200 bytes of output each in one turn, a long thread in one send.
 //! - `fail`: ends the turn with an error result.
 //! - `OCHRE_FAKE_CLAUDE_FAIL_FORK=1`: `--fork-session` exits at once, the way a missing session does.
 //! - `hang`: waits until it receives an interrupt.
@@ -538,6 +541,33 @@ impl Fake {
             && (argument.is_empty() || argument.starts_with(char::is_whitespace))
         {
             self.goal_turn(argument.trim());
+        } else if let Some(spec) = prompt.trim().strip_prefix("stream:") {
+            let (chunks, every) = spec.split_once(':').unwrap_or((spec, "2"));
+            let (chunks, every): (usize, u64) =
+                (chunks.parse().unwrap_or(10), every.parse().unwrap_or(2));
+            let text: String = (0..chunks).map(|i| format!("word{i} ")).collect();
+            for i in 0..chunks {
+                emit(&json!({
+                    "type": "stream_event",
+                    "parent_tool_use_id": null,
+                    "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": format!("word{i} ") } },
+                }));
+                std::thread::sleep(std::time::Duration::from_millis(every));
+            }
+            self.assistant(json!({ "type": "text", "text": text }));
+            self.result(None);
+        } else if let Some(count) = prompt.trim().strip_prefix("bulk:") {
+            let count: usize = count.parse().unwrap_or(10);
+            for i in 0..count {
+                self.tool_round(
+                    "Bash",
+                    json!({ "command": format!("echo {i}") }),
+                    &format!("{i}: {}", "x".repeat(200)),
+                    false,
+                );
+            }
+            self.text(&format!("did {count} calls"));
+            self.result(None);
         } else if prompt.trim() == "fail" {
             self.result(Some("boom"));
         } else if prompt.trim() == "hang" {

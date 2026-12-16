@@ -1,0 +1,11 @@
+{"events":[{"t":0.3,"type":"key","cmd":true,"name":"k"},
+{"t":0.5,"type":"type","text":"add proj"},
+{"t":0.9,"type":"key","name":"Enter"},
+{"t":1.4,"type":"mark","name":"sources"},
+{"t":1.6,"type":"tap","key":"palette-row-1"},
+{"t":2.4,"type":"mark","name":"browse"},
+{"t":2.6,"type":"key","cmd":true,"name":"a"},
+{"t":2.7,"type":"type","text":"FILES_DIR","every":0.004},
+{"t":3.7,"type":"mark","name":"typed"},
+{"t":3.8,"type":"key","name":"Enter"},
+{"t":6.0,"type":"mark","name":"added"}]}
