@@ -5168,6 +5168,104 @@ async fn a_summary_carries_what_the_window_used_to_read_from_the_state() {
     assert!(same(&side).is_none());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_names_the_turns_and_words_the_window_asked_the_state_for() {
+    let e = env().await;
+    let summary = |id: &ThreadId| e.ochre.thread_summaries(std::slice::from_ref(id)).remove(0);
+    // The functions the window ran over the state, kept here as the oracle.
+    let fork_point = |id: &ThreadId| {
+        e.ochre.read(|s| {
+            s.turns_of(id)
+                .filter(|t| !t.status.is_open())
+                .last()
+                .map(|t| t.id.clone())
+        })
+    };
+    let diff_turn = |id: &ThreadId| {
+        e.ochre.read(|s| {
+            s.turns_of(id)
+                .filter(|t| !t.status.is_open() && ochre_wire::turn_signature(t).is_some())
+                .max_by_key(|t| t.created_at)
+                .map(|t| (t.id.clone(), ochre_wire::turn_signature(t).unwrap()))
+        })
+    };
+    let completed = |id: &ThreadId| {
+        e.ochre
+            .read(|s| ochre_core::merge::latest_completed_at(s, id).is_some())
+    };
+
+    // A thread with a turn that wrote, then one that did not: two ended turns, one that diffs.
+    let (thread, _) = e.launch("write:a.txt=one").await;
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    e.send(&thread, "second message").await;
+    e.settled(&thread).await;
+    let s = summary(&thread);
+    assert_eq!(s.fork_turn, fork_point(&thread));
+    assert!(s.fork_turn.is_some() && s.diff_turn.is_some());
+    assert_eq!(s.diff_turn.map(|d| (d.id, d.signature)), diff_turn(&thread));
+    assert_eq!(s.has_completed_turn, completed(&thread));
+
+    // A thread that failed has a turn to fork from, never one that completed.
+    let (failed, _) = e.launch("fail").await;
+    let s = summary(&failed);
+    assert_eq!(s.fork_turn, fork_point(&failed));
+    assert_eq!(s.has_completed_turn, completed(&failed));
+    assert_eq!(s.diff_turn.map(|d| (d.id, d.signature)), diff_turn(&failed));
+
+    // A thread still working has none of them yet.
+    let (hanging, _) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::FullAccess,
+            prompt: Some("hang".into()),
+            delegated_from: None,
+        })
+        .await
+        .unwrap();
+    until_running(&e, &hanging).await;
+    assert_eq!(summary(&hanging).fork_turn, fork_point(&hanging));
+    assert_eq!(summary(&hanging).fork_turn, None);
+    e.ochre.interrupt(&hanging).await.unwrap();
+
+    // What a provider's subagent last said is carried for it alone.
+    let (parent, _) = e.launch("subagent").await;
+    let child = e.ochre.read(|s| {
+        s.threads
+            .values()
+            .find(|t| {
+                t.provider_subagent
+                    .as_ref()
+                    .is_some_and(|p| p.parent_thread_id == parent)
+            })
+            .map(|t| t.id.clone())
+            .expect("a child thread")
+    });
+    let last_said = e.ochre.read(|s| {
+        s.items
+            .values()
+            .filter(|i| i.thread_id == child)
+            .filter_map(|i| match &i.kind {
+                ItemKind::AssistantText { text } => Some(text.clone()),
+                _ => None,
+            })
+            .next_back()
+    });
+    assert!(last_said.is_some());
+    assert_eq!(summary(&child).last_reply, last_said);
+    assert_eq!(summary(&parent).last_reply, None);
+}
+
 fn goal_of(e: &Env, thread: &ThreadId) -> Option<ProviderGoal> {
     e.ochre
         .read(|s| s.threads.get(thread).and_then(|t| t.goal.clone()))

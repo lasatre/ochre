@@ -57,6 +57,9 @@ fn summary(state: &State, id: &ThreadId) -> ThreadSummary {
         has_completed_turn: false,
         has_user_message: false,
         child_status: None,
+        fork_turn: None,
+        diff_turn: None,
+        last_reply: None,
     }
 }
 
@@ -65,7 +68,15 @@ fn the_derived_summary_fields_round_trip_and_stay_off_the_wire_when_empty() {
     let (state, id) = sample();
     let quiet = summary(&state, &id);
     let text = serde_json::to_string(&quiet).unwrap();
-    for field in ["notice", "timing", "last_failed", "child_status"] {
+    for field in [
+        "notice",
+        "timing",
+        "last_failed",
+        "child_status",
+        "fork_turn",
+        "diff_turn",
+        "last_reply",
+    ] {
         assert!(!text.contains(field), "{field} in {text}");
     }
     roundtrip(&quiet);
@@ -87,6 +98,12 @@ fn the_derived_summary_fields_round_trip_and_stay_off_the_wire_when_empty() {
         has_completed_turn: true,
         has_user_message: true,
         child_status: Some(ChildStatus::Waiting),
+        fork_turn: Some("t1".into()),
+        diff_turn: Some(DiffTurn {
+            id: "t2".into(),
+            signature: "a:b".into(),
+        }),
+        last_reply: Some("done".into()),
         ..quiet
     };
     roundtrip(&busy);

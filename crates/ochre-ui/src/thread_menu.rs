@@ -20,8 +20,8 @@ impl AppState {
 
     /// Whether a thread has a run that finished on its own, so "Mark unread" can offer itself.
     pub(crate) fn can_mark_unread(&self, thread: &ThreadId) -> bool {
-        self.ochre
-            .read(|s| ochre_core::merge::latest_completed_at(s, thread).is_some())
+        self.summary_of(thread)
+            .is_some_and(|s| s.has_completed_turn)
     }
 
     /// T3's `thread.mark-unread`.

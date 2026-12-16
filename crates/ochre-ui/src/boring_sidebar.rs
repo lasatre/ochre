@@ -286,6 +286,9 @@ mod tests {
             has_completed_turn: false,
             has_user_message: false,
             child_status: None,
+            fork_turn: None,
+            diff_turn: None,
+            last_reply: None,
         };
         assert_eq!(row_status(&summary, false), RowStatus::Quiet);
         summary.unread = true;

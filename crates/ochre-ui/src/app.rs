@@ -324,7 +324,13 @@ pub(crate) enum Incoming {
     /// The engine's message search answered (`None` when it failed).
     MessageHits {
         key: String,
-        matches: Option<Vec<ochre_engine::thread_search::Match>>,
+        matches: Option<Vec<ochre_wire::thread_search::Match>>,
+    },
+    /// The tool approvals under the open thread (see `sync_family`).
+    Family {
+        thread: ThreadId,
+        asked: u64,
+        requests: Vec<(String, ochre_core::Request)>,
     },
     MentionsFound {
         pane: crate::composer::Pane,
@@ -522,6 +528,7 @@ pub(crate) struct AppState {
     pub(crate) selection: Box<crate::thread_select::Selection>,
     /// Message search answers for the sidebar and the palette.
     pub(crate) finds: Box<crate::thread_find::Finds>,
+    pub(crate) family: Box<crate::relationships_ui::Family>,
     pub(crate) ochre: Ochre,
     pub(crate) rt: Handle,
     /// This window's link to the engine (ADR-033); areas move onto it step by step.
@@ -891,6 +898,7 @@ impl AppState {
             scope_picker: None,
             selection: Box::default(),
             finds: Box::default(),
+            family: Box::default(),
             ochre,
             rt,
             client,
@@ -1898,6 +1906,14 @@ impl AppState {
                     changed = true;
                     self.link_pr_done(result);
                 }
+                Incoming::Family {
+                    thread,
+                    asked,
+                    requests,
+                } => {
+                    changed = true;
+                    self.family_arrived(thread, asked, requests);
+                }
                 Incoming::MessageHits { key, matches } => {
                     changed = true;
                     self.message_hits_arrived(key, matches);
@@ -2071,6 +2087,7 @@ impl AppState {
         self.sync_workspace();
         self.sync_diffs();
         self.sync_refs(false);
+        self.sync_family();
     }
 
     pub(crate) fn location(&self) -> Option<Location> {
@@ -3876,7 +3893,7 @@ impl AppState {
     /// T3's sidebar meta line: what the thread's latest run changed, once loaded.
     pub(crate) fn latest_diff(&self, thread_id: &ThreadId) -> Option<(u64, u64)> {
         let turn = self.latest_diff_turn(thread_id)?;
-        let key = DiffScope::turn(thread_id.clone(), turn.id).key();
+        let key = DiffScope::turn(thread_id.clone(), turn.id.clone()).key();
         match &self.diffs.get(&key)?.load {
             DiffLoad::Loaded(files) => {
                 let totals = files
@@ -5887,14 +5904,22 @@ impl AppState {
             .find(|s| &s.thread.id == id)
     }
 
+    /// The folder a thread works in: its worktree, else its project's.
+    pub(crate) fn thread_cwd(&self, id: &ThreadId) -> Option<String> {
+        let thread = &self.summary_of(id)?.thread;
+        match &thread.worktree {
+            Some(worktree) => Some(worktree.path.clone()),
+            None => self
+                .projects
+                .iter()
+                .find(|p| p.id == thread.project_id)
+                .map(|p| p.root.clone()),
+        }
+    }
+
     /// The last finished turn the provider can branch from, if any.
     pub(crate) fn fork_point(&self, thread_id: &ThreadId) -> Option<ochre_core::TurnId> {
-        self.ochre.read(|s| {
-            s.turns_of(thread_id)
-                .filter(|t| !t.status.is_open())
-                .last()
-                .map(|t| t.id.clone())
-        })
+        self.summary_of(thread_id)?.fork_turn.clone()
     }
 
     /// Starts a new thread from the thread's last finished turn (T3 "Fork").

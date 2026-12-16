@@ -600,10 +600,10 @@ impl AppState {
     /// `useOpenIssueLink`); Ctrl and middle clicks never come here. From a thread it is a tab of
     /// the right panel; elsewhere it is selected on the issues page.
     pub(crate) fn open_issue_link(&mut self, url: &str, _tx: &mut Tx) -> bool {
-        let preferred = self.selected.as_ref().and_then(|t| {
-            self.ochre
-                .read(|s| s.threads.get(t).map(|t| t.project_id.clone()))
-        });
+        let preferred = self
+            .selected
+            .as_ref()
+            .and_then(|t| Some(self.summary_of(t)?.thread.project_id.clone()));
         let Some(target) = self.issue_link_target(url, preferred.as_ref()) else {
             return false;
         };

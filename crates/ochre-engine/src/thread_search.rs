@@ -6,37 +6,15 @@
 use std::collections::BTreeMap;
 
 use ochre_core::{ItemKind, Millis, ProjectId, State, ThreadId};
-use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
 
-pub const QUERY_MIN: usize = 2;
-pub const QUERY_MAX: usize = 200;
-pub const LIMIT_MAX: usize = 50;
 const SNIPPET: usize = 240;
 const SNIPPET_LEAD: usize = 24;
 // Without an index, the newest messages are scanned.
 const MESSAGES_SCANNED: usize = 20_000;
 const DAY_MS: f64 = 86_400_000.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Source {
-    Title,
-    User,
-    Assistant,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct Match {
-    pub thread_id: ThreadId,
-    pub project_id: ProjectId,
-    pub title: String,
-    pub source: Source,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub snippet: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message_created_at: Option<Millis>,
-}
+pub use ochre_wire::thread_search::{LIMIT_MAX, Match, QUERY_MAX, QUERY_MIN, Source};
 
 /// T3's `foldSearchQuery`: accents and case folded, whitespace collapsed.
 pub fn fold(text: &str) -> String {

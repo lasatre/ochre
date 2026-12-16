@@ -137,6 +137,8 @@ macro_rules! method_table {
             thread_idle_compaction: ThreadIdleCompaction($crate::threads::CompactionParams) -> SendResult, Operate;
             plan_implement: PlanImplement($crate::threads::ImplementParams) -> SendResult, Operate;
             secret_answer: SecretAnswerMethod($crate::threads::SecretAnswerParams) -> Empty, Operate;
+            thread_family_requests: ThreadFamilyRequests(ThreadParams) -> $crate::threads::FamilyRequests, Read;
+            thread_search: ThreadSearch($crate::thread_search::SearchParams) -> $crate::thread_search::Matches, Read;
             thread_restore_isolated: ThreadRestoreIsolated(ThreadParams) -> $crate::threads::Flag, Read;
             thread_sole_worktree: ThreadSoleWorktree(ThreadParams) -> $crate::threads::SoleWorktree, Read;
             catalog_load: CatalogLoad(Empty) -> Empty, Read;

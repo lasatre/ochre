@@ -560,9 +560,8 @@ fn task_row(state: &AppState, t: &ScheduledTask, now: Millis, kit: &Kit) -> El {
     let menu_id = t.id.clone();
     let webhook = matches!(t.schedule, Schedule::Webhook(_));
     let thread = t.thread_id.as_ref().and_then(|id| {
-        state
-            .ochre
-            .read(|s| s.threads.get(id).map(|th| (id.clone(), th.title.clone())))
+        let summary = state.summary_of(id)?;
+        Some((id.clone(), summary.thread.title.clone()))
     });
     col()
         .key(format!("schedule-{}", t.id))
@@ -1003,11 +1002,10 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             |e| &mut e.checkout,
         ));
     }
-    let bound_title = e.bound.as_ref().and_then(|b| {
-        state
-            .ochre
-            .read(|s| s.threads.get(b).map(|t| t.title.clone()))
-    });
+    let bound_title = e
+        .bound
+        .as_ref()
+        .and_then(|b| Some(state.summary_of(b)?.thread.title.clone()));
     let destination_help = match (e.destination, &bound_title) {
         (0, _) => t!("Each run starts a new thread with the workspace and model below."),
         (1, None) => t!(

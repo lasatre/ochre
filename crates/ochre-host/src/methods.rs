@@ -579,6 +579,31 @@ mod handlers {
         Ok(Empty {})
     }
 
+    pub async fn thread_family_requests(
+        ctx: &Ctx,
+        p: ThreadParams,
+    ) -> Result<threads::FamilyRequests, WireError> {
+        let requests = ctx
+            .ochre
+            .family_approvals(&p.thread_id)
+            .into_iter()
+            .map(|(title, request)| threads::FamilyRequest { title, request })
+            .collect();
+        Ok(threads::FamilyRequests { requests })
+    }
+
+    pub async fn thread_search(
+        ctx: &Ctx,
+        p: ochre_wire::thread_search::SearchParams,
+    ) -> Result<ochre_wire::thread_search::Matches, WireError> {
+        let ochre = ctx.ochre.clone();
+        let matches =
+            tokio::task::spawn_blocking(move || ochre.search_threads(&p.query, &p.projects))
+                .await
+                .map_err(|e| WireError::new("internal", e.to_string()))?;
+        Ok(ochre_wire::thread_search::Matches { matches })
+    }
+
     pub async fn thread_restore_isolated(
         ctx: &Ctx,
         p: ThreadParams,

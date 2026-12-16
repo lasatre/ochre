@@ -943,7 +943,7 @@ struct SidebarThread {
 /// `SearchMatchHintLine`).
 #[derive(Clone)]
 enum Found {
-    Message(ochre_engine::thread_search::Source, String),
+    Message(ochre_wire::thread_search::Source, String),
     /// A field other than the title that holds the words: its label ("Branch") and text.
     Hint(String, String),
 }

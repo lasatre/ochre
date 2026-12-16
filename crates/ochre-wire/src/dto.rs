@@ -1,7 +1,7 @@
 //! Read models the UI and outside clients share with the engine.
 
 use crate::thread_notify::Notice;
-use ochre_core::{Item, Millis, Request, Thread, ThreadActivity, Turn};
+use ochre_core::{Item, Millis, Request, Thread, ThreadActivity, Turn, TurnId};
 use serde::{Deserialize, Serialize};
 
 /// A thread with what it is doing, for lists.
@@ -49,7 +49,51 @@ pub struct ThreadSummary {
     /// How a delegated task or a provider's subagent is doing; `None` for other threads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_status: Option<ChildStatus>,
+    /// The last turn that ended, which a fork can start from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_turn: Option<TurnId>,
+    /// The newest ended turn that has checkpoints to diff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_turn: Option<DiffTurn>,
+    /// The words a delegated task or a provider's subagent last said (the start of them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reply: Option<String>,
 }
+
+/// A turn whose changes can be diffed, and the signature of its checkpoints (it changes when
+/// the checkpoints do, so a loaded diff is known to be stale).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffTurn {
+    pub id: TurnId,
+    pub signature: String,
+}
+
+/// What names a turn's checkpoints: each repository's before and after commits, or `None` when
+/// the turn has none.
+pub fn turn_signature(turn: &Turn) -> Option<String> {
+    let after = |c: &Option<ochre_core::CheckpointRef>| {
+        c.as_ref()
+            .map(|checkpoint| checkpoint.commit.clone())
+            .unwrap_or_else(|| "working-tree".to_owned())
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(before) = &turn.checkpoint_before {
+        parts.push(format!(
+            "{}:{}",
+            before.commit,
+            after(&turn.checkpoint_after)
+        ));
+    }
+    for folder in &turn.folder_checkpoints {
+        if let Some(before) = &folder.before {
+            parts.push(format!("{}:{}", before.commit, after(&folder.after)));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("+"))
+}
+
+/// How much of a child's last words a summary carries.
+pub const LAST_REPLY_CHARS: usize = 600;
 
 /// The time a thread's turns span (`end` is `None` while one is open).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

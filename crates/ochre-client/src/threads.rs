@@ -408,6 +408,38 @@ impl Client {
         .map(|_| ())
     }
 
+    /// The tool approvals the tasks, subagents and side chats under a thread wait on, each with
+    /// the title of the thread that asks.
+    pub async fn family_requests(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<Vec<(String, ochre_core::Request)>, ClientError> {
+        let found = self
+            .call::<method::ThreadFamilyRequests>(thread(thread_id))
+            .await?;
+        Ok(found
+            .requests
+            .into_iter()
+            .map(|f| (f.title, f.request))
+            .collect())
+    }
+
+    /// T3's thread search: titles first, then messages, in the threads of any of `projects`
+    /// (all when empty).
+    pub async fn search_threads(
+        &self,
+        query: &str,
+        projects: &[ochre_core::ProjectId],
+    ) -> Result<Vec<ochre_wire::thread_search::Match>, ClientError> {
+        let found = self
+            .call::<method::ThreadSearch>(ochre_wire::thread_search::SearchParams {
+                query: query.to_owned(),
+                projects: projects.to_vec(),
+            })
+            .await?;
+        Ok(found.matches)
+    }
+
     /// Whether a rewind of this thread may restore files: it works in a worktree of its own.
     pub async fn restore_isolated(&self, thread_id: &ThreadId) -> Result<bool, ClientError> {
         let flag = self

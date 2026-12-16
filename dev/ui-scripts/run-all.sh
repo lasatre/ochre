@@ -349,7 +349,8 @@ for name in html-rows mcp-app; do
 done
 # Approvals, a revert from a message and a fork run against the seventh home, each mark from a fresh copy (they change the thread).
 # approval answers the thread that waits; the others use the one with two turns.
-for name in approval revert fork side-chat thread-menu diff-turns; do
+# The first two read the repository's changes, which approval and revert write to, so they run first.
+for name in thread-menu diff-turns approval revert fork side-chat; do
   t="$thread7"; [ "$name" = approval ] && t="$thread7b"
   for mark in $(grep -oE '"mark", *"name": *"[a-z-]+"|"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
     rm -rf "$run/home7x"; cp -r "$home7" "$run/home7x"

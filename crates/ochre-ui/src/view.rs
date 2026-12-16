@@ -8,6 +8,7 @@ use ochre_core::{
 };
 use ochre_engine::{ThreadSummary, ThreadView};
 use ochre_i18n::{jsx, t};
+use ochre_wire::ChildStatus;
 use rune::{Color, Cx, El, GrowthSpec, Icon, Key, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Markdown, Menu, MenuItem, ScrollBar as _,
@@ -2253,8 +2254,8 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
                 .children(created_thread(item).map(|thread| {
                     // T3's "Open chat" on a row whose tool made a thread.
                     let label = state
-                        .ochre
-                        .read(|s| s.threads.get(&thread).map(|t| t.title.clone()))
+                        .summary_of(&thread)
+                        .map(|s| s.thread.title.clone())
                         .filter(|title| !title.trim().is_empty())
                         .map_or_else(
                             || t!("Open created thread"),
@@ -2297,8 +2298,8 @@ fn is_subagent(item: &Item) -> bool {
 /// parent's panel has no way back, the parent being the view around it.
 fn render_parent_link(parent: &ThreadId, side: bool, state: &AppState, kit: &Kit) -> El {
     let title = state
-        .ochre
-        .read(|s| s.threads.get(parent).map(|t| t.title.clone()))
+        .summary_of(parent)
+        .map(|s| s.thread.title.clone())
         .unwrap_or_else(|| t!("Parent thread"));
     let open = parent.clone();
     let openable = state.selected.as_ref() != Some(parent);
@@ -2418,30 +2419,29 @@ pub(crate) fn provider_subagent_bar_of(
     // T3's status: "Working 12s" while live, "Completed in 3s", else the bare outcome.
     let now = now_millis();
     let status = state
-        .ochre
-        .read(|s| {
-            let turn = s.turns_of(&thread.id).last()?;
-            let started = turn.started_at.unwrap_or(turn.created_at);
+        .summary_of(&thread.id)
+        .and_then(|summary| {
+            let timing = summary.timing?;
             let elapsed = |end: Millis| {
-                format_duration(end.saturating_sub(started).max(1_000) / 1_000 * 1_000)
+                format_duration(end.saturating_sub(timing.start).max(1_000) / 1_000 * 1_000)
             };
-            Some(match &turn.status {
-                ochre_core::TurnStatus::Queued | ochre_core::TurnStatus::Running => {
+            Some(match summary.child_status? {
+                ChildStatus::Queued | ChildStatus::Waiting | ChildStatus::Running => {
                     t!(
                         "{label} {elapsed}",
                         label = t!("Working"),
                         elapsed = elapsed(now)
                     )
                 }
-                ochre_core::TurnStatus::Completed => {
+                ChildStatus::Completed => {
                     t!(
                         "{label} in {elapsed}",
                         label = t!("Completed"),
-                        elapsed = elapsed(turn.ended_at.unwrap_or(now))
+                        elapsed = elapsed(timing.end.unwrap_or(now))
                     )
                 }
-                ochre_core::TurnStatus::Interrupted => t!("Interrupted"),
-                ochre_core::TurnStatus::Failed { .. } => t!("Failed"),
+                ChildStatus::Stopped => t!("Interrupted"),
+                ChildStatus::Failed => t!("Failed"),
             })
         })
         .unwrap_or_else(|| t!("Starting"));
@@ -2555,20 +2555,8 @@ fn subagent_status(state: &AppState, child: &ThreadId) -> (&'static str, bool) {
 
 fn render_delegated(item: &Item, child: &ThreadId, state: &AppState, kit: &Kit) -> El {
     let (title, detail) = state
-        .ochre
-        .read(|s| {
-            let t = s.threads.get(child)?;
-            let last = s
-                .items
-                .values()
-                .filter(|i| &i.thread_id == child)
-                .filter_map(|i| match &i.kind {
-                    ItemKind::AssistantText { text } => Some(text.clone()),
-                    _ => None,
-                })
-                .next_back();
-            Some((t.title.clone(), last))
-        })
+        .summary_of(child)
+        .map(|s| (s.thread.title.clone(), s.last_reply.clone()))
         .unwrap_or_else(|| (t!("Subagent"), None));
     let title = title
         .strip_prefix("Subagent:")
@@ -3244,21 +3232,10 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         }
         // T3's child approvals: a delegated task's tool approvals, answered from its parent.
         let me = &thread.summary.thread.id;
-        let children: Vec<(String, Request)> = if embedded {
-            Vec::new()
+        let children: &[(String, Request)] = if embedded {
+            &[]
         } else {
-            state.ochre.read(|s| {
-                // Every side chat, delegated task and subagent under this thread, at any depth.
-                let family = ochre_core::side_chat::descendants(s.threads.values(), me);
-                family
-                    .iter()
-                    .flat_map(|t| {
-                        s.pending_requests(Some(&t.id))
-                            .filter(|r| matches!(r.kind, RequestKind::ToolApproval { .. }))
-                            .map(|r| (t.title.clone(), r.clone()))
-                    })
-                    .collect()
-            })
+            state.family_approvals(me)
         };
         for (title, request) in children {
             let key = format!("approval-details-{}", request.id);
@@ -3272,11 +3249,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                             .color(kit.c.text_base)
                             .px(4.0),
                     )
-                    .child(render_approval(
-                        &request,
-                        state.expanded.contains(&key),
-                        kit,
-                    )),
+                    .child(render_approval(request, state.expanded.contains(&key), kit)),
             );
         }
     }
@@ -4724,6 +4697,9 @@ mod tests {
                 has_completed_turn: false,
                 has_user_message: false,
                 child_status: None,
+                fork_turn: None,
+                diff_turn: None,
+                last_reply: None,
             },
             turns: vec![turn(status)],
             items,

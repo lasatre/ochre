@@ -182,10 +182,7 @@ impl AppState {
         let Some(thread_id) = self.selected.clone() else {
             return;
         };
-        let cwd = self
-            .ochre
-            .read(|s| s.thread_cwd(&thread_id))
-            .unwrap_or_default();
+        let cwd = self.thread_cwd(&thread_id).unwrap_or_default();
         // A thread whose own folder is no repository (a project folder holding repositories)
         // reads its first repository; the picker changes it.
         let repository = (!in_git_folder(std::path::Path::new(&cwd)))
@@ -429,7 +426,9 @@ impl AppState {
             DiffSource::Commit { sha, .. } => ScopeKind::Commit(sha.clone()),
             DiffSource::Turn(turn) => ScopeKind::Turn(turn.clone()),
             DiffSource::ToolCall(item) => ScopeKind::ToolCall(item.clone()),
-            DiffSource::LatestTurn => ScopeKind::Turn(self.latest_diff_turn(&panel.thread_id)?.id),
+            DiffSource::LatestTurn => {
+                ScopeKind::Turn(self.latest_diff_turn(&panel.thread_id)?.id.clone())
+            }
         };
         // Turn diffs span every repository until one is picked; the git sources read one.
         let repository = match &kind {
@@ -486,13 +485,8 @@ impl AppState {
     }
 
     /// The last finished turn of a thread that has checkpoints to diff.
-    pub(crate) fn latest_diff_turn(&self, thread_id: &ThreadId) -> Option<Turn> {
-        self.ochre.read(|s| {
-            s.turns_of(thread_id)
-                .filter(|t| !t.status.is_open() && turn_signature(t).is_some())
-                .max_by_key(|t| t.created_at)
-                .cloned()
-        })
+    pub(crate) fn latest_diff_turn(&self, thread_id: &ThreadId) -> Option<&ochre_wire::DiffTurn> {
+        self.summary_of(thread_id)?.diff_turn.as_ref()
     }
 
     /// The thread's finished turns with checkpoints, newest first, numbered from the first.
@@ -577,10 +571,9 @@ impl AppState {
     pub(crate) fn sync_diffs(&mut self) {
         let mut requests = Vec::new();
         for summary in &self.threads {
-            if let Some(turn) = self.latest_diff_turn(&summary.thread.id)
-                && let Some(signature) = turn_signature(&turn)
-            {
-                requests.push((DiffScope::turn(turn.thread_id, turn.id), signature));
+            if let Some(turn) = &summary.diff_turn {
+                let scope = DiffScope::turn(summary.thread.id.clone(), turn.id.clone());
+                requests.push((scope, turn.signature.clone()));
             }
         }
         if let Some(thread) = &self.thread {
@@ -858,27 +851,7 @@ pub(crate) fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-pub(crate) fn turn_signature(turn: &Turn) -> Option<String> {
-    let after = |c: &Option<ochre_core::CheckpointRef>| {
-        c.as_ref()
-            .map(|checkpoint| checkpoint.commit.clone())
-            .unwrap_or_else(|| "working-tree".to_owned())
-    };
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(before) = &turn.checkpoint_before {
-        parts.push(format!(
-            "{}:{}",
-            before.commit,
-            after(&turn.checkpoint_after)
-        ));
-    }
-    for folder in &turn.folder_checkpoints {
-        if let Some(before) = &folder.before {
-            parts.push(format!("{}:{}", before.commit, after(&folder.after)));
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join("+"))
-}
+pub(crate) use ochre_wire::turn_signature;
 
 /// T3's `formatRelativeTimeLabel` for commit times: "just now", "5m ago", "3h ago", "2d ago".
 pub(crate) fn relative_time(committed_at: &str, now: Millis) -> String {

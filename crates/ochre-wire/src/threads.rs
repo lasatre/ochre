@@ -3,7 +3,7 @@
 
 use ochre_core::{
     Delegation, IdleCompaction, Millis, PermissionMode, ProjectId, ProviderKind, ProviderSelection,
-    RequestId, ThreadId, TurnId, merge::SourcePoint,
+    Request, RequestId, ThreadId, TurnId, merge::SourcePoint,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -309,6 +309,20 @@ pub struct Flag {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoleWorktree {
     pub path: Option<String>,
+}
+
+/// A tool approval a thread's task, subagent or side chat is waiting on, with the title of the
+/// thread that asks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FamilyRequest {
+    pub title: String,
+    pub request: Request,
+}
+
+/// `thread_family_requests`'s answer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FamilyRequests {
+    pub requests: Vec<FamilyRequest>,
 }
 
 /// `prompt_suggestion`'s answer.

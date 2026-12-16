@@ -676,8 +676,8 @@ impl AppState {
             return;
         };
         let mut overrides = self
-            .ochre
-            .read(|s| s.threads.get(&thread_id).map(|t| t.tool_overrides.clone()))
+            .summary_of(&thread_id)
+            .map(|s| s.thread.tool_overrides.clone())
             .unwrap_or_default();
         let map = if skill {
             &mut overrides.skills

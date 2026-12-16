@@ -14,6 +14,68 @@ use crate::icons;
 use crate::side_chat_ui::{OpenIntent, intent_of, lineage_heading, side_chats_heading};
 use crate::view::glyph;
 
+/// The tool approvals the open thread's tasks, subagents and side chats wait on. The host
+/// holds them; the window asks while one of those threads has a pending request.
+#[derive(Default)]
+pub(crate) struct Family {
+    thread: Option<ThreadId>,
+    requests: Vec<(String, ochre_core::Request)>,
+    /// The newest question asked; an older answer arriving late is dropped.
+    asked: u64,
+}
+
+impl AppState {
+    /// What the tasks, subagents and side chats under `thread` wait on, each with the title of
+    /// the thread that asks.
+    pub(crate) fn family_approvals(&self, thread: &ThreadId) -> &[(String, ochre_core::Request)] {
+        match &self.family.thread {
+            Some(asked) if asked == thread => &self.family.requests,
+            _ => &[],
+        }
+    }
+
+    /// Follows the open thread's family: asks the host while any thread under it has a request
+    /// pending, and forgets the answer once none has.
+    pub(crate) fn sync_family(&mut self) {
+        let waiting = self.selected.clone().filter(|me| {
+            let threads = self.threads.iter().chain(&self.archived);
+            ochre_core::side_chat::descendants(threads.map(|s| &s.thread), me)
+                .iter()
+                .any(|t| {
+                    self.summary_of(&t.id)
+                        .is_some_and(|s| s.pending_requests > s.pending_questions)
+                })
+        });
+        self.family.asked += 1;
+        let Some(thread) = waiting else {
+            self.family.thread = None;
+            self.family.requests.clear();
+            return;
+        };
+        let (client, asked) = (self.client.clone(), self.family.asked);
+        self.spawn_message(async move {
+            let requests = client.family_requests(&thread).await.unwrap_or_default();
+            crate::app::Incoming::Family {
+                thread,
+                asked,
+                requests,
+            }
+        });
+    }
+
+    pub(crate) fn family_arrived(
+        &mut self,
+        thread: ThreadId,
+        asked: u64,
+        requests: Vec<(String, ochre_core::Request)>,
+    ) {
+        if asked == self.family.asked {
+            self.family.thread = Some(thread);
+            self.family.requests = requests;
+        }
+    }
+}
+
 /// T3's `THREAD_LINEAGE_INITIAL_COUNT`.
 const INITIAL_ROWS: usize = 6;
 
@@ -846,6 +908,9 @@ mod tests {
             has_completed_turn: false,
             has_user_message: false,
             child_status: None,
+            fork_turn: None,
+            diff_turn: None,
+            last_reply: None,
         }
     }
 

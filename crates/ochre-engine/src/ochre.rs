@@ -325,7 +325,8 @@ pub use ochre_wire::projects::ImportSummary;
 
 pub use ochre_wire::providers::ProviderStatus;
 pub use ochre_wire::thread_notify::Notice;
-pub use ochre_wire::{ChildStatus, ThreadSummary, ThreadView, Timing};
+pub use ochre_wire::{ChildStatus, DiffTurn, ThreadSummary, ThreadView, Timing};
+use ochre_wire::{LAST_REPLY_CHARS, turn_signature};
 
 /// The service facade. Cheap to clone. Every user capability is a method here (ADR-007).
 #[derive(Clone)]
@@ -2027,6 +2028,40 @@ impl Ochre {
                 .collect();
             v.sort_by_key(|s| std::cmp::Reverse(s.thread.updated_at));
             v
+        })
+    }
+
+    /// The tool approvals every side chat, delegated task and subagent under `thread` waits on
+    /// (T3's child approvals, answered from the parent), at any depth, with their threads' titles.
+    pub fn family_approvals(&self, thread: &ThreadId) -> Vec<(String, Request)> {
+        self.read(|s| {
+            ochre_core::side_chat::descendants(s.threads.values(), thread)
+                .iter()
+                .flat_map(|t| {
+                    s.pending_requests(Some(&t.id))
+                        .filter(|r| matches!(r.kind, RequestKind::ToolApproval { .. }))
+                        .map(|r| (t.title.clone(), r.clone()))
+                })
+                .collect()
+        })
+    }
+
+    /// T3's thread search for a window: titles first, then messages, in the threads of any of
+    /// `projects` (all when none). Scans the newest messages, so run it off the async threads.
+    pub fn search_threads(
+        &self,
+        query: &str,
+        projects: &[ProjectId],
+    ) -> Vec<crate::thread_search::Match> {
+        let now = crate::provider::now_ms();
+        self.read(|s| {
+            crate::thread_search::search_in(
+                s,
+                query,
+                projects,
+                crate::thread_search::LIMIT_MAX,
+                now,
+            )
         })
     }
 
@@ -6412,6 +6447,9 @@ fn summary(s: &State, t: &Thread) -> ThreadSummary {
             && s.items_of(&t.id)
                 .any(|i| matches!(i.kind, ItemKind::UserMessage { .. })),
         child_status: derived.child_status,
+        fork_turn: derived.fork_turn,
+        diff_turn: derived.diff_turn,
+        last_reply: derived.child.then(|| last_reply(s, &t.id)).flatten(),
         thread: t.clone(),
         activity: s.activity(&t.id),
         pending_requests: s.pending_requests(Some(&t.id)).count(),
@@ -6437,6 +6475,22 @@ struct Derived {
     last_failed: bool,
     has_completed_turn: bool,
     child_status: Option<ChildStatus>,
+    fork_turn: Option<TurnId>,
+    diff_turn: Option<DiffTurn>,
+    child: bool,
+}
+
+/// The start of what a child thread last said.
+fn last_reply(s: &State, thread: &ThreadId) -> Option<String> {
+    s.items
+        .values()
+        .rev()
+        .filter(|i| &i.thread_id == thread)
+        .find_map(|i| match &i.kind {
+            ItemKind::AssistantText { text } => Some(text),
+            _ => None,
+        })
+        .map(|text| text.chars().take(LAST_REPLY_CHARS).collect())
 }
 
 impl Derived {
@@ -6447,6 +6501,8 @@ impl Derived {
         let mut completed = false;
         let mut newest: Option<&Turn> = None;
         let mut last: Option<&Turn> = None;
+        let mut fork_turn: Option<&Turn> = None;
+        let mut diff_turn: Option<(&Turn, String)> = None;
         for turn in s.turns_of(&t.id) {
             let began = turn.started_at.unwrap_or(turn.created_at);
             start = Some(start.map_or(began, |at| at.min(began)));
@@ -6460,6 +6516,16 @@ impl Derived {
                 end = Some(end.map_or(ended, |at| at.max(ended)));
             }
             completed |= turn.status == TurnStatus::Completed;
+            if !turn.status.is_open() {
+                fork_turn = Some(turn);
+                if let Some(signature) = turn_signature(turn)
+                    && diff_turn
+                        .as_ref()
+                        .is_none_or(|(best, _)| turn.created_at >= best.created_at)
+                {
+                    diff_turn = Some((turn, signature));
+                }
+            }
             if newest.is_none_or(|n| turn.created_at >= n.created_at) {
                 newest = Some(turn);
             }
@@ -6491,6 +6557,12 @@ impl Derived {
             last_failed: newest.is_some_and(|n| matches!(n.status, TurnStatus::Failed { .. })),
             has_completed_turn: completed,
             child_status,
+            fork_turn: fork_turn.map(|turn| turn.id.clone()),
+            diff_turn: diff_turn.map(|(turn, signature)| DiffTurn {
+                id: turn.id.clone(),
+                signature,
+            }),
+            child: is_child,
         }
     }
 }

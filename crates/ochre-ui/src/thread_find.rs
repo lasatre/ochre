@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use ochre_core::ProjectId;
-use ochre_engine::thread_search::{self, Match, Source};
+use ochre_wire::thread_search::{self, Match, Source};
 use rune::{Color, El, Span};
 use rune_kit::Kit;
 
@@ -45,17 +45,10 @@ impl AppState {
             return;
         }
         self.finds.pending.insert(key.clone());
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let (query, scope) = (query.trim().to_owned(), scope.to_vec());
         self.spawn_message(async move {
-            let matches = tokio::task::spawn_blocking(move || {
-                let now = crate::view::now_millis();
-                ochre.read(|s| {
-                    thread_search::search_in(s, &query, &scope, thread_search::LIMIT_MAX, now)
-                })
-            })
-            .await
-            .ok();
+            let matches = client.search_threads(&query, &scope).await.ok();
             Incoming::MessageHits { key, matches }
         });
     }

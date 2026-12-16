@@ -3059,6 +3059,23 @@ async fn thread_commands_run_on_the_host_and_a_window_cannot_delegate_or_claim_a
         .await
         .unwrap();
     assert!(suggested["suggestion"].is_null());
+    let found = call(&ctx, "thread_search", json!({ "query": "renamed" }))
+        .await
+        .unwrap();
+    assert_eq!(found["matches"][0]["thread_id"], json!(id));
+    assert_eq!(found["matches"][0]["source"], "title");
+    let none = call(
+        &ctx,
+        "thread_search",
+        json!({ "query": "renamed", "projects": ["no-such-project"] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(none["matches"], json!([]));
+    let family = call(&ctx, "thread_family_requests", json!({ "thread_id": id }))
+        .await
+        .unwrap();
+    assert_eq!(family["requests"], json!([]));
 
     // A window starts threads as the user: it cannot make one a delegated task.
     let parent = thread(&ochre, &project_id).await;

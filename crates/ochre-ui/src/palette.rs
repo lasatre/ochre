@@ -113,7 +113,7 @@ pub(crate) struct Row {
     pub(crate) shortcut: Option<String>,
     pub(crate) target: Target,
     /// A thread found by the words in a message: who wrote it and the text around them.
-    pub(crate) found: Option<(ochre_engine::thread_search::Source, String)>,
+    pub(crate) found: Option<(ochre_wire::thread_search::Source, String)>,
 }
 
 pub(crate) struct Group {
@@ -1603,6 +1603,9 @@ mod tests {
             has_completed_turn: false,
             has_user_message: false,
             child_status: None,
+            fork_turn: None,
+            diff_turn: None,
+            last_reply: None,
         }
     }
 
