@@ -925,6 +925,12 @@ impl Ochre {
         self.inner.automation.set_host(host);
     }
 
+    /// Whether `host` is the window that drives the tabs now (a closing window gives the role
+    /// up only when no newer one took it).
+    pub fn preview_host_is(&self, host: &Arc<dyn crate::automation::PreviewHost>) -> bool {
+        self.inner.automation.host_is(host)
+    }
+
     /// The window's colours, for the agent's cursor and the click ring in recordings.
     pub fn set_recording_theme(&self, primary: [u8; 3], background: [u8; 3]) {
         crate::recording::set_theme(primary, background);

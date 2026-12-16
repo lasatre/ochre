@@ -256,6 +256,13 @@ impl PreviewAutomation {
         lock(&self.host).clone()
     }
 
+    /// Whether `host` is the one that is set now.
+    pub fn host_is(&self, host: &Arc<dyn PreviewHost>) -> bool {
+        lock(&self.host)
+            .as_ref()
+            .is_some_and(|set| Arc::ptr_eq(set, host))
+    }
+
     /// The page's human input, reported by the window.
     pub fn human_input(&self, thread: &ThreadId, tab: &str) {
         if let Some(tab) = lock(&self.tabs).get(&(thread.clone(), tab.to_owned())) {

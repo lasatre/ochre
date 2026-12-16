@@ -13,6 +13,7 @@ mod auth;
 pub mod local;
 mod methods;
 pub mod network;
+mod relay;
 mod session;
 mod socket;
 mod terminal;

@@ -2810,3 +2810,156 @@ async fn pages_pictures_and_recordings_are_wire_methods_that_fail_without_a_wind
     .unwrap();
     assert!(none.is_null());
 }
+
+/// Answers every job the host pushes to a claimant: tabs are named `tab_1`, pages answer commands
+/// with an error, the rest with nothing. The calls it saw are collected as it goes.
+type Seen = std::sync::Arc<std::sync::Mutex<Vec<ochre_wire::host_jobs::Call>>>;
+
+fn serve_jobs(
+    claims: &std::sync::Arc<crate::relay::Claims>,
+    mut rx: mpsc::Receiver<ServerMessage>,
+) -> (tokio::task::JoinHandle<()>, Seen) {
+    use ochre_wire::host_jobs::{Call, JobResult};
+    let seen = Seen::default();
+    let (relay, kept) = (claims.relay(), seen.clone());
+    let handle = tokio::spawn(async move {
+        while let Some(message) = rx.recv().await {
+            let ServerMessage::Push {
+                push: Push::HostJob { id, call },
+            } = message
+            else {
+                continue;
+            };
+            let result = match &call {
+                Call::Open { .. } => JobResult {
+                    id,
+                    ok: Some(json!("tab_1")),
+                    error: None,
+                },
+                Call::Cdp { method, .. } => JobResult {
+                    id,
+                    ok: None,
+                    error: Some(format!("{method}: no page")),
+                },
+                _ => JobResult {
+                    id,
+                    ok: None,
+                    error: None,
+                },
+            };
+            kept.lock().unwrap().push(call);
+            if let Some(relay) = &relay {
+                relay.answer(result);
+            }
+        }
+    });
+    (handle, seen)
+}
+
+#[tokio::test]
+async fn a_claiming_window_runs_the_agent_browser_tools_and_closing_it_fails_them_clearly() {
+    use ochre_wire::host_jobs::{Call, Role};
+    let (_home, ochre) = engine().await;
+    let thread = ThreadId::from("01a27b01-27b3-70dd-9147-ad3a736a10c7");
+    let open = |ochre: Ochre, thread: ThreadId| async move {
+        ochre
+            .preview_automation(ochre_engine::automation::Request::new(
+                thread,
+                ochre_engine::automation::Op::Open,
+                json!({ "url": "http://localhost:3999/a" }),
+            ))
+            .await
+    };
+
+    // Without a window the tool says so.
+    assert!(open(ochre.clone(), thread.clone()).await.is_err());
+
+    // A window claims the role and the tool's calls reach it.
+    let (out, rx) = mpsc::channel(32);
+    let claims = std::sync::Arc::new(crate::relay::Claims::new(ochre.clone(), out));
+    claims.claim(Role::Preview);
+    let (served, seen) = serve_jobs(&claims, rx);
+    let opened = open(ochre.clone(), thread.clone()).await;
+    assert!(opened.is_ok(), "{opened:?}");
+
+    // A second window that claims takes over; the first one's tools no longer reach it.
+    let (out2, rx2) = mpsc::channel(32);
+    let second = std::sync::Arc::new(crate::relay::Claims::new(ochre.clone(), out2));
+    second.claim(Role::Preview);
+    let (served2, seen2) = serve_jobs(&second, rx2);
+    let opened = open(ochre.clone(), thread.clone()).await;
+    assert!(opened.is_ok(), "{opened:?}");
+    // The first window going away does not take the role from the second.
+    drop(claims);
+    served.abort();
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(
+            |c| matches!(c, Call::Open { url: Some(u), .. } if u == "http://localhost:3999/a")
+        ),
+        "{seen:?}"
+    );
+    let seen_by_second = seen2.lock().unwrap().len();
+    assert!(open(ochre.clone(), thread.clone()).await.is_ok());
+
+    // A job that is waiting when the window goes away fails with the closed message.
+    let (out3, mut rx3) = mpsc::channel(32);
+    let third = std::sync::Arc::new(crate::relay::Claims::new(ochre.clone(), out3));
+    third.claim(Role::Preview);
+    let waiting = tokio::spawn({
+        let (ochre, thread) = (ochre.clone(), thread.clone());
+        async move { open(ochre, thread).await }
+    });
+    // The job arrives and is never answered.
+    let ServerMessage::Push {
+        push: Push::HostJob { .. },
+    } = rx3.recv().await.unwrap()
+    else {
+        panic!("a job")
+    };
+    drop(third);
+    let error = waiting.await.unwrap().unwrap_err();
+    assert!(error.to_string().contains("window is closed"), "{error}");
+    // Nobody holds the role now.
+    assert!(open(ochre.clone(), thread.clone()).await.is_err());
+    drop(second);
+    served2.abort();
+    assert!(seen_by_second >= 1);
+}
+
+#[tokio::test]
+async fn a_claim_needs_the_admin_scope_and_only_the_claimant_may_answer() {
+    let (_home, ochre) = engine().await;
+    let (mut guest, mut rx) = session(&ochre, Scopes::only([Scope::Read, Scope::Operate]));
+    guest
+        .client_message(request(1, "host_claim", json!({ "role": "preview" })))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+
+    // An admin that never claimed has no jobs to answer.
+    let (mut admin, mut rx) = session(&ochre, Scopes::owner());
+    admin
+        .client_message(request(1, "host_result", json!({ "id": 1 })))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+    admin
+        .client_message(request(2, "host_claim", json!({ "role": "html" })))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert!(error.is_none());
+    admin
+        .client_message(request(3, "host_shown", json!({ "tabs": ["tab_1"] })))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert!(error.is_none());
+}

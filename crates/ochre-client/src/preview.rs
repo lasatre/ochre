@@ -17,7 +17,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
 
 /// One change on its way to the host.
-struct Op {
+pub(crate) struct Op {
     method: &'static str,
     params: Value,
     /// Reports and adjustments of one tab coalesce while they wait.
@@ -25,7 +25,7 @@ struct Op {
 }
 
 #[derive(Default)]
-struct Queue {
+pub(crate) struct Queue {
     ops: VecDeque<Op>,
     running: bool,
 }
@@ -36,6 +36,8 @@ pub(crate) struct Mirror {
     recording: Mutex<Vec<RecordingTab>>,
     history: Mutex<(BrowserHistory, HashSet<ProjectId>)>,
     queue: Mutex<Queue>,
+    /// What a window that claimed a role owes the host (answers, events); in order, never read back.
+    pub(crate) host_queue: Mutex<Queue>,
     /// The last server addresses sent, so a tick that repeats them sends nothing.
     urls: Mutex<Option<Vec<String>>>,
 }
@@ -47,6 +49,10 @@ fn now_ms() -> i64 {
 }
 
 impl Mirror {
+    fn queue_of(&self, host: bool) -> &Mutex<Queue> {
+        if host { &self.host_queue } else { &self.queue }
+    }
+
     fn idle(&self) -> bool {
         let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         queue.ops.is_empty() && !queue.running
@@ -354,6 +360,16 @@ impl Client {
         params: &impl serde::Serialize,
         key: Option<(&'static str, ThreadId, String)>,
     ) {
+        self.enqueue_on(false, method, params, key);
+    }
+
+    pub(crate) fn enqueue_on(
+        &self,
+        host: bool,
+        method: &'static str,
+        params: &impl serde::Serialize,
+        key: Option<(&'static str, ThreadId, String)>,
+    ) {
         let Ok(params) = serde_json::to_value(params) else {
             return;
         };
@@ -361,7 +377,7 @@ impl Client {
             let mut queue = self
                 .inner
                 .preview
-                .queue
+                .queue_of(host)
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             match (&key, queue.ops.back_mut()) {
@@ -380,17 +396,17 @@ impl Client {
             let client = self.clone();
             self.inner
                 .runtime
-                .spawn(async move { client.drain().await });
+                .spawn(async move { client.drain(host).await });
         }
     }
 
-    async fn drain(&self) {
+    async fn drain(&self, host: bool) {
         loop {
             let op = {
                 let mut queue = self
                     .inner
                     .preview
-                    .queue
+                    .queue_of(host)
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 match queue.ops.pop_front() {
@@ -402,6 +418,9 @@ impl Client {
                 }
             };
             let _ = self.call_raw(op.method, op.params).await;
+        }
+        if host {
+            return;
         }
         // Our changes are all on the host: its view is the truth again.
         if let Ok(view) = self

@@ -318,6 +318,12 @@ macro_rules! method_table {
             mcp_app_snapshot: McpAppSnapshotMethod($crate::mcp_app::SnapshotParams) -> $crate::html_render::snapshot::Picture, Operate;
             mcp_app_call: McpAppCallRead($crate::mcp_app::ItemParams) -> Option<$crate::mcp_app::AppCall>, Read;
             mcp_app_tool_info: McpAppToolInfoRead($crate::mcp_app::ToolInfoParams) -> $crate::mcp_app::ToolInfo, Operate;
+            host_claim: HostClaim($crate::host_jobs::RoleParams) -> Empty, Admin;
+            host_release: HostRelease($crate::host_jobs::RoleParams) -> Empty, Admin;
+            host_result: HostResult($crate::host_jobs::JobResult) -> Empty, Admin;
+            host_event: HostEvent($crate::host_jobs::LinkEvent) -> Empty, Admin;
+            host_shown: HostShown($crate::host_jobs::Shown) -> Empty, Admin;
+            host_proxy_note: HostProxyNote($crate::host_jobs::ProxyNote) -> Empty, Admin;
             network_view: NetworkViewRead(Empty) -> $crate::reach::View, Owner;
             network_addresses: NetworkAddresses(Empty) -> Vec<$crate::reach::Candidate>, Owner;
             network_apply: NetworkApply($crate::reach::Patch) -> Empty, Owner;

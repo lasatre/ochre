@@ -826,6 +826,10 @@ impl Inner {
                 ClientUpdate::Topic { topic, data }
             }
             Push::Reread { topic } => ClientUpdate::Reread(topic),
+            Push::HostJob { id, call } => ClientUpdate::HostJob {
+                id,
+                call: Box::new(call),
+            },
             Push::Progress { .. } => return,
         });
     }

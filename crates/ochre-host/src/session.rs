@@ -58,9 +58,15 @@ impl Session {
             protocol: PROTOCOL,
             host_id: host_id().to_owned(),
             home_id: self.ctx.ochre.reach().home_id().to_owned(),
-            features: ["shell-stream", "thread-stream", "terminal", "files"]
-                .map(String::from)
-                .to_vec(),
+            features: [
+                "shell-stream",
+                "thread-stream",
+                "terminal",
+                "files",
+                "browser-host",
+            ]
+            .map(String::from)
+            .to_vec(),
         }
     }
 
@@ -99,7 +105,10 @@ impl Session {
             )),
             Some(_) => None,
         };
-        let changes_state = matches!(scope_of(&method), Some(Scope::Operate | Scope::Admin));
+        // The reverse channel's answers and page events change nothing in the log and arrive in
+        // streams: they are not held for the shell stream.
+        let changes_state = matches!(scope_of(&method), Some(Scope::Operate | Scope::Admin))
+            && !method.starts_with("host_");
         let (mut ctx, out) = (self.ctx.clone(), self.out.clone());
         ctx.request = id;
         // Requests run beside the stream, so a slow one blocks nothing.

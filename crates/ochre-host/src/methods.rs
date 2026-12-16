@@ -65,6 +65,8 @@ pub struct Ctx {
     pub session_id: Option<String>,
     /// The request being answered, which a method that reports steps names in each.
     pub request: u64,
+    /// The roles this socket's window claimed on the reverse channel.
+    pub claims: Arc<crate::relay::Claims>,
 }
 
 impl Ctx {
@@ -75,6 +77,7 @@ impl Ctx {
         out: mpsc::Sender<ServerMessage>,
     ) -> Self {
         Self {
+            claims: Arc::new(crate::relay::Claims::new(ochre.clone(), out.clone())),
             ochre,
             attached: Attached::default(),
             topics: Topics::default(),
@@ -2445,6 +2448,60 @@ mod handlers {
             .mcp_app_tool_info(&p.thread, &p.item_id, &p.name)
             .await
             .map_err(|e| WireError::new("mcp-app", e.to_string()))
+    }
+
+    pub async fn host_claim(
+        ctx: &Ctx,
+        p: ochre_wire::host_jobs::RoleParams,
+    ) -> Result<Empty, WireError> {
+        ctx.claims.claim(p.role);
+        Ok(Empty {})
+    }
+
+    pub async fn host_release(
+        ctx: &Ctx,
+        p: ochre_wire::host_jobs::RoleParams,
+    ) -> Result<Empty, WireError> {
+        ctx.claims.release(p.role);
+        Ok(Empty {})
+    }
+
+    fn claimant(ctx: &Ctx) -> Result<std::sync::Arc<crate::relay::Relay>, WireError> {
+        ctx.claims
+            .relay()
+            .ok_or_else(|| WireError::new("forbidden", "This session claimed no role."))
+    }
+
+    pub async fn host_result(
+        ctx: &Ctx,
+        p: ochre_wire::host_jobs::JobResult,
+    ) -> Result<Empty, WireError> {
+        claimant(ctx)?.answer(p);
+        Ok(Empty {})
+    }
+
+    pub async fn host_event(
+        ctx: &Ctx,
+        p: ochre_wire::host_jobs::LinkEvent,
+    ) -> Result<Empty, WireError> {
+        claimant(ctx)?.event(p);
+        Ok(Empty {})
+    }
+
+    pub async fn host_shown(
+        ctx: &Ctx,
+        p: ochre_wire::host_jobs::Shown,
+    ) -> Result<Empty, WireError> {
+        claimant(ctx)?.set_shown(p);
+        Ok(Empty {})
+    }
+
+    pub async fn host_proxy_note(
+        ctx: &Ctx,
+        p: ochre_wire::host_jobs::ProxyNote,
+    ) -> Result<Empty, WireError> {
+        claimant(ctx)?.note(p);
+        Ok(Empty {})
     }
 
     pub async fn network_view(ctx: &Ctx, _: Empty) -> Result<ochre_wire::reach::View, WireError> {

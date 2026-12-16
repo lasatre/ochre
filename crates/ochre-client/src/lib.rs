@@ -4,6 +4,7 @@
 //! reads of projects, threads and watched threads need no request.
 
 mod client;
+mod host;
 mod link;
 mod preview;
 mod update;

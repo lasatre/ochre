@@ -29,6 +29,12 @@ pub enum ClientUpdate {
     PromptLink,
     PromptSuggestion(ThreadId),
     Reach,
+    /// The host asks this window, which claimed a role, for something: answer with
+    /// `Client::host_answer`.
+    HostJob {
+        id: u64,
+        call: Box<ochre_wire::host_jobs::Call>,
+    },
     Topic {
         topic: String,
         data: Value,

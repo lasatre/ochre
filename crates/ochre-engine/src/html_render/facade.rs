@@ -44,6 +44,11 @@ impl Ochre {
             .unwrap_or_else(|e| e.into_inner()) = host;
     }
 
+    /// Whether `host` is the window that renders pages now.
+    pub fn html_host_is(&self, host: &Arc<dyn HtmlHost>) -> bool {
+        self.html_host().is_some_and(|set| Arc::ptr_eq(&set, host))
+    }
+
     pub(crate) fn html_host(&self) -> Option<Arc<dyn HtmlHost>> {
         self.inner
             .html

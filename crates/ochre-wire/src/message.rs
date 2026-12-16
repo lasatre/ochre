@@ -163,6 +163,12 @@ pub enum Push {
     Topic { topic: String, data: Value },
     /// Something outside the event log changed; read it again with its own request.
     Reread { topic: Reread },
+    /// The host asks the window that claimed the role of `call` for something; it answers with
+    /// `host_result` under the same `id`.
+    HostJob {
+        id: u64,
+        call: crate::host_jobs::Call,
+    },
     /// A step of the request `request` that is still running (the answer comes after the last).
     Progress { request: u64, data: Value },
 }
