@@ -4,7 +4,7 @@ use crate::store::{Store, StoreError};
 use ochre_core::handoff;
 use ochre_core::*;
 pub use ochre_wire::git::RefSelection;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
@@ -319,58 +319,7 @@ fn pick_ref(
     ))
 }
 
-/// A worktree to create for a new thread.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct NewWorktree {
-    /// Ref to start from; the current branch (or the remote default) when `None`.
-    #[serde(default)]
-    pub base_ref: Option<String>,
-    /// Branch name; a temporary `ochre/<hex>` name when `None`.
-    #[serde(default)]
-    pub branch: Option<String>,
-    /// T3's "Start from remote": fetch the base's remote branch and start from it, falling
-    /// back to the local base when there is none.
-    #[serde(default)]
-    pub start_from_origin: bool,
-    /// Work in this existing worktree of the project instead of creating one (T3's
-    /// `existing_worktree`: "Current worktree", "Previous worktree", a picked ref's worktree).
-    /// Its branch is kept as it is.
-    #[serde(default)]
-    pub path: Option<String>,
-    /// For a project that spans several repositories: the folders to give a worktree (T3's
-    /// `repositories`). `None` takes every tracked repository up to eight, and none beyond.
-    #[serde(default)]
-    pub repositories: Option<Vec<String>>,
-    /// The agent thread that asked for this worktree: the project's own layout commands run for
-    /// it only from Full access.
-    #[serde(default)]
-    pub requested_by: Option<ThreadId>,
-}
-
-/// Arguments of [`Ochre::launch_thread`].
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LaunchThread {
-    pub project_id: ProjectId,
-    #[serde(default)]
-    pub title: String,
-    pub provider: ProviderKind,
-    /// With [`ProviderKind::Acp`]: the added agent to run.
-    #[serde(default)]
-    pub provider_instance: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    /// Per-model options from [`crate::models::catalog`], e.g. `effort` = `high`.
-    #[serde(default)]
-    pub model_options: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
-    pub permission_mode: PermissionMode,
-    /// First message; the thread starts idle when `None`.
-    #[serde(default)]
-    pub prompt: Option<String>,
-    /// A delegated task's child: the thread that asked for it.
-    #[serde(default)]
-    pub delegated_from: Option<Delegation>,
-}
+pub use ochre_wire::threads::{LaunchThread, NewWorktree};
 
 pub use ochre_wire::projects::ImportSummary;
 
@@ -3433,14 +3382,18 @@ impl Ochre {
         .await
     }
 
-    /// Claude Code's slash commands and skills, once known. The first call starts a probe.
-    pub fn catalog(&self) -> Option<provider::Catalog> {
-        let known = self
-            .inner
+    /// Claude Code's slash commands and skills as far as they are known; starts nothing.
+    pub fn catalog_known(&self) -> Option<provider::Catalog> {
+        self.inner
             .catalog
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
+            .clone()
+    }
+
+    /// Claude Code's slash commands and skills, once known. The first call starts a probe.
+    pub fn catalog(&self) -> Option<provider::Catalog> {
+        let known = self.catalog_known();
         if known.is_none()
             && !self
                 .inner
@@ -6543,12 +6496,7 @@ pub struct ContextTransfer {
 /// T3's `MAX_PROMPT_SUGGESTIONS`.
 const MAX_PROMPT_SUGGESTIONS: usize = 256;
 
-/// A predicted next message and the turn it follows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PromptSuggestion {
-    pub turn_id: TurnId,
-    pub text: String,
-}
+pub use ochre_wire::threads::PromptSuggestion;
 
 pub const RESUME_PROMPT: &str = "Continue where you left off.";
 
@@ -6577,17 +6525,7 @@ fn strip_verbatim(p: &std::path::Path) -> String {
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
 }
 
-/// What [`Ochre::shelve`] does to a thread.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShelfAction {
-    Pin,
-    Unpin,
-    Settle,
-    Unsettle,
-    /// Until this time; `None` is indefinitely.
-    Snooze(Option<ochre_core::Millis>),
-    Wake,
-}
+pub use ochre_wire::threads::ShelfAction;
 
 /// `path` lies under `dir`, compared as Windows does: case-insensitive, either separator.
 fn is_inside(path: &std::path::Path, dir: &std::path::Path) -> bool {

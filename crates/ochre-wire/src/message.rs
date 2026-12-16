@@ -470,4 +470,7 @@ pub struct Slices {
     /// The model lists, read without starting any agent's probe.
     #[serde(default)]
     pub models: Vec<crate::models::ModelList>,
+    /// Claude Code's slash commands and skills, once known (`catalog_load` starts the probe).
+    #[serde(default)]
+    pub catalog: Option<crate::threads::Catalog>,
 }

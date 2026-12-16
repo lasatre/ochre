@@ -8,6 +8,7 @@ mod host;
 mod link;
 mod preview;
 mod terminals;
+mod threads;
 mod update;
 
 pub use client::{Client, ClientError, ThreadWatch, TopicWatch};

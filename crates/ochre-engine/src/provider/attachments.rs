@@ -180,13 +180,7 @@ pub fn expand(text: &str, dir: &Path, inline_images: bool) -> Expanded {
 /// T3's limit of files per message or question response (`PROVIDER_SEND_TURN_MAX_ATTACHMENTS`).
 pub const MAX_ANSWER_FILES: usize = 100;
 
-/// A file attached to one question's answer: its name in the attachments folder and the name
-/// the user knows it by.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AnswerFile {
-    pub file: String,
-    pub name: String,
-}
+pub use ochre_wire::threads::AnswerFile;
 
 /// Appends T3's `Attached <type> "<name>": "<path>"` lines to each question's answer, after a
 /// blank line (or alone when the answer is empty), as `appendUserInputAttachmentPaths` does.

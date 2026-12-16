@@ -77,13 +77,13 @@ impl AppState {
         if !self.chat.forking.insert(key.clone()) {
             return;
         }
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = ochre
+            let result = client
                 .fork_thread(&thread_id, &turn_id, "")
                 .await
                 .map(|_| ())
-                .map_err(|error| error.to_string());
+                .map_err(|error| crate::client_calls::engine_text(&error));
             Incoming::ForkFromTurnDone { key, result }
         });
     }

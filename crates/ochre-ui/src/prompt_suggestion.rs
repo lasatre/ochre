@@ -25,12 +25,12 @@ impl AppState {
         {
             return None;
         }
-        let suggestion = self.ochre.prompt_suggestion(&thread.summary.thread.id)?;
+        let suggestion = self.suggestions.get(&thread.summary.thread.id)?;
         let latest = thread.turns.iter().max_by_key(|t| t.created_at)?;
         (latest.id == suggestion.turn_id
             && latest.status == TurnStatus::Completed
             && !self.dismissed_suggestions.contains(&suggestion.turn_id))
-        .then_some(suggestion.text)
+        .then(|| suggestion.text.clone())
     }
 
     /// Puts the prediction in an empty draft. A late press must not prepend it to typed text.
@@ -47,7 +47,7 @@ impl AppState {
         let Some(thread) = self.view() else {
             return false;
         };
-        let Some(suggestion) = self.ochre.prompt_suggestion(&thread.summary.thread.id) else {
+        let Some(suggestion) = self.suggestions.get(&thread.summary.thread.id).cloned() else {
             return false;
         };
         if self.offered_suggestion().is_none() {

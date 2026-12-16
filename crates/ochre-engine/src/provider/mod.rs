@@ -177,12 +177,7 @@ impl SessionConfig {
     }
 }
 
-/// A provider's slash commands and skills (Claude Code's `init`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Catalog {
-    pub commands: Vec<String>,
-    pub skills: Vec<String>,
-}
+pub use ochre_wire::threads::Catalog;
 
 #[derive(Debug)]
 pub enum SessionInput {

@@ -12,6 +12,7 @@ use ochre_wire::process_monitor::{History, HistoryParams, SignalParams, SignalRe
 use ochre_wire::reclaim::DatabaseStorage;
 use ochre_wire::themes::openvsx::Extension;
 use ochre_wire::themes::{Icon, Installed, Theme, ThemeIds, ThemeSearch};
+use ochre_wire::threads;
 use ochre_wire::trace_diagnostics::TraceDiagnostics;
 use ochre_wire::{
     AUTH_THREAD_ID, ChatCommandParams, SETUP_THREAD_ID, TerminalIdList, TerminalScrollParams,
@@ -193,6 +194,7 @@ mod handlers {
             settings_revision: ctx.ochre.settings_revision(),
             usage_limits: ctx.ochre.usage_limits(),
             models: ctx.ochre.model_lists(),
+            catalog: ctx.ochre.catalog_known(),
             // A webhook task's token is its credential: only a session that may change tasks sees it.
             scheduled_tasks: {
                 let admin = ctx.scopes.allows(ochre_wire::Scope::Admin);
@@ -284,6 +286,338 @@ mod handlers {
             .await
             .map_err(error)?;
         Ok(Empty {})
+    }
+
+    pub async fn thread_delete(ctx: &Ctx, p: ThreadParams) -> Result<Empty, WireError> {
+        ctx.ochre.delete_thread(&p.thread_id).await.map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_delete_if_unused(
+        ctx: &Ctx,
+        p: ThreadParams,
+    ) -> Result<threads::Deleted, WireError> {
+        let deleted = ctx
+            .ochre
+            .delete_thread_if_unused(&p.thread_id)
+            .await
+            .map_err(error)?;
+        Ok(threads::Deleted { deleted })
+    }
+
+    pub async fn thread_rename(ctx: &Ctx, p: threads::RenameParams) -> Result<Empty, WireError> {
+        ctx.ochre
+            .rename_thread(&p.thread_id, &p.title)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_archive(ctx: &Ctx, p: threads::ArchiveParams) -> Result<Empty, WireError> {
+        ctx.ochre
+            .set_archived(&p.thread_id, p.archived)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_mark_unread(ctx: &Ctx, p: ThreadParams) -> Result<Empty, WireError> {
+        ctx.ochre.mark_unread(&p.thread_id).await.map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_visit(ctx: &Ctx, p: ThreadParams) -> Result<Empty, WireError> {
+        ctx.ochre.visit_thread(&p.thread_id).await.map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_shelve(
+        ctx: &Ctx,
+        p: threads::ShelveParams,
+    ) -> Result<ochre_core::Shelf, WireError> {
+        ctx.ochre
+            .shelve(&p.thread_id, p.action)
+            .await
+            .map_err(error)
+    }
+
+    pub async fn thread_set_shelf(
+        ctx: &Ctx,
+        p: threads::SetShelfParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .set_shelf(&p.thread_id, p.shelf)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_fork(
+        ctx: &Ctx,
+        p: threads::ForkParams,
+    ) -> Result<threads::ThreadCreated, WireError> {
+        let thread_id = ctx
+            .ochre
+            .fork_thread(&p.thread_id, &p.turn_id, &p.title)
+            .await
+            .map_err(error)?;
+        Ok(threads::ThreadCreated { thread_id })
+    }
+
+    pub async fn thread_side_chat(
+        ctx: &Ctx,
+        p: threads::SideChatParams,
+    ) -> Result<threads::ThreadCreated, WireError> {
+        let thread_id = ctx
+            .ochre
+            .start_side_chat(&p.parent, p.message.as_deref(), p.model.as_deref())
+            .await
+            .map_err(error)?;
+        Ok(threads::ThreadCreated { thread_id })
+    }
+
+    /// A window starts threads as the user. Who asked for a worktree and which thread delegated
+    /// the work are what the host's own agent tools set, so a client cannot name them.
+    pub async fn thread_launch(
+        ctx: &Ctx,
+        mut p: threads::LaunchParams,
+    ) -> Result<threads::Launched, WireError> {
+        p.launch.delegated_from = None;
+        if let Some(worktree) = &mut p.worktree {
+            worktree.requested_by = None;
+        }
+        let (thread_id, turn_id) = match p.thread_id {
+            Some(id) => ctx.ochre.launch_thread_as(id, p.launch, p.worktree).await,
+            None => ctx.ochre.launch_thread_in(p.launch, p.worktree).await,
+        }
+        .map_err(error)?;
+        Ok(threads::Launched { thread_id, turn_id })
+    }
+
+    pub async fn thread_set_settings(
+        ctx: &Ctx,
+        p: threads::SettingsParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .set_thread_settings(&p.thread_id, p.model, p.model_options, p.permission_mode)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_tool_overrides(
+        ctx: &Ctx,
+        p: threads::ToolOverridesParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .set_thread_tool_overrides(&p.thread_id, p.overrides)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_auto_resume(
+        ctx: &Ctx,
+        p: threads::AutoResumeParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .set_auto_resume(&p.thread_id, p.on)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_switch_provider(
+        ctx: &Ctx,
+        p: threads::SwitchParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .switch_provider(&p.thread_id, p.selection)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_disconnect(ctx: &Ctx, p: ThreadParams) -> Result<Empty, WireError> {
+        ctx.ochre
+            .disconnect_session(&p.thread_id)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_regenerate_title(
+        ctx: &Ctx,
+        p: ThreadParams,
+    ) -> Result<threads::Titled, WireError> {
+        let title = ctx
+            .ochre
+            .regenerate_title(&p.thread_id)
+            .await
+            .map_err(error)?;
+        Ok(threads::Titled { title })
+    }
+
+    pub async fn thread_rollback(
+        ctx: &Ctx,
+        p: threads::RollbackParams,
+    ) -> Result<threads::RewindReport, WireError> {
+        ctx.ochre
+            .rollback_report(&p.thread_id, &p.turn_id, p.restore_files)
+            .await
+            .map_err(error)
+    }
+
+    pub async fn thread_merge_back(
+        ctx: &Ctx,
+        p: threads::MergeBackParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .merge_back(&p.source, &p.target, p.point)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn task_cancel(ctx: &Ctx, p: threads::TaskCancelParams) -> Result<Empty, WireError> {
+        ctx.ochre
+            .task_cancel(&p.parent, &p.task)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_send_to(
+        ctx: &Ctx,
+        p: threads::SendToParams,
+    ) -> Result<SendResult, WireError> {
+        let turn_id = ctx
+            .ochre
+            .send_to(&p.thread_id, &p.text, p.selection)
+            .await
+            .map_err(error)?;
+        Ok(SendResult { turn_id })
+    }
+
+    pub async fn thread_send_fresh(ctx: &Ctx, p: SendParams) -> Result<SendResult, WireError> {
+        let turn_id = ctx
+            .ochre
+            .send_fresh(&p.thread_id, &p.text)
+            .await
+            .map_err(error)?;
+        Ok(SendResult { turn_id })
+    }
+
+    pub async fn thread_steer(ctx: &Ctx, p: SendParams) -> Result<Empty, WireError> {
+        ctx.ochre
+            .steer(&p.thread_id, &p.text)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_interrupt(ctx: &Ctx, p: ThreadParams) -> Result<Empty, WireError> {
+        ctx.ochre.interrupt(&p.thread_id).await.map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn request_answer(ctx: &Ctx, p: threads::AnswerParams) -> Result<Empty, WireError> {
+        ctx.ochre
+            .respond_answer(&p.request_id, p.answers, p.files)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn queued_cancel(ctx: &Ctx, p: threads::QueuedParams) -> Result<Empty, WireError> {
+        ctx.ochre.cancel_queued(&p.turn_id).await.map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn queued_send_now(ctx: &Ctx, p: threads::QueuedParams) -> Result<Empty, WireError> {
+        ctx.ochre.send_queued_now(&p.turn_id).await.map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn queue_resume(ctx: &Ctx, p: ThreadParams) -> Result<Empty, WireError> {
+        ctx.ochre.resume_queue(&p.thread_id).await.map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_idle_compaction(
+        ctx: &Ctx,
+        p: threads::CompactionParams,
+    ) -> Result<SendResult, WireError> {
+        let turn_id = ctx
+            .ochre
+            .send_idle_compaction(&p.thread_id, p.kind)
+            .await
+            .map_err(error)?;
+        Ok(SendResult { turn_id })
+    }
+
+    pub async fn plan_implement(
+        ctx: &Ctx,
+        p: threads::ImplementParams,
+    ) -> Result<SendResult, WireError> {
+        let turn_id = ctx
+            .ochre
+            .implement_plan(&p.thread_id, p.mode)
+            .await
+            .map_err(error)?;
+        Ok(SendResult { turn_id })
+    }
+
+    pub async fn secret_answer(
+        ctx: &Ctx,
+        p: threads::SecretAnswerParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .answer_secret_request(&p.item_id, p.answer)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_restore_isolated(
+        ctx: &Ctx,
+        p: ThreadParams,
+    ) -> Result<threads::Flag, WireError> {
+        Ok(threads::Flag {
+            value: ctx.ochre.restore_isolated(&p.thread_id),
+        })
+    }
+
+    pub async fn thread_sole_worktree(
+        ctx: &Ctx,
+        p: ThreadParams,
+    ) -> Result<threads::SoleWorktree, WireError> {
+        Ok(threads::SoleWorktree {
+            path: ctx.ochre.sole_worktree(&p.thread_id),
+        })
+    }
+
+    /// Starts the probe for Claude Code's commands and skills when nothing knows them yet; the
+    /// answer arrives as a read of the slices (`Reread::Catalog`).
+    pub async fn catalog_load(ctx: &Ctx, _: Empty) -> Result<Empty, WireError> {
+        let _ = ctx.ochre.catalog();
+        Ok(Empty {})
+    }
+
+    pub async fn prompt_suggestion(
+        ctx: &Ctx,
+        p: ThreadParams,
+    ) -> Result<threads::Suggested, WireError> {
+        Ok(threads::Suggested {
+            suggestion: ctx.ochre.prompt_suggestion(&p.thread_id),
+        })
+    }
+
+    /// The links that arrived while no window was open (the owner's window takes them).
+    pub async fn prompt_links_take(ctx: &Ctx, _: Empty) -> Result<threads::PromptLinks, WireError> {
+        Ok(threads::PromptLinks {
+            urls: ctx.ochre.take_prompt_links(),
+        })
     }
 
     /// Starts the terminal (or finds the live one) and sends this socket its screen as a push.

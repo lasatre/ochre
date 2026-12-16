@@ -67,6 +67,7 @@ pub mod terminal_keys;
 pub mod text_generators;
 pub mod themes;
 pub mod thread_notify;
+pub mod threads;
 pub mod tools;
 pub mod trace_diagnostics;
 pub mod triage;

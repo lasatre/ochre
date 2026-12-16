@@ -47,12 +47,12 @@ impl AppState {
         let Some(thread) = self.selected.clone() else {
             return;
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .steer(&thread, command)
                 .await
-                .map_err(|e| format!("{failure} {e}"))
+                .map_err(|e| format!("{failure} {}", crate::client_calls::engine_text(&e)))
         });
     }
 }

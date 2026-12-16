@@ -2985,3 +2985,136 @@ async fn a_claim_needs_the_admin_scope_and_only_the_claimant_may_answer() {
     };
     assert!(error.is_none());
 }
+
+#[tokio::test]
+async fn thread_commands_run_on_the_host_and_a_window_cannot_delegate_or_claim_a_requester() {
+    let (home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let root = home.path().join("organize");
+    std::fs::create_dir_all(&root).unwrap();
+    let project_id = ochre
+        .create_project("organize", &root.to_string_lossy())
+        .await
+        .unwrap();
+    let id = thread(&ochre, &project_id).await;
+    let shown = |ochre: &Ochre| ochre.list_threads(None, true).into_iter().next().unwrap();
+
+    call(
+        &ctx,
+        "thread_rename",
+        json!({ "thread_id": id, "title": "renamed" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(shown(&ochre).thread.title, "renamed");
+    let shelf = call(
+        &ctx,
+        "thread_shelve",
+        json!({ "thread_id": id, "action": "pin" }),
+    )
+    .await
+    .unwrap();
+    assert!(shelf["pin"].is_number());
+    call(
+        &ctx,
+        "thread_shelve",
+        json!({ "thread_id": id, "action": { "snooze": null } }),
+    )
+    .await
+    .unwrap();
+    assert!(shown(&ochre).thread.shelf.snooze.is_some());
+    // A thread with no finished run has nothing to mark.
+    let _ = call(&ctx, "thread_mark_unread", json!({ "thread_id": id })).await;
+    call(
+        &ctx,
+        "thread_archive",
+        json!({ "thread_id": id, "archived": true }),
+    )
+    .await
+    .unwrap();
+    assert!(ochre.list_threads(None, false).is_empty());
+    call(
+        &ctx,
+        "thread_archive",
+        json!({ "thread_id": id, "archived": false }),
+    )
+    .await
+    .unwrap();
+
+    // Questions about the thread.
+    let flag = call(&ctx, "thread_restore_isolated", json!({ "thread_id": id }))
+        .await
+        .unwrap();
+    assert_eq!(flag["value"], false);
+    let sole = call(&ctx, "thread_sole_worktree", json!({ "thread_id": id }))
+        .await
+        .unwrap();
+    assert!(sole["path"].is_null());
+    let suggested = call(&ctx, "prompt_suggestion", json!({ "thread_id": id }))
+        .await
+        .unwrap();
+    assert!(suggested["suggestion"].is_null());
+
+    // A window starts threads as the user: it cannot make one a delegated task.
+    let parent = thread(&ochre, &project_id).await;
+    let launched = call(
+        &ctx,
+        "thread_launch",
+        json!({ "launch": {
+            "project_id": project_id,
+            "provider": "claude-code",
+            "delegated_from": { "parent_thread_id": parent },
+        } }),
+    )
+    .await
+    .unwrap();
+    let made: ThreadId = serde_json::from_value(launched["thread_id"].clone()).unwrap();
+    assert!(
+        ochre
+            .read_thread(&made)
+            .unwrap()
+            .summary
+            .thread
+            .delegated_from
+            .is_none()
+    );
+    // An unused thread goes; one that has a turn stays.
+    let gone = call(
+        &ctx,
+        "thread_delete_if_unused",
+        json!({ "thread_id": made }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gone["deleted"], true);
+    assert!(ochre.read_thread(&made).is_none());
+    say(&ochre, &id).await;
+    let kept = call(&ctx, "thread_delete_if_unused", json!({ "thread_id": id }))
+        .await
+        .unwrap();
+    assert_eq!(kept["deleted"], false);
+    call(&ctx, "thread_delete", json!({ "thread_id": id }))
+        .await
+        .unwrap();
+    assert!(ochre.read_thread(&id).is_none());
+
+    // Prompt links wait for the owner's window only; a paired device that may do everything
+    // else cannot take them.
+    assert_eq!(
+        call(&ctx, "prompt_links_take", json!({})).await.unwrap()["urls"],
+        json!([])
+    );
+    let (mut guest, mut rx) = session(&ochre, Scopes::only([Scope::Admin, Scope::Operate]));
+    guest
+        .client_message(request(1, "prompt_links_take", json!({})))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+}

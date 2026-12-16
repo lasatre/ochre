@@ -311,6 +311,8 @@ Consequences: Each later step moves one area of facade calls onto the wire and l
 equivalence run (`dev/ui-scripts/run-all.sh`) guards that the window still looks the same. Paths and files that cross the wire become roots and
 asset references in the steps that need them.
 
+Amendment (S25, thread commands): the plan's `launch_thread_in/as` are one wire method (`thread_launch`, with an optional thread id for the fan-out) and the host ignores `delegated_from` and `requested_by` on it, because a window starts threads as the user. The typed calls live in `ochre_client::threads` and keep the facade's names so a page reads as before. A sync read that only a dialog needs (`restore_isolated`, `sole_worktree`) is asked when the dialog opens instead of becoming a summary field, which would be recomputed for every thread on every event; the catalog is a slice and the prompt suggestion a per-thread fetch (the push only names the thread).
+
 Amendment (S24, terminals): the plan's `TerminalView` trait and a `cells` field in the frame were not needed. The frame's runs already hold one
 character per cell, so the client rebuilds the engine's grid exactly, and the window has one implementation (the client's mirror) instead of
 two behind a trait. What the plan did not say and the step added: frames after the first carry only the changed rows (per-client row

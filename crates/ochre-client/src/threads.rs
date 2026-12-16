@@ -1,0 +1,443 @@
+//! Thread commands as the window names them: one typed call per wire method, so a page reads
+//! like the facade call it replaced and a second client (the browser) shares the wording.
+
+use crate::client::{Client, ClientError};
+use ochre_core::{
+    IdleCompaction, ItemId, PermissionMode, ProviderSelection, RequestDecision, RequestId, Shelf,
+    ThreadId, TurnId, merge::SourcePoint,
+};
+use ochre_wire::method;
+use ochre_wire::threads::{
+    AnswerFile, AnswerParams, ArchiveParams, AutoResumeParams, CompactionParams, ForkParams,
+    ImplementParams, LaunchParams, LaunchThread, Launched, MergeBackParams, NewWorktree,
+    QueuedParams, RenameParams, RewindReport, RollbackParams, SecretAnswer, SecretAnswerParams,
+    SendToParams, SetShelfParams, SettingsParams, ShelfAction, ShelveParams, SideChatParams,
+    SwitchParams, TaskCancelParams, ToolOverridesParams,
+};
+use ochre_wire::{Empty, RespondParams, SendParams, ThreadParams};
+use std::collections::BTreeMap;
+
+fn thread(id: &ThreadId) -> ThreadParams {
+    ThreadParams {
+        thread_id: id.clone(),
+    }
+}
+
+fn message(id: &ThreadId, text: &str) -> SendParams {
+    SendParams {
+        thread_id: id.clone(),
+        text: text.to_owned(),
+    }
+}
+
+impl Client {
+    pub async fn send_message(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+    ) -> Result<TurnId, ClientError> {
+        let sent = self.call::<method::Send>(message(thread_id, text)).await?;
+        Ok(sent.turn_id)
+    }
+
+    /// A thread as the host holds it now; `None` when there is none. For the threads nobody
+    /// watches (a watched thread is read from the replica).
+    pub async fn read_thread(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<Option<ochre_wire::ThreadView>, ClientError> {
+        match self.call::<method::ReadThread>(thread(thread_id)).await {
+            Ok(view) => Ok(Some(view)),
+            Err(ClientError::Wire(error)) if error.code == "not-found" => Ok(None),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Answers an approval or a question request.
+    pub async fn respond(
+        &self,
+        request_id: &RequestId,
+        decision: RequestDecision,
+    ) -> Result<(), ClientError> {
+        self.call::<method::RespondRequest>(RespondParams {
+            request_id: request_id.clone(),
+            decision,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn send_fresh(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+    ) -> Result<TurnId, ClientError> {
+        let sent = self
+            .call::<method::ThreadSendFresh>(message(thread_id, text))
+            .await?;
+        Ok(sent.turn_id)
+    }
+
+    /// A message that also moves the thread to another provider or model.
+    pub async fn send_to(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+        selection: ProviderSelection,
+    ) -> Result<TurnId, ClientError> {
+        let sent = self
+            .call::<method::ThreadSendTo>(SendToParams {
+                thread_id: thread_id.clone(),
+                text: text.to_owned(),
+                selection,
+            })
+            .await?;
+        Ok(sent.turn_id)
+    }
+
+    pub async fn steer(&self, thread_id: &ThreadId, text: &str) -> Result<(), ClientError> {
+        self.call::<method::ThreadSteer>(message(thread_id, text))
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn interrupt(&self, thread_id: &ThreadId) -> Result<(), ClientError> {
+        self.call::<method::ThreadInterrupt>(thread(thread_id))
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn send_idle_compaction(
+        &self,
+        thread_id: &ThreadId,
+        kind: IdleCompaction,
+    ) -> Result<TurnId, ClientError> {
+        let sent = self
+            .call::<method::ThreadIdleCompaction>(CompactionParams {
+                thread_id: thread_id.clone(),
+                kind,
+            })
+            .await?;
+        Ok(sent.turn_id)
+    }
+
+    pub async fn implement_plan(
+        &self,
+        thread_id: &ThreadId,
+        mode: PermissionMode,
+    ) -> Result<TurnId, ClientError> {
+        let sent = self
+            .call::<method::PlanImplement>(ImplementParams {
+                thread_id: thread_id.clone(),
+                mode,
+            })
+            .await?;
+        Ok(sent.turn_id)
+    }
+
+    pub async fn respond_answer(
+        &self,
+        request_id: &RequestId,
+        answers: BTreeMap<String, String>,
+        files: BTreeMap<String, Vec<AnswerFile>>,
+    ) -> Result<(), ClientError> {
+        self.call::<method::RequestAnswer>(AnswerParams {
+            request_id: request_id.clone(),
+            answers,
+            files,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn answer_secret_request(
+        &self,
+        item_id: &ItemId,
+        answer: SecretAnswer,
+    ) -> Result<(), ClientError> {
+        self.call::<method::SecretAnswerMethod>(SecretAnswerParams {
+            item_id: item_id.clone(),
+            answer,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn cancel_queued(&self, turn_id: &TurnId) -> Result<(), ClientError> {
+        self.call::<method::QueuedCancel>(QueuedParams {
+            turn_id: turn_id.clone(),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn send_queued_now(&self, turn_id: &TurnId) -> Result<(), ClientError> {
+        self.call::<method::QueuedSendNow>(QueuedParams {
+            turn_id: turn_id.clone(),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn resume_queue(&self, thread_id: &ThreadId) -> Result<(), ClientError> {
+        self.call::<method::QueueResume>(thread(thread_id))
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn launch_thread(
+        &self,
+        launch: LaunchThread,
+        worktree: Option<NewWorktree>,
+        thread_id: Option<ThreadId>,
+    ) -> Result<Launched, ClientError> {
+        self.call::<method::ThreadLaunch>(LaunchParams {
+            launch,
+            worktree,
+            thread_id,
+        })
+        .await
+    }
+
+    pub async fn fork_thread(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: &TurnId,
+        title: &str,
+    ) -> Result<ThreadId, ClientError> {
+        let made = self
+            .call::<method::ThreadFork>(ForkParams {
+                thread_id: thread_id.clone(),
+                turn_id: turn_id.clone(),
+                title: title.to_owned(),
+            })
+            .await?;
+        Ok(made.thread_id)
+    }
+
+    pub async fn start_side_chat(
+        &self,
+        parent: &ThreadId,
+        message: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<ThreadId, ClientError> {
+        let made = self
+            .call::<method::ThreadSideChat>(SideChatParams {
+                parent: parent.clone(),
+                message: message.map(str::to_owned),
+                model: model.map(str::to_owned),
+            })
+            .await?;
+        Ok(made.thread_id)
+    }
+
+    pub async fn rename_thread(
+        &self,
+        thread_id: &ThreadId,
+        title: &str,
+    ) -> Result<(), ClientError> {
+        self.call::<method::ThreadRename>(RenameParams {
+            thread_id: thread_id.clone(),
+            title: title.to_owned(),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// The title the host's text generator wrote.
+    pub async fn regenerate_title(&self, thread_id: &ThreadId) -> Result<String, ClientError> {
+        let titled = self
+            .call::<method::ThreadRegenerateTitle>(thread(thread_id))
+            .await?;
+        Ok(titled.title)
+    }
+
+    pub async fn set_archived(
+        &self,
+        thread_id: &ThreadId,
+        archived: bool,
+    ) -> Result<(), ClientError> {
+        self.call::<method::ThreadArchive>(ArchiveParams {
+            thread_id: thread_id.clone(),
+            archived,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn mark_unread(&self, thread_id: &ThreadId) -> Result<(), ClientError> {
+        self.call::<method::ThreadMarkUnread>(thread(thread_id))
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn visit_thread(&self, thread_id: &ThreadId) -> Result<(), ClientError> {
+        self.call::<method::ThreadVisit>(thread(thread_id))
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn shelve(
+        &self,
+        thread_id: &ThreadId,
+        action: ShelfAction,
+    ) -> Result<Shelf, ClientError> {
+        self.call::<method::ThreadShelve>(ShelveParams {
+            thread_id: thread_id.clone(),
+            action,
+        })
+        .await
+    }
+
+    pub async fn set_shelf(&self, thread_id: &ThreadId, shelf: Shelf) -> Result<(), ClientError> {
+        self.call::<method::ThreadSetShelf>(SetShelfParams {
+            thread_id: thread_id.clone(),
+            shelf,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn delete_thread(&self, thread_id: &ThreadId) -> Result<(), ClientError> {
+        self.call::<method::ThreadDelete>(thread(thread_id))
+            .await
+            .map(|_| ())
+    }
+
+    /// Deletes a thread nothing was said in; `false` when it has turns and stays.
+    pub async fn delete_thread_if_unused(&self, thread_id: &ThreadId) -> Result<bool, ClientError> {
+        let deleted = self
+            .call::<method::ThreadDeleteIfUnused>(thread(thread_id))
+            .await?;
+        Ok(deleted.deleted)
+    }
+
+    pub async fn set_thread_settings(
+        &self,
+        thread_id: &ThreadId,
+        model: Option<String>,
+        model_options: BTreeMap<String, String>,
+        permission_mode: PermissionMode,
+    ) -> Result<(), ClientError> {
+        self.call::<method::ThreadSetSettings>(SettingsParams {
+            thread_id: thread_id.clone(),
+            model,
+            model_options,
+            permission_mode,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn set_thread_tool_overrides(
+        &self,
+        thread_id: &ThreadId,
+        overrides: ochre_core::ToolOverrides,
+    ) -> Result<(), ClientError> {
+        self.call::<method::ThreadToolOverrides>(ToolOverridesParams {
+            thread_id: thread_id.clone(),
+            overrides,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn set_auto_resume(&self, thread_id: &ThreadId, on: bool) -> Result<(), ClientError> {
+        self.call::<method::ThreadAutoResume>(AutoResumeParams {
+            thread_id: thread_id.clone(),
+            on,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn switch_provider(
+        &self,
+        thread_id: &ThreadId,
+        selection: ProviderSelection,
+    ) -> Result<(), ClientError> {
+        self.call::<method::ThreadSwitchProvider>(SwitchParams {
+            thread_id: thread_id.clone(),
+            selection,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn disconnect_session(&self, thread_id: &ThreadId) -> Result<(), ClientError> {
+        self.call::<method::ThreadDisconnect>(thread(thread_id))
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn rollback_report(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: &TurnId,
+        restore_files: bool,
+    ) -> Result<RewindReport, ClientError> {
+        self.call::<method::ThreadRollback>(RollbackParams {
+            thread_id: thread_id.clone(),
+            turn_id: turn_id.clone(),
+            restore_files,
+        })
+        .await
+    }
+
+    pub async fn merge_back(
+        &self,
+        source: &ThreadId,
+        target: &ThreadId,
+        point: Option<SourcePoint>,
+    ) -> Result<(), ClientError> {
+        self.call::<method::ThreadMergeBack>(MergeBackParams {
+            source: source.clone(),
+            target: target.clone(),
+            point,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn task_cancel(&self, parent: &ThreadId, task: &ThreadId) -> Result<(), ClientError> {
+        self.call::<method::TaskCancel>(TaskCancelParams {
+            parent: parent.clone(),
+            task: task.clone(),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// Whether a rewind of this thread may restore files: it works in a worktree of its own.
+    pub async fn restore_isolated(&self, thread_id: &ThreadId) -> Result<bool, ClientError> {
+        let flag = self
+            .call::<method::ThreadRestoreIsolated>(thread(thread_id))
+            .await?;
+        Ok(flag.value)
+    }
+
+    /// The thread's worktree folder when no other thread uses it.
+    pub async fn sole_worktree(&self, thread_id: &ThreadId) -> Result<Option<String>, ClientError> {
+        let sole = self
+            .call::<method::ThreadSoleWorktree>(thread(thread_id))
+            .await?;
+        Ok(sole.path)
+    }
+
+    /// The next message the provider predicted for the thread.
+    pub async fn prompt_suggestion(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<Option<ochre_wire::threads::PromptSuggestion>, ClientError> {
+        let read = self
+            .call::<method::PromptSuggestionRead>(thread(thread_id))
+            .await?;
+        Ok(read.suggestion)
+    }
+
+    /// The `ochre://` prompt links waiting for the owner's window.
+    pub async fn take_prompt_links(&self) -> Result<Vec<String>, ClientError> {
+        let taken = self.call::<method::PromptLinksTake>(Empty {}).await?;
+        Ok(taken.urls)
+    }
+}

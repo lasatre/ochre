@@ -3,7 +3,6 @@
 //! comes back as a one-use `secret_ref`, or as an owner-only file for the agent's commands; it
 //! never enters the thread.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -39,12 +38,7 @@ pub struct SecretAsk {
     pub client_request_id: Option<String>,
 }
 
-#[derive(Clone, Debug)]
-pub enum SecretAnswer {
-    Save(String),
-    SaveFields(BTreeMap<String, String>),
-    Decline,
-}
+pub use ochre_wire::threads::SecretAnswer;
 
 fn invalid(m: &str) -> OchreError {
     CommandError::Invalid(m.into()).into()

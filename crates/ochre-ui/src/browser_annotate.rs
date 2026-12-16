@@ -344,7 +344,7 @@ impl AppState {
         );
         if let Some(png) = crop {
             let name = crate::annotation::screenshot_name(&annotation.id);
-            match self.ochre.save_attachment(&name, &png) {
+            match crate::client_calls::save_attachment(&self.client, &name, &png) {
                 Ok(file) => self.attached(
                     None,
                     Ok(vec![crate::attachments::Pending {
@@ -353,7 +353,7 @@ impl AppState {
                         size: png.len() as u64,
                     }]),
                 ),
-                Err(error) => self.say(error.to_string()),
+                Err(error) => self.say(error),
             }
         }
         if submitted.submission == "send" && self.browser_thread().is_some() {

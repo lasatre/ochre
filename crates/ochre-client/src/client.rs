@@ -7,7 +7,7 @@ use ochre_wire::{
 };
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -57,6 +57,8 @@ pub(crate) struct Inner {
     topics: Mutex<Topics>,
     /// The model lists whose probe this client asked for since the lists were last read.
     probing: Mutex<std::collections::HashSet<(ochre_core::ProviderKind, Option<String>)>>,
+    /// Whether this client asked the host to probe for the catalog since the slices were read.
+    catalog_asked: AtomicBool,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) preview: crate::preview::Mirror,
     pub(crate) terminals: crate::terminals::Terminals,
@@ -122,6 +124,7 @@ impl Client {
             policy: Mutex::default(),
             topics: Mutex::default(),
             probing: Mutex::default(),
+            catalog_asked: AtomicBool::new(false),
             runtime: runtime.clone(),
             preview: Default::default(),
             terminals: Default::default(),
@@ -314,6 +317,7 @@ impl Client {
     }
 
     fn keep(&self, slices: Slices) {
+        self.inner.catalog_asked.store(false, Ordering::Relaxed);
         self.inner
             .probing
             .lock()
@@ -429,6 +433,24 @@ impl Client {
             }
         }
         Some(read(list))
+    }
+
+    /// Claude Code's slash commands and skills, once the host knows them. Asking before they are
+    /// known starts the host's probe, once until the slices are read again.
+    pub fn catalog(&self) -> Option<ochre_wire::threads::Catalog> {
+        let catalog = self.slices().catalog.clone();
+        if catalog.is_none() {
+            let first = !self.inner.catalog_asked.swap(true, Ordering::Relaxed);
+            if first {
+                let client = self.clone();
+                self.inner.runtime.spawn(async move {
+                    let _ = client
+                        .call::<ochre_wire::method::CatalogLoad>(Default::default())
+                        .await;
+                });
+            }
+        }
+        catalog
     }
 
     /// One scheduled task as last read.

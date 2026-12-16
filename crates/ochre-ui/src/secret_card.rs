@@ -248,14 +248,14 @@ impl AppState {
         answer: SecretAnswer,
         typed: Vec<(String, TextEdit)>,
     ) {
-        let (ochre, id) = (self.ochre.clone(), item_id.clone());
+        let (client, id) = (self.client.clone(), item_id.clone());
         self.secret_busy.insert(id.to_string());
         self.secret_errors.remove(&id.to_string());
         self.spawn_message(async move {
-            let result = ochre
+            let result = client
                 .answer_secret_request(&id, answer)
                 .await
-                .map_err(|e| e.to_string());
+                .map_err(|e| crate::client_calls::engine_text(&e));
             Incoming::SecretAnswered {
                 item_id: id,
                 result,

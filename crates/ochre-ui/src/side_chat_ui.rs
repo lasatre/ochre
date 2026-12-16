@@ -330,7 +330,7 @@ impl AppState {
         }
         self.side_chats.starting = true;
         let model = self.picker_model_value();
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
             let said = |error: String, fallback: Msg| {
                 if error.trim().is_empty() {
@@ -340,20 +340,23 @@ impl AppState {
                 }
             };
             let result = async {
-                let id = ochre
+                let id = client
                     .start_side_chat(&parent, None, model.as_deref())
                     .await
-                    .map_err(|e| said(e.to_string(), COULD_NOT_START))?;
+                    .map_err(|e| said(crate::client_calls::engine_text(&e), COULD_NOT_START))?;
                 // A side chat that did not get its message is thrown away; one that did stays.
-                if ochre.read_thread(&id).is_none() {
-                    let _ = ochre.delete_thread_if_unused(&id).await;
+                if client.read_thread(&id).await.ok().flatten().is_none() {
+                    let _ = client.delete_thread_if_unused(&id).await;
                     return Err(NO_LONGER_AVAILABLE.text());
                 }
                 if let Some(text) = message
-                    && let Err(error) = ochre.send(&id, &text).await
+                    && let Err(error) = client.send_message(&id, &text).await
                 {
-                    let _ = ochre.delete_thread_if_unused(&id).await;
-                    return Err(said(error.to_string(), COULD_NOT_SEND));
+                    let _ = client.delete_thread_if_unused(&id).await;
+                    return Err(said(
+                        crate::client_calls::engine_text(&error),
+                        COULD_NOT_SEND,
+                    ));
                 }
                 Ok(id)
             }
@@ -548,9 +551,9 @@ impl AppState {
         if subagent {
             return;
         }
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            match ochre.delete_thread_if_unused(&id).await {
+            match client.delete_thread_if_unused(&id).await {
                 Ok(true) => Incoming::SideChatDiscarded(id),
                 _ => Incoming::Done,
             }
@@ -675,9 +678,12 @@ impl AppState {
             return;
         }
         self.side_chats.deleting = true;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = ochre.delete_thread(&id).await.map_err(|e| e.to_string());
+            let result = client
+                .delete_thread(&id)
+                .await
+                .map_err(|e| crate::client_calls::engine_text(&e));
             Incoming::SideChatDeleted { id, result }
         });
     }

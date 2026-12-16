@@ -702,13 +702,16 @@ impl AppState {
     }
 
     fn apply_thread_tools(&mut self, thread_id: ThreadId, overrides: ochre_core::ToolOverrides) {
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            match ochre.set_thread_tool_overrides(&thread_id, overrides).await {
+            match client
+                .set_thread_tool_overrides(&thread_id, overrides)
+                .await
+            {
                 Ok(()) => Incoming::Done,
                 Err(e) => Incoming::Toast {
                     title: t!("Could not change the thread's tools"),
-                    description: Some(e.to_string()),
+                    description: Some(crate::client_calls::engine_text(&e)),
                 },
             }
         });

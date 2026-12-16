@@ -47,10 +47,11 @@ pub(crate) fn driver_name(kind: ProviderKind) -> &'static str {
 
 impl AppState {
     /// Opens the links waiting for the window, and the ones that arrive while it is open.
-    pub(crate) fn drain_prompt_links(&mut self, tx: &mut Tx) {
-        for url in self.ochre.take_prompt_links() {
-            self.open_prompt_link(&url, tx);
-        }
+    pub(crate) fn drain_prompt_links(&mut self, _tx: &mut Tx) {
+        let client = self.client.clone();
+        self.spawn_message(async move {
+            Incoming::PromptLinks(client.take_prompt_links().await.unwrap_or_default())
+        });
     }
 
     fn link_failed(&mut self, title: String, message: String) {

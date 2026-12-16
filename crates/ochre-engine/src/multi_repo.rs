@@ -10,7 +10,6 @@ use ochre_core::{
     Command, CommandError, PROJECT_TRACKED_FOLDERS_MAX, PermissionMode, ProjectId, ProjectPatch,
     TaskFolder, ThreadId, TrackedFolder, WorktreeRef,
 };
-use serde::{Deserialize, Serialize};
 
 use super::{NewWorktree, Ochre, OchreError};
 use crate::policy::Capability;
@@ -21,12 +20,7 @@ use crate::workspace_folders::{
 
 pub use ochre_wire::multi_repo::{LayoutCommandView, ThreadFolder, ThreadFolders};
 
-/// What a thread's rewind left as it was.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RewindReport {
-    /// Repositories with no snapshot from before the turn, which keep their current contents.
-    pub unrestored: Vec<String>,
-}
+pub use ochre_wire::threads::RewindReport;
 
 impl Ochre {
     // ---- The folders a project holds ----------------------------------------------------------

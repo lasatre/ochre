@@ -577,7 +577,7 @@ impl AppState {
         target: Target,
         worktree: NewWorktree,
     ) {
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let pick = target.pick.clone();
         let permission_mode = mode_for(pick.kind, self.permission_mode);
         let args = LaunchThread {
@@ -594,14 +594,20 @@ impl AppState {
             delegated_from: None,
         };
         self.spawn_message(async move {
-            let outcome = ochre
-                .launch_thread_as(thread.clone(), args, Some(worktree))
+            let outcome = client
+                .launch_thread(args, Some(worktree), Some(thread.clone()))
                 .await;
             let (may_have_started, error) = match outcome {
                 Ok(_) => (false, None),
                 Err(error) => (
-                    ochre.read_thread(&thread).is_some(),
-                    Some(error.to_string()),
+                    // A launch that failed late may have left its thread behind.
+                    client
+                        .call::<ochre_wire::method::ReadThread>(ochre_wire::ThreadParams {
+                            thread_id: thread.clone(),
+                        })
+                        .await
+                        .is_ok(),
+                    Some(crate::client_calls::engine_text(&error)),
                 ),
             };
             Incoming::FanoutLanded(Box::new(Landed {

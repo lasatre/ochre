@@ -91,6 +91,14 @@ pub(crate) enum Incoming {
     ClientChanged,
     /// A thread was deleted; the worktree removal asked for with it failed (path, why).
     ThreadDeleted(Option<(String, String)>),
+    /// The `ochre://` prompt links the host held for this window.
+    PromptLinks(Vec<String>),
+    /// Whether a rewind of the thread may restore files (it has a worktree of its own).
+    RestoreIsolated(ThreadId, bool),
+    /// The worktree of the thread being deleted, when no other thread uses it.
+    SoleWorktree(ThreadId, Option<String>),
+    /// What the host predicts the thread's next message to be.
+    Suggestion(ThreadId, Option<ochre_wire::threads::PromptSuggestion>),
     /// Background work that only reports failure finished.
     Done,
     /// A side chat started (or why not); `restore` is the composer's content to put back.
@@ -599,6 +607,13 @@ pub(crate) struct AppState {
     pub(crate) rollback_prompt: Option<String>,
     pub(crate) rollback_confirm: Option<TurnId>,
     pub(crate) rollback_in_flight: Option<TurnId>,
+    /// The thread whose rewind may restore files, as the host answered when its dialog opened.
+    pub(crate) restore_isolated: Option<(ThreadId, bool)>,
+    /// The host's predicted next message for the threads asked about.
+    pub(crate) suggestions:
+        std::collections::HashMap<ThreadId, ochre_wire::threads::PromptSuggestion>,
+    /// The thread whose prediction was last asked for.
+    pub(crate) suggestion_asked: Option<ThreadId>,
     pub(crate) rollback_error: Option<String>,
     pub(crate) diffs: BTreeMap<String, DiffCache>,
     pub(crate) diff_panel: Option<DiffPanel>,
@@ -938,6 +953,9 @@ impl AppState {
             rollback_prompt: None,
             rollback_confirm: None,
             rollback_in_flight: None,
+            restore_isolated: None,
+            suggestions: std::collections::HashMap::new(),
+            suggestion_asked: None,
             rollback_error: None,
             diffs: BTreeMap::new(),
             diff_panel: None,
@@ -1389,7 +1407,47 @@ impl AppState {
                     self.client.refresh_blocking();
                     changed = true;
                 }
-                Incoming::Update(Update::Cleanup | Update::PromptSuggestion(_)) => changed = true,
+                Incoming::Update(Update::Cleanup) => changed = true,
+                Incoming::Update(Update::PromptSuggestion(id)) => {
+                    self.ask_suggestion(id);
+                    changed = true;
+                }
+                Incoming::PromptLinks(urls) => {
+                    for url in urls {
+                        self.open_prompt_link(&url, tx);
+                    }
+                    changed = true;
+                }
+                Incoming::RestoreIsolated(id, value) => {
+                    self.restore_isolated = Some((id, value));
+                    changed = true;
+                }
+                Incoming::Suggestion(id, suggestion) => {
+                    match suggestion {
+                        Some(suggestion) => self.suggestions.insert(id, suggestion),
+                        None => self.suggestions.remove(&id),
+                    };
+                    changed = true;
+                }
+                Incoming::SoleWorktree(thread_id, path) => {
+                    changed = true;
+                    let ask = path.and_then(|path| {
+                        let project = self
+                            .threads
+                            .iter()
+                            .chain(self.archived.iter())
+                            .find(|s| s.thread.id == thread_id)
+                            .map(|s| s.thread.project_id.clone())?;
+                        let on_delete = self.settings.cleanup_for(project.as_str()).on_delete;
+                        (!on_delete).then_some((project, path))
+                    });
+                    match ask {
+                        Some((project, path)) => {
+                            self.delete_worktree = Some((thread_id, project, path));
+                        }
+                        None => self.delete_thread_now(thread_id, None),
+                    }
+                }
                 Incoming::Update(Update::PromptLink) => {
                     self.drain_prompt_links(tx);
                     changed = true;
@@ -1983,6 +2041,12 @@ impl AppState {
             self.selected = None;
             self.terminal_panes = crate::terminals::Panes::default();
         }
+        if self.selected != self.suggestion_asked {
+            self.suggestion_asked.clone_from(&self.selected);
+            if let Some(id) = self.selected.clone() {
+                self.ask_suggestion(id);
+            }
+        }
         self.settle_provider_picks();
         if let Some(thread) = &self.thread {
             self.streaming.retain(|item_id, stream| {
@@ -2125,13 +2189,13 @@ impl AppState {
         if let Some(kind) = kind {
             self.note_undo(kind, thread_id.clone(), before);
         }
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .shelve(&thread_id, action)
                 .await
                 .map(|_| ())
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::client_calls::engine_text(&error))
         });
     }
 
@@ -2140,19 +2204,19 @@ impl AppState {
         let Some(undo) = self.undo.take() else {
             return;
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
             for (thread_id, shelf) in undo.threads {
                 if undo.kind == crate::shelf::UndoKind::Archived {
-                    ochre
+                    client
                         .set_archived(&thread_id, false)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| crate::client_calls::engine_text(&e))?;
                 }
-                ochre
+                client
                     .set_shelf(&thread_id, shelf)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| crate::client_calls::engine_text(&e))?;
             }
             Ok(())
         });
@@ -2189,13 +2253,13 @@ impl AppState {
         if changes.is_empty() {
             return;
         }
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
             for (thread_id, shelf) in changes {
-                ochre
+                client
                     .set_shelf(&thread_id, shelf)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| crate::client_calls::engine_text(&e))?;
             }
             Ok(())
         });
@@ -2236,12 +2300,12 @@ impl AppState {
                 if before.pin.is_some() {
                     self.note_undo(UndoKind::Unpinned, thread_id.clone(), before);
                 }
-                let ochre = self.ochre.clone();
+                let client = self.client.clone();
                 self.spawn_unit(async move {
-                    ochre
+                    client
                         .set_shelf(&thread_id, shelf)
                         .await
-                        .map_err(|e| e.to_string())
+                        .map_err(|e| crate::client_calls::engine_text(&e))
                 });
             }
             Some(Drop::Settled) if from != Place::Settled => {
@@ -2833,7 +2897,7 @@ impl AppState {
         if let Some(query) = token.strip_prefix('#') {
             return Some((range, self.pull_request_entries(query)));
         }
-        let catalog = self.ochre.catalog().unwrap_or_default();
+        let catalog = self.client.catalog().unwrap_or_default();
         let descriptions = self.skill_descriptions.as_ref().map(|(_, d)| d);
         let skills: Vec<(String, String)> = catalog
             .skills
@@ -2854,7 +2918,7 @@ impl AppState {
         // T3 offers `/usage-limits` for a provider whose limits it has.
         let mut commands = catalog.commands.clone();
         if self.composer_usage_provider().is_some_and(|p| {
-            self.ochre
+            self.client
                 .usage_limits()
                 .get(&p)
                 .is_some_and(|l| !l.windows.is_empty())
@@ -3088,7 +3152,7 @@ impl AppState {
         if paths.is_empty() {
             return;
         }
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.save_attachments(target, move || {
             paths
                 .into_iter()
@@ -3117,9 +3181,7 @@ impl AppState {
                             name = name.as_str()
                         )
                     })?;
-                    let file = ochre
-                        .save_attachment(&name, &bytes)
-                        .map_err(|e| e.to_string())?;
+                    let file = crate::client_calls::save_attachment(&client, &name, &bytes)?;
                     Ok(crate::attachments::Pending { file, name, size })
                 })
                 .collect()
@@ -3128,13 +3190,11 @@ impl AppState {
 
     /// Saves in-memory bytes (a pasted image, a large paste) as an attachment.
     pub(crate) fn attach_bytes(&mut self, name: String, bytes: Vec<u8>) {
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let target = self.question_target();
         self.save_attachments(target, move || {
             let size = bytes.len() as u64;
-            let file = ochre
-                .save_attachment(&name, &bytes)
-                .map_err(|e| e.to_string())?;
+            let file = crate::client_calls::save_attachment(&client, &name, &bytes)?;
             Ok(vec![crate::attachments::Pending { file, name, size }])
         });
     }
@@ -3377,22 +3437,22 @@ impl AppState {
                 self.fresh_armed.insert(thread_id);
                 return;
             }
-            let ochre = self.ochre.clone();
+            let client = self.client.clone();
             // A provider picked for this message: the thread switches with it.
             let switch = self.provider_selection();
             if self.fresh_armed.remove(&thread_id) {
                 self.spawn_unit(async move {
                     if let Some(selection) = switch {
-                        ochre
+                        client
                             .switch_provider(&thread_id, selection)
                             .await
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| crate::client_calls::engine_text(&e))?;
                     }
-                    ochre
+                    client
                         .send_fresh(&thread_id, &prompt)
                         .await
                         .map(|_| ())
-                        .map_err(|e| e.to_string())
+                        .map_err(|e| crate::client_calls::engine_text(&e))
                 });
                 return;
             }
@@ -3400,34 +3460,34 @@ impl AppState {
                 // T3's "Compact and send": /compact first, the message queued behind it.
                 self.spawn_unit(async move {
                     if let Some(selection) = switch {
-                        ochre
+                        client
                             .switch_provider(&thread_id, selection)
                             .await
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| crate::client_calls::engine_text(&e))?;
                     }
-                    ochre
+                    client
                         .send_idle_compaction(&thread_id, ochre_core::IdleCompaction::OnReturn)
                         .await
-                        .map_err(|e| e.to_string())?;
-                    ochre
-                        .send(&thread_id, &prompt)
+                        .map_err(|e| crate::client_calls::engine_text(&e))?;
+                    client
+                        .send_message(&thread_id, &prompt)
                         .await
                         .map(|_| ())
-                        .map_err(|e| e.to_string())
+                        .map_err(|e| crate::client_calls::engine_text(&e))
                 });
                 return;
             }
             let steer = self.is_running() && self.steers(opposite);
             self.spawn_unit(async move {
                 match (steer, switch) {
-                    (true, _) => ochre.steer(&thread_id, &prompt).await,
-                    (false, Some(selection)) => ochre
+                    (true, _) => client.steer(&thread_id, &prompt).await,
+                    (false, Some(selection)) => client
                         .send_to(&thread_id, &prompt, selection)
                         .await
                         .map(|_| ()),
-                    (false, None) => ochre.send(&thread_id, &prompt).await.map(|_| ()),
+                    (false, None) => client.send_message(&thread_id, &prompt).await.map(|_| ()),
                 }
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::client_calls::engine_text(&error))
             });
             return;
         }
@@ -3436,7 +3496,7 @@ impl AppState {
             return;
         };
         self.launching = true;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let permission_mode = self.permission_mode;
@@ -3473,8 +3533,8 @@ impl AppState {
                 })
         };
         let _operation = self.rt.spawn(async move {
-            let result = ochre
-                .launch_thread_in(
+            let result = client
+                .launch_thread(
                     LaunchThread {
                         provider_instance,
                         project_id,
@@ -3487,10 +3547,11 @@ impl AppState {
                         delegated_from: None,
                     },
                     worktree,
+                    None,
                 )
                 .await
-                .map(|(thread_id, _)| thread_id)
-                .map_err(|error| error.to_string());
+                .map(|launched| launched.thread_id)
+                .map_err(|error| crate::client_calls::engine_text(&error));
             if sender
                 .send(Incoming::ThreadLaunched { result, prompt })
                 .is_ok()
@@ -3504,12 +3565,12 @@ impl AppState {
         let Some(thread_id) = self.subject_id() else {
             return;
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .interrupt(&thread_id)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::client_calls::engine_text(&error))
         });
     }
 
@@ -3530,7 +3591,7 @@ impl AppState {
                 .turns
                 .iter()
                 .any(|turn| &turn.id == turn_id && turn.has_checkpoint())
-                && self.ochre.restore_isolated(&thread.summary.thread.id)
+                && self.restore_isolated.as_ref() == Some(&(thread.summary.thread.id.clone(), true))
         })
     }
 
@@ -3552,7 +3613,23 @@ impl AppState {
             });
             self.rollback_confirm = Some(turn_id);
             self.rollback_error = None;
+            if let Some(thread_id) = self.selected.clone() {
+                let client = self.client.clone();
+                self.spawn_message(async move {
+                    let value = client.restore_isolated(&thread_id).await.unwrap_or(false);
+                    Incoming::RestoreIsolated(thread_id, value)
+                });
+            }
         }
+    }
+
+    /// Asks the host for a thread's predicted next message.
+    pub(crate) fn ask_suggestion(&self, thread_id: ThreadId) {
+        let client = self.client.clone();
+        self.spawn_message(async move {
+            let suggestion = client.prompt_suggestion(&thread_id).await.ok().flatten();
+            Incoming::Suggestion(thread_id, suggestion)
+        });
     }
 
     pub(crate) fn cancel_rollback(&mut self) {
@@ -3574,14 +3651,14 @@ impl AppState {
         }
         self.rollback_in_flight = Some(turn_id.clone());
         self.rollback_error = None;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let _operation = self.rt.spawn(async move {
-            let result = ochre
+            let result = client
                 .rollback_report(&thread_id, &turn_id, restore_files)
                 .await
-                .map_err(|error| error.to_string());
+                .map_err(|error| crate::client_calls::engine_text(&error));
             let unrestored = result
                 .as_ref()
                 .map(|report| report.unrestored.clone())
@@ -3775,24 +3852,24 @@ impl AppState {
         self.question_picks.retain(|k, _| !k.starts_with(&prefix));
         self.question_files.retain(|k, _| !k.starts_with(&prefix));
         self.question_step.remove(&request_id);
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .respond_answer(&request_id, answers, files)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::client_calls::engine_text(&error))
         });
     }
 
     pub(crate) fn respond(&mut self, request_id: RequestId, decision: RequestDecision) {
         let prefix = format!("{request_id}\u{1f}");
         self.question_files.retain(|k, _| !k.starts_with(&prefix));
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .respond(&request_id, decision)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::client_calls::engine_text(&error))
         });
     }
 
@@ -4500,13 +4577,13 @@ impl AppState {
             }
             None => self.settings.default_permission_mode,
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .implement_plan(&thread_id, mode)
                 .await
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::client_calls::engine_text(&e))
         });
     }
 
@@ -4515,12 +4592,12 @@ impl AppState {
         let Some(thread_id) = self.selected.clone() else {
             return;
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .set_auto_resume(&thread_id, on)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::client_calls::engine_text(&e))
         });
     }
 
@@ -4561,13 +4638,13 @@ impl AppState {
         let Some(thread_id) = self.selected.clone() else {
             return;
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
-                .send(&thread_id, ochre_engine::RESUME_PROMPT)
+            client
+                .send_message(&thread_id, ochre_engine::RESUME_PROMPT)
                 .await
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::client_calls::engine_text(&e))
         });
     }
 
@@ -4670,12 +4747,12 @@ impl AppState {
             (self.picker_model_value(), self.cs().picker.options.clone())
         };
         let permission_mode = mode.unwrap_or(thread.summary.thread.permission_mode);
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .set_thread_settings(&thread_id, model, options, permission_mode)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::client_calls::engine_text(&error))
         });
     }
 
@@ -4706,12 +4783,12 @@ impl AppState {
         let Some(title) = non_empty(self.rename_edit.text.trim()) else {
             return;
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .rename_thread(&thread_id, &title)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::client_calls::engine_text(&error))
         });
     }
 
@@ -4729,25 +4806,25 @@ impl AppState {
         if let Some(shelf) = self.shelf_of(&thread_id) {
             self.note_undo(crate::shelf::UndoKind::Archived, thread_id.clone(), shelf);
         }
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.header_menu_open = false;
         // The engine refuses while the thread runs; the error lands in the banner.
         self.spawn_unit(async move {
-            ochre
+            client
                 .set_archived(&thread_id, true)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::client_calls::engine_text(&error))
         });
     }
 
     pub(crate) fn unarchive_thread(&mut self, thread_id: ThreadId) {
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.header_menu_open = false;
         self.spawn_unit(async move {
-            ochre
+            client
                 .set_archived(&thread_id, false)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::client_calls::engine_text(&error))
         });
     }
 
@@ -4770,17 +4847,12 @@ impl AppState {
         let Some(thread_id) = self.delete_confirm.take() else {
             return;
         };
-        let ask = self.ochre.sole_worktree(&thread_id).and_then(|path| {
-            let project = self
-                .ochre
-                .read(|s| s.threads.get(&thread_id).map(|t| t.project_id.clone()))?;
-            let on_delete = self.settings.cleanup_for(project.as_str()).on_delete;
-            (!on_delete).then_some((project, path))
+        // A thread that is the only one in its worktree asks about the folder too.
+        let client = self.client.clone();
+        self.spawn_message(async move {
+            let path = client.sole_worktree(&thread_id).await.ok().flatten();
+            Incoming::SoleWorktree(thread_id, path)
         });
-        match ask {
-            Some((project, path)) => self.delete_worktree = Some((thread_id, project, path)),
-            None => self.delete_thread_now(thread_id, None),
-        }
     }
 
     /// The answer to "Delete the worktree too?"; the thread is deleted either way.
@@ -4796,9 +4868,9 @@ impl AppState {
         thread_id: ThreadId,
         worktree: Option<(ProjectId, String)>,
     ) {
-        let (ochre, client) = (self.ochre.clone(), self.client.clone());
+        let client = self.client.clone();
         self.spawn_message(async move {
-            if let Err(error) = ochre.delete_thread(&thread_id).await {
+            if let Err(error) = client.delete_thread(&thread_id).await {
                 return Incoming::Failed(error.to_string());
             }
             let Some((project, path)) = worktree else {
@@ -5205,18 +5277,18 @@ impl AppState {
                 (id, title)
             })
             .collect();
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
             let tasks: Vec<_> = previous
                 .into_iter()
                 .map(|(id, before)| {
-                    let ochre = ochre.clone();
+                    let client = client.clone();
                     tokio::spawn(async move {
-                        ochre
+                        client
                             .regenerate_title(&id)
                             .await
                             .map(|after| after == before)
-                            .map_err(|error| error.to_string())
+                            .map_err(|error| crate::client_calls::engine_text(&error))
                     })
                 })
                 .collect();
@@ -5354,38 +5426,38 @@ impl AppState {
         let held = self
             .view()
             .is_some_and(|t| t.turns.iter().any(|t| t.waiting && t.held));
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
             if held {
-                ochre.resume_queue(&thread_id).await
+                client.resume_queue(&thread_id).await
             } else {
                 // T3's continuation text.
-                ochre
-                    .send(&thread_id, "Continue where you left off.")
+                client
+                    .send_message(&thread_id, "Continue where you left off.")
                     .await
                     .map(|_| ())
             }
-            .map_err(|e| e.to_string())
+            .map_err(|e| crate::client_calls::engine_text(&e))
         });
     }
 
     pub(crate) fn send_queued_now(&mut self, turn_id: TurnId) {
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .send_queued_now(&turn_id)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::client_calls::engine_text(&e))
         });
     }
 
     pub(crate) fn remove_queued(&mut self, turn_id: TurnId) {
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .cancel_queued(&turn_id)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| crate::client_calls::engine_text(&e))
         });
     }
 
@@ -5643,12 +5715,12 @@ impl AppState {
             Some(choice @ ("auto-settle-follow" | "auto-settle-never")) => {
                 if let Some(mut shelf) = self.shelf_of(&thread_id) {
                     shelf.never_auto_settle = choice == "auto-settle-never";
-                    let ochre = self.ochre.clone();
+                    let client = self.client.clone();
                     self.spawn_unit(async move {
-                        ochre
+                        client
                             .set_shelf(&thread_id, shelf)
                             .await
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| crate::client_calls::engine_text(&e))
                     });
                 }
             }
@@ -5823,13 +5895,13 @@ impl AppState {
         let Some(turn_id) = self.fork_point(&thread_id) else {
             return;
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .fork_thread(&thread_id, &turn_id, "")
                 .await
                 .map(|_| ())
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::client_calls::engine_text(&error))
         });
     }
 }

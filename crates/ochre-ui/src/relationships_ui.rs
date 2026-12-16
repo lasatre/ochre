@@ -793,13 +793,13 @@ impl AppState {
         let Some(source) = self.selected.clone() else {
             return;
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            match ochre.merge_back(&source, &target, None).await {
+            match client.merge_back(&source, &target, None).await {
                 Ok(()) => crate::app::Incoming::OpenThread(target),
                 Err(error) => crate::app::Incoming::Toast {
                     title: t!("Could not merge back"),
-                    description: Some(error.to_string()),
+                    description: Some(crate::client_calls::engine_text(&error)),
                 },
             }
         });
@@ -810,13 +810,13 @@ impl AppState {
         let Some(parent) = self.selected.clone() else {
             return;
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            match ochre.task_cancel(&parent, &child).await {
+            match client.task_cancel(&parent, &child).await {
                 Ok(_) => crate::app::Incoming::Done,
                 Err(error) => crate::app::Incoming::Toast {
                     title: t!("Could not stop subagent"),
-                    description: Some(error.to_string()),
+                    description: Some(crate::client_calls::engine_text(&error)),
                 },
             }
         });
@@ -824,13 +824,13 @@ impl AppState {
 
     /// "Disconnect agent session".
     pub(crate) fn disconnect_session(&mut self, id: ThreadId) {
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            match ochre.disconnect_session(&id).await {
+            match client.disconnect_session(&id).await {
                 Ok(()) => crate::app::Incoming::Done,
                 Err(error) => crate::app::Incoming::Toast {
                     title: t!("Could not disconnect agent session"),
-                    description: Some(error.to_string()),
+                    description: Some(crate::client_calls::engine_text(&error)),
                 },
             }
         });

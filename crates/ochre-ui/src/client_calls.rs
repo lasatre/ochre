@@ -207,6 +207,25 @@ pub(crate) fn engine_text(e: &ochre_client::ClientError) -> String {
     }
 }
 
+/// Stores bytes on the host as an attachment and returns the file's name there. Blocks for the
+/// transfer: call it off the UI thread.
+pub(crate) fn save_attachment(
+    client: &ochre_client::Client,
+    name: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    client
+        .call_blocking::<ochre_wire::method::AttachmentPutMethod>(
+            ochre_wire::workspace::AttachmentPut {
+                name: name.to_owned(),
+                data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+                snap_shot: None,
+            },
+        )
+        .map(|saved| saved.file)
+        .map_err(|e| engine_text(&e))
+}
+
 /// The tools lists the render path asked for, by thread and project.
 type ToolsKey = (Option<ochre_core::ThreadId>, Option<ochre_core::ProjectId>);
 

@@ -127,8 +127,13 @@ impl AppState {
             return;
         }
         self.bg.visited = Some((id.clone(), self.clock));
-        let ochre = self.ochre.clone();
-        self.spawn_unit(async move { ochre.visit_thread(&id).await.map_err(|e| e.to_string()) });
+        let client = self.client.clone();
+        self.spawn_unit(async move {
+            client
+                .visit_thread(&id)
+                .await
+                .map_err(|e| crate::client_calls::engine_text(&e))
+        });
     }
 
     /// The latest reading of the machine (power, idle, lock, speed limit).

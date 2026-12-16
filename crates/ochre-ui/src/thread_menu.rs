@@ -26,12 +26,12 @@ impl AppState {
 
     /// T3's `thread.mark-unread`.
     pub(crate) fn mark_thread_unread(&mut self, thread: ThreadId) {
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .mark_unread(&thread)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::client_calls::engine_text(&error))
         });
     }
 
@@ -111,12 +111,12 @@ impl AppState {
         let Some(thread) = self.selected.clone() else {
             return;
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_unit(async move {
-            ochre
+            client
                 .disconnect_session(&thread)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::client_calls::engine_text(&error))
         });
         self.toast(
             t!("Agent session will restart"),
