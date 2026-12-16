@@ -330,7 +330,7 @@ mod tests {
             }))
             .expect("ochre");
         let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));
-        let state = AppState::new(ochre, rt.handle().clone());
+        let state = AppState::over_engine(ochre, rt.handle().clone());
         let index = super::index(&state);
         assert!(index.len() >= 80, "found only {}", index.len());
         let found = super::search(&state, "wrap");

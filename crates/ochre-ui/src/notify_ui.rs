@@ -126,27 +126,16 @@ impl AppState {
         if !self.notifier.baselined {
             self.notify_baseline();
         }
-        let mut touched: Vec<ThreadId> = Vec::new();
-        let mut gone: Vec<ThreadId> = Vec::new();
-        // Read from the host, the window hears only of the shell's and the open thread's events;
-        // what happened to every other thread arrives as its summary (`notify_summaries`).
-        let from_events = self.thread_source == crate::thread_source::ThreadSource::Engine;
-        for event in events {
-            let id = match event {
-                Event::ThreadUpserted { thread } => &thread.id,
-                Event::TurnUpserted { turn } => &turn.thread_id,
-                Event::RequestUpserted { request } => &request.thread_id,
-                Event::TurnsRemoved { thread_id, .. } => thread_id,
-                Event::ThreadDeleted { thread_id } => {
-                    gone.push(thread_id.clone());
-                    continue;
-                }
-                _ => continue,
-            };
-            if from_events && !touched.contains(id) {
-                touched.push(id.clone());
-            }
-        }
+        // The window hears only of the shell's and the open thread's events; what happened to
+        // every other thread arrives as its summary (`notify_summaries`). Here only deletions
+        // are acted on.
+        let gone: Vec<ThreadId> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::ThreadDeleted { thread_id } => Some(thread_id.clone()),
+                _ => None,
+            })
+            .collect();
         for id in &gone {
             self.notifier.previous.remove(id);
             self.notifier.seen.remove(id);
@@ -155,7 +144,6 @@ impl AppState {
             let keep: HashSet<ThreadId> = self.notifier.previous.keys().cloned().collect();
             self.notifier.gate.retain(&keep);
         }
-        self.notify_observe(touched, false);
     }
 
     /// The host sent new summaries of these threads: each is looked at against what was seen.

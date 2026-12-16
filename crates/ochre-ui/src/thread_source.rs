@@ -1,10 +1,7 @@
 //! Where the window's projects, thread lists and open threads come from.
 //!
-//! By default the client's replica, fed by the host's stream: the open thread (and each open side
-//! chat) is a watch, so its timeline arrives as events and text deltas and never again as a whole.
-//! `OCHRE_THREAD_SOURCE=engine` reads the engine directly instead, so a regression of the new path
-//! can be bisected against the old one (ADR-033, S28). The switch goes when the engine leaves
-//! `AppState`.
+//! The client's replica, fed by the host's stream: the open thread (and each open side chat) is a
+//! watch, so its timeline arrives as events and text deltas and never again as a whole.
 
 use crate::app::AppState;
 use ochre_client::ThreadWatch;
@@ -20,75 +17,41 @@ const OPEN_WAIT: Duration = Duration::from_secs(2);
 /// approvals and child threads it has.
 pub(crate) type LiveKey = (ThreadId, bool, usize, usize);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ThreadSource {
-    Replica,
-    Engine,
-}
-
-impl ThreadSource {
-    pub(crate) fn from_env() -> Self {
-        match std::env::var("OCHRE_THREAD_SOURCE").as_deref() {
-            Ok("engine") => Self::Engine,
-            _ => Self::Replica,
-        }
-    }
-}
-
 impl AppState {
     pub(crate) fn read_projects(&self) -> Vec<Project> {
-        match self.thread_source {
-            ThreadSource::Replica => self.client.list_projects(),
-            ThreadSource::Engine => self.ochre.list_projects(),
-        }
+        self.client.list_projects()
     }
 
     /// Every project's threads, newest first.
     pub(crate) fn read_threads(&self, include_archived: bool) -> Vec<ThreadSummary> {
-        match self.thread_source {
-            ThreadSource::Replica => self.client.list_threads(include_archived),
-            ThreadSource::Engine => self.ochre.list_threads(None, include_archived),
-        }
+        self.client.list_threads(include_archived)
     }
 
     pub(crate) fn read_summaries(&self, ids: &[ThreadId]) -> Vec<ThreadSummary> {
-        match self.thread_source {
-            ThreadSource::Replica => ids
-                .iter()
-                .filter_map(|id| self.client.summary(id))
-                .collect(),
-            ThreadSource::Engine => self.ochre.thread_summaries(ids),
-        }
+        ids.iter()
+            .filter_map(|id| self.client.summary(id))
+            .collect()
     }
 
     /// A thread's history: from the replica when this window watches the thread.
     pub(crate) fn read_view(&self, id: &ThreadId) -> Option<ThreadView> {
-        match self.thread_source {
-            ThreadSource::Replica => self.client.thread(id),
-            ThreadSource::Engine => self.ochre.read_thread(id),
-        }
+        self.client.thread(id)
     }
 
     /// The thread's summary, watched or not.
     pub(crate) fn client_or_engine_summary(&self, id: &ThreadId) -> Option<ThreadSummary> {
-        match self.thread_source {
-            ThreadSource::Replica => self.client.summary(id),
-            ThreadSource::Engine => self.ochre.read_thread(id).map(|view| view.summary),
-        }
+        self.client.summary(id)
     }
 
     /// Whether the thread exists (watched or not).
     pub(crate) fn thread_exists(&self, id: &ThreadId) -> bool {
-        match self.thread_source {
-            ThreadSource::Replica => self.client.summary(id).is_some(),
-            ThreadSource::Engine => self.ochre.read_thread(id).is_some(),
-        }
+        self.client.summary(id).is_some()
     }
 
     /// Follows the thread's stream and waits (briefly) for its history; `None` when the thread
-    /// is gone or the engine is read directly.
+    /// is gone.
     pub(crate) fn watch_thread(&self, id: &ThreadId) -> Option<ThreadWatch> {
-        if self.thread_source == ThreadSource::Engine || !self.thread_exists(id) {
+        if !self.thread_exists(id) {
             return None;
         }
         let watch = self.client.watch(id);
@@ -99,9 +62,6 @@ impl AppState {
     /// Makes the open thread's watch follow `selected`: the old one is dropped (and the host
     /// stops sending that thread) once the new one is held.
     pub(crate) fn sync_thread_watch(&mut self) {
-        if self.thread_source == ThreadSource::Engine {
-            return;
-        }
         let held = self.thread_watch.as_ref().map(ThreadWatch::thread_id);
         if held == self.selected.as_ref() {
             return;
@@ -131,17 +91,14 @@ impl AppState {
         if self.live_session.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let live = match self.thread_source {
-            ThreadSource::Engine => self.ochre.has_live_session(&id),
-            ThreadSource::Replica => self
-                .client
-                .call_blocking::<ochre_wire::method::ThreadHasLiveSession>(
-                    ochre_wire::ThreadParams { thread_id: id },
-                )
-                .map(|flag| flag.value)
-                // A host that cannot say is taken to run it: no "provider is not running" notice.
-                .unwrap_or(true),
-        };
+        let live = self
+            .client
+            .call_blocking::<ochre_wire::method::ThreadHasLiveSession>(ochre_wire::ThreadParams {
+                thread_id: id,
+            })
+            .map(|flag| flag.value)
+            // A host that cannot say is taken to run it: no "provider is not running" notice.
+            .unwrap_or(true);
         self.live_session = Some((key, live));
     }
 
@@ -191,7 +148,7 @@ mod tests {
             }))
             .expect("ochre");
         let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));
-        AppState::new(ochre, rt.handle().clone())
+        AppState::over_engine(ochre, rt.handle().clone())
     }
 
     /// A command through the window's own client, so the replica holds its effect on return.

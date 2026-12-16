@@ -1542,7 +1542,7 @@ pub(crate) mod tests {
             }))
             .expect("ochre");
         let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));
-        let mut state = AppState::new(ochre, rt.handle().clone());
+        let mut state = AppState::over_engine(ochre, rt.handle().clone());
         state.selected = Some(ThreadId::from("thread-a"));
         state
     }
@@ -2275,7 +2275,7 @@ pub(crate) mod tests {
         assert_eq!(pending[0].name, "preview-annotation-annotation_t_1.png");
         assert!(pending[0].image());
         // The 160x80 crop rect starts above and left of the capture: clipped to its corner.
-        let saved = state.ochre.attachments_dir().join(&pending[0].file);
+        let saved = state.platform.attachments_dir().join(&pending[0].file);
         let crop = image::open(saved).expect("png");
         assert_eq!((crop.width(), crop.height()), (150, 70));
         assert!(state.toasts.is_empty());

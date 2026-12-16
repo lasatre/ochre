@@ -1,6 +1,6 @@
 //! Phase 7.3's ratchet: `ochre-ui` is being moved off `ochre-engine` so a remote client can run
 //! the same pages. Per source file this counts the facade calls (`ochre.method(`) and the
-//! `ochre_engine::` paths outside test modules, and fails when a file's count grows past
+//! `ochre_engine::` paths outside test code (a `#[cfg(test)]` module or impl), and fails when a file's count grows past
 //! `dev/boundary/ratchet.txt`. Moving code across the boundary lowers the numbers; regenerate the
 //! file with `OCHRE_RATCHET_UPDATE=1 cargo test -p ochre-ui --test boundary_ratchet`.
 
@@ -19,9 +19,12 @@ fn count(source: &str) -> (usize, usize) {
     for (i, line) in lines.iter().enumerate() {
         let trimmed = line.trim_start();
         if trimmed.starts_with("#[cfg(test)]")
-            && lines
-                .get(i + 1)
-                .is_some_and(|next| next.trim_start().starts_with("mod "))
+            && lines.get(i + 1).is_some_and(|next| {
+                let next = next.trim_start();
+                ["mod ", "pub(crate) mod ", "impl "]
+                    .iter()
+                    .any(|start| next.starts_with(start))
+            })
         {
             break;
         }
@@ -135,4 +138,24 @@ fn boundary_ratchet() {
         "ochre-ui reaches into the engine more than the ratchet allows:\n{}",
         grown.join("\n")
     );
+}
+
+/// The window talks to the host through the client only: the engine and the host are
+/// dev-dependencies (tests build a real one), never dependencies.
+#[test]
+fn the_window_does_not_depend_on_the_engine() {
+    let manifest =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+            .expect("manifest");
+    let dependencies = manifest
+        .split("[dependencies]")
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .expect("a [dependencies] section");
+    for name in ["ochre-engine", "ochre-host", "ochre-git", "ochre-mcp"] {
+        assert!(
+            !dependencies.contains(name),
+            "{name} must not be a dependency of ochre-ui"
+        );
+    }
 }

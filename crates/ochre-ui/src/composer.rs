@@ -280,7 +280,7 @@ mod tests {
             }))
             .expect("ochre");
         let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));
-        AppState::new(ochre, rt.handle().clone())
+        AppState::over_engine(ochre, rt.handle().clone())
     }
 
     /// An open side chat of `parent`: its pane, and its own composer.

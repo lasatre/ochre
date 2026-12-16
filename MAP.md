@@ -20,7 +20,7 @@ telemetry, desktop auto-update. Source-control hosts are ported through the `For
 | `ochre-engine` | SQLite store, effect worker, providers, git, the `Ochre` facade | `orchestration-v2/*`, `provider/*`, `git/`, `checkpointing/` |
 | `ochre-mcp` | MCP server over the facade | `apps/server/src/mcp` |
 | `ochre` (bin) | CLI, `ochre mcp`, launches the UI | `apps/server/src/cli` |
-| `ochre-ui` | rune desktop UI | `apps/web`, `apps/desktop` |
+| `ochre-ui` | rune desktop UI; reaches the host only through an `ochre_client::Client` (`ochre_ui::run(client, platform, ...)`), no engine dependency | `apps/web`, `apps/desktop` |
 | `ochre-git` | checkpoints as hidden refs, diffs, restore | `apps/server/src/checkpointing` |
 | `ochre-terminal` | PTY + terminal grid, UI-agnostic | `apps/server/src` terminal code |
 | `ochre-webview` | safe WebView2 child window behind a trait (fake for tests), CDP over COM, HTTP sign-in holds; unsafe allowed here only (ADR-021) | `apps/desktop/src/preview` (Electron) |

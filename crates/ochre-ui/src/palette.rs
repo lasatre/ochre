@@ -1645,7 +1645,7 @@ mod tests {
             .expect("ochre");
         // The engine's tasks live on this runtime; it must outlive the state.
         let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));
-        let mut state = AppState::new(ochre, rt.handle().clone());
+        let mut state = AppState::over_engine(ochre, rt.handle().clone());
         state.projects = vec![project("p1", "t3coderust"), project("p2", "vaultweb")];
         state.threads = vec![
             summary("t1", "Fix the diff panel", &ProjectId::from("p1"), 10),

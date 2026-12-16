@@ -349,7 +349,7 @@ mod tests {
             }))
             .expect("ochre");
         let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));
-        AppState::new(ochre, rt.handle().clone())
+        AppState::over_engine(ochre, rt.handle().clone())
     }
 
     fn read(contents: &str) -> ochre_wire::ReadFile {

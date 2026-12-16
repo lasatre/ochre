@@ -19,7 +19,7 @@ required-features = ["ui"]
 [features]
 # The rune desktop UI. `--no-default-features` builds a headless `ochre` (serve, mcp, CLI).
 default = ["ui"]
-ui = ["dep:ochre-ui"]
+ui = ["dep:ochre-ui", "dep:ochre-client"]
 
 [dependencies]
 ochre-core.workspace = true
@@ -27,6 +27,7 @@ ochre-engine.workspace = true
 ochre-mcp.workspace = true
 ochre-host.workspace = true
 ochre-ui = { path = "../ochre-ui", optional = true }
+ochre-client = { workspace = true, optional = true }
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true

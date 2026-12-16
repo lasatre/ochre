@@ -168,11 +168,11 @@ mod workflows_ui;
 mod workspace_sync;
 
 use anyhow::anyhow;
-use ochre_engine::Ochre;
 use rune::AppSpec;
 use tokio::runtime::Handle;
 
 use app::AppState;
+pub use platform::{Cue, NativePlatform, Platform, VoiceFake};
 
 fn overridden_init() -> AppState {
     unreachable!("App::init supplies the engine and runtime")
@@ -180,13 +180,19 @@ fn overridden_init() -> AppState {
 
 /// Opens Ochre's main window and blocks the calling (UI) thread until it closes.
 ///
-/// The supplied runtime must outlive the window. Commands and the engine subscription run on its
+/// `client` is the window's link to the host (in-process or remote) and `platform` what it needs
+/// from this machine. The supplied runtime must outlive the window. Commands and the engine subscription run on its
 /// worker threads; Rune's waker and poll hook transfer their results back to this thread.
 ///
 /// `args` go to rune. In debug builds that includes its headless tooling (`--snap out.png`,
 /// `--tree tree.json`, `--script events.json`, ...), which renders and drives the app on a
 /// virtual clock without a window.
-pub fn run(ochre: Ochre, rt: Handle, args: Vec<String>) -> anyhow::Result<()> {
+pub fn run(
+    client: ochre_client::Client,
+    platform: std::sync::Arc<dyn Platform>,
+    rt: Handle,
+    args: Vec<String>,
+) -> anyhow::Result<()> {
     rune::set_app_id("codes.ochre.desktop");
     let spec = AppSpec {
         setup: Some(AppState::setup),
@@ -209,7 +215,7 @@ pub fn run(ochre: Ochre, rt: Handle, args: Vec<String>) -> anyhow::Result<()> {
         .on_window(browser_ui::register_window)
         .on_close(|state, tx| state.browser_popouts_close_all(tx))
         .init(move || {
-            let mut state = AppState::new(ochre, rt);
+            let mut state = AppState::new(client, platform, rt);
             state.first_run_gate();
             state
         })

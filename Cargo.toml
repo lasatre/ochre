@@ -18,7 +18,6 @@ ochre-client = { path = "crates/ochre-client" }
 ochre-page = { path = "crates/ochre-page" }
 ochre-engine = { path = "crates/ochre-engine" }
 ochre-i18n = { path = "crates/ochre-i18n" }
-ochre-git = { path = "crates/ochre-git" }
 ochre-mcp = { path = "crates/ochre-mcp" }
 ochre-webview = { path = "crates/ochre-webview" }
 serde = { version = "1", features = ["derive"] }

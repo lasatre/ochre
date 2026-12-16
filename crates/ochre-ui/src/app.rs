@@ -7,12 +7,10 @@ use crate::view::now_millis;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use crate::thread_source::ThreadSource;
 use ochre_core::{
     Event, ItemId, PermissionMode, Project, ProjectId, ProviderKind, RequestDecision, RequestId,
     ThreadActivity, ThreadId, TurnId,
 };
-use ochre_engine::Ochre;
 use ochre_i18n::t;
 use ochre_wire::settings::{Settings, Webhook};
 use ochre_wire::terminal_keys::{Key, Modifiers, encode_key};
@@ -536,7 +534,6 @@ pub(crate) struct AppState {
     /// Message search answers for the sidebar and the palette.
     pub(crate) finds: Box<crate::thread_find::Finds>,
     pub(crate) family: Box<crate::relationships_ui::Family>,
-    pub(crate) ochre: Ochre,
     pub(crate) rt: Handle,
     /// This window's link to the engine (ADR-033); areas move onto it step by step.
     pub(crate) client: ochre_client::Client,
@@ -548,8 +545,6 @@ pub(crate) struct AppState {
     pub(crate) threads: Vec<ThreadSummary>,
     pub(crate) selected: Option<ThreadId>,
     pub(crate) thread: Option<ThreadView>,
-    /// Where the lists and the open thread are read from (a debug switch, see `thread_source`).
-    pub(crate) thread_source: ThreadSource,
     /// The open thread's stream: held while the thread is shown, so it arrives as deltas.
     pub(crate) thread_watch: Option<ochre_client::ThreadWatch>,
     /// Whether the open thread's provider session runs, with what the answer was asked for.
@@ -885,37 +880,31 @@ pub(crate) fn incoming(update: ochre_client::ClientUpdate) -> Option<Incoming> {
 }
 
 impl AppState {
-    pub(crate) fn new(ochre: Ochre, rt: Handle) -> Self {
+    pub(crate) fn new(
+        client: ochre_client::Client,
+        platform: std::sync::Arc<dyn crate::platform::Platform>,
+        rt: Handle,
+    ) -> Self {
         let (sender, receiver) = channel();
-        let (client, platform) = crate::platform::local_window(&ochre, &rt);
         let follow = client.preview_follow();
         let source_hosts = crate::source_hosts_ui::SourceHostsUi::new(&client);
-        let thread_source = ThreadSource::from_env();
-        let (projects, threads, all) = match thread_source {
-            ThreadSource::Replica => (
-                client.list_projects(),
-                client.list_threads(false),
-                client.list_threads(true),
-            ),
-            ThreadSource::Engine => (
-                ochre.list_projects(),
-                ochre.list_threads(None, false),
-                ochre.list_threads(None, true),
-            ),
-        };
+        let (projects, threads, all) = (
+            client.list_projects(),
+            client.list_threads(false),
+            client.list_threads(true),
+        );
         let archived = archived_of(all);
         let selected = threads
             .iter()
             .find(|summary| crate::sidebar::listed(summary))
             .map(|summary| summary.thread.id.clone());
-        let (thread_watch, thread) = match (thread_source, &selected) {
-            (ThreadSource::Replica, Some(id)) => {
+        let (thread_watch, thread) = match &selected {
+            Some(id) => {
                 let watch = client.watch(id);
                 client.thread_ready_blocking(id, std::time::Duration::from_secs(2));
                 (Some(watch), client.thread(id))
             }
-            (ThreadSource::Engine, Some(id)) => (None, ochre.read_thread(id)),
-            (_, None) => (None, None),
+            None => (None, None),
         };
         let settings = client.settings();
         let custom_search_url = settings.browser.custom_search_url.clone();
@@ -939,7 +928,6 @@ impl AppState {
         let memory = crate::composer_memory::ComposerMemory::open(platform.data_dir());
         let terminal_layouts = crate::terminals::Layouts::open(platform.data_dir());
         let mut state = Self {
-            thread_source,
             thread_watch,
             live_session: None,
             fresh_armed: BTreeSet::new(),
@@ -989,7 +977,6 @@ impl AppState {
             selection: Box::default(),
             finds: Box::default(),
             family: Box::default(),
-            ochre,
             rt,
             client,
             platform,
@@ -1241,28 +1228,6 @@ impl AppState {
         );
         crate::host_runner::HostRunner::start(self.client.clone(), preview, html, &self.rt);
         self.warn_settings_recovered();
-        // The engine's own stream, only while the engine is read directly (the debug switch);
-        // otherwise everything below arrives from the host through the client.
-        if self.thread_source == ThreadSource::Engine {
-            let mut updates = self.ochre.subscribe();
-            let (sender, wake) = (self.sender.clone(), self.wake.clone());
-            let _subscription = self.rt.spawn(async move {
-                loop {
-                    let message = match updates.recv().await {
-                        // A terminal's screen comes from the host, as pushes (the client's updates).
-                        Ok(Update::Terminal { .. }) => continue,
-                        Ok(update) => Incoming::Update(update),
-                        Err(RecvError::Lagged(_)) => Incoming::Resync,
-                        Err(RecvError::Closed) => break,
-                    };
-                    if sender.send(message).is_err() {
-                        break;
-                    }
-                    wake();
-                }
-            });
-        }
-        let from_client = self.thread_source == ThreadSource::Replica;
         // A slice the client keeps (settings, reports) was read again: paint what it holds now.
         let mut slices = self.client.listen();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
@@ -1273,7 +1238,7 @@ impl AppState {
                         update @ (ochre_client::ClientUpdate::Reread(_)
                         | ochre_client::ClientUpdate::Reach),
                     ) => {
-                        let mapped = from_client.then(|| incoming(update)).flatten();
+                        let mapped = incoming(update);
                         if sender.send(Incoming::ClientChanged).is_err()
                             || mapped.is_some_and(|m| sender.send(m).is_err())
                         {
@@ -1301,7 +1266,7 @@ impl AppState {
                         wake();
                     }
                     Ok(update) => {
-                        if let Some(message) = from_client.then(|| incoming(update)).flatten() {
+                        if let Some(message) = incoming(update) {
                             if sender.send(message).is_err() {
                                 break;
                             }
@@ -1310,12 +1275,10 @@ impl AppState {
                     }
                     // A listener that fell behind reads everything again.
                     Err(RecvError::Lagged(_)) => {
-                        if from_client {
-                            if sender.send(Incoming::Resync).is_err() {
-                                break;
-                            }
-                            wake();
+                        if sender.send(Incoming::Resync).is_err() {
+                            break;
                         }
+                        wake();
                     }
                     Err(RecvError::Closed) => break,
                 }

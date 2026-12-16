@@ -103,7 +103,16 @@ pub fn desktop(
     if let Some(link) = link {
         ochre.queue_prompt_link(&link);
     }
-    ochre_ui::run(ochre, rt.handle().clone(), ui_args)?;
+    // The window talks to the engine as a remote one would, over the in-process link.
+    let handle = rt.handle().clone();
+    let link = ochre_host::local::link(ochre.clone(), ochre_host::Scopes::owner(), &handle);
+    let client = ochre_client::Client::over(link, &handle);
+    // The first frame reads key rules and themes, and shows the lists, so they are in before the
+    // window exists.
+    client.refresh_blocking();
+    client.synced_blocking(std::time::Duration::from_secs(10));
+    let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(ochre.config().home.clone()));
+    ochre_ui::run(client, platform, handle, ui_args)?;
     Ok(ExitCode::SUCCESS)
 }
 

@@ -694,7 +694,17 @@ mod tests {
         assert_eq!((saved.name.as_str(), saved.size), ("window.png", 3));
         // The image is an ordinary attachment; its sidecar answers with the captured data.
         assert_eq!(state.snap_source(&saved.file).as_deref(), Some(&source()));
-        let plain = state.ochre.save_attachment("shot.png", &[9]).unwrap();
+        let plain = state
+            .client
+            .call_blocking::<ochre_wire::method::AttachmentPutMethod>(
+                ochre_wire::workspace::AttachmentPut {
+                    name: "shot.png".into(),
+                    data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [9]),
+                    snap_shot: None,
+                },
+            )
+            .unwrap()
+            .file;
         assert!(state.snap_source(&plain).is_none());
         assert!(state.snap_source("missing.png").is_none());
     }

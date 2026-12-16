@@ -4156,7 +4156,7 @@ mod tests {
             }))
             .expect("ochre");
         let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));
-        let mut state = AppState::new(ochre, rt.handle().clone());
+        let mut state = AppState::over_engine(ochre, rt.handle().clone());
         state.settings_open = true;
         state.settings_page = super::PAGES
             .iter()

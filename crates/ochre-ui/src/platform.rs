@@ -69,24 +69,6 @@ pub trait Platform: Send + Sync {
     fn voice_fake(&self) -> Option<VoiceFake>;
 }
 
-/// The client and platform of a window that runs the owner in-process: the client talks to the
-/// engine over the in-process link, as a remote window would over a socket.
-pub(crate) fn local_window(
-    ochre: &ochre_engine::Ochre,
-    rt: &tokio::runtime::Handle,
-) -> (ochre_client::Client, std::sync::Arc<dyn Platform>) {
-    let link = ochre_host::local::link(ochre.clone(), ochre_host::Scopes::owner(), rt);
-    let client = ochre_client::Client::over(link, rt);
-    // The first frame reads key rules and themes, so they are in before the window exists.
-    client.refresh_blocking();
-    // ... and so do the lists the first frame shows.
-    client.synced_blocking(std::time::Duration::from_secs(10));
-    (
-        client,
-        std::sync::Arc::new(NativePlatform::new(ochre.config().home.clone())),
-    )
-}
-
 /// The desktop window: its data folder is the host's own, because the owner runs in-process.
 pub struct NativePlatform {
     data_dir: PathBuf,
@@ -151,6 +133,20 @@ impl Platform for NativePlatform {
 }
 
 #[cfg(test)]
+impl crate::app::AppState {
+    /// A window over an engine in this process, through the in-process link: what the desktop
+    /// app does, for tests that need a real host.
+    pub(crate) fn over_engine(ochre: ochre_engine::Ochre, rt: tokio::runtime::Handle) -> Self {
+        let link = ochre_host::local::link(ochre.clone(), ochre_host::Scopes::owner(), &rt);
+        let client = ochre_client::Client::over(link, &rt);
+        client.refresh_blocking();
+        client.synced_blocking(Duration::from_secs(10));
+        let platform = std::sync::Arc::new(NativePlatform::new(ochre.config().home.clone()));
+        Self::new(client, platform, rt)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -178,7 +174,7 @@ mod tests {
                 mcp_port: 0,
             }))
             .expect("ochre");
-        let state = AppState::new(ochre, rt.handle().clone());
+        let state = AppState::over_engine(ochre, rt.handle().clone());
         rt.block_on(state.client.synced());
         assert!(state.client.list_projects().is_empty());
         assert_eq!(state.platform.data_dir(), home.path());
