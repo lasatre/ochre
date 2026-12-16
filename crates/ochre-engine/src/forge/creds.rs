@@ -109,13 +109,7 @@ impl Bases {
     }
 }
 
-/// Feature flags (`OCHRE_FEATURE_FLAGS=tanstack_source,...`, T3's `T3CODE_FEATURE_FLAGS`).
-pub fn feature_flag(name: &str) -> bool {
-    std::env::var("OCHRE_FEATURE_FLAGS")
-        .unwrap_or_default()
-        .split(',')
-        .any(|f| f.trim().eq_ignore_ascii_case(name))
-}
+pub use ochre_wire::forge::feature_flag;
 
 #[cfg(test)]
 mod tests {

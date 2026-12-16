@@ -34,3 +34,6 @@ impl TriageClient {
 pub struct Triaged {
     pub prompt: String,
 }
+
+/// This build's version; its release tag is `v<VERSION>`.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

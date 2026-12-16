@@ -4,7 +4,7 @@
 //! attachment's `source` is a sidecar file beside it (`<file>.snapshot.json`), which the message
 //! text expands into the agent's prompt exactly as T3's `attachmentPrompt.ts` does.
 
-use ochre_os::TreeLimits;
+use crate::TreeLimits;
 use ochre_wire::snapshot::Rect;
 pub use ochre_wire::snapshot::{
     Accessibility, AccessibilityNode, Captured, ImageSize, Modifier, Skipped, SnapShotSettings,
@@ -24,7 +24,7 @@ const ACCESSIBILITY_BUDGET: std::time::Duration = std::time::Duration::from_mill
 const ICON_EDGE: u32 = 64;
 
 /// T3's `snapShotIconDataUrl`: the icon scaled to 64 pixels and written as a PNG data URL.
-fn icon_data_url(icon: &ochre_os::Image) -> Option<String> {
+fn icon_data_url(icon: &crate::Image) -> Option<String> {
     use base64::Engine as _;
     let buffer = ::image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba.clone())?;
     let scaled = ::image::imageops::resize(
@@ -387,7 +387,7 @@ fn fit(root: AccessibilityNode, image: ImageSize, truncated: bool) -> Accessibil
     }
 }
 
-fn png_of(image: &ochre_os::Image) -> Result<Vec<u8>, String> {
+fn png_of(image: &crate::Image) -> Result<Vec<u8>, String> {
     let buffer = ::image::RgbaImage::from_raw(image.width, image.height, image.rgba.clone())
         .ok_or("The captured window had no pixels.")?;
     let mut out = std::io::Cursor::new(Vec::new());
@@ -401,7 +401,7 @@ fn png_of(image: &ochre_os::Image) -> Result<Vec<u8>, String> {
 /// `.exe`), its title, and with `include_accessibility` its UI Automation tree. Slow to return
 /// (UI Automation); run it off the UI thread.
 pub fn capture_foreground(include_accessibility: bool) -> Result<Captured, Skipped> {
-    let window = ochre_os::foreground_window().ok_or(Skipped::NoWindow)?;
+    let window = crate::foreground_window().ok_or(Skipped::NoWindow)?;
     if window.process_id == std::process::id() {
         return Err(Skipped::OwnWindow);
     }
@@ -410,10 +410,10 @@ pub fn capture_foreground(include_accessibility: bool) -> Result<Captured, Skipp
 
 /// [`capture_foreground`] for a window already found.
 pub fn capture_window(
-    window: &ochre_os::WindowInfo,
+    window: &crate::WindowInfo,
     include_accessibility: bool,
 ) -> Result<Captured, Skipped> {
-    let image = ochre_os::capture_window(window.id)
+    let image = crate::capture_window(window.id)
         .ok_or_else(|| Skipped::Failed("Windows would not draw that window.".into()))?;
     let png = png_of(&image).map_err(Skipped::Failed)?;
     let size = ImageSize {
@@ -422,7 +422,7 @@ pub fn capture_window(
     };
     let (mut accessible, mut accessibility) = (None, None);
     if include_accessibility
-        && let Some(tree) = ochre_os::accessibility_tree(
+        && let Some(tree) = crate::accessibility_tree(
             window.id,
             TreeLimits {
                 max_nodes: ACCESSIBILITY_MAX_NODES,
@@ -447,7 +447,7 @@ pub fn capture_window(
             window_title: window.title.trim().chars().take(1_000).collect(),
             accessible_text: accessible,
             accessibility,
-            app_icon_data_url: ochre_os::file_icon(&window.exe_path)
+            app_icon_data_url: crate::file_icon(&window.exe_path)
                 .as_ref()
                 .and_then(icon_data_url),
         },
@@ -637,10 +637,10 @@ mod tests {
 
     #[test]
     fn the_wire_modifier_keys_are_the_os_chords() {
-        assert_eq!(Modifier::Shift.keys(), ochre_os::chord::SHIFT);
-        assert_eq!(Modifier::Meta.keys(), ochre_os::chord::META);
-        assert_eq!(Modifier::Control.keys(), ochre_os::chord::CONTROL);
-        assert_eq!(Modifier::Alt.keys(), ochre_os::chord::ALT);
+        assert_eq!(Modifier::Shift.keys(), crate::chord::SHIFT);
+        assert_eq!(Modifier::Meta.keys(), crate::chord::META);
+        assert_eq!(Modifier::Control.keys(), crate::chord::CONTROL);
+        assert_eq!(Modifier::Alt.keys(), crate::chord::ALT);
     }
 
     #[test]
@@ -658,12 +658,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_window_of_our_own_is_captured_with_its_name_title_and_controls() {
-        let scratch = ochre_os::scratch::Scratch::open("Ochre capture target");
-        let window = ochre_os::window_info(scratch.id).unwrap();
+        let scratch = crate::scratch::Scratch::open("Ochre capture target");
+        let window = crate::window_info(scratch.id).unwrap();
         let captured = capture_window(&window, true).unwrap_or_else(|_| panic!("no capture"));
         assert_eq!(captured.source.window_title, "Ochre capture target");
         assert!(
-            captured.source.app_name.starts_with("ochre_engine"),
+            captured.source.app_name.starts_with("ochre_os"),
             "{}",
             captured.source.app_name
         );
@@ -700,7 +700,7 @@ mod tests {
 
     #[test]
     fn pixels_encode_as_a_png() {
-        let image = ochre_os::Image {
+        let image = crate::Image {
             width: 2,
             height: 1,
             rgba: vec![255, 0, 0, 255, 0, 255, 0, 255],

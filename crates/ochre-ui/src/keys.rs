@@ -342,10 +342,14 @@ impl AppState {
                 if let Some(summary) = self.thread.as_ref().map(|t| &t.summary) {
                     let shelf = &summary.thread.shelf;
                     let action = match command {
-                        "thread.pin" if shelf.pin.is_some() => ochre_engine::ShelfAction::Unpin,
-                        "thread.pin" => ochre_engine::ShelfAction::Pin,
-                        _ if shelf.settled_at.is_some() => ochre_engine::ShelfAction::Unsettle,
-                        _ => ochre_engine::ShelfAction::Settle,
+                        "thread.pin" if shelf.pin.is_some() => {
+                            ochre_wire::threads::ShelfAction::Unpin
+                        }
+                        "thread.pin" => ochre_wire::threads::ShelfAction::Pin,
+                        _ if shelf.settled_at.is_some() => {
+                            ochre_wire::threads::ShelfAction::Unsettle
+                        }
+                        _ => ochre_wire::threads::ShelfAction::Settle,
                     };
                     self.shelve(summary.thread.id.clone(), action);
                 }

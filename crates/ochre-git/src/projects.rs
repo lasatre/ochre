@@ -6,13 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::error::CheckpointError;
 use crate::process::{git, os_args};
 
-/// The folder name a clone of `url` gets, as `git clone` would pick it.
-pub fn repo_name_from_url(url: &str) -> Option<String> {
-    let trimmed = url.trim().trim_end_matches(['/', '\\']);
-    let last = trimmed.rsplit(['/', '\\', ':']).next()?;
-    let name = last.strip_suffix(".git").unwrap_or(last);
-    (!name.is_empty() && name != "." && name != "..").then(|| name.to_owned())
-}
+pub use ochre_wire::git::repo_name_from_url;
 
 /// Creates `dir` (which must not exist yet) as an empty repository.
 pub fn init_repo(dir: &Path) -> Result<(), CheckpointError> {

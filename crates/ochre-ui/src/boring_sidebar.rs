@@ -4,7 +4,7 @@
 //! decisions; `sidebar.rs` draws the rows.
 
 use ochre_core::ProjectId;
-use ochre_engine::ThreadSummary;
+use ochre_wire::ThreadSummary;
 
 /// T3's `FOLDER_PREVIEW_COUNT`: threads an open folder lists before "Show more".
 pub(crate) const PREVIEW_COUNT: usize = 6;

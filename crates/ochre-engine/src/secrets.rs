@@ -9,8 +9,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use base64::Engine as _;
-
 use crate::settings::Settings;
 use crate::tools::{McpTransport, McpVar};
 
@@ -19,10 +17,7 @@ pub struct SecretStore {
     dir: PathBuf,
 }
 
-/// T3's name part: base64url of the UTF-8 text, so a name never holds a path separator.
-pub fn encode(text: &str) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text)
-}
+pub use ochre_wire::secret_providers::encode;
 
 impl SecretStore {
     pub fn new(home: &Path) -> Self {

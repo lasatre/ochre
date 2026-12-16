@@ -202,3 +202,30 @@ pub struct RefSelection {
     pub branch: String,
     pub worktree_path: Option<String>,
 }
+
+/// T3's `sanitizeNewRefName`: trimmed, runs of ASCII whitespace become `-` (a no-break space
+/// is a valid ref character and stays).
+pub fn sanitize_new_ref_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut gap = false;
+    for c in name.trim().chars() {
+        if matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c') {
+            gap = true;
+            continue;
+        }
+        if gap {
+            out.push('-');
+            gap = false;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The folder name a clone of `url` gets, as `git clone` would pick it.
+pub fn repo_name_from_url(url: &str) -> Option<String> {
+    let trimmed = url.trim().trim_end_matches(['/', '\\']);
+    let last = trimmed.rsplit(['/', '\\', ':']).next()?;
+    let name = last.strip_suffix(".git").unwrap_or(last);
+    (!name.is_empty() && name != "." && name != "..").then(|| name.to_owned())
+}

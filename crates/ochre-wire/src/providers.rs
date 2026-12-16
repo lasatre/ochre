@@ -1,6 +1,6 @@
 //! Provider CLI health and update shapes.
 
-use ochre_core::{Millis, ProviderKind};
+use ochre_core::{Millis, PermissionMode, ProviderKind};
 use serde::{Deserialize, Serialize};
 
 /// A provider CLI's health, from [`Ochre::provider_status`].
@@ -56,4 +56,164 @@ pub struct UpdateFound {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateRun {
     pub kind: ProviderKind,
+}
+
+/// What a provider declares it supports. Orchestration and UI read these, never the kind.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Capabilities {
+    pub permission_modes: &'static [PermissionMode],
+    pub interrupt: bool,
+    pub resume: bool,
+    /// The conversation can be rewound to the end of an earlier turn, or branched from it.
+    pub rollback: bool,
+    /// A message can join the running turn (T3's steer).
+    pub steer: bool,
+    /// Synthetic user context can lead a prompt: the inline context handoff. Every provider
+    /// takes plain prompt text, so all are true; a provider that could not would be no
+    /// handoff target.
+    pub inline_context: bool,
+    /// The provider takes history through its own protocol (T3's Codex `injectHistory`)
+    /// instead of in the prompt. None of Ochre's does.
+    pub injects_history: bool,
+}
+
+pub fn capabilities(kind: ProviderKind) -> Capabilities {
+    match kind {
+        ProviderKind::ClaudeCode => CLAUDE_CAPABILITIES,
+        ProviderKind::OpenCode => ACP_CAPABILITIES,
+        // A registry agent's permissions are its own: every tool call may ask.
+        ProviderKind::Acp => Capabilities {
+            permission_modes: &[PermissionMode::Supervised, PermissionMode::Plan],
+            ..ACP_CAPABILITIES
+        },
+        // T3's Kiro, Grok and fx drivers offer approval-required and full access only.
+        ProviderKind::Kiro | ProviderKind::Grok | ProviderKind::Fx => Capabilities {
+            permission_modes: &[
+                PermissionMode::Supervised,
+                PermissionMode::FullAccess,
+                PermissionMode::Plan,
+            ],
+            ..ACP_CAPABILITIES
+        },
+        // Antigravity always asks; Ochre answers from the thread's mode (T3's policy). A
+        // message sent during a turn joins it (agy 1.5's second prompt).
+        ProviderKind::Antigravity => Capabilities {
+            permission_modes: &[
+                PermissionMode::Supervised,
+                PermissionMode::AcceptEdits,
+                PermissionMode::FullAccess,
+                PermissionMode::Plan,
+            ],
+            steer: true,
+            ..ACP_CAPABILITIES
+        },
+        ProviderKind::Codex => CODEX_CAPABILITIES,
+        ProviderKind::Pi => PI_CAPABILITIES,
+        ProviderKind::Muse => MUSE_CAPABILITIES,
+    }
+}
+
+pub const ACP_CAPABILITIES: Capabilities = Capabilities {
+    // Enforced through OpenCode's own permission config (`opencode_permission_env`).
+    permission_modes: &[
+        PermissionMode::Supervised,
+        PermissionMode::AcceptEdits,
+        PermissionMode::FullAccess,
+        PermissionMode::Plan,
+    ],
+    interrupt: true,
+    resume: true,
+    rollback: false,
+    steer: false,
+    inline_context: true,
+    injects_history: false,
+};
+
+pub const CLAUDE_CAPABILITIES: Capabilities = Capabilities {
+    permission_modes: &[
+        PermissionMode::Supervised,
+        PermissionMode::AcceptEdits,
+        PermissionMode::FullAccess,
+        PermissionMode::Plan,
+    ],
+    interrupt: true,
+    resume: true,
+    rollback: true,
+    steer: true,
+    inline_context: true,
+    injects_history: false,
+};
+
+pub const CODEX_CAPABILITIES: Capabilities = Capabilities {
+    permission_modes: &[
+        PermissionMode::Supervised,
+        PermissionMode::AcceptEdits,
+        PermissionMode::FullAccess,
+        PermissionMode::Plan,
+    ],
+    interrupt: true,
+    resume: true,
+    rollback: true,
+    steer: true,
+    inline_context: true,
+    injects_history: false,
+};
+
+pub const MUSE_CAPABILITIES: Capabilities = Capabilities {
+    // T3: no accept-edits mode; only :ask-me and :unrestricted are mapped.
+    permission_modes: &[PermissionMode::Supervised, PermissionMode::FullAccess],
+    interrupt: true,
+    resume: true,
+    // Muse rejects completed-turn forks; a fork or rewind is a handoff of the kept conversation.
+    rollback: false,
+    steer: true,
+    inline_context: true,
+    injects_history: false,
+};
+
+pub const PI_CAPABILITIES: Capabilities = Capabilities {
+    // Auto is not offered: it behaves as Supervised.
+    permission_modes: &[
+        PermissionMode::Supervised,
+        PermissionMode::AcceptEdits,
+        PermissionMode::FullAccess,
+    ],
+    interrupt: true,
+    resume: true,
+    rollback: true,
+    steer: true,
+    inline_context: true,
+    injects_history: false,
+};
+
+/// T3's failure text for a turn a usage limit stopped.
+pub const USAGE_LIMIT_MESSAGE: &str =
+    "Claude usage limit reached. Send the message again once the limit resets.";
+
+pub const PI_INSTALL_COMMAND: &str =
+    "npm install -g --ignore-scripts @earendil-works/pi-coding-agent";
+
+/// The executable a provider is found by on PATH.
+pub fn binary_name(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::ClaudeCode => "claude",
+        ProviderKind::OpenCode => "opencode",
+        ProviderKind::Codex => "codex",
+        ProviderKind::Pi => "pi",
+        ProviderKind::Muse => "muse",
+        ProviderKind::Kiro => "kiro-cli",
+        ProviderKind::Grok => "grok",
+        ProviderKind::Fx => "fx",
+        ProviderKind::Antigravity => "agy",
+        ProviderKind::Acp => "",
+    }
+}
+
+/// The secret a provider variable's own value is kept under.
+pub fn provider_env_secret(kind: ProviderKind, name: &str) -> String {
+    format!(
+        "provider-env-{}-{}",
+        binary_name(kind),
+        crate::secret_providers::encode(name)
+    )
 }

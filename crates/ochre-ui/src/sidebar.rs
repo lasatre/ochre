@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use ochre_core::{Millis, Project, ProjectId, ThreadActivity, ThreadId};
-use ochre_engine::ThreadSummary;
+use ochre_wire::ThreadSummary;
 use rune::{Color, El, GrowthSpec, Icon, Key, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{ScrollBar as _, Spinner, TextArea, TextInput};
 
@@ -1452,14 +1452,14 @@ fn thread_row(
                 hover_button(t!("Wake thread now"), &icons::ALARM_OFF, None)
                     .key(format!("wake-{id}"))
                     .on_press(move |state: &mut AppState| {
-                        state.shelve(id.clone(), ochre_engine::ShelfAction::Wake)
+                        state.shelve(id.clone(), ochre_wire::threads::ShelfAction::Wake)
                     }),
             ),
             crate::shelf::Place::Settled => row().child(
                 hover_button(t!("Un-settle thread"), &icons::UNDO, None)
                     .key(format!("unsettle-{id}"))
                     .on_press(move |state: &mut AppState| {
-                        state.shelve(id.clone(), ochre_engine::ShelfAction::Unsettle)
+                        state.shelve(id.clone(), ochre_wire::threads::ShelfAction::Unsettle)
                     }),
             ),
             crate::shelf::Place::Pinned | crate::shelf::Place::Active => {
@@ -1483,7 +1483,7 @@ fn thread_row(
                         hover_button(t!("Settle thread"), &icons::CHECK, Some(jsx!("Settle")))
                             .key(format!("settle-{id}"))
                             .on_press(move |state: &mut AppState| {
-                                state.shelve(id.clone(), ochre_engine::ShelfAction::Settle)
+                                state.shelve(id.clone(), ochre_wire::threads::ShelfAction::Settle)
                             }),
                     )
             }
@@ -1501,7 +1501,7 @@ fn thread_row(
             .center()
             .focusable(true)
             .on_press(move |state: &mut AppState| {
-                state.shelve(id.clone(), ochre_engine::ShelfAction::Pin)
+                state.shelve(id.clone(), ochre_wire::threads::ShelfAction::Pin)
             })
             .child(glyph(&icons::PIN, 12.0, side.muted))
     });
@@ -1591,7 +1591,7 @@ fn thread_row(
                     .center_y()
                     .focusable(true)
                     .on_press(move |state: &mut AppState| {
-                        state.shelve(id.clone(), ochre_engine::ShelfAction::Wake)
+                        state.shelve(id.clone(), ochre_wire::threads::ShelfAction::Wake)
                     })
                     .child(glyph(&icons::ALARM_OFF, 12.0, status_color))
                     .child(text(status_text.clone()).font(weight).color(status_color)),

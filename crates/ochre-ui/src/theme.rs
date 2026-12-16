@@ -280,7 +280,7 @@ pub(crate) fn html_theme(
         colors.insert(role.to_owned(), css(color));
     }
     let fonts = &appearance.typography;
-    ochre_engine::html_render::theme::theme_with_fonts(
+    ochre_page::html_render::theme::theme_with_fonts(
         &colors,
         dark,
         &fonts.interface_font,

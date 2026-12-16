@@ -131,7 +131,7 @@ impl AppState {
     pub(crate) fn file_reloaded(
         &mut self,
         path: String,
-        result: Result<ochre_engine::workspace::ReadFile, String>,
+        result: Result<ochre_wire::ReadFile, String>,
     ) {
         let Some(view) = self.files.views.get_mut(&path) else {
             return;
@@ -352,8 +352,8 @@ mod tests {
         AppState::new(ochre, rt.handle().clone())
     }
 
-    fn read(contents: &str) -> ochre_engine::workspace::ReadFile {
-        ochre_engine::workspace::ReadFile {
+    fn read(contents: &str) -> ochre_wire::ReadFile {
+        ochre_wire::ReadFile {
             relative_path: "a.txt".into(),
             contents: contents.into(),
             byte_length: contents.len() as u64,

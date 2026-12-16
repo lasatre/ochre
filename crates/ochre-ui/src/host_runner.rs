@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use ochre_client::{Client, ClientUpdate};
-use ochre_engine::automation::{PageLink, PreviewHost};
-use ochre_engine::html_render::HtmlHost;
+use ochre_page::html_render::HtmlHost;
+use ochre_page::link::{PageLink, PreviewHost};
 use ochre_wire::host_jobs::{CAPTURE_LINK, Call, Role};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;

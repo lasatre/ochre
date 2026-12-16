@@ -2,7 +2,7 @@
 //! theme roles under shadcn-style names, plus the guides agents read in the tool descriptions.
 
 use super::COLUMN_WIDTH;
-use crate::themes::{self, Colors, Mode};
+use ochre_wire::themes::{self, Colors, Mode};
 
 pub const DEFAULT_SANS: &str =
     "-apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif";

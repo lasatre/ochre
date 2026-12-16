@@ -88,7 +88,7 @@ pub const EDITORS: [Editor; 21] = [
     editor("file-manager", "File Manager", &[], &[], DirectPath),
 ];
 
-pub const FILE_MANAGER: &str = "file-manager";
+pub use ochre_wire::editors::FILE_MANAGER;
 
 pub fn find(id: &str) -> Option<&'static Editor> {
     EDITORS.iter().find(|e| e.id == id)

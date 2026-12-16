@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/ochre-i18n", "crates/ochre-core", "crates/ochre-engine", "crates/ochre-mcp", "crates/ochre", "crates/ochre-ui", "crates/ochre-git", "crates/ochre-terminal", "crates/ochre-import", "crates/ochre-webview", "crates/ochre-video", "crates/ochre-os", "crates/ochre-voice", "crates/ochre-workflows", "crates/ochre-wire", "crates/ochre-client", "crates/ochre-host", "crates/ochre-web-spike"]
+members = ["crates/ochre-i18n", "crates/ochre-core", "crates/ochre-engine", "crates/ochre-mcp", "crates/ochre", "crates/ochre-ui", "crates/ochre-git", "crates/ochre-terminal", "crates/ochre-import", "crates/ochre-webview", "crates/ochre-video", "crates/ochre-os", "crates/ochre-voice", "crates/ochre-workflows", "crates/ochre-wire", "crates/ochre-page", "crates/ochre-client", "crates/ochre-host", "crates/ochre-web-spike"]
 # The wasm spike (ADR-031) is built on demand for wasm32; plain cargo build and run skip it.
-default-members = ["crates/ochre-i18n", "crates/ochre-core", "crates/ochre-engine", "crates/ochre-mcp", "crates/ochre", "crates/ochre-ui", "crates/ochre-git", "crates/ochre-terminal", "crates/ochre-import", "crates/ochre-webview", "crates/ochre-video", "crates/ochre-os", "crates/ochre-voice", "crates/ochre-workflows", "crates/ochre-wire", "crates/ochre-client"]
+default-members = ["crates/ochre-i18n", "crates/ochre-core", "crates/ochre-engine", "crates/ochre-mcp", "crates/ochre", "crates/ochre-ui", "crates/ochre-git", "crates/ochre-terminal", "crates/ochre-import", "crates/ochre-webview", "crates/ochre-video", "crates/ochre-os", "crates/ochre-voice", "crates/ochre-workflows", "crates/ochre-wire", "crates/ochre-page", "crates/ochre-client"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +15,7 @@ ochre-core = { path = "crates/ochre-core" }
 ochre-wire = { path = "crates/ochre-wire" }
 ochre-host = { path = "crates/ochre-host" }
 ochre-client = { path = "crates/ochre-client" }
+ochre-page = { path = "crates/ochre-page" }
 ochre-engine = { path = "crates/ochre-engine" }
 ochre-i18n = { path = "crates/ochre-i18n" }
 ochre-git = { path = "crates/ochre-git" }

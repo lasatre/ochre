@@ -10,46 +10,16 @@ use std::time::{Duration, Instant};
 
 pub use ochre_wire::secret_providers::SecretProvider;
 
-/// The kind T3 gives its 1Password provider.
-pub const ONE_PASSWORD: &str = "one_password";
+pub use ochre_wire::secret_providers::ONE_PASSWORD;
 
 /// T3's `READ_TIMEOUT`: long enough to reach for a fingerprint reader.
 const READ_TIMEOUT: Duration = Duration::from_secs(45);
 /// A read value is kept this long, so starting several agents asks 1Password once.
 const CACHE_TTL: Duration = Duration::from_secs(600);
 
-/// Whether the settings page and the readers are on.
-pub fn feature_enabled() -> bool {
-    ["OCHRE_FEATURE_FLAGS", "T3CODE_FEATURE_FLAGS"]
-        .iter()
-        .any(|name| {
-            std::env::var(name).is_ok_and(|v| {
-                v.split(',')
-                    .any(|f| f.trim().eq_ignore_ascii_case("secretProviders"))
-            })
-        })
-}
+pub use ochre_wire::secret_providers::feature_enabled;
 
-/// T3's provider id: letters, digits, `-` and `_`, up to 64, starting with a letter or digit.
-pub fn valid_id(id: &str) -> bool {
-    let mut chars = id.chars();
-    id.len() <= 64
-        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-/// T3's `OnePasswordAccount`: no spaces, never a leading `-`, up to 253 characters.
-pub fn valid_account(account: &str) -> Result<(), String> {
-    let mut chars = account.chars();
-    let ok = account.len() <= 253
-        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if ok {
-        Ok(())
-    } else {
-        Err("1Password account must be a shorthand, sign-in address, or ID with no spaces.".into())
-    }
-}
+pub use ochre_wire::secret_providers::{valid_account, valid_id};
 
 fn valid_name(name: &str) -> bool {
     let edge = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');

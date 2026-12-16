@@ -4,8 +4,8 @@
 
 use chrono::{Datelike, Local, TimeZone};
 use ochre_core::{ContextUsage, Millis, Thread};
-use ochre_engine::ThreadSummary;
 use ochre_i18n::t;
+use ochre_wire::ThreadSummary;
 use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 

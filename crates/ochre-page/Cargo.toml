@@ -1,0 +1,19 @@
+[package]
+name = "ochre-page"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The page side of Ochre's web views: the protocol link to a page, the capture drive, the page bootstrap and the proxy that keeps a page off private addresses"
+
+[dependencies]
+ochre-core.workspace = true
+ochre-wire.workspace = true
+base64.workspace = true
+fancy-regex = "0.21.0"
+serde_json.workspace = true
+sysinfo.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

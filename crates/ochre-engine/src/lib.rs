@@ -2,7 +2,6 @@
 //! that the UI, MCP server and CLI all call (ADR-007).
 
 pub mod access;
-pub mod assistant_streaming;
 mod auto_pull;
 pub mod automation;
 pub mod background;
@@ -10,7 +9,6 @@ pub mod browser_profile;
 pub mod checkpoints;
 pub mod clone_layout;
 pub mod doctor;
-pub mod editors;
 pub mod favicon;
 pub mod feeds;
 pub mod forge;
@@ -51,10 +49,8 @@ pub mod scm_text;
 pub mod secret_providers;
 pub mod secrets;
 pub mod settings;
-pub mod snapshot;
 pub mod store;
 pub mod task_folders;
-pub mod terminal_links;
 pub mod terminals;
 pub mod text_generators;
 pub mod textgen;
@@ -102,4 +98,6 @@ pub use ochre::{
 };
 pub use ochre_core as core;
 pub use ochre_git as git;
+pub use ochre_os::editors;
+pub use ochre_os::snapshot;
 pub use ochre_terminal as terminal;

@@ -3,7 +3,7 @@
 //! `Write`) is what Ochre has of it, so the patch is built from that.
 
 use ochre_core::{Item, ItemKind};
-use ochre_engine::git::{FileDiff, FileStatus};
+use ochre_wire::{FileDiff, FileStatus};
 use serde_json::Value;
 
 fn text<'a>(input: &'a Value, key: &str) -> Option<&'a str> {

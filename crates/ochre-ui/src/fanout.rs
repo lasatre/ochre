@@ -5,9 +5,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ochre_core::{PermissionMode, ProjectId, ProviderKind, ThreadId};
-use ochre_engine::{LaunchThread, NewWorktree};
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::source_control::Cta;
+use ochre_wire::threads::{LaunchThread, NewWorktree};
 use rune::Tx;
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 
@@ -189,7 +189,7 @@ pub(crate) fn restore_block(
 
 /// A permission mode the provider offers, else the cautious one.
 pub(crate) fn mode_for(kind: ProviderKind, mode: PermissionMode) -> PermissionMode {
-    if ochre_engine::provider::capabilities(kind)
+    if ochre_wire::providers::capabilities(kind)
         .permission_modes
         .contains(&mode)
     {
@@ -247,7 +247,7 @@ pub(crate) enum ToastAction {
         project: ProjectId,
         repository: String,
         number: u64,
-        prompt: Option<ochre_engine::prompt_link::LinkedPrompt>,
+        prompt: Option<ochre_wire::prompt_link::LinkedPrompt>,
     },
 }
 
@@ -1018,7 +1018,7 @@ mod tests {
         for kind in kinds {
             let mode = mode_for(kind, PermissionMode::FullAccess);
             assert!(
-                ochre_engine::provider::capabilities(kind)
+                ochre_wire::providers::capabilities(kind)
                     .permission_modes
                     .contains(&mode)
             );

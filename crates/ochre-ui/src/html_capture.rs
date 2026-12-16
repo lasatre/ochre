@@ -11,11 +11,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use ochre_engine::automation::{BoxFut, CdpEvent, PageLink};
-use ochre_engine::html_render::HtmlHost;
-use ochre_engine::html_render::capture::{EVENTS, PAGE_ORIGIN};
-use ochre_engine::html_render::proxy::PublicProxy;
-use ochre_engine::html_render::theme::default_theme;
+use ochre_page::html_render::HtmlHost;
+use ochre_page::html_render::capture::{EVENTS, PAGE_ORIGIN};
+use ochre_page::html_render::proxy::PublicProxy;
+use ochre_page::html_render::theme::default_theme;
+use ochre_page::link::{BoxFut, CdpEvent, PageLink};
 use ochre_webview::{Sandbox, View, ViewSpec};
 use ochre_wire::html_render::theme::Theme;
 use serde_json::Value;

@@ -293,6 +293,13 @@ pub fn notification_tag(thread_id: &ThreadId) -> String {
     format!("{hash:016x}")
 }
 
+/// A time in milliseconds as an ISO 8601 string.
+pub fn iso(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap_or_default()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

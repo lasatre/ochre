@@ -173,3 +173,9 @@ pub struct RootPath {
 /// The error code `workspace_read` answers with for a file that does not exist; the message is
 /// its path.
 pub const MISSING: &str = "missing";
+
+/// Image types a project icon may be (T3's `PROJECT_FAVICON_EXTENSIONS`).
+pub const ICON_EXTENSIONS: [&str; 14] = [
+    "avif", "bmp", "gif", "heic", "heif", "icns", "ico", "jpeg", "jpg", "png", "svg", "tif",
+    "tiff", "webp",
+];

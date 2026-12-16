@@ -187,7 +187,7 @@ pub(crate) struct Browser {
     pub(crate) muted: std::collections::HashSet<String>,
     /// Where each tab's protocol events go for the agent browser tools.
     pub(crate) agent_links:
-        HashMap<String, tokio::sync::broadcast::Sender<ochre_engine::automation::CdpEvent>>,
+        HashMap<String, tokio::sync::broadcast::Sender<ochre_page::link::CdpEvent>>,
     /// The tabs a page shows right now, for `preview_status`.
     pub(crate) shown_tabs: crate::browser_agent::ShownTabs,
     /// Where each tab's placeholder last was, and the display scale then.

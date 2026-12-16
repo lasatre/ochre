@@ -950,7 +950,7 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
             push(&mut groups, msg!("Files"), rows);
         }
         Some(View::GitUrl) => {
-            if let Some(name) = ochre_git::repo_name_from_url(&query) {
+            if let Some(name) = ochre_wire::git::repo_name_from_url(&query) {
                 push(
                     &mut groups,
                     msg!("Git URL"),

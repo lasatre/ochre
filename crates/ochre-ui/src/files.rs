@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use ochre_engine::workspace::{EntryKind, ReadFile};
+use ochre_wire::{EntryKind, ReadFile};
 use rune::{Color, El, GrowthSpec, ScrollSpec, Span, SurfaceFit, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::Markdown;
 use rune_kit::{

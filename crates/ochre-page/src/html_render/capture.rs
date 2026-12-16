@@ -14,7 +14,7 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast};
 
-use crate::automation::{CdpEvent, PageLink};
+use crate::link::{CdpEvent, PageLink};
 
 /// The made-up origin pages are served from; browser-only `.localhost` permits secure contexts
 /// and HTTP resources.
@@ -665,7 +665,7 @@ async fn handle_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::automation::BoxFut;
+    use crate::link::BoxFut;
     use std::collections::VecDeque;
     use tokio::sync::broadcast;
 

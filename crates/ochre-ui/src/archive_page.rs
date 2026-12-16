@@ -2,8 +2,8 @@
 //! Unarchive and Delete on each row and in its context menu.
 
 use ochre_core::{Project, ThreadId};
-use ochre_engine::ThreadSummary;
 use ochre_i18n::t;
+use ochre_wire::ThreadSummary;
 use rune::{El, PointerPress, PopupItem, PopupMenu, Tx, col, el, row, text};
 use rune_kit::Kit;
 

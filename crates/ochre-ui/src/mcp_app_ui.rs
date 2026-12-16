@@ -12,12 +12,12 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use ochre_core::{Item, ItemId, ItemKind, ThreadId};
-use ochre_engine::automation::{BoxFut, PageLink};
-use ochre_engine::html_render::capture::{Capturer, user_is_active};
 use ochre_engine::mcp_app::driver::{
     AppRun, Command, Facts, Frame, Interaction, arguments_of, drive,
 };
 use ochre_i18n::{jsx, t};
+use ochre_page::html_render::capture::{Capturer, user_is_active};
+use ochre_page::link::{BoxFut, PageLink};
 use ochre_wire::html_render::Reference as HtmlReference;
 use ochre_wire::mcp_app::{
     DEFAULT_HEIGHT, DisplayMode, MAX_HEIGHT, MIN_HEIGHT, Reference, app_from_tool_call,
@@ -376,7 +376,7 @@ impl AppState {
             incognito: true,
             sandbox: Some(ochre_webview::Sandbox {
                 proxy_port,
-                origin: ochre_engine::html_render::capture::PAGE_ORIGIN.to_owned(),
+                origin: ochre_page::html_render::capture::PAGE_ORIGIN.to_owned(),
             }),
             ..ochre_webview::ViewSpec::default()
         };
@@ -425,7 +425,7 @@ impl AppState {
         let tool_name = dialog.row.app.tool.clone();
         let fragment = format!(
             "#{}={}",
-            ochre_engine::mcp_app::csp::COLOR_SCHEME_KEY,
+            ochre_wire::mcp_app::csp::COLOR_SCHEME_KEY,
             theme.appearance()
         );
         self.rt_handle().spawn(async move {

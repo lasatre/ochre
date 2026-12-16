@@ -124,7 +124,7 @@ impl Platform for NativePlatform {
         include_accessibility: bool,
         flash: bool,
     ) -> Result<Captured, Skipped> {
-        let result = ochre_engine::snapshot::capture_foreground(include_accessibility);
+        let result = ochre_os::snapshot::capture_foreground(include_accessibility);
         if flash && let Ok(captured) = &result {
             ochre_os::flash(captured.bounds);
         }

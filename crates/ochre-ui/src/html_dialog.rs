@@ -17,13 +17,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ochre_core::ThreadId;
-use ochre_engine::automation::PageLink;
-use ochre_engine::html_render::bootstrap::{SHORTCUTS_METHOD, deliver_script, theme_message};
-use ochre_engine::html_render::capture::{Capturer, user_is_active};
-use ochre_engine::html_render::protocol::{
+use ochre_i18n::t;
+use ochre_page::html_render::bootstrap::{SHORTCUTS_METHOD, deliver_script, theme_message};
+use ochre_page::html_render::capture::{Capturer, user_is_active};
+use ochre_page::html_render::protocol::{
     ImageRequest, KeyDown, LinkRequest, PageMessage, read_ipc,
 };
-use ochre_i18n::t;
+use ochre_page::link::PageLink;
 use ochre_webview::{Sandbox, View, ViewEvent, ViewSpec};
 use ochre_wire::html_render::theme::Theme;
 use ochre_wire::html_render::{Reference, frame_height};
@@ -378,7 +378,7 @@ impl AppState {
             incognito: true,
             sandbox: Some(Sandbox {
                 proxy_port,
-                origin: ochre_engine::html_render::capture::PAGE_ORIGIN.to_owned(),
+                origin: ochre_page::html_render::capture::PAGE_ORIGIN.to_owned(),
             }),
             ..ViewSpec::default()
         };

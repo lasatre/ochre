@@ -214,7 +214,7 @@ fn thread_confirm(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 |state: &mut AppState| match state.extra.thread_confirm.take() {
                     Some(ThreadConfirm::Archive(id)) => state.archive_thread_now(id),
                     Some(ThreadConfirm::Unpin(id)) => {
-                        state.shelve_now(id, ochre_engine::ShelfAction::Unpin)
+                        state.shelve_now(id, ochre_wire::threads::ShelfAction::Unpin)
                     }
                     None => {}
                 },

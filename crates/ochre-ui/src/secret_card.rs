@@ -2,8 +2,8 @@
 //! value only the user has. Typed values go to Ochre's secret store, never into the thread.
 
 use ochre_core::{Item, ItemId, ItemKind, SecretStatus};
-use ochre_engine::secret_requests::SecretAnswer;
 use ochre_i18n::{jsx, t};
+use ochre_wire::threads::SecretAnswer;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 

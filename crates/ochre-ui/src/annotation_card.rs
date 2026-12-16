@@ -3,8 +3,8 @@
 //! marked and the elements picked. The screenshot is the message's image named
 //! `preview-annotation-<id>.png`, which the media strip leaves to the card.
 
-use ochre_engine::provider::attachments::references;
 use ochre_i18n::{jsx, t};
+use ochre_wire::attachments::references;
 use rune::{El, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::Kit;
 

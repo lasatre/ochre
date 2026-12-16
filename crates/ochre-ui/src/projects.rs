@@ -782,7 +782,7 @@ fn is_image(path: &str) -> bool {
     Path::new(path)
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
-        .is_some_and(|e| ochre_engine::favicon::ICON_EXTENSIONS.contains(&e.as_str()))
+        .is_some_and(|e| ochre_wire::workspace::ICON_EXTENSIONS.contains(&e.as_str()))
 }
 
 pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {

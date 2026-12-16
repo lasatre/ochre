@@ -13,6 +13,11 @@ scratch = []
 [dependencies]
 ochre-wire.workspace = true
 base64.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -44,3 +49,4 @@ unwrap_used = "warn"
 undocumented_unsafe_blocks = "deny"
 
 [dev-dependencies]
+tempfile.workspace = true

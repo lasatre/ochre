@@ -16,20 +16,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
-pub const CAPABILITIES: Capabilities = Capabilities {
-    // Auto is not offered: it behaves as Supervised.
-    permission_modes: &[
-        PermissionMode::Supervised,
-        PermissionMode::AcceptEdits,
-        PermissionMode::FullAccess,
-    ],
-    interrupt: true,
-    resume: true,
-    rollback: true,
-    steer: true,
-    inline_context: true,
-    injects_history: false,
-};
+pub const CAPABILITIES: Capabilities = ochre_wire::providers::PI_CAPABILITIES;
 
 /// How long Pi has to answer the opening `get_state`.
 const HANDSHAKE: std::time::Duration = std::time::Duration::from_secs(90);

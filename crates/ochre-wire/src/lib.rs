@@ -10,6 +10,7 @@ pub mod acp_registry;
 pub mod acp_sessions;
 pub mod agent_sessions;
 pub mod antigravity;
+pub mod attachments;
 pub mod auth;
 pub mod background;
 pub mod browser_profile;
@@ -72,6 +73,7 @@ pub mod threads;
 pub mod tools;
 pub mod trace_diagnostics;
 pub mod triage;
+mod update;
 pub mod usage;
 pub mod voice;
 pub mod workflows;
@@ -86,6 +88,7 @@ pub use methods::{Empty, METHODS, Method, method};
 pub use replica::Replica;
 pub use scope::{Scope, Scopes, scope_of};
 pub use terminal::*;
+pub use update::Update;
 
 /// Bumped when a message changes shape. The host sends it in [`ServerMessage::Hello`]; a client
 /// that does not know it stops.

@@ -7,9 +7,9 @@
 use std::collections::BTreeMap;
 
 use ochre_core::ThreadId;
-use ochre_engine::issues_ops::LinkedThread;
 use ochre_i18n::{jsx, t};
 use ochre_wire::issues::Update;
+use ochre_wire::issues::service::LinkedThread;
 use ochre_wire::issues::service::{IssueError, Ref};
 use ochre_wire::issues::{Candidates, Category, Comment, Detail, Event};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};

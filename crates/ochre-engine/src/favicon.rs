@@ -5,11 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Image types a project icon may be (T3's `PROJECT_FAVICON_EXTENSIONS`).
-pub const ICON_EXTENSIONS: [&str; 14] = [
-    "avif", "bmp", "gif", "heic", "heif", "icns", "ico", "jpeg", "jpg", "png", "svg", "tif",
-    "tiff", "webp",
-];
+pub use ochre_wire::workspace::ICON_EXTENSIONS;
 
 /// Well-known icon files, in T3's order.
 const CANDIDATES: [&str; 23] = [

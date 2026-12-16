@@ -195,7 +195,7 @@ pub(crate) fn draft_hero(state: &AppState, kit: &Kit) -> El {
                 .color(kit.c.text_base),
         )
         .child(
-            text(format!("v{}", ochre_engine::triage::VERSION))
+            text(format!("v{}", ochre_wire::triage::VERSION))
                 .font(kit.ty.ui)
                 .color(kit.c.text_muted),
         );

@@ -4,8 +4,8 @@
 
 use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone};
 use ochre_core::{Millis, Shelf, ThreadActivity, ThreadId};
-use ochre_engine::ThreadSummary;
 use ochre_i18n::t;
+use ochre_wire::ThreadSummary;
 use rune::{El, row, text};
 
 use crate::app::AppState;

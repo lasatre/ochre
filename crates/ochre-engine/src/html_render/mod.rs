@@ -6,14 +6,11 @@
 //! `apps/server/src/mcp/toolkits/html`. T3 captures with a headless Chrome it installs; Ochre
 //! captures in one hidden WebView2 that the window owns (see [`capture`]).
 
-pub mod bootstrap;
-pub mod capture;
 pub mod page;
-pub mod protocol;
-pub mod proxy;
 pub(crate) mod service;
 pub mod snapshot;
-pub mod theme;
+
+pub use ochre_page::html_render::{bootstrap, capture, protocol, proxy, theme};
 
 pub use service::{
     HtmlHost, HtmlPreview, HtmlRenderError, HtmlSource, HtmlState, delete_thread_pages,

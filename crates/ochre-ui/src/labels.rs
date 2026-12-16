@@ -26,7 +26,7 @@ pub(crate) fn permission_label(mode: PermissionMode) -> String {
 
 /// The permission modes the provider enforces natively; the pickers offer only these.
 pub(crate) fn supported_modes(kind: ProviderKind) -> Vec<PermissionMode> {
-    ochre_engine::provider::capabilities(kind)
+    ochre_wire::providers::capabilities(kind)
         .permission_modes
         .to_vec()
 }

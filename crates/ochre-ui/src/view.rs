@@ -6,9 +6,9 @@ use ochre_core::{
     Item, ItemId, ItemKind, Millis, Project, Request, RequestDecision, RequestKind, ThreadActivity,
     ThreadId, TurnId,
 };
-use ochre_engine::{ThreadSummary, ThreadView};
 use ochre_i18n::{jsx, t};
 use ochre_wire::ChildStatus;
+use ochre_wire::{ThreadSummary, ThreadView};
 use rune::{Color, Cx, El, GrowthSpec, Icon, Key, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Markdown, Menu, MenuItem, ScrollBar as _,
@@ -1070,7 +1070,7 @@ enum TimelineRow {
     /// tool's own work-log row.
     HtmlRender {
         item_id: ItemId,
-        reference: ochre_engine::html_render::Reference,
+        reference: ochre_wire::html_render::Reference,
         /// Set when the row is an MCP app rather than a page.
         app: Option<crate::mcp_app_ui::AppRow>,
     },
@@ -1165,7 +1165,7 @@ enum TimelineEntry {
     /// A finished `html_render` call (see [`TimelineRow::HtmlRender`]).
     Html {
         item_id: ItemId,
-        reference: ochre_engine::html_render::Reference,
+        reference: ochre_wire::html_render::Reference,
         app: Option<crate::mcp_app_ui::AppRow>,
     },
 }
@@ -1613,7 +1613,7 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
     for turn in &thread.turns {
         let failed = match &turn.status {
             ochre_core::TurnStatus::Failed { message }
-                if message == ochre_engine::provider::claude::USAGE_LIMIT_MESSAGE
+                if message == ochre_wire::providers::USAGE_LIMIT_MESSAGE
                     && thread.summary.thread.usage_limit.is_some() =>
             {
                 continue;
@@ -1690,7 +1690,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             let (body, refs) = inline_refs(source);
             let copy_text = body.clone();
             // T3's "Copy prompt link" on a sent message.
-            let message_link = ochre_engine::prompt_link::link_for(&body, None);
+            let message_link = ochre_wire::prompt_link::link_for(&body, None);
             let turn_id = item.turn_id.clone();
             let action_id = item.turn_id.clone();
             col()
@@ -2176,7 +2176,7 @@ pub(crate) fn sent_message_of(item: &Item) -> Option<String> {
             output: Some(output),
             is_error: false,
             ..
-        } => ochre_engine::thread_mcp::sent_message(name, output),
+        } => ochre_wire::tools::sent_message(name, output),
         _ => None,
     }
 }
@@ -4618,7 +4618,7 @@ mod tests {
     }
 
     use ochre_core::{Item, ItemId, ItemKind, Turn, TurnId, TurnStatus};
-    use ochre_engine::{ThreadSummary, ThreadView};
+    use ochre_wire::{ThreadSummary, ThreadView};
 
     fn turn(status: TurnStatus) -> Turn {
         Turn {

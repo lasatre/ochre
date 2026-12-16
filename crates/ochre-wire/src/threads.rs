@@ -353,3 +353,6 @@ pub struct Suggested {
 pub struct PromptLinks {
     pub urls: Vec<String>,
 }
+
+/// What a resumed thread is told to do.
+pub const RESUME_PROMPT: &str = "Continue where you left off.";

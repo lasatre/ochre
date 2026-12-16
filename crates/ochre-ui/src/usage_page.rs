@@ -2591,7 +2591,7 @@ impl AppState {
             };
             prices.insert(
                 model,
-                ochre_engine::usage::pricing::PriceOverride {
+                ochre_wire::usage::PriceOverride {
                     input_cost_per_million_tokens: input,
                     output_cost_per_million_tokens: output,
                     cache_read_cost_per_million_tokens: vals[2],

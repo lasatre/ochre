@@ -1,4 +1,4 @@
-//! The window's half of the agent browser tools: the tools run anywhere (`ochre_engine::automation`),
+//! The window's half of the agent browser tools: the tools run anywhere (`ochre_page`),
 //! the web views live on this thread, so every request travels here as a [`BrowserJob`] and its
 //! answer goes back through a channel. A page's protocol events go the other way, into a
 //! broadcast channel the tools read.
@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use ochre_core::ThreadId;
-use ochre_engine::automation::{BoxFut, CdpEvent, PageLink, PreviewHost};
+use ochre_page::link::{BoxFut, CdpEvent, PageLink, PreviewHost};
 use ochre_wire::preview::{NavStatus, TabReport, Viewport};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};

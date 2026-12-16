@@ -72,7 +72,7 @@ fn install_command(kind: ProviderKind, os: Os) -> Option<&'static str> {
         }
         (ProviderKind::Codex, _) => Some("curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
         // Pi has no native installer: it is an npm package that needs Node.js 22.19 or newer.
-        (ProviderKind::Pi, _) => Some(ochre_engine::provider::pi_wire::INSTALL_COMMAND),
+        (ProviderKind::Pi, _) => Some(ochre_wire::providers::PI_INSTALL_COMMAND),
         _ => None,
     }
 }

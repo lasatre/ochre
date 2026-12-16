@@ -6,7 +6,7 @@ use ochre_i18n::t;
 use std::sync::Arc;
 
 use ochre_core::{ItemId, Millis, ThreadId, Turn, TurnId};
-use ochre_engine::git::FileDiff;
+use ochre_wire::FileDiff;
 use ochre_wire::git::{ReviewCommits, ReviewSource};
 use ochre_wire::settings::DiffLayout;
 use rune::Tx;

@@ -3,10 +3,10 @@
 //! branch or worktree changes.
 
 use ochre_core::{ProjectId, ProviderKind};
-use ochre_engine::prompt_link::{self, LinkedPrompt, NewThreadLink, PullRequest, pull_request_url};
 use ochre_i18n::{jsx, t};
 use ochre_wire::pr_page_ops::{Checkout, CheckoutMode, PageRef};
 use ochre_wire::prompt_link::Repository;
+use ochre_wire::prompt_link::{self, LinkedPrompt, NewThreadLink, PullRequest, pull_request_url};
 use ochre_wire::source_control::Cta;
 use rune::Tx;
 

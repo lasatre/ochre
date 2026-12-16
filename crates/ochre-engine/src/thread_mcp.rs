@@ -114,25 +114,7 @@ Link each PR you create, take over, or push to: link_pull_request, or link_pull_
 If available, call link_issue for each issue you take on or file, even via CLI; skip issues you only read.
 </pull_request_linking>";
 
-/// The tool name an agent calls to show the user a message mid-turn (T3's `send_to_user`).
-pub const SEND_TO_USER: &str = "send_to_user";
-/// T3's `SEND_TO_USER_MAX_LENGTH`.
-pub const SEND_TO_USER_MAX: usize = 4_000;
-
-/// The Markdown a finished `send_to_user` call showed the user, which the timeline shows as the
-/// agent's own words. `name` is the tool as the provider names it (`mcp__ochre__send_to_user`,
-/// an imported T3 thread's `mcp__t3-code__send_to_user`, or a bare name); `output` its result.
-pub fn sent_message(name: &str, output: &str) -> Option<String> {
-    if name != SEND_TO_USER && !name.ends_with(&format!("__{SEND_TO_USER}")) {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_str(output).ok()?;
-    let text = value
-        .get("sent_message")
-        .or_else(|| value.get("sentMessage"))?
-        .as_str()?;
-    (!text.trim().is_empty() && text.chars().count() <= SEND_TO_USER_MAX).then(|| text.to_owned())
-}
+pub use ochre_wire::tools::{SEND_TO_USER, SEND_TO_USER_MAX, sent_message};
 
 /// The server as a session gets it: where it listens and the thread's own token.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -4064,6 +4064,7 @@ dependencies = [
  "ochre-i18n",
  "ochre-import",
  "ochre-os",
+ "ochre-page",
  "ochre-terminal",
  "ochre-video",
  "ochre-voice",
@@ -4183,8 +4184,27 @@ name = "ochre-os"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
+ "image",
  "ochre-wire",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
  "windows",
+]
+
+[[package]]
+name = "ochre-page"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "fancy-regex 0.21.0",
+ "ochre-core",
+ "ochre-wire",
+ "serde_json",
+ "sysinfo",
+ "tokio",
 ]
 
 [[package]]
@@ -4215,6 +4235,7 @@ dependencies = [
  "ochre-host",
  "ochre-i18n",
  "ochre-os",
+ "ochre-page",
  "ochre-voice",
  "ochre-webview",
  "ochre-wire",

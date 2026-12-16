@@ -694,7 +694,7 @@ impl AppState {
             return true;
         }
         self.settings.onboarding_completed_at =
-            Some(ochre_engine::milestones::iso(crate::view::now_millis()));
+            Some(ochre_wire::thread_notify::iso(crate::view::now_millis()));
         self.save_settings();
         if self.settings_error.take().is_some() {
             self.settings = self.read_settings();

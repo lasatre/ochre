@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use ochre_core::handoff::HandoffEndpoint;
 use ochre_core::{ProviderKind, ProviderSelection, Turn, TurnId};
-use ochre_engine::ThreadView;
 use ochre_i18n::{Msg, msg, t};
+use ochre_wire::ThreadView;
 use rune::{El, el, row, text};
 use rune_kit::Kit;
 

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use ochre_client::{TerminalInput, TerminalState};
 use ochre_core::ThreadId;
-use ochre_engine::Update;
+use ochre_wire::Update;
 use ochre_wire::{AUTH_THREAD_ID, CellPoint, SETUP_THREAD_ID, Screen};
 use rune::Tx;
 use serde::{Deserialize, Serialize};

@@ -11,20 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
-pub const CAPABILITIES: Capabilities = Capabilities {
-    permission_modes: &[
-        PermissionMode::Supervised,
-        PermissionMode::AcceptEdits,
-        PermissionMode::FullAccess,
-        PermissionMode::Plan,
-    ],
-    interrupt: true,
-    resume: true,
-    rollback: true,
-    steer: true,
-    inline_context: true,
-    injects_history: false,
-};
+pub const CAPABILITIES: Capabilities = ochre_wire::providers::CLAUDE_CAPABILITIES;
 
 pub fn args(config: &SessionConfig) -> Vec<String> {
     let mut a: Vec<String> = [
@@ -368,9 +355,7 @@ fn limit_label(kind: &str) -> String {
     .into()
 }
 
-/// T3's failure text for a turn a usage limit stopped.
-pub const USAGE_LIMIT_MESSAGE: &str =
-    "Claude usage limit reached. Send the message again once the limit resets.";
+pub use ochre_wire::providers::USAGE_LIMIT_MESSAGE;
 
 /// Something the translator wants done: report to the engine or write to Claude's stdin.
 #[derive(Debug, PartialEq)]

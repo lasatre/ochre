@@ -43,4 +43,4 @@ pub fn repository_url() -> String {
 pub const PROMPT_FILE_NAME: &str = "triage-playbook.md";
 
 /// This build's version; its release tag is `v<VERSION>`.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub use ochre_wire::triage::VERSION;

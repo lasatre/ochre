@@ -81,39 +81,42 @@ impl AppState {
         let Some(project) = self.checkout_project() else {
             return;
         };
-        let Some(root) = self.workspace_root_of(None, Some(&project)) else {
-            return;
-        };
-        let (host, repository) = match reference.repository {
-            Some(found) => found,
-            None => match ochre_engine::git::vcs::github_repo(&root, "origin") {
-                Ok(Some(found)) => found,
-                _ => {
-                    if let Some(dialog) = &mut self.pr_checkout {
-                        dialog.error = Some(t!(
-                            "This project has no remote to fetch the pull request from."
-                        ));
-                    }
-                    return;
-                }
-            },
-        };
-        let target = PageRef {
-            project_id: project.clone(),
-            host,
-            repository,
-            number: reference.number,
-        };
         if let Some(dialog) = &mut self.pr_checkout {
             dialog.pending = Some(mode);
             dialog.error = None;
         }
         let api = self.pr_api();
+        let named = reference.repository;
+        let number = reference.number;
         self.spawn_message(async move {
+            // A bare number is the project's own remote, which the host knows.
+            let found = match named {
+                Some(found) => Some(found),
+                None => api
+                    .projects()
+                    .await
+                    .into_iter()
+                    .find(|p| p.project_id == project)
+                    .map(|p| (p.host, p.repository)),
+            };
+            let result = match found {
+                Some((host, repository)) => {
+                    let target = PageRef {
+                        project_id: project.clone(),
+                        host,
+                        repository,
+                        number,
+                    };
+                    api.checkout(&target, mode).await
+                }
+                None => Err(t!(
+                    "This project has no remote to fetch the pull request from."
+                )),
+            };
             Incoming::PrThreadCheckout {
                 mode,
                 project,
-                result: api.checkout(&target, mode).await,
+                result,
             }
         });
     }

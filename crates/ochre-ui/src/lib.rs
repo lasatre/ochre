@@ -10,6 +10,7 @@ mod antigravity_ui;
 mod app;
 mod appearance_ui;
 mod archive_page;
+mod assistant_streaming;
 mod attachments;
 mod auth_ui;
 mod background_ui;
@@ -133,6 +134,7 @@ mod sidebar;
 mod snap_shot_ui;
 mod snooze_ui;
 mod stream_filter;
+mod terminal_links;
 
 mod source_hosts_ui;
 mod terminal_view;

@@ -32,7 +32,7 @@ pub(crate) struct Pending {
 
 impl Pending {
     pub(crate) fn image(&self) -> bool {
-        ochre_engine::provider::attachments::image_type(&self.file).is_some()
+        ochre_wire::attachments::image_type(&self.file).is_some()
     }
 
     /// The message link T3 sends for it.
@@ -131,7 +131,7 @@ impl Thumbnails {
     pub(crate) fn app_icon(
         &self,
         file: &str,
-        source: &ochre_engine::snapshot::Source,
+        source: &ochre_wire::snapshot::Source,
     ) -> Option<Pixels> {
         if let Some(p) = self.icons.borrow().get(file) {
             return (p.size().0 > 0).then(|| p.clone());
@@ -292,7 +292,7 @@ pub(crate) fn strip_of(
 /// more in a two-column collage, and a card per other file ("TXT · 12 B"). Images open the
 /// lightbox; cards open the file.
 pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option<El> {
-    use ochre_engine::provider::attachments::{image_type, references};
+    use ochre_wire::attachments::{image_type, references};
     // A preview annotation's screenshot shows in its card (T3 does the same).
     let refs: Vec<_> = references(source)
         .into_iter()

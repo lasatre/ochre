@@ -499,3 +499,11 @@ pub const SECRET_BITBUCKET_ACCESS: &str = "source-control.bitbucket.access-token
 pub const SECRET_BITBUCKET_API: &str = "source-control.bitbucket.api-token";
 pub const SECRET_GITCAFE: &str = "source-control.gitcafe.token";
 pub const SECRET_TANSTACK: &str = "source-control.tanstack-source.token";
+
+/// Feature flags (`OCHRE_FEATURE_FLAGS=tanstack_source,...`, T3's `T3CODE_FEATURE_FLAGS`).
+pub fn feature_flag(name: &str) -> bool {
+    std::env::var("OCHRE_FEATURE_FLAGS")
+        .unwrap_or_default()
+        .split(',')
+        .any(|f| f.trim().eq_ignore_ascii_case(name))
+}

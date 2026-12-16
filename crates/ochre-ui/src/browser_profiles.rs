@@ -1,6 +1,6 @@
 //! T3's browser profiles in the window: Settings > Browser > "Browser profiles"
 //! (`IntegrationsSettings.tsx`, `BrowserProfilesSetting`), the profile a tab runs in, and the
-//! profile menus. Profile logic is `ochre_engine::browser_profile`.
+//! profile menus. Profile logic is `ochre_wire::browser_profile`.
 //!
 //! Not ported: "Import from" (cookies from other browsers) and passkeys, which T3 builds for its
 //! desktop app alone.
@@ -8,10 +8,10 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use ochre_engine::browser_profile::{self};
 use ochre_i18n::{jsx, t};
 use ochre_webview::{View, ViewSpec};
 use ochre_wire::browser_profile::BrowserProfile;
+use ochre_wire::browser_profile::{self};
 use ochre_wire::preview::PreviewTab;
 use rune::{El, PopupItem, PopupMenu, TextEdit, Tx, col, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
@@ -83,7 +83,11 @@ impl AppState {
 
     /// "Blank profile": a new profile with a free name. Returns it (none at the limit).
     pub(crate) fn profile_add(&mut self) -> Option<BrowserProfile> {
-        let profile = browser_profile::create(&self.settings.browser.profiles, &t!("New profile"))?;
+        let profile = browser_profile::create_with_id(
+            &self.settings.browser.profiles,
+            &t!("New profile"),
+            format!("profile-{}", uuid::Uuid::new_v4()),
+        )?;
         let added = profile.clone();
         self.change_profiles(|b| b.profiles.push(profile));
         Some(added)

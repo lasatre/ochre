@@ -63,7 +63,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     let mut nav = col().w_full().gap(2.0);
     for (index, name) in PAGES.iter().enumerate() {
         // T3 shows Secrets only where its feature flag is on.
-        if *name == "Secrets" && !ochre_engine::secret_providers::feature_enabled() {
+        if *name == "Secrets" && !ochre_wire::secret_providers::feature_enabled() {
             continue;
         }
         let selected = index == state.settings_page;
@@ -2275,9 +2275,7 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         let hosts: Vec<(&str, String)> = std::iter::once(("detect", detect))
             .chain(ochre_wire::forge::ALL_KINDS.into_iter().filter_map(|k| {
                 // TanStack Source is a private beta, offered only with its feature flag.
-                if k == ForgeKind::TanStack
-                    && !ochre_engine::forge::creds::feature_flag("tanstack_source")
-                {
+                if k == ForgeKind::TanStack && !ochre_wire::forge::feature_flag("tanstack_source") {
                     return None;
                 }
                 Some((
@@ -2858,7 +2856,7 @@ fn worktrees_page(state: &AppState, kit: &Kit) -> El {
 
 /// T3's `BranchNamingSettings`: how a new worktree's branch is named from the first message.
 fn branches_section(state: &AppState, kit: &Kit) -> El {
-    use ochre_git::BranchNamingMode as Mode;
+    use ochre_wire::git::BranchNamingMode as Mode;
     let scoped = state.scoped();
     let mode = scoped.branch_naming_mode;
     let description = if mode == Mode::Semantic {
@@ -3313,7 +3311,7 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
             |state| state.cleanup_advanced_open = !state.cleanup_advanced_open,
         ));
         if state.cleanup_advanced_open {
-            use ochre_git::cleanup::KeepWhen;
+            use ochre_wire::git::KeepWhen;
             rows.push(plain_row(
                 kit,
                 &t!("Delete settled worktrees"),
@@ -4191,7 +4189,7 @@ mod tests {
 #[cfg(test)]
 mod naming_tests {
     use super::Scoped;
-    use ochre_git::BranchNamingMode;
+    use ochre_wire::git::BranchNamingMode;
 
     #[test]
     fn naming_text_fields_save_per_scope_and_reset() {

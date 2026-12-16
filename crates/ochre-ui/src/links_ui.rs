@@ -6,7 +6,7 @@
 //! click with Ctrl (⌘ on macOS) opens it in the system browser either way, and so does
 //! anything else (no thread, no browser, another scheme).
 
-use ochre_engine::terminal_links::{self, LinkKind, LinkMatch};
+use crate::terminal_links::{self, LinkKind, LinkMatch};
 use ochre_i18n::t;
 use rune::Tx;
 

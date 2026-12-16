@@ -189,7 +189,7 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
             ),
         ),
     ];
-    if ochre_engine::forge::creds::feature_flag("tanstack_source") {
+    if ochre_wire::forge::feature_flag("tanstack_source") {
         rows.push(token_row(
             state,
             kit,

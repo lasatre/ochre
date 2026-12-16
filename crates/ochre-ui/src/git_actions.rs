@@ -3127,7 +3127,7 @@ impl Commits for StackedAction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ochre_engine::git::vcs::LocalStatus;
+    use ochre_wire::git::LocalStatus;
 
     fn status(f: impl FnOnce(&mut VcsStatus)) -> VcsStatus {
         let mut s = VcsStatus {

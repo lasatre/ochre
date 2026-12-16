@@ -22,21 +22,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
-pub const CAPABILITIES: Capabilities = Capabilities {
-    // Enforced through OpenCode's own permission config (`opencode_permission_env`).
-    permission_modes: &[
-        PermissionMode::Supervised,
-        PermissionMode::AcceptEdits,
-        PermissionMode::FullAccess,
-        PermissionMode::Plan,
-    ],
-    interrupt: true,
-    resume: true,
-    rollback: false,
-    steer: false,
-    inline_context: true,
-    injects_history: false,
-};
+pub const CAPABILITIES: Capabilities = ochre_wire::providers::ACP_CAPABILITIES;
 
 /// Something the translator wants done: report to the engine or write to the agent's stdin.
 #[derive(Debug, PartialEq)]

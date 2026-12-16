@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use ochre_core::ProviderKind;
-use ochre_engine::settings::provider_env_secret;
 use ochre_i18n::{jsx, t};
+use ochre_wire::providers::provider_env_secret;
 use ochre_wire::settings::SensitiveVar;
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};

@@ -32,9 +32,7 @@ impl AppState {
         let shown = match self.response_streaming_of(project) {
             ResponseStreaming::Turn => return None,
             ResponseStreaming::Paragraph if stream.at.elapsed() >= IDLE_FLUSH => stream.text.len(),
-            ResponseStreaming::Paragraph => {
-                ochre_engine::assistant_streaming::ready_len(&stream.text)
-            }
+            ResponseStreaming::Paragraph => crate::assistant_streaming::ready_len(&stream.text),
         };
         (shown > 0).then(|| stream.text[..shown].to_owned())
     }

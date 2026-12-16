@@ -2,19 +2,11 @@
 //! they are deliberately not exposed over MCP, so a connected agent cannot raise the default
 //! permission mode or redirect notifications (ADR-007 exclusion).
 
-use ochre_core::ProviderKind;
 use std::path::{Path, PathBuf};
 
 pub use ochre_wire::settings::*;
 
-/// The secret a provider variable's own value is kept under.
-pub fn provider_env_secret(kind: ProviderKind, name: &str) -> String {
-    format!(
-        "provider-env-{}-{}",
-        crate::provider::binary_name(kind),
-        crate::secrets::encode(name)
-    )
-}
+pub use ochre_wire::providers::provider_env_secret;
 
 pub(crate) fn path(home: &Path) -> PathBuf {
     home.join("settings.json")

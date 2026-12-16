@@ -5,8 +5,10 @@
 //! and the rest of Ochre sees the safe API below. Off Windows the functions answer "nothing".
 
 pub mod chord;
+pub mod editors;
 pub mod host_power;
 pub mod keys;
+pub mod snapshot;
 
 #[cfg(windows)]
 mod win;

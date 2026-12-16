@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use ochre_core::{ProviderKind, ThreadId};
-use ochre_engine::ThreadView;
+use ochre_wire::ThreadView;
 use rune::{KeyEvent, TextEdit, Tx};
 
 use crate::app::AppState;
@@ -52,7 +52,7 @@ pub(crate) struct ComposerState {
     pub(crate) history: Option<(usize, String)>,
     pub(crate) stash_open: bool,
     /// The `@` menu: the query searched and what it found.
-    pub(crate) mention_search: Option<(String, Vec<ochre_engine::workspace::Entry>)>,
+    pub(crate) mention_search: Option<(String, Vec<ochre_wire::Entry>)>,
     pub(crate) picker: Picker,
     /// The models of a multiple-model send (T3's fan-out selection); `None` is a single model.
     pub(crate) multi: Option<Vec<crate::fanout::ModelPick>>,

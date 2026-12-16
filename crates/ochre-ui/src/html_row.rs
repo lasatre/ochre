@@ -5,7 +5,7 @@
 //! takes the wheel, covers overlays and costs tens of megabytes, so Ochre shows a PNG of the page
 //! at the row's width in the theme the window paints with, and runs one live view only for full
 //! screen (`html_dialog.rs`). A row asks for its picture when it is first on screen; the picture
-//! is kept on disk beside the page (`ochre_engine::html_render::snapshot`).
+//! is kept on disk beside the page (`ochre_wire::html_render::snapshot`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};

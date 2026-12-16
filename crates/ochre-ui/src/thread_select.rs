@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use ochre_core::ThreadId;
-use ochre_engine::ShelfAction;
 use ochre_i18n::{jsx, t};
+use ochre_wire::threads::ShelfAction;
 use rune::{PopupItem, PopupMenu, Tx, row};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 
@@ -83,7 +83,7 @@ impl AppState {
     }
 
     /// The selected threads in the sidebar's order, which still exist.
-    fn selected_summaries(&self) -> Vec<ochre_engine::ThreadSummary> {
+    fn selected_summaries(&self) -> Vec<ochre_wire::ThreadSummary> {
         crate::sidebar::thread_order(self)
             .into_iter()
             .filter(|id| self.selection.set.contains(id))

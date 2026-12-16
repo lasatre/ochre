@@ -5,9 +5,9 @@
 use std::collections::HashMap;
 
 use ochre_core::{RequestKind, Thread, ThreadActivity, ThreadId};
-use ochre_engine::{ThreadSummary, ThreadView};
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::settings::SideThreadOpenTarget;
+use ochre_wire::{ThreadSummary, ThreadView};
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 

@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ochre_core::ProviderKind;
-use ochre_engine::background::{self};
 use ochre_i18n::{jsx, t};
+use ochre_wire::background::{self};
 use ochre_wire::background::{BackgroundActivity, Host, Profile, Resolved, Timer, Window};
 use ochre_wire::providers::ProviderUpdate as Update;
 use rune::{El, Tx, col, el, row, text};

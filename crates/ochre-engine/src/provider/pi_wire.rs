@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 pub const MIN_VERSION: (u64, u64, u64) = (0, 84, 3);
 /// Pi runs on Node.js 22.19 or newer.
 pub const MIN_NODE: (u64, u64) = (22, 19);
-pub const INSTALL_COMMAND: &str = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent";
+pub use ochre_wire::providers::PI_INSTALL_COMMAND as INSTALL_COMMAND;
 pub const NOT_INSTALLED: &str = "Pi CLI (`pi`) is not installed or not on PATH. Install with `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`.";
 pub const NO_MODELS: &str = "Pi has no usable models. Run `pi` in a terminal and use /login, or configure an API key in ~/.pi/agent.";
 

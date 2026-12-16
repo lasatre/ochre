@@ -505,12 +505,12 @@ pub(crate) fn chip_icon(id: &str) -> Option<&'static rune::Icon> {
 }
 
 /// The `@` menu's rows: workspace files and folders, the search's order kept.
-pub(crate) fn mention_entries(found: &[ochre_engine::workspace::Entry]) -> Vec<Entry> {
+pub(crate) fn mention_entries(found: &[ochre_wire::Entry]) -> Vec<Entry> {
     found
         .iter()
         .map(|e| {
             let (parent, name) = e.path.rsplit_once('/').unwrap_or(("", &e.path));
-            let dir = e.kind == ochre_engine::workspace::EntryKind::Directory;
+            let dir = e.kind == ochre_wire::EntryKind::Directory;
             Entry {
                 name: name.to_owned(),
                 description: parent.to_owned(),

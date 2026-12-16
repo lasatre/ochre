@@ -3,9 +3,9 @@
 //! the thread details card, and the "Search refs..." picker both open.
 
 use ochre_core::{ProjectId, ThreadId};
-use ochre_engine::git::sanitize_new_ref_name;
 use ochre_i18n::{jsx, t};
 use ochre_wire::git::GitRef;
+use ochre_wire::git::sanitize_new_ref_name;
 use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, Placement, Switch, TextInput, popover};
 
@@ -676,7 +676,7 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
 
 /// T3's composer context after a thread starts (with the setting on, in a git project): the
 /// workspace as a locked label, the branch still switchable.
-fn started_strip(state: &AppState, thread: &ochre_engine::ThreadView, kit: &Kit) -> Option<El> {
+fn started_strip(state: &AppState, thread: &ochre_wire::ThreadView, kit: &Kit) -> Option<El> {
     if !state.settings.appearance.composer_context || !state.is_git_folder() {
         return None;
     }

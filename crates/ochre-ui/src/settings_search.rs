@@ -80,7 +80,7 @@ fn build(state: &AppState) -> Vec<Entry> {
     CLAIMED.set(0);
     for (index, page) in PAGES.iter().enumerate() {
         if matches!(*page, "Keybindings" | "Archive")
-            || (*page == "Secrets" && !ochre_engine::secret_providers::feature_enabled())
+            || (*page == "Secrets" && !ochre_wire::secret_providers::feature_enabled())
         {
             continue;
         }

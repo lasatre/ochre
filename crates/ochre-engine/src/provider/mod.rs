@@ -23,60 +23,7 @@ use ochre_core::{
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 
-/// What a provider declares it supports. Orchestration and UI read these, never the kind.
-#[derive(Clone, Copy, Debug, serde::Serialize)]
-pub struct Capabilities {
-    pub permission_modes: &'static [PermissionMode],
-    pub interrupt: bool,
-    pub resume: bool,
-    /// The conversation can be rewound to the end of an earlier turn, or branched from it.
-    pub rollback: bool,
-    /// A message can join the running turn (T3's steer).
-    pub steer: bool,
-    /// Synthetic user context can lead a prompt: the inline context handoff. Every provider
-    /// takes plain prompt text, so all are true; a provider that could not would be no
-    /// handoff target.
-    pub inline_context: bool,
-    /// The provider takes history through its own protocol (T3's Codex `injectHistory`)
-    /// instead of in the prompt. None of Ochre's does.
-    pub injects_history: bool,
-}
-
-pub fn capabilities(kind: ProviderKind) -> Capabilities {
-    match kind {
-        ProviderKind::ClaudeCode => claude::CAPABILITIES,
-        ProviderKind::OpenCode => acp::CAPABILITIES,
-        // A registry agent's permissions are its own: every tool call may ask.
-        ProviderKind::Acp => Capabilities {
-            permission_modes: &[PermissionMode::Supervised, PermissionMode::Plan],
-            ..acp::CAPABILITIES
-        },
-        // T3's Kiro, Grok and fx drivers offer approval-required and full access only.
-        ProviderKind::Kiro | ProviderKind::Grok | ProviderKind::Fx => Capabilities {
-            permission_modes: &[
-                PermissionMode::Supervised,
-                PermissionMode::FullAccess,
-                PermissionMode::Plan,
-            ],
-            ..acp::CAPABILITIES
-        },
-        // Antigravity always asks; Ochre answers from the thread's mode (T3's policy). A
-        // message sent during a turn joins it (agy 1.5's second prompt).
-        ProviderKind::Antigravity => Capabilities {
-            permission_modes: &[
-                PermissionMode::Supervised,
-                PermissionMode::AcceptEdits,
-                PermissionMode::FullAccess,
-                PermissionMode::Plan,
-            ],
-            steer: true,
-            ..acp::CAPABILITIES
-        },
-        ProviderKind::Codex => codex::CAPABILITIES,
-        ProviderKind::Pi => pi::CAPABILITIES,
-        ProviderKind::Muse => muse::CAPABILITIES,
-    }
-}
+pub use ochre_wire::providers::{Capabilities, capabilities};
 
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
@@ -358,21 +305,7 @@ pub fn spawn_with(
     }
 }
 
-/// The executable a provider is found by on PATH.
-pub fn binary_name(kind: ProviderKind) -> &'static str {
-    match kind {
-        ProviderKind::ClaudeCode => "claude",
-        ProviderKind::OpenCode => "opencode",
-        ProviderKind::Codex => "codex",
-        ProviderKind::Pi => "pi",
-        ProviderKind::Muse => "muse",
-        ProviderKind::Kiro => "kiro-cli",
-        ProviderKind::Grok => "grok",
-        ProviderKind::Fx => "fx",
-        ProviderKind::Antigravity => "agy",
-        ProviderKind::Acp => "",
-    }
-}
+pub use ochre_wire::providers::binary_name;
 
 /// How an ACP agent is launched and set up for a permission mode (T3's per-driver
 /// `acpSupport.ts`); `None` for providers that are not ACP agents. `env` is the launch

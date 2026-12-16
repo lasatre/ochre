@@ -15,20 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
-pub const CAPABILITIES: Capabilities = Capabilities {
-    permission_modes: &[
-        PermissionMode::Supervised,
-        PermissionMode::AcceptEdits,
-        PermissionMode::FullAccess,
-        PermissionMode::Plan,
-    ],
-    interrupt: true,
-    resume: true,
-    rollback: true,
-    steer: true,
-    inline_context: true,
-    injects_history: false,
-};
+pub const CAPABILITIES: Capabilities = ochre_wire::providers::CODEX_CAPABILITIES;
 
 /// Codex starts a goal's next turn milliseconds after the last one completes (T3's
 /// `CODEX_GOAL_CONTINUATION_GRACE`): a finished turn of an active goal waits this long.

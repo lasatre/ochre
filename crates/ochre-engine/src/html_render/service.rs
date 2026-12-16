@@ -9,21 +9,8 @@ use ochre_core::ThreadId;
 
 use super::capture::ConsoleMessage;
 use super::page::{MAX_INLINE_CHARS, PageError};
-use super::theme::Theme;
-use crate::automation::{BoxFut, PageLink};
 
-/// The window's side of the capture view: one hidden web view that renders every page.
-pub trait HtmlHost: Send + Sync {
-    /// The protocol link to the capture view, which the window makes on first use.
-    fn capture_link(&self) -> BoxFut<'_, Result<Arc<dyn PageLink>, String>>;
-    /// Closes the capture view (it is made again on next use).
-    fn close_capture(&self) -> BoxFut<'_, ()>;
-    /// The theme the window paints with now, or with `dark` as the appearance when one is given:
-    /// what a page is shown in, so pictures match what the person sees.
-    fn theme(&self, dark: Option<bool>) -> BoxFut<'_, Theme>;
-    /// The hosts only a fake-IP DNS answered since the last call, with the address it gave.
-    fn take_proxy_notes(&self) -> Vec<(String, String)>;
-}
+pub use ochre_page::html_render::HtmlHost;
 
 pub enum HtmlSource {
     Html(String),

@@ -2,9 +2,9 @@
 //! accounts a provider variable can read from. The page and everything behind it follow T3's
 //! `secretProviders` feature flag (`OCHRE_FEATURE_FLAGS=secretProviders`).
 
-use ochre_engine::secret_providers::{self, ONE_PASSWORD};
 use ochre_i18n::{jsx, t};
 use ochre_wire::secret_providers::SecretProvider;
+use ochre_wire::secret_providers::{self, ONE_PASSWORD};
 use rune::{El, TextEdit, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
 
@@ -73,7 +73,6 @@ impl AppState {
                 account,
             },
         );
-        secret_providers::forget_reads();
         self.extra.secrets.draft = None;
         self.save_settings();
     }
@@ -329,8 +328,7 @@ fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                                 !matches!(v, ochre_wire::settings::SensitiveVar::Provider { provider, .. } if provider == &id)
                             });
                         }
-                        secret_providers::forget_reads();
-                        state.save_settings();
+                                        state.save_settings();
                     }
                 })
                 .build(kit)

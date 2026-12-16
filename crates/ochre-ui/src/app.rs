@@ -12,10 +12,12 @@ use ochre_core::{
     Event, ItemId, PermissionMode, Project, ProjectId, ProviderKind, RequestDecision, RequestId,
     ThreadActivity, ThreadId, TurnId,
 };
-use ochre_engine::{LaunchThread, Ochre, ThreadSummary, ThreadView, Update};
+use ochre_engine::Ochre;
 use ochre_i18n::t;
 use ochre_wire::settings::{Settings, Webhook};
 use ochre_wire::terminal_keys::{Key, Modifiers, encode_key};
+use ochre_wire::threads::LaunchThread;
+use ochre_wire::{ThreadSummary, ThreadView, Update};
 use rune::{Key as RuneKey, KeyEvent, TextEdit, Tx, Waker};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
@@ -268,12 +270,12 @@ pub(crate) enum Incoming {
     },
     FileRead {
         path: String,
-        result: Result<ochre_engine::workspace::ReadFile, String>,
+        result: Result<ochre_wire::ReadFile, String>,
     },
     /// An open file read again after the workspace may have changed.
     FileReloaded {
         path: String,
-        result: Result<ochre_engine::workspace::ReadFile, String>,
+        result: Result<ochre_wire::ReadFile, String>,
     },
     /// The camera button's screenshot or recording finished.
     BrowserCapture(crate::browser_capture::Done),
@@ -340,7 +342,7 @@ pub(crate) enum Incoming {
     MentionsFound {
         pane: crate::composer::Pane,
         query: String,
-        entries: Vec<ochre_engine::workspace::Entry>,
+        entries: Vec<ochre_wire::Entry>,
     },
     /// The `#` menu's pull request search answered.
     PullRequestsFound {
@@ -368,7 +370,7 @@ pub(crate) enum Incoming {
         result: Result<Vec<ochre_wire::git::GitRef>, String>,
     },
     BranchSwitched {
-        result: Result<ochre_engine::RefSelection, String>,
+        result: Result<ochre_wire::git::RefSelection, String>,
         create: bool,
     },
     PrThreadCheckout {
@@ -924,7 +926,7 @@ impl AppState {
         crate::shelf::set_working_shelf(settings.working_shelf);
         crate::shelf::set_snooze_presets(&settings.snooze_presets);
         let (draft_provider, draft_model, draft_effort) = client.new_thread_model(None);
-        let permission_mode = if ochre_engine::provider::capabilities(draft_provider)
+        let permission_mode = if ochre_wire::providers::capabilities(draft_provider)
             .permission_modes
             .contains(&settings.default_permission_mode)
         {
@@ -2310,9 +2312,10 @@ impl AppState {
     }
 
     /// T3's pin, settle, snooze and wake. Settling, snoozing and unpinning offer undo.
-    pub(crate) fn shelve(&mut self, thread_id: ThreadId, action: ochre_engine::ShelfAction) {
+    pub(crate) fn shelve(&mut self, thread_id: ThreadId, action: ochre_wire::threads::ShelfAction) {
         // T3's `confirmThreadUnpin`: ask before a thread leaves the pinned section.
-        if matches!(action, ochre_engine::ShelfAction::Unpin) && self.settings.confirm_thread_unpin
+        if matches!(action, ochre_wire::threads::ShelfAction::Unpin)
+            && self.settings.confirm_thread_unpin
         {
             self.extra.thread_confirm =
                 Some(crate::settings_dialogs::ThreadConfirm::Unpin(thread_id));
@@ -2321,9 +2324,13 @@ impl AppState {
         self.shelve_now(thread_id, action);
     }
 
-    pub(crate) fn shelve_now(&mut self, thread_id: ThreadId, action: ochre_engine::ShelfAction) {
+    pub(crate) fn shelve_now(
+        &mut self,
+        thread_id: ThreadId,
+        action: ochre_wire::threads::ShelfAction,
+    ) {
         use crate::shelf::UndoKind;
-        use ochre_engine::ShelfAction;
+        use ochre_wire::threads::ShelfAction;
         let Some(before) = self.shelf_of(&thread_id) else {
             return;
         };
@@ -2456,7 +2463,7 @@ impl AppState {
                 });
             }
             Some(Drop::Settled) if from != Place::Settled => {
-                self.shelve(thread_id, ochre_engine::ShelfAction::Settle);
+                self.shelve(thread_id, ochre_wire::threads::ShelfAction::Settle);
             }
             _ => {}
         }
@@ -2468,7 +2475,10 @@ impl AppState {
         };
         match crate::shelf::parse_custom(&edit.text, now_millis()) {
             Some(until) => {
-                self.shelve(thread_id, ochre_engine::ShelfAction::Snooze(Some(until)));
+                self.shelve(
+                    thread_id,
+                    ochre_wire::threads::ShelfAction::Snooze(Some(until)),
+                );
                 self.snooze_rest(until);
             }
             None => self.snooze_custom = Some((thread_id, edit)),
@@ -2480,7 +2490,7 @@ impl AppState {
         if let Some(summary) = self.threads.iter().find(|s| s.thread.id == thread_id)
             && crate::shelf::woke(summary, now_millis())
         {
-            self.shelve(thread_id.clone(), ochre_engine::ShelfAction::Wake);
+            self.shelve(thread_id.clone(), ochre_wire::threads::ShelfAction::Wake);
         }
         self.remember(&Location::Thread(thread_id.clone()));
         self.show_thread(thread_id, tx);
@@ -2610,7 +2620,7 @@ impl AppState {
         let (provider, model, effort) = self.client.new_thread_model(self.draft_project.as_ref());
         self.draft_provider = provider;
         // T3's default is full access; an agent without it starts supervised.
-        self.permission_mode = if ochre_engine::provider::capabilities(provider)
+        self.permission_mode = if ochre_wire::providers::capabilities(provider)
             .permission_modes
             .contains(&defaults.default_permission_mode)
         {
@@ -3281,7 +3291,7 @@ impl AppState {
         let steer = self.settings.follow_up == ochre_wire::settings::FollowUp::Steer;
         let capable = self
             .view()
-            .is_some_and(|t| ochre_engine::provider::capabilities(t.summary.thread.provider).steer);
+            .is_some_and(|t| ochre_wire::providers::capabilities(t.summary.thread.provider).steer);
         capable && (steer != opposite)
     }
 
@@ -3657,7 +3667,7 @@ impl AppState {
         let worktree = if scratch {
             None
         } else if self.draft_worktree {
-            Some(ochre_engine::NewWorktree {
+            Some(ochre_wire::threads::NewWorktree {
                 // A project folder that is no repository has no branch picker: its base is named
                 // in the repositories control.
                 base_ref: self.draft_base_ref().or_else(|| {
@@ -3674,7 +3684,7 @@ impl AppState {
         } else {
             self.draft_worktree_path
                 .clone()
-                .map(|path| ochre_engine::NewWorktree {
+                .map(|path| ochre_wire::threads::NewWorktree {
                     path: Some(path),
                     ..Default::default()
                 })
@@ -3962,26 +3972,24 @@ impl AppState {
             .iter()
             .map(|q| (q.clone(), self.answer_text(&request_id, q)))
             .collect();
-        let files: std::collections::BTreeMap<
-            String,
-            Vec<ochre_engine::provider::attachments::AnswerFile>,
-        > = questions
-            .iter()
-            .filter_map(|q| {
-                let list = self.question_pending(&Self::answer_key(&request_id, q));
-                (!list.is_empty()).then(|| {
-                    (
-                        q.clone(),
-                        list.iter()
-                            .map(|p| ochre_engine::provider::attachments::AnswerFile {
-                                file: p.file.clone(),
-                                name: p.name.clone(),
-                            })
-                            .collect(),
-                    )
+        let files: std::collections::BTreeMap<String, Vec<ochre_wire::threads::AnswerFile>> =
+            questions
+                .iter()
+                .filter_map(|q| {
+                    let list = self.question_pending(&Self::answer_key(&request_id, q));
+                    (!list.is_empty()).then(|| {
+                        (
+                            q.clone(),
+                            list.iter()
+                                .map(|p| ochre_wire::threads::AnswerFile {
+                                    file: p.file.clone(),
+                                    name: p.name.clone(),
+                                })
+                                .collect(),
+                        )
+                    })
                 })
-            })
-            .collect();
+                .collect();
         // T3's error for a file that went missing while the answer was drafted; the answer stays.
         let dir = self.platform.attachments_dir();
         if let Some(gone) = files
@@ -4507,7 +4515,7 @@ impl AppState {
             s.default_provider = pick.provider;
             s.default_model = pick.model;
             s.default_effort = pick.effort;
-            if !ochre_engine::provider::capabilities(pick.provider)
+            if !ochre_wire::providers::capabilities(pick.provider)
                 .permission_modes
                 .contains(&s.default_permission_mode)
             {
@@ -4752,7 +4760,7 @@ impl AppState {
     /// T3's "Wake now" and "Dismiss" on the open thread's snooze.
     pub(crate) fn wake_selected(&mut self) {
         if let Some(id) = self.selected.clone() {
-            self.shelve(id, ochre_engine::ShelfAction::Wake);
+            self.shelve(id, ochre_wire::threads::ShelfAction::Wake);
         }
     }
 
@@ -4770,7 +4778,7 @@ impl AppState {
             .and_then(|l| l.reset_at)
         {
             Some(reset) if reset > crate::view::now_millis() => {
-                self.shelve(id, ochre_engine::ShelfAction::Snooze(Some(reset)))
+                self.shelve(id, ochre_wire::threads::ShelfAction::Snooze(Some(reset)))
             }
             _ => self.toast(
                 t!("Could not snooze thread"),
@@ -4788,7 +4796,7 @@ impl AppState {
         let client = self.client.clone();
         self.spawn_unit(async move {
             client
-                .send_message(&thread_id, ochre_engine::RESUME_PROMPT)
+                .send_message(&thread_id, ochre_wire::threads::RESUME_PROMPT)
                 .await
                 .map(|_| ())
                 .map_err(|e| crate::client_calls::engine_text(&e))
@@ -4815,7 +4823,7 @@ impl AppState {
     pub(crate) fn set_draft_provider(&mut self, kind: ProviderKind) {
         self.draft_provider = kind;
         self.draft_provider_instance = None;
-        if !ochre_engine::provider::capabilities(kind)
+        if !ochre_wire::providers::capabilities(kind)
             .permission_modes
             .contains(&self.permission_mode)
         {
@@ -5847,11 +5855,11 @@ impl AppState {
                 self.regenerate_titles(vec![thread_id]);
             }
             Some("delete") => self.request_delete(thread_id),
-            Some("pin") => self.shelve(thread_id, ochre_engine::ShelfAction::Pin),
-            Some("unpin") => self.shelve(thread_id, ochre_engine::ShelfAction::Unpin),
-            Some("settle") => self.shelve(thread_id, ochre_engine::ShelfAction::Settle),
-            Some("unsettle") => self.shelve(thread_id, ochre_engine::ShelfAction::Unsettle),
-            Some("wake") => self.shelve(thread_id, ochre_engine::ShelfAction::Wake),
+            Some("pin") => self.shelve(thread_id, ochre_wire::threads::ShelfAction::Pin),
+            Some("unpin") => self.shelve(thread_id, ochre_wire::threads::ShelfAction::Unpin),
+            Some("settle") => self.shelve(thread_id, ochre_wire::threads::ShelfAction::Settle),
+            Some("unsettle") => self.shelve(thread_id, ochre_wire::threads::ShelfAction::Unsettle),
+            Some("wake") => self.shelve(thread_id, ochre_wire::threads::ShelfAction::Wake),
             Some("filter") => {
                 let project = self.project_of(&thread_id);
                 self.set_scope(project.into_iter().collect());
@@ -5899,11 +5907,14 @@ impl AppState {
                 tx.focus("snooze-custom-input", false);
             }
             Some("snooze-forever") => {
-                self.shelve(thread_id, ochre_engine::ShelfAction::Snooze(None))
+                self.shelve(thread_id, ochre_wire::threads::ShelfAction::Snooze(None))
             }
             Some(id) if id.starts_with("snooze:") => {
                 if let Ok(until) = id["snooze:".len()..].parse() {
-                    self.shelve(thread_id, ochre_engine::ShelfAction::Snooze(Some(until)));
+                    self.shelve(
+                        thread_id,
+                        ochre_wire::threads::ShelfAction::Snooze(Some(until)),
+                    );
                 }
             }
             Some("find") => {

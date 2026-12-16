@@ -14,17 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 
-pub const CAPABILITIES: Capabilities = Capabilities {
-    // T3: no accept-edits mode; only :ask-me and :unrestricted are mapped.
-    permission_modes: &[PermissionMode::Supervised, PermissionMode::FullAccess],
-    interrupt: true,
-    resume: true,
-    // Muse rejects completed-turn forks; a fork or rewind is a handoff of the kept conversation.
-    rollback: false,
-    steer: true,
-    inline_context: true,
-    injects_history: false,
-};
+pub const CAPABILITIES: Capabilities = ochre_wire::providers::MUSE_CAPABILITIES;
 
 /// How long Muse has to answer the handshake and open the session.
 const HANDSHAKE: Duration = Duration::from_secs(90);

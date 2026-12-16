@@ -5,8 +5,8 @@
 
 use std::path::PathBuf;
 
-use ochre_engine::editors::{self, FILE_MANAGER};
 use ochre_i18n::{jsx, t};
+use ochre_os::editors::{self, FILE_MANAGER};
 use ochre_wire::editors::{OpenRequest, Position};
 use ochre_wire::source_control::Cta;
 use rune::{Color, El, Tx, col, el, row, text};

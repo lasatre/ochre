@@ -36,3 +36,6 @@ pub struct OpenParams {
 pub struct Opened {
     pub editor: String,
 }
+
+/// The id of the entry that opens a folder in the system file manager.
+pub const FILE_MANAGER: &str = "file-manager";

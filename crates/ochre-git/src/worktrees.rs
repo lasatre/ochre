@@ -968,24 +968,7 @@ pub fn create_ref(cwd: &Path, name: &str) -> Result<String, WorktreeError> {
     Ok(name)
 }
 
-/// T3's `sanitizeNewRefName`: trimmed, runs of ASCII whitespace become `-` (a no-break space
-/// is a valid ref character and stays).
-pub fn sanitize_new_ref_name(name: &str) -> String {
-    let mut out = String::new();
-    let mut gap = false;
-    for c in name.trim().chars() {
-        if matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c') {
-            gap = true;
-            continue;
-        }
-        if gap {
-            out.push('-');
-            gap = false;
-        }
-        out.push(c);
-    }
-    out
-}
+pub use ochre_wire::git::sanitize_new_ref_name;
 
 /// T3's `sanitizeBranchFragment`: lowercase, quotes dropped, anything outside `[a-z0-9/_-]`
 /// as `-`, runs of separators collapsed, edges trimmed, at most 64 characters, `update` when
