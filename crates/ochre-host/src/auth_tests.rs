@@ -179,7 +179,7 @@ async fn a_link_pairs_into_a_cookie_and_a_bearer_session_that_can_mint_tickets()
     // The owner's token is the owner, with every scope.
     let owner = http(s.port, "GET", "/api/auth/session", &[OWNER], None).await;
     assert_eq!(owner.body["owner"], json!(true));
-    assert_eq!(owner.body["scopes"].as_array().unwrap().len(), 4);
+    assert_eq!(owner.body["scopes"].as_array().unwrap().len(), 5);
 }
 
 #[tokio::test]
