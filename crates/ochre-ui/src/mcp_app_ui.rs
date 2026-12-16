@@ -1055,12 +1055,11 @@ mod tests {
     #[test]
     fn the_backend_asks_the_host_and_hands_the_app_its_words() {
         use ochre_engine::{Config, Ochre};
-        let rt: &'static tokio::runtime::Runtime =
-            Box::leak(Box::new(tokio::runtime::Runtime::new().expect("runtime")));
-        let home = tempfile::tempdir().expect("home");
+        let rt = crate::test_home::keep(tokio::runtime::Runtime::new().expect("runtime"));
+        let home = crate::test_home::new("mcp");
         let ochre = rt
             .block_on(Ochre::open(Config {
-                home: home.path().to_path_buf(),
+                home,
                 claude_binary: None,
                 opencode_binary: None,
                 gh_binary: None,
@@ -1068,8 +1067,8 @@ mod tests {
                 mcp_port: 0,
             }))
             .expect("ochre");
-        let link = ochre_host::local::link(ochre, ochre_host::Scopes::owner(), rt.handle());
-        let backend = HostBackend(Client::over(link, rt.handle()));
+        let link = ochre_host::local::link(ochre, ochre_host::Scopes::owner(), &rt);
+        let backend = HostBackend(Client::over(link, &rt));
         let (thread, item) = (ThreadId::new(), ItemId::new());
         let words = "This tool call has no MCP app.";
         rt.block_on(async {

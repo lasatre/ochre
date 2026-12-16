@@ -398,14 +398,13 @@ mod windows_tests {
 mod link_tests {
     #[test]
     fn a_second_name_raises_the_link_count() {
-        let dir = std::env::temp_dir().join(format!("ochre-os-links-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
+        let scratch = tempfile::tempdir().expect("dir");
+        let dir = scratch.path().to_owned();
         let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
         std::fs::write(&a, "x").expect("write");
         assert_eq!(super::hard_link_count(&a), Some(1));
         std::fs::hard_link(&a, &b).expect("link");
         assert_eq!(super::hard_link_count(&a), Some(2));
         assert_eq!(super::hard_link_count(&dir.join("none")), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

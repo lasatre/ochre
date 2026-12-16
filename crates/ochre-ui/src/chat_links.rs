@@ -245,8 +245,7 @@ mod tests {
 
     #[test]
     fn links_name_files_by_path_url_and_anchor() {
-        let dir = std::env::temp_dir().join(format!("ochre-links-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
+        let dir = crate::test_home::new("links");
         std::fs::write(dir.join("main.rs"), "fn main() {}").expect("file");
         let root = dir.as_path();
         let found = resolve(root, None, "main.rs#L12C3").expect("relative");

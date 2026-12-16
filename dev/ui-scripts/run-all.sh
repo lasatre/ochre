@@ -38,6 +38,8 @@ export OCHRE_OPENCODE_BIN="$(fake acp)"
 export OCHRE_TERMINAL_SHELL="$(fake shell)"
 # The About page offers "Add to PATH" depending on this machine's PATH and registry.
 export OCHRE_NO_CLI_PATH_ROW=1
+# The snooze menu lists different rows at different hours; pin its clock (a Wednesday morning).
+export OCHRE_UI_SNOOZE_NOW=2026-12-16T10:00
 iso=(USERPROFILE="$(winpath "$run/iso/home")" HOME="$(winpath "$run/iso/home")"
   APPDATA="$(winpath "$run/iso/appdata")" LOCALAPPDATA="$(winpath "$run/iso/localappdata")"
   XDG_DATA_HOME="$(winpath "$run/iso/xdg/data")" XDG_CONFIG_HOME="$(winpath "$run/iso/xdg/config")"
@@ -233,7 +235,8 @@ run_script() {
   # Ids, clock times and sub-point layout jitter differ between runs.
   # The run directory's name differs on every run; JSON writes each backslash twice.
   rundir_json="$(winpath "$run" | sed 's/\\/\\\\\\\\/g')"
-  sed -E "s|$rundir_json|RUNDIR|g; s/$thread/THREAD/g; s/$project/PROJECT/g; s/wfr_[0-9a-f]+/RUN/g; s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/UUID/g; s/[0-9]{13}/MILLIS/g; s/[0-9]{1,2}:[0-9]{2}( [AP]M)?/CLOCK/g" \
+  rundir_slash="$(cygpath -m "$run" 2>/dev/null || echo "$run")"
+  sed -E "s|$rundir_json|RUNDIR|g; s|$rundir_slash|RUNDIR|g; s/$thread/THREAD/g; s/$project/PROJECT/g; s/wfr_[0-9a-f]+/RUN/g; s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/UUID/g; s/[0-9]{13}/MILLIS/g; s/[0-9]{1,2}:[0-9]{2}( [AP]M)?/CLOCK/g" \
     "$run/out/$tag.tree.json" | python3 -c '
 import re, sys
 # Fractional layout values, memory sizes and relative times differ between runs; the tree:

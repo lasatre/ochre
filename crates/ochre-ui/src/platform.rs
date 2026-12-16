@@ -161,12 +161,11 @@ mod tests {
     fn a_window_state_has_a_client_that_syncs_and_a_platform() {
         use crate::app::AppState;
         use ochre_engine::{Config, Ochre};
-        let rt: &'static tokio::runtime::Runtime =
-            Box::leak(Box::new(tokio::runtime::Runtime::new().expect("runtime")));
-        let home = tempfile::tempdir().expect("home");
+        let rt = crate::test_home::keep(tokio::runtime::Runtime::new().expect("runtime"));
+        let home = crate::test_home::new("platform");
         let ochre = rt
             .block_on(Ochre::open(Config {
-                home: home.path().to_path_buf(),
+                home: home.clone(),
                 claude_binary: None,
                 opencode_binary: None,
                 gh_binary: None,
@@ -174,9 +173,9 @@ mod tests {
                 mcp_port: 0,
             }))
             .expect("ochre");
-        let state = AppState::over_engine(ochre, rt.handle().clone());
+        let state = AppState::over_engine(ochre, rt.clone());
         rt.block_on(state.client.synced());
         assert!(state.client.list_projects().is_empty());
-        assert_eq!(state.platform.data_dir(), home.path());
+        assert_eq!(state.platform.data_dir(), home);
     }
 }

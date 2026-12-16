@@ -4144,10 +4144,10 @@ mod tests {
             .enable_all()
             .build()
             .expect("runtime");
-        let home = tempfile::tempdir().expect("tempdir");
+        let home = crate::test_home::new("settings");
         let ochre = rt
             .block_on(Ochre::open(Config {
-                home: home.path().to_path_buf(),
+                home,
                 claude_binary: None,
                 opencode_binary: None,
                 gh_binary: None,
@@ -4155,8 +4155,8 @@ mod tests {
                 mcp_port: 0,
             }))
             .expect("ochre");
-        let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));
-        let mut state = AppState::over_engine(ochre, rt.handle().clone());
+        let rt = crate::test_home::keep(rt);
+        let mut state = AppState::over_engine(ochre, rt.clone());
         state.settings_open = true;
         state.settings_page = super::PAGES
             .iter()

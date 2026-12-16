@@ -139,6 +139,8 @@ mod terminal_links;
 mod source_hosts_ui;
 mod terminal_view;
 mod terminals;
+#[cfg(test)]
+mod test_home;
 mod text_generators_ui;
 mod theme;
 mod theme_collections;

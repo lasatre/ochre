@@ -168,9 +168,20 @@ fn detail_of(at: &DateTime<Local>, today: chrono::NaiveDate, names_day: bool) ->
     }
 }
 
+/// `OCHRE_UI_SNOOZE_NOW` (local `YYYY-MM-DDTHH:MM`) pins the clock the snooze rows are computed
+/// from, so a headless run lists the same rows at every hour of the day.
+fn fixed_now() -> Option<DateTime<Local>> {
+    static FIXED: std::sync::OnceLock<Option<DateTime<Local>>> = std::sync::OnceLock::new();
+    *FIXED.get_or_init(|| {
+        let text = std::env::var("OCHRE_UI_SNOOZE_NOW").ok()?;
+        let naive = chrono::NaiveDateTime::parse_from_str(&text, "%Y-%m-%dT%H:%M").ok()?;
+        Local.from_local_datetime(&naive).earliest()
+    })
+}
+
 /// The snooze menu's rows: the presets in settings, soonest first, one row per wake minute.
 pub(crate) fn presets(now: Millis) -> Vec<Preset> {
-    let Some(now_at) = local(now) else {
+    let Some(now_at) = fixed_now().or_else(|| local(now)) else {
         return Vec::new();
     };
     let mut out: Vec<Preset> = PRESETS.with(|p| {

@@ -1032,10 +1032,7 @@ mod tests {
             .enable_all()
             .build()
             .expect("runtime");
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let home =
-            std::env::temp_dir().join(format!("ochre-fanout-test-{}-{n}", std::process::id()));
+        let home = crate::test_home::new("fanout");
         let ochre = rt
             .block_on(Ochre::open(Config {
                 home,
@@ -1046,8 +1043,8 @@ mod tests {
                 mcp_port: 0,
             }))
             .expect("ochre");
-        let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));
-        let mut state = AppState::over_engine(ochre, rt.handle().clone());
+        let rt = crate::test_home::keep(rt);
+        let mut state = AppState::over_engine(ochre, rt.clone());
         state.draft_project = Some(ProjectId::from("p"));
         state
     }
