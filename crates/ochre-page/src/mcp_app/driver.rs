@@ -18,10 +18,10 @@ use super::host::{
     style_variables,
 };
 use super::{MAX_HEIGHT, Reference};
-use crate::Ochre;
-use crate::automation::BoxFut;
 use crate::html_render::capture::Capturer;
-use crate::html_render::theme::Theme;
+use crate::link::BoxFut;
+use ochre_wire::html_render::theme::Theme;
+use ochre_wire::mcp_app::ToolInfo;
 
 /// The most an app may save in one file (T3's `MAX_DOWNLOAD_BYTES`).
 pub const MAX_DOWNLOAD_BYTES: usize = 25 * 1024 * 1024;
@@ -125,10 +125,45 @@ impl Facts {
     }
 }
 
+/// What an app's requests need from the session behind it: the engine itself on the host, a
+/// client's host methods in a window. Every error is the text the app is told.
+pub trait AppBackend: Send + Sync {
+    /// Whether the app may call a tool of its server, whether it only reads, and the tool.
+    fn tool_info(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+        name: &str,
+    ) -> BoxFut<'_, Result<ToolInfo, String>>;
+    /// Calls a tool of the app's server through the thread's session.
+    fn call_tool(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> BoxFut<'_, Result<Value, String>>;
+    /// Reads a resource of the app's server.
+    fn read_resource(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+        uri: &str,
+    ) -> BoxFut<'_, Result<Value, String>>;
+    /// Sets what the app tells the agent on its next message (nothing clears it).
+    fn update_model_context(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+        content: Option<&[Value]>,
+        structured: Option<&Map<String, Value>>,
+    ) -> BoxFut<'_, Result<(), String>>;
+}
+
 /// What the app is told it was called with.
 #[derive(Clone)]
 pub struct AppRun {
-    pub ochre: Ochre,
+    pub backend: Arc<dyn AppBackend>,
     /// The thread the app's call belongs to.
     pub thread: ThreadId,
     /// The tool call's item.
@@ -157,13 +192,13 @@ fn refused_or_declined(answer: Option<bool>) -> Result<(), Outcome> {
 
 /// Does one request of the app.
 async fn handle(run: &AppRun, interaction: &dyn Interaction, request: Request) -> Outcome {
-    let (ochre, thread, item) = (&run.ochre, &run.thread, &run.item);
+    let (backend, thread, item) = (run.backend.as_ref(), &run.thread, &run.item);
     let server = run.reference.server.as_str();
     match request {
         Request::CallTool { name, arguments } => {
-            let info = match ochre.mcp_app_tool_info(thread, item, &name).await {
+            let info = match backend.tool_info(thread, item, &name).await {
                 Ok(info) => info,
-                Err(e) => return Outcome::Failed(e.to_string()),
+                Err(e) => return Outcome::Failed(e),
             };
             if !info.callable {
                 return Outcome::Refused("This app cannot call that tool.".to_owned());
@@ -177,20 +212,15 @@ async fn handle(run: &AppRun, interaction: &dyn Interaction, request: Request) -
                     return refusal;
                 }
             }
-            match ochre
-                .mcp_app_call_tool(thread, item, &name, &arguments)
-                .await
-            {
+            match backend.call_tool(thread, item, &name, &arguments).await {
                 Ok(result) => Outcome::Done(result),
-                Err(e) => Outcome::Failed(e.to_string()),
+                Err(e) => Outcome::Failed(e),
             }
         }
-        Request::ReadResource { uri } => {
-            match ochre.mcp_app_read_resource(thread, item, &uri).await {
-                Ok(result) => Outcome::Done(result),
-                Err(e) => Outcome::Failed(e.to_string()),
-            }
-        }
+        Request::ReadResource { uri } => match backend.read_resource(thread, item, &uri).await {
+            Ok(result) => Outcome::Done(result),
+            Err(e) => Outcome::Failed(e),
+        },
         Request::OpenLink { url } => match interaction.open_link(&url).await {
             Ok(()) => Outcome::Done(json!({})),
             Err(message) => Outcome::Refused(message),
@@ -210,14 +240,12 @@ async fn handle(run: &AppRun, interaction: &dyn Interaction, request: Request) -
             content,
             structured,
         } => {
-            match ochre.mcp_app_update_model_context(
-                thread,
-                item,
-                content.as_deref(),
-                structured.as_ref(),
-            ) {
+            match backend
+                .update_model_context(thread, item, content.as_deref(), structured.as_ref())
+                .await
+            {
                 Ok(()) => Outcome::Done(json!({})),
-                Err(e) => Outcome::Failed(e.to_string()),
+                Err(e) => Outcome::Failed(e),
             }
         }
         Request::RequestDisplayMode(mode) => {
@@ -245,7 +273,7 @@ async fn handle(run: &AppRun, interaction: &dyn Interaction, request: Request) -
                         name,
                         uri,
                         mime_type,
-                    } => match ochre.mcp_app_read_resource(thread, item, &uri).await {
+                    } => match backend.read_resource(thread, item, &uri).await {
                         Ok(read) => {
                             let content = &read["contents"][0];
                             let mime = content["mimeType"]
@@ -255,7 +283,7 @@ async fn handle(run: &AppRun, interaction: &dyn Interaction, request: Request) -
                                 .unwrap_or_else(|| "application/octet-stream".to_owned());
                             (name, mime, resource_bytes(content))
                         }
-                        Err(e) => return Outcome::Failed(e.to_string()),
+                        Err(e) => return Outcome::Failed(e),
                     },
                 };
                 let Some(bytes) = bytes else {

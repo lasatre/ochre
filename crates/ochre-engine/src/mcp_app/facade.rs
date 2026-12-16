@@ -9,13 +9,14 @@ use ochre_core::{ItemId, ItemKind, ProviderKind, ThreadId};
 use serde_json::{Map, Value};
 
 use super::Ochre;
+use crate::automation::BoxFut;
 use crate::html_render::snapshot::{self, Snapshot, SnapshotKey};
 use crate::html_render::theme::Theme;
 use crate::mcp_app::claude::{self, ToolInfo};
 use crate::mcp_app::codex;
 use crate::mcp_app::context::{MAX_BYTES, Note};
 use crate::mcp_app::csp::COLOR_SCHEME_KEY;
-use crate::mcp_app::driver::{AppRun, Facts, Frame, Picture, arguments_of, drive};
+use crate::mcp_app::driver::{AppBackend, AppRun, Facts, Frame, Picture, arguments_of, drive};
 use crate::mcp_app::host::DisplayMode;
 use crate::mcp_app::{AppCall, McpAppError, Reference, app_from_tool_call};
 use crate::mcp_app::{DEFAULT_HEIGHT, clamp_height};
@@ -248,7 +249,7 @@ impl Ochre {
             format!("#{COLOR_SCHEME_KEY}={}", theme.appearance()),
         );
         let run = AppRun {
-            ochre: self.clone(),
+            backend: std::sync::Arc::new(self.clone()),
             thread: thread.clone(),
             item: item.clone(),
             reference: call.reference,
@@ -362,6 +363,66 @@ fn iso_now() -> String {
         rest % 3600 / 60,
         rest % 60
     )
+}
+
+/// The app driver on the host asks the engine itself.
+impl AppBackend for Ochre {
+    fn tool_info(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+        name: &str,
+    ) -> BoxFut<'_, Result<ToolInfo, String>> {
+        let (thread, item, name) = (thread.clone(), item.clone(), name.to_owned());
+        Box::pin(async move {
+            self.mcp_app_tool_info(&thread, &item, &name)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn call_tool(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> BoxFut<'_, Result<Value, String>> {
+        let (thread, item, name) = (thread.clone(), item.clone(), name.to_owned());
+        let arguments = arguments.clone();
+        Box::pin(async move {
+            self.mcp_app_call_tool(&thread, &item, &name, &arguments)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn read_resource(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+        uri: &str,
+    ) -> BoxFut<'_, Result<Value, String>> {
+        let (thread, item, uri) = (thread.clone(), item.clone(), uri.to_owned());
+        Box::pin(async move {
+            self.mcp_app_read_resource(&thread, &item, &uri)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn update_model_context(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+        content: Option<&[Value]>,
+        structured: Option<&Map<String, Value>>,
+    ) -> BoxFut<'_, Result<(), String>> {
+        let result = self
+            .mcp_app_update_model_context(thread, item, content, structured)
+            .map_err(|e| e.to_string());
+        Box::pin(async move { result })
+    }
 }
 
 #[cfg(test)]

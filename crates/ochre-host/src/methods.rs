@@ -2936,6 +2936,43 @@ mod handlers {
             .map_err(|e| WireError::new("mcp-app", e.to_string()))
     }
 
+    pub async fn mcp_app_call_tool(
+        ctx: &Ctx,
+        p: ochre_wire::mcp_app::CallToolParams,
+    ) -> Result<ochre_wire::mcp_app::AppAnswer, WireError> {
+        ctx.ochre
+            .mcp_app_call_tool(&p.thread, &p.item_id, &p.name, &p.arguments)
+            .await
+            .map(|result| ochre_wire::mcp_app::AppAnswer { result })
+            .map_err(|e| WireError::new("mcp-app", e.to_string()))
+    }
+
+    pub async fn mcp_app_read_resource(
+        ctx: &Ctx,
+        p: ochre_wire::mcp_app::ReadResourceParams,
+    ) -> Result<ochre_wire::mcp_app::AppAnswer, WireError> {
+        ctx.ochre
+            .mcp_app_read_resource(&p.thread, &p.item_id, &p.uri)
+            .await
+            .map(|result| ochre_wire::mcp_app::AppAnswer { result })
+            .map_err(|e| WireError::new("mcp-app", e.to_string()))
+    }
+
+    pub async fn mcp_app_model_context(
+        ctx: &Ctx,
+        p: ochre_wire::mcp_app::ModelContextParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .mcp_app_update_model_context(
+                &p.thread,
+                &p.item_id,
+                p.content.as_deref(),
+                p.structured.as_ref(),
+            )
+            .map(|()| Empty {})
+            .map_err(|e| WireError::new("mcp-app", e.to_string()))
+    }
+
     pub async fn host_claim(
         ctx: &Ctx,
         p: ochre_wire::host_jobs::RoleParams,

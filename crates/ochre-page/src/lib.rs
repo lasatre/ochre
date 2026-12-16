@@ -6,3 +6,4 @@
 
 pub mod html_render;
 pub mod link;
+pub mod mcp_app;

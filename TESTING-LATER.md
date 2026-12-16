@@ -30,6 +30,7 @@ Things that need a real account, provider, device or network service. One bullet
 - OAuth / late-connecting servers: a server needing sign-in or still connecting when its tool is first called may make
   `mcp_read_resource` fail inside the 20 s window; expect a plain row, and no app after the server connects (no retry yet).
 - Real timing: a slow `resources/read` (several seconds) must not block the turn; the row appears when the read finishes.
+- The live app dialog's requests go through the host (S29c): with a real window and a real Claude Code with an MCP app server, open the app and use something that calls a tool of its server: a read-only tool answers at once, another asks "Allow {server} to run {tool}?" first. Expect the same answers as before; the headless harness cannot load a web view, so only the host methods (`an_apps_requests_run_on_the_host_through_the_threads_session`) and `HostBackend` are tested.
 
 ## Attachments on question answers (needs a real Claude Code)
 - Ask Claude a question (`AskUserQuestion`) in a real thread, attach a file and an image to the answer through the card's

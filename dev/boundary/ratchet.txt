@@ -7,7 +7,6 @@ database_notice_ui.rs	4	0
 diagnostics_ui.rs	1	0
 html_row.rs	1	0
 lib.rs	0	1
-mcp_app_ui.rs	1	1
 platform.rs	2	1
 process_monitor_ui.rs	1	0
 snap_shot_ui.rs	4	0

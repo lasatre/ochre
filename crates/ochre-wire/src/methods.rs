@@ -366,6 +366,9 @@ macro_rules! method_table {
             mcp_app_snapshot: McpAppSnapshotMethod($crate::mcp_app::SnapshotParams) -> $crate::html_render::snapshot::Picture, Operate;
             mcp_app_call: McpAppCallRead($crate::mcp_app::ItemParams) -> Option<$crate::mcp_app::AppCall>, Read;
             mcp_app_tool_info: McpAppToolInfoRead($crate::mcp_app::ToolInfoParams) -> $crate::mcp_app::ToolInfo, Operate;
+            mcp_app_call_tool: McpAppCallTool($crate::mcp_app::CallToolParams) -> $crate::mcp_app::AppAnswer, Operate;
+            mcp_app_read_resource: McpAppReadResource($crate::mcp_app::ReadResourceParams) -> $crate::mcp_app::AppAnswer, Operate;
+            mcp_app_model_context: McpAppModelContext($crate::mcp_app::ModelContextParams) -> Empty, Operate;
             host_claim: HostClaim($crate::host_jobs::RoleParams) -> Empty, Admin;
             host_release: HostRelease($crate::host_jobs::RoleParams) -> Empty, Admin;
             host_result: HostResult($crate::host_jobs::JobResult) -> Empty, Admin;

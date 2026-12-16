@@ -11,8 +11,7 @@ pub mod claude;
 pub mod codex;
 pub mod context;
 pub mod csp;
-pub mod driver;
-pub mod host;
+pub use ochre_page::mcp_app::{driver, host};
 
 pub use csp::{
     Csp, Permissions, content_security_policy, inject_color_scheme, inject_csp, read_csp,

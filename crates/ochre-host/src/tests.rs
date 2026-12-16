@@ -2304,7 +2304,11 @@ async fn branches_diffs_and_stacked_actions_run_on_the_host_and_report_steps_fir
 /// The fake `gh` the engine's own tests use: a workspace binary, found beside this test
 /// executable or in one of the folders above it.
 fn fake_gh() -> std::path::PathBuf {
-    let name = format!("ochre-fake-gh{}", std::env::consts::EXE_SUFFIX);
+    fake_binary("ochre-fake-gh")
+}
+
+fn fake_binary(base: &str) -> std::path::PathBuf {
+    let name = format!("{base}{}", std::env::consts::EXE_SUFFIX);
     std::env::current_exe()
         .unwrap()
         .ancestors()
@@ -3333,6 +3337,184 @@ async fn commit_to_replica_latency_and_thread_read_cost() {
             "thread of {before} messages: commit seen by the engine after {:?}, by the replica after {:?}; reading the open thread: engine {from_engine:?}, replica {from_replica:?}",
             median(to_engine),
             median(to_client)
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_apps_requests_run_on_the_host_through_the_threads_session() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let scenario = home.path().join("scenario.json");
+    std::fs::write(
+        &scenario,
+        json!({
+            "servers": [{
+                "name": "weather",
+                "tools": [
+                    {
+                        "name": "get_weather",
+                        "input": {"city": "Oslo"},
+                        "output": "Sunny in Oslo",
+                        "result": {"content": [{"type": "text", "text": "Sunny in Oslo"}], "structuredContent": {"temp": 3}},
+                        "annotations": {"readOnly": true},
+                        "_meta": {"ui": {"resourceUri": "ui://weather/card"}},
+                    },
+                    {"name": "refresh", "annotations": {}, "_meta": {"ui": {"visibility": ["model"]}}},
+                    {"name": "poll", "annotations": {"readOnly": true}, "_meta": {"ui": {"visibility": ["model", "app"]}}},
+                ],
+                "resources": {
+                    "ui://weather/card": {
+                        "uri": "ui://weather/card",
+                        "mimeType": "text/html;profile=mcp-app",
+                        "text": "<!doctype html><p>weather card</p>",
+                    },
+                },
+                "calls": {"poll": {"content": [{"type": "text", "text": "polled"}], "structuredContent": {"n": 1}}},
+            }],
+            "rules": [],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let ochre = Ochre::open(Config {
+        home: home.path().join("home"),
+        claude_binary: Some(fake_binary("ochre-fake-claude")),
+        opencode_binary: Some(home.path().join("no-such-opencode")),
+        gh_binary: Some(home.path().join("no-such-gh")),
+        glab_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let mut settings = ochre.settings();
+    let mut claude = settings.provider(ProviderKind::ClaudeCode);
+    claude.env.insert(
+        "OCHRE_FAKE_CLAUDE_MCP_APPS".into(),
+        scenario.to_string_lossy().into_owned(),
+    );
+    settings.providers.insert(ProviderKind::ClaudeCode, claude);
+    ochre.update_settings(settings).unwrap();
+    let project = ochre
+        .create_project("", repo.to_str().unwrap())
+        .await
+        .unwrap();
+    let (thread, _) = ochre
+        .launch_thread(ochre_engine::LaunchThread {
+            project_id: project,
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+            prompt: Some("mcp-app:weather/get_weather".into()),
+            delegated_from: None,
+        })
+        .await
+        .unwrap();
+    ochre
+        .wait(&thread, std::time::Duration::from_secs(30))
+        .await
+        .unwrap();
+    let item = ochre
+        .read_thread(&thread)
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|i| {
+            matches!(&i.kind, ochre_core::ItemKind::ToolCall { name, .. } if name == "mcp__weather__get_weather")
+        })
+        .expect("the app's tool call")
+        .id;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let ids = json!({ "thread": thread, "item_id": item });
+    let with = |extra: Value| {
+        let mut all = ids.clone();
+        all.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        all
+    };
+
+    let info = call(&ctx, "mcp_app_tool_info", with(json!({ "name": "poll" })))
+        .await
+        .unwrap();
+    assert_eq!(
+        (&info["callable"], &info["read_only"]),
+        (&json!(true), &json!(true))
+    );
+    let result = call(
+        &ctx,
+        "mcp_app_call_tool",
+        with(json!({ "name": "poll", "arguments": {} })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["result"]["structuredContent"], json!({ "n": 1 }));
+    let refused = call(
+        &ctx,
+        "mcp_app_call_tool",
+        with(json!({ "name": "refresh" })),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "mcp-app");
+    assert_eq!(refused.message, "This app cannot call that tool.");
+    let resource = call(
+        &ctx,
+        "mcp_app_read_resource",
+        with(json!({ "uri": "ui://weather/card" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        resource["result"]["contents"][0]["uri"],
+        "ui://weather/card"
+    );
+    call(
+        &ctx,
+        "mcp_app_model_context",
+        with(json!({ "content": [{ "type": "text", "text": "Oslo is 3 degrees" }] })),
+    )
+    .await
+    .unwrap();
+    let bad = call(
+        &ctx,
+        "mcp_app_model_context",
+        with(json!({ "content": [{ "type": "image" }] })),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        bad.message,
+        "Only text and structured content are supported."
+    );
+
+    // Acting through the thread's session needs the operate scope.
+    for method in [
+        "mcp_app_call_tool",
+        "mcp_app_read_resource",
+        "mcp_app_model_context",
+    ] {
+        assert_eq!(
+            ochre_wire::scope_of(method),
+            Some(Scope::Operate),
+            "{method}"
         );
     }
 }

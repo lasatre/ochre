@@ -834,7 +834,7 @@ pub fn style_variables(variable: impl Fn(&str) -> Option<String>) -> Map<String,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp_app::Csp;
+    use ochre_wire::mcp_app::Csp;
 
     fn app() -> Reference {
         Reference {

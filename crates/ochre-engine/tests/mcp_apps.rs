@@ -536,7 +536,7 @@ async fn an_app_in_a_page_gets_its_host_and_its_calls_run_through_the_session() 
         messages,
         commands,
         AppRun {
-            ochre: e.ochre.clone(),
+            backend: std::sync::Arc::new(e.ochre.clone()),
             thread: thread.clone(),
             item: item.clone(),
             reference: call.reference.clone(),

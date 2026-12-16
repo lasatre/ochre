@@ -356,6 +356,41 @@ pub struct ToolInfoParams {
     pub name: String,
 }
 
+/// `mcp_app_call_tool`: an app calls a tool of its own server through the thread's session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CallToolParams {
+    pub thread: ochre_core::ThreadId,
+    pub item_id: ochre_core::ItemId,
+    pub name: String,
+    #[serde(default)]
+    pub arguments: Map<String, Value>,
+}
+
+/// `mcp_app_read_resource`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadResourceParams {
+    pub thread: ochre_core::ThreadId,
+    pub item_id: ochre_core::ItemId,
+    pub uri: String,
+}
+
+/// What an MCP server answered an app: a tool result or a resource read, as MCP gives it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AppAnswer {
+    pub result: Value,
+}
+
+/// `mcp_app_model_context`: what the app tells the agent on its next message (empty clears it).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelContextParams {
+    pub thread: ochre_core::ThreadId,
+    pub item_id: ochre_core::ItemId,
+    #[serde(default)]
+    pub content: Option<Vec<Value>>,
+    #[serde(default)]
+    pub structured: Option<Map<String, Value>>,
+}
+
 /// `html_document`: a stored page (an HTML reply's or an app's) by its attachment id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentParams {

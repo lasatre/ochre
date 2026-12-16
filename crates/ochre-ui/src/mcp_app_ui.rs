@@ -5,31 +5,122 @@
 //! scrolling list (see `html_row.rs`), so the row is a picture the capture view made after
 //! running the app's protocol once (`Ochre::mcp_app_snapshot`), and the app is live in one
 //! dialog at a time. The dialog is a web view of its own, sandboxed like the capture view, with
-//! the host protocol served by `ochre_engine::mcp_app::driver`: this module is the person's side
+//! the host protocol served by `ochre_page::mcp_app::driver`: this module is the person's side
 //! of it (what to ask, where a link goes, what full screen means).
 
 use std::cell::Cell;
 use std::sync::Arc;
 
+use ochre_client::Client;
 use ochre_core::{Item, ItemId, ItemKind, ThreadId};
-use ochre_engine::mcp_app::driver::{
-    AppRun, Command, Facts, Frame, Interaction, arguments_of, drive,
-};
 use ochre_i18n::{jsx, t};
 use ochre_page::html_render::capture::{Capturer, user_is_active};
 use ochre_page::link::{BoxFut, PageLink};
+use ochre_page::mcp_app::driver::{
+    AppBackend, AppRun, Command, Facts, Frame, Interaction, arguments_of, drive,
+};
 use ochre_wire::html_render::Reference as HtmlReference;
+use ochre_wire::mcp_app::ToolInfo;
 use ochre_wire::mcp_app::{
     DEFAULT_HEIGHT, DisplayMode, MAX_HEIGHT, MIN_HEIGHT, Reference, app_from_tool_call,
 };
 use rune::{Color, El, Key, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::app::{AppState, Incoming};
 use crate::html_capture::{CaptureLink, Target, relay_events};
 use crate::icons;
 use crate::view::glyph;
+
+/// What an app's requests ask of its thread's session: the host's methods.
+struct HostBackend(Client);
+
+impl AppBackend for HostBackend {
+    fn tool_info(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+        name: &str,
+    ) -> BoxFut<'_, Result<ToolInfo, String>> {
+        let params = ochre_wire::mcp_app::ToolInfoParams {
+            thread: thread.clone(),
+            item_id: item.clone(),
+            name: name.to_owned(),
+        };
+        Box::pin(async move {
+            self.0
+                .call::<ochre_wire::method::McpAppToolInfoRead>(params)
+                .await
+                .map_err(|e| e.message())
+        })
+    }
+
+    fn call_tool(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> BoxFut<'_, Result<Value, String>> {
+        let params = ochre_wire::mcp_app::CallToolParams {
+            thread: thread.clone(),
+            item_id: item.clone(),
+            name: name.to_owned(),
+            arguments: arguments.clone(),
+        };
+        Box::pin(async move {
+            self.0
+                .call::<ochre_wire::method::McpAppCallTool>(params)
+                .await
+                .map(|answer| answer.result)
+                .map_err(|e| e.message())
+        })
+    }
+
+    fn read_resource(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+        uri: &str,
+    ) -> BoxFut<'_, Result<Value, String>> {
+        let params = ochre_wire::mcp_app::ReadResourceParams {
+            thread: thread.clone(),
+            item_id: item.clone(),
+            uri: uri.to_owned(),
+        };
+        Box::pin(async move {
+            self.0
+                .call::<ochre_wire::method::McpAppReadResource>(params)
+                .await
+                .map(|answer| answer.result)
+                .map_err(|e| e.message())
+        })
+    }
+
+    fn update_model_context(
+        &self,
+        thread: &ThreadId,
+        item: &ItemId,
+        content: Option<&[Value]>,
+        structured: Option<&Map<String, Value>>,
+    ) -> BoxFut<'_, Result<(), String>> {
+        let params = ochre_wire::mcp_app::ModelContextParams {
+            thread: thread.clone(),
+            item_id: item.clone(),
+            content: content.map(<[Value]>::to_vec),
+            structured: structured.cloned(),
+        };
+        Box::pin(async move {
+            self.0
+                .call::<ochre_wire::method::McpAppModelContext>(params)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.message())
+        })
+    }
+}
 
 /// A load that has not finished by then is given up.
 const LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -410,7 +501,7 @@ impl AppState {
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel::<()>();
         let run = AppRun {
-            ochre: self.ochre.clone(),
+            backend: Arc::new(HostBackend(self.client.clone())),
             thread: dialog.row.thread.clone(),
             item: dialog.row.item.clone(),
             reference: dialog.row.app.clone(),
@@ -966,6 +1057,63 @@ pub(crate) fn confirm_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_backend_asks_the_host_and_hands_the_app_its_words() {
+        use ochre_engine::{Config, Ochre};
+        let rt: &'static tokio::runtime::Runtime =
+            Box::leak(Box::new(tokio::runtime::Runtime::new().expect("runtime")));
+        let home = tempfile::tempdir().expect("home");
+        let ochre = rt
+            .block_on(Ochre::open(Config {
+                home: home.path().to_path_buf(),
+                claude_binary: None,
+                opencode_binary: None,
+                gh_binary: None,
+                glab_binary: None,
+                mcp_port: 0,
+            }))
+            .expect("ochre");
+        let link = ochre_host::local::link(ochre, ochre_host::Scopes::owner(), rt.handle());
+        let backend = HostBackend(Client::over(link, rt.handle()));
+        let (thread, item) = (ThreadId::new(), ItemId::new());
+        let words = "This tool call has no MCP app.";
+        rt.block_on(async {
+            assert_eq!(
+                backend
+                    .tool_info(&thread, &item, "poll")
+                    .await
+                    .err()
+                    .as_deref(),
+                Some(words)
+            );
+            let none = Map::new();
+            assert_eq!(
+                backend
+                    .call_tool(&thread, &item, "poll", &none)
+                    .await
+                    .err()
+                    .as_deref(),
+                Some(words)
+            );
+            assert_eq!(
+                backend
+                    .read_resource(&thread, &item, "ui://x")
+                    .await
+                    .err()
+                    .as_deref(),
+                Some(words)
+            );
+            assert_eq!(
+                backend
+                    .update_model_context(&thread, &item, None, None)
+                    .await
+                    .err()
+                    .as_deref(),
+                Some(words)
+            );
+        });
+    }
 
     fn call(output: Value) -> Item {
         Item {
