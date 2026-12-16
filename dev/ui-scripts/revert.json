@@ -1,0 +1,1 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":2.0,"type":"tap","key":"edit-from-here"},{"t":2.8,"type":"mark","name":"dialog"},{"t":3.0,"type":"tap","key":"rollback-keep-changes"},{"t":8.0,"type":"mark","name":"reverted"}]}

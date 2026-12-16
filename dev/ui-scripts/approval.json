@@ -1,0 +1,1 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":0.8,"type":"tap","key":"composer"},{"t":0.9,"type":"type","text":"write:b.txt=two","every":0.01},{"t":1.4,"type":"key","name":"Enter"},{"t":4.0,"type":"mark","name":"pending"},{"t":4.2,"type":"tap","key":"request-allow"},{"t":9.0,"type":"mark","name":"allowed"}]}

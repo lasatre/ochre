@@ -1729,6 +1729,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                             icon_action(&icons::PENCIL, t!("Edit from here"), kit, move |state| {
                                 state.request_rollback(action_id.clone())
                             })
+                            .key("edit-from-here")
                         }))
                         .children((!copy_text.trim().is_empty()).then(|| {
                             crate::message_actions::copy_button(

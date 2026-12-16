@@ -145,6 +145,28 @@ OCHRE_HOME="$(winpath "$home6")" env "${iso[@]}" "$exe" ui --script "$(winpath "
 row_items="$(grep -oE '"key": *"html-open-[0-9a-f-]{36}"' "$run/out/rows-find.tree.json" | grep -oE '[0-9a-f]{8}-[0-9a-f-]{27}' | awk '!seen[$0]++')"
 html_item="$(echo "$row_items" | sed -n 1p)"; app_item="$(echo "$row_items" | sed -n 2p)"
 
+# A seventh home for turns and approvals: a project (its own repository, since the fake writes
+# files into it) with a thread whose first write was allowed (a checkpoint, then a second turn)
+# and a supervised thread the approval script asks for a write (a pending request would not survive the owner's restart).
+home7="$run/home7"; mkdir -p "$home7" "$run/repo-ck"
+(cd "$run/repo-ck" && git init -q . && printf 'fn main() {}\n' > main.rs && git add . && git -c user.name=t -c user.email=t@t commit -qm init)
+seven() { OCHRE_HOME="$(winpath "$home7")" env "${iso[@]}" "$exe" "$@" 2>/dev/null; }
+project7="$(seven project create "$(winpath "$run/repo-ck")" | field project_id)"
+thread7="$(seven thread launch --project "$project7" --permission-mode supervised --wait "write:a.txt=one" | field thread_id)"
+request7="$(seven request list | field id)"
+seven request allow "$request7" >/dev/null
+seven thread wait "$thread7" >/dev/null
+seven thread send "$thread7" "second message" >/dev/null
+seven thread wait "$thread7" >/dev/null
+thread7b="$(seven thread launch --project "$project7" --permission-mode supervised --wait "hello" | field thread_id)"
+sleep 3
+stop_owner "$home7"
+# The fork button's key holds the id of its item, which is new on every seed: find it once.
+printf '{"events":[{"t":0.3,"type":"tap","key":"thread-%s"},{"t":4.0,"type":"mark","name":"find"}]}' "$thread7" > "$run/out/fork-find.json"
+OCHRE_HOME="$(winpath "$home7")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/fork-find.json")" --tree "$(winpath "$run/out/fork-find.tree.json")" \
+  --at mark:find --size 1280x800 >/dev/null 2>&1
+fork_key="$(grep -oE '"key": *"fork-[0-9a-f-]{36}"' "$run/out/fork-find.tree.json" | head -1 | grep -oE 'fork-[0-9a-f-]{36}')"
+
 fail=0
 # run_script <script file> <home> <project> <thread>
 run_script() {
@@ -152,7 +174,7 @@ run_script() {
   name="$(basename "$script" .json)"; tag="$name${mark:+@$mark}"
   # OCHRE_ONLY=<regex> runs only the scripts whose name matches (for iterating on one).
   if [ -n "${OCHRE_ONLY:-}" ] && ! [[ "$name" =~ $OCHRE_ONLY ]]; then return; fi
-  sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g" "$script" > "$run/out/$name.json"
+  sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g" "$script" > "$run/out/$name.json"
   rm -f "$run/out/$tag.terms.raw.json"
   OCHRE_UI_TERMINAL_DUMP="$(winpath "$run/out/$tag.terms.raw.json")" OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
     ${mark:+--at mark:$mark} --size 1280x800 >/dev/null 2>"$run/out/$tag.err"
@@ -174,7 +196,7 @@ text = re.sub(r"(access-(?:revoke-)?grant)-[A-Za-z0-9_-]+", r"\1-ID", text)
 text = re.sub(r"\b[0-9a-f]{32}\b", "HEX", text)
 text = re.sub(r"ochre-[0-9a-f]{8}-[0-9a-zA-Z]{10,}", "ochre-WORKTREE", text)
 text = re.sub(r"\b[0-9]{1,2}(?:st|nd|rd|th) [A-Z][a-z]+ 20[0-9]{2}", "DATE", text)
-text = re.sub(r"[0-9.]+ ms\b|\bN ms\b", "AMOUNT", text)
+text = re.sub(r"[0-9.]+ ?ms\b|\bN ms\b", "AMOUNT", text)
 text = re.sub(r"\"name\": \"[0-9]+\"", "\"name\": \"NUM\"", text)
 text = re.sub(r"-?[0-9]+\.[0-9]+", "N", re.sub(r"[0-9.]+ ?[MKG]?B(/s)?\b|\b[0-9.]+[smhd]\b|\bnow\b", "AMOUNT", text))
 # The newest Claude Code version comes from the network and moves on its own.
@@ -213,7 +235,7 @@ for script in "$here"/*.json; do
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app) continue ;; esac
+  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -275,6 +297,15 @@ for name in html-rows mcp-app; do
   for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
     rm -rf "$run/home6x"; cp -r "$home6" "$run/home6x"
     run_script "$here/$name.json" "$run/home6x" "$project6" "$thread6" "$mark"
+  done
+done
+# Approvals, a revert from a message and a fork run against the seventh home, each mark from a fresh copy (they change the thread).
+# approval answers the thread that waits; the others use the one with two turns.
+for name in approval revert fork side-chat; do
+  t="$thread7"; [ "$name" = approval ] && t="$thread7b"
+  for mark in $(grep -oE '"mark", *"name": *"[a-z-]+"|"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    rm -rf "$run/home7x"; cp -r "$home7" "$run/home7x"
+    run_script "$here/$name.json" "$run/home7x" "$project7" "$t" "$mark"
   done
 done
 [ -z "${OCHRE_RUN_DIR:-}" ] && rm -rf "$run"
