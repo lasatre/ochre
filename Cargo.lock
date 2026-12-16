@@ -4028,12 +4028,16 @@ dependencies = [
 name = "ochre-client"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "ochre-core",
  "ochre-wire",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "ureq",
 ]
 
 [[package]]

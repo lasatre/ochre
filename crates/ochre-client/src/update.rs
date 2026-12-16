@@ -1,5 +1,6 @@
 //! What a client hears besides answers, after the replica has taken it in.
 
+use crate::link::ConnectionState;
 use ochre_core::{Event, ItemId, ThreadId, TurnId};
 use ochre_wire::Reread;
 use serde_json::Value;
@@ -45,6 +46,8 @@ pub enum ClientUpdate {
         topic: String,
         data: Value,
     },
+    /// The link connected, dropped or gave up (see [`crate::Client::connection`]).
+    Connection(ConnectionState),
     /// The replica was replaced by a fresh snapshot: read everything again.
     Resync,
 }

@@ -10,9 +10,11 @@ mod preview;
 mod terminals;
 mod threads;
 mod update;
+#[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
+pub mod ws;
 
 pub use client::{Client, ClientError, ThreadWatch, TopicWatch};
-pub use link::{Link, LinkEnd};
+pub use link::{ConnectionState, Link, LinkEnd};
 pub use terminals::{TerminalInput, TerminalState};
 pub use update::ClientUpdate;
 

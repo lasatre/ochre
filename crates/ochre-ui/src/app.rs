@@ -871,6 +871,9 @@ pub(crate) fn incoming(update: ochre_client::ClientUpdate) -> Option<Incoming> {
         }
         ochre_client::ClientUpdate::Reach => Incoming::Update(Update::Reach),
         ochre_client::ClientUpdate::Resync => Incoming::Resync,
+        // The replica caught up after a reconnect: read the lists again. The badge is 7.4.
+        ochre_client::ClientUpdate::Connection(state) if state.is_connected() => Incoming::Resync,
+        ochre_client::ClientUpdate::Connection(_) => return None,
         // Terminals, host jobs and topics have their own listeners.
         ochre_client::ClientUpdate::Terminal { .. }
         | ochre_client::ClientUpdate::TerminalFailed(_)

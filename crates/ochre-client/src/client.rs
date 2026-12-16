@@ -1,4 +1,4 @@
-use crate::link::Link;
+use crate::link::{ConnectionState, Link};
 use crate::update::ClientUpdate;
 use ochre_core::{Project, Request, ThreadId};
 use ochre_wire::{
@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
 /// Updates kept for a listener that reads slowly; one that falls further behind is lagged and
 /// should read everything again.
@@ -43,6 +43,11 @@ pub(crate) struct Inner {
     progress: Progress,
     updates: broadcast::Sender<ClientUpdate>,
     hello: watch::Sender<Option<Arc<ServerMessage>>>,
+    connection: watch::Receiver<ConnectionState>,
+    /// The link was not connected when the client was made: its first `Hello` starts the shell
+    /// stream and reads the slices, as every later one resumes them.
+    deferred_start: AtomicBool,
+    retry: Arc<Notify>,
     synced: watch::Sender<bool>,
     replica: Mutex<Replica>,
     /// How many holders watch each thread.
@@ -85,6 +90,15 @@ pub struct Client {
 }
 
 impl ClientError {
+    /// A transport answers the calls a dropped socket left with this code.
+    fn from_wire(error: WireError) -> Self {
+        if error.code == ochre_wire::DISCONNECTED {
+            Self::Closed
+        } else {
+            Self::Wire(error)
+        }
+    }
+
     /// What to show: the host's own message, without the code in front.
     pub fn message(&self) -> String {
         match self {
@@ -115,6 +129,9 @@ impl Client {
             progress: Mutex::default(),
             updates: broadcast::channel(FEED).0,
             hello: watch::channel(None).0,
+            connection: link.connection.clone(),
+            deferred_start: AtomicBool::new(!link.connection.borrow().is_connected()),
+            retry: link.retry.clone(),
             synced: watch::channel(false).0,
             replica: Mutex::default(),
             watches: Mutex::default(),
@@ -130,26 +147,44 @@ impl Client {
             terminals: Default::default(),
             timeout,
         });
-        let reader = inner.clone();
+        // The reader holds the client weakly: dropping every handle ends the link, which ends the
+        // transport behind it.
+        let reader = Arc::downgrade(&inner);
         let mut incoming = link.incoming;
+        let mut connection = link.connection;
         runtime.spawn(async move {
-            while let Some(message) = incoming.recv().await {
-                reader.take_in(message);
+            loop {
+                tokio::select! {
+                    message = incoming.recv() => {
+                        let Some(message) = message else { break };
+                        let Some(inner) = reader.upgrade() else { break };
+                        inner.take_in(message);
+                    }
+                    Ok(()) = connection.changed() => {
+                        let state = connection.borrow_and_update().clone();
+                        let Some(inner) = reader.upgrade() else { break };
+                        inner.announce(ClientUpdate::Connection(state));
+                    }
+                }
             }
             // The link ended: every call still waiting finds its sender dropped.
-            reader
-                .pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
-            reader.hello.send_replace(None);
+            if let Some(inner) = reader.upgrade() {
+                inner
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                inner.hello.send_replace(None);
+            }
         });
         let client = Self { inner };
-        let _ = client.send(ClientMessage::Subscribe { since: None });
-        let first = client.clone();
-        runtime.spawn(async move {
-            first.refresh_slices().await;
-        });
+        if !client.inner.deferred_start.load(Ordering::Relaxed) {
+            let _ = client.send(ClientMessage::Subscribe { since: None });
+            let first = client.clone();
+            runtime.spawn(async move {
+                first.refresh_slices().await;
+            });
+        }
         client
     }
 
@@ -165,6 +200,21 @@ impl Client {
         let mut seen = self.inner.hello.subscribe();
         let hello = seen.wait_for(Option::is_some).await.ok()?;
         hello.clone()
+    }
+
+    /// Where the link stands. In-process links are always connected.
+    pub fn connection(&self) -> ConnectionState {
+        self.inner.connection.borrow().clone()
+    }
+
+    /// Follows [`Self::connection`].
+    pub fn watch_connection(&self) -> watch::Receiver<ConnectionState> {
+        self.inner.connection.clone()
+    }
+
+    /// Tries again now: after a refusal, a protocol mismatch, or instead of waiting out a backoff.
+    pub fn reconnect(&self) {
+        self.inner.retry.notify_one();
     }
 
     /// Resolves once the replica holds the host's shell.
@@ -297,12 +347,12 @@ impl Client {
             return match tokio::time::timeout(limit, answered).await {
                 Err(_) => Err(ClientError::Timeout),
                 Ok(Err(_)) => Err(ClientError::Closed),
-                Ok(Ok(answer)) => Ok(answer.map_err(ClientError::Wire)),
+                Ok(Ok(answer)) => Ok(answer.map_err(ClientError::from_wire)),
             };
         }
         match answered.await {
             Err(_) => Err(ClientError::Closed),
-            Ok(answer) => Ok(answer.map_err(ClientError::Wire)),
+            Ok(answer) => Ok(answer.map_err(ClientError::from_wire)),
         }
     }
 
@@ -841,7 +891,12 @@ impl Inner {
                 }
             }
             ServerMessage::Hello { .. } => {
-                self.hello.send_replace(Some(Arc::new(message)));
+                let previous = self.hello.send_replace(Some(Arc::new(message.clone())));
+                // A second hello is a second socket: pick up where the first stopped.
+                let first = self.deferred_start.swap(false, Ordering::Relaxed);
+                if previous.is_some() || first {
+                    self.resume(previous.as_deref(), &message);
+                }
             }
             ServerMessage::Push { push } => self.push(push.clone()),
             _ => {
@@ -872,6 +927,72 @@ impl Inner {
                 }
             }
         }
+    }
+
+    /// A new socket to the same host: ask for what the replica missed, not for everything.
+    fn resume(self: &Arc<Self>, previous: Option<&ServerMessage>, now: &ServerMessage) {
+        let ServerMessage::Hello { home_id: after, .. } = now else {
+            return;
+        };
+        // Seqs only compare within one data folder.
+        let same = match previous {
+            Some(ServerMessage::Hello {
+                home_id: before, ..
+            }) => before == after,
+            _ => true,
+        };
+        let (since, thread_since) = {
+            let replica = self.replica.lock().unwrap_or_else(|e| e.into_inner());
+            let since = (same && replica.seq > 0).then_some(replica.seq);
+            let watched: Vec<(ThreadId, Option<u64>)> = self
+                .watches
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .keys()
+                .map(|id| {
+                    // Live events of a watched thread arrive with the shell's, so the thread is
+                    // as current as the shell cursor.
+                    let held = replica.thread_seqs.contains_key(id);
+                    (id.clone(), since.filter(|_| held))
+                })
+                .collect();
+            (since, watched)
+        };
+        let _ = self.outgoing.send(ClientMessage::Subscribe { since });
+        for (thread_id, since) in thread_since {
+            let _ = self
+                .outgoing
+                .send(ClientMessage::SubscribeThread { thread_id, since });
+        }
+        let client = Client {
+            inner: self.clone(),
+        };
+        let topics: Vec<String> = self
+            .topics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .holders
+            .keys()
+            .cloned()
+            .collect();
+        for topic in &topics {
+            client.topic_request("topic_subscribe", topic);
+        }
+        for (thread_id, terminal_id) in self.terminals.followed() {
+            client.terminal_attach(&thread_id, &terminal_id);
+        }
+        let preview = topics.iter().any(|t| t == ochre_wire::preview::TOPIC);
+        self.runtime.spawn(async move {
+            // What the host holds besides the log may have changed while the socket was down.
+            client.refresh_slices().await;
+            if preview
+                && let Ok(view) = client
+                    .call::<ochre_wire::method::PreviewTabsRead>(Default::default())
+                    .await
+            {
+                client.inner.preview.accept(view);
+            }
+        });
     }
 
     fn push(self: &Arc<Self>, push: Push) {

@@ -31,6 +31,7 @@ async fn serve(
     let LinkEnd {
         mut incoming,
         outgoing,
+        ..
     } = end;
     let mut session = Session::new(ochre, scopes, None, outgoing.clone());
     if outgoing.send(session.hello()).await.is_err() {

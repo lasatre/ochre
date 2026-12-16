@@ -1,0 +1,654 @@
+#![expect(clippy::unwrap_used, reason = "tests")]
+
+//! The two links against one host: the in-process one and the WebSocket one, over real sockets
+//! on loopback. A small TCP proxy sits in front of the host so a test can cut or stall the
+//! connection the way a network does.
+
+use crate::{Scopes, router};
+use ochre_client::ws::{self, Endpoint, Options};
+use ochre_client::{Client, ClientError, ClientUpdate, ConnectionState};
+use ochre_core::{Command, Event, PermissionMode, ProjectId, ProviderKind, ThreadId};
+use ochre_engine::{Config, Ochre};
+use ochre_wire::{Empty, method};
+use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Notify, watch};
+
+const TOKEN: &str = "owner-token";
+const LIMIT: Duration = Duration::from_secs(20);
+
+async fn engine() -> (tempfile::TempDir, Ochre) {
+    let home = tempfile::tempdir().unwrap();
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(home.path().join("no-such-claude")),
+        opencode_binary: Some(home.path().join("no-such-opencode")),
+        gh_binary: Some(home.path().join("no-such-gh")),
+        glab_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    (home, ochre)
+}
+
+/// The host's routes on a loopback port.
+async fn serve(ochre: &Ochre) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = router(ochre.clone(), TOKEN.into());
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+    });
+    port
+}
+
+/// Forwards loopback connections to the host, and can cut them, swallow what they carry or turn
+/// new ones away.
+struct Proxy {
+    port: u16,
+    target: Arc<AtomicU16>,
+    up: Arc<AtomicBool>,
+    stalled: Arc<AtomicBool>,
+    swallowed: Arc<Notify>,
+    cut: watch::Sender<u64>,
+}
+
+impl Proxy {
+    async fn start(target: u16) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = Self {
+            port: listener.local_addr().unwrap().port(),
+            target: Arc::new(AtomicU16::new(target)),
+            up: Arc::new(AtomicBool::new(true)),
+            stalled: Arc::new(AtomicBool::new(false)),
+            swallowed: Arc::new(Notify::new()),
+            cut: watch::channel(0).0,
+        };
+        let (target, up, stalled, swallowed, cut) = (
+            proxy.target.clone(),
+            proxy.up.clone(),
+            proxy.stalled.clone(),
+            proxy.swallowed.clone(),
+            proxy.cut.clone(),
+        );
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                if !up.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let Ok(host) =
+                    TcpStream::connect(("127.0.0.1", target.load(Ordering::SeqCst))).await
+                else {
+                    continue;
+                };
+                let (client_read, client_write) = client.into_split();
+                let (host_read, host_write) = host.into_split();
+                for (read, write) in [
+                    (Box::new(client_read) as Half, Box::new(host_write) as Sink),
+                    (Box::new(host_read), Box::new(client_write)),
+                ] {
+                    tokio::spawn(forward(
+                        read,
+                        write,
+                        stalled.clone(),
+                        swallowed.clone(),
+                        cut.subscribe(),
+                    ));
+                }
+            }
+        });
+        proxy
+    }
+
+    fn endpoint(&self) -> Endpoint {
+        Endpoint {
+            host: "127.0.0.1".into(),
+            port: self.port,
+            token: TOKEN.into(),
+        }
+    }
+
+    /// Closes every connection now open.
+    fn cut(&self) {
+        self.cut.send_modify(|n| *n += 1);
+    }
+}
+
+type Half = Box<dyn tokio::io::AsyncRead + Unpin + Send>;
+type Sink = Box<dyn tokio::io::AsyncWrite + Unpin + Send>;
+
+/// Copies until the connection ends or is cut; while stalled the bytes go nowhere.
+async fn forward(
+    mut read: Half,
+    mut write: Sink,
+    stalled: Arc<AtomicBool>,
+    swallowed: Arc<Notify>,
+    mut cut: watch::Receiver<u64>,
+) {
+    let mut buffer = vec![0u8; 16 * 1024];
+    loop {
+        tokio::select! {
+            n = read.read(&mut buffer) => match n {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    if stalled.load(Ordering::SeqCst) {
+                        swallowed.notify_one();
+                    } else if write.write_all(&buffer[..n]).await.is_err() {
+                        return;
+                    }
+                }
+            },
+            _ = cut.changed() => return,
+        }
+    }
+}
+
+fn quick() -> Options {
+    Options {
+        first_delay: Duration::from_millis(20),
+        max_delay: Duration::from_millis(200),
+        stable_after: Duration::from_millis(100),
+        request_timeout: Duration::from_secs(10),
+        open_timeout: Duration::from_secs(5),
+        ..Options::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Link {
+    Local,
+    Ws,
+}
+
+/// A client on the engine over `link`, and the proxy it goes through (the socket link only).
+async fn client(link: Link, ochre: &Ochre) -> (Client, Option<Proxy>) {
+    let handle = tokio::runtime::Handle::current();
+    match link {
+        Link::Local => (
+            Client::over(
+                crate::local::link(ochre.clone(), Scopes::owner(), &handle),
+                &handle,
+            ),
+            None,
+        ),
+        Link::Ws => {
+            let proxy = Proxy::start(serve(ochre).await).await;
+            let endpoint = proxy.endpoint();
+            (
+                ws::connect(move || Some(endpoint.clone()), &handle, quick()),
+                Some(proxy),
+            )
+        }
+    }
+}
+
+async fn with_limit<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(LIMIT, future)
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {what}"))
+}
+
+/// Waits until `ready` holds, looking again at every update.
+async fn until(client: &Client, what: &str, ready: impl Fn(&Client) -> bool) {
+    let mut updates = client.listen();
+    with_limit(what, async {
+        while !ready(client) {
+            let _ = updates.recv().await;
+        }
+    })
+    .await;
+}
+
+async fn state_is(client: &Client, what: &str, ok: impl Fn(&ConnectionState) -> bool) {
+    let mut state = client.watch_connection();
+    with_limit(what, state.wait_for(|s| ok(s))).await.unwrap();
+}
+
+async fn make_project(ochre: &Ochre, name: &str) -> ProjectId {
+    let id = ProjectId::new();
+    ochre
+        .dispatch(Command::CreateProject {
+            project_id: id.clone(),
+            name: name.into(),
+            root: std::env::temp_dir()
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+        })
+        .await
+        .unwrap();
+    id
+}
+
+async fn make_thread(ochre: &Ochre, project_id: &ProjectId) -> ThreadId {
+    let id = ThreadId::new();
+    ochre
+        .dispatch(Command::CreateThread {
+            thread_id: id.clone(),
+            project_id: project_id.clone(),
+            title: "first".into(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            permission_mode: PermissionMode::Supervised,
+            worktree: None,
+            model_options: Default::default(),
+            delegated_from: None,
+        })
+        .await
+        .unwrap();
+    id
+}
+
+async fn rename(ochre: &Ochre, thread_id: &ThreadId, title: &str) {
+    ochre
+        .dispatch(Command::RenameThread {
+            thread_id: thread_id.clone(),
+            title: title.into(),
+        })
+        .await
+        .unwrap();
+}
+
+fn title(client: &Client, thread_id: &ThreadId) -> Option<String> {
+    client.summary(thread_id).map(|s| s.thread.title)
+}
+
+#[tokio::test]
+async fn both_links_sync_answer_and_follow_a_thread() {
+    for link in [Link::Local, Link::Ws] {
+        let (_home, ochre) = engine().await;
+        let project = make_project(&ochre, "one").await;
+        let thread = make_thread(&ochre, &project).await;
+        let (client, _proxy) = client(link, &ochre).await;
+        with_limit("first sync", client.synced()).await;
+        assert_eq!(client.list_projects().len(), 1, "{link:?}");
+        assert!(matches!(
+            client.hello().await.as_deref(),
+            Some(ochre_wire::ServerMessage::Hello { protocol, .. }) if *protocol == ochre_wire::PROTOCOL
+        ));
+        assert_eq!(client.connection(), ConnectionState::Connected, "{link:?}");
+        with_limit("ping", client.call::<method::Ping>(Empty {}))
+            .await
+            .unwrap();
+        let watch = client.watch(&thread);
+        with_limit("thread", client.thread_ready(&thread)).await;
+        rename(&ochre, &thread, "second").await;
+        until(&client, "a live rename", |c| {
+            title(c, &thread).as_deref() == Some("second")
+        })
+        .await;
+        drop(watch);
+    }
+}
+
+#[tokio::test]
+async fn the_socket_resumes_after_a_drop_without_losing_or_repeating_events() {
+    let (_home, ochre) = engine().await;
+    let project = make_project(&ochre, "one").await;
+    let thread = make_thread(&ochre, &project).await;
+    let (client, proxy) = client(Link::Ws, &ochre).await;
+    let proxy = proxy.unwrap();
+    with_limit("first sync", client.synced()).await;
+    let _watch = client.watch(&thread);
+    with_limit("thread", client.thread_ready(&thread)).await;
+
+    let mut updates = client.listen();
+    rename(&ochre, &thread, "before the drop").await;
+    until(&client, "the rename", |c| {
+        title(c, &thread).as_deref() == Some("before the drop")
+    })
+    .await;
+
+    // The socket goes, and the host does not take new ones for a while.
+    proxy.up.store(false, Ordering::SeqCst);
+    proxy.cut();
+    state_is(&client, "reconnecting", |s| {
+        matches!(s, ConnectionState::Reconnecting { .. })
+    })
+    .await;
+    // A call made now fails at once instead of waiting for the socket.
+    assert_eq!(
+        client.call::<method::Ping>(Empty {}).await,
+        Err(ClientError::Closed)
+    );
+    // The replica stays readable offline, and the host moves on meanwhile.
+    assert_eq!(title(&client, &thread).as_deref(), Some("before the drop"));
+    rename(&ochre, &thread, "during the drop").await;
+    let other = make_project(&ochre, "two").await;
+    rename(&ochre, &thread, "after the drop").await;
+
+    proxy.up.store(true, Ordering::SeqCst);
+    state_is(&client, "connected again", ConnectionState::is_connected).await;
+    until(&client, "catching up", |c| {
+        title(c, &thread).as_deref() == Some("after the drop")
+            && c.list_projects().iter().any(|p| p.id == other)
+    })
+    .await;
+    // One more change shows the live stream is back too.
+    rename(&ochre, &thread, "live again").await;
+    until(&client, "live again", |c| {
+        title(c, &thread).as_deref() == Some("live again")
+    })
+    .await;
+
+    // Every event arrived once and no snapshot was needed.
+    let mut seen = Vec::new();
+    while let Ok(update) = updates.try_recv() {
+        match update {
+            ClientUpdate::Committed(events) => seen.extend(events.iter().cloned()),
+            ClientUpdate::Resync => panic!("a resume should not need a snapshot"),
+            _ => {}
+        }
+    }
+    let thread_id_of_interest = thread.clone();
+    let renames: Vec<String> = seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::ThreadUpserted { thread } if thread.id == thread_id_of_interest => {
+                Some(thread.title.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        renames,
+        [
+            "before the drop",
+            "during the drop",
+            "after the drop",
+            "live again"
+        ]
+    );
+    assert_eq!(
+        seen.iter()
+            .filter(|e| matches!(e, Event::ProjectCreated { project } if project.id == other))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_call_in_flight_when_the_socket_drops_fails_as_closed() {
+    let (_home, ochre) = engine().await;
+    let (client, proxy) = client(Link::Ws, &ochre).await;
+    let proxy = proxy.unwrap();
+    with_limit("first sync", client.synced()).await;
+    // The host stops hearing from us, so the call has no answer to wait for.
+    proxy.stalled.store(true, Ordering::SeqCst);
+    let swallowed = proxy.swallowed.clone();
+    let call = tokio::spawn({
+        let client = client.clone();
+        async move { client.call::<method::Ping>(Empty {}).await }
+    });
+    with_limit("the call leaves", swallowed.notified()).await;
+    proxy.cut();
+    assert_eq!(
+        with_limit("the call fails", call).await.unwrap(),
+        Err(ClientError::Closed)
+    );
+    proxy.stalled.store(false, Ordering::SeqCst);
+    state_is(&client, "connected again", ConnectionState::is_connected).await;
+    with_limit("a call after", client.call::<method::Ping>(Empty {}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_slow_host_times_a_call_out() {
+    let (_home, ochre) = engine().await;
+    let proxy = Proxy::start(serve(&ochre).await).await;
+    let endpoint = proxy.endpoint();
+    let options = Options {
+        request_timeout: Duration::from_millis(200),
+        ..quick()
+    };
+    let client = ws::connect(
+        move || Some(endpoint.clone()),
+        &tokio::runtime::Handle::current(),
+        options,
+    );
+    with_limit("first sync", client.synced()).await;
+    proxy.stalled.store(true, Ordering::SeqCst);
+    assert_eq!(
+        client.call::<method::Ping>(Empty {}).await,
+        Err(ClientError::Timeout)
+    );
+}
+
+#[tokio::test]
+async fn another_data_folder_replaces_the_replica_with_a_snapshot() {
+    let (_home_a, a) = engine().await;
+    let (_home_b, b) = engine().await;
+    make_project(&a, "from a").await;
+    let in_b = make_project(&b, "from b").await;
+    let (client, proxy) = client(Link::Ws, &a).await;
+    let proxy = proxy.unwrap();
+    with_limit("first sync", client.synced()).await;
+    assert_eq!(client.list_projects().len(), 1);
+
+    // Seqs of one folder mean nothing in another: the resume must start over.
+    let mut updates = client.listen();
+    proxy.target.store(serve(&b).await, Ordering::SeqCst);
+    proxy.cut();
+    until(&client, "b's project", |c| {
+        c.list_projects().iter().any(|p| p.id == in_b)
+    })
+    .await;
+    assert_eq!(client.list_projects().len(), 1);
+    let mut resynced = false;
+    while let Ok(update) = updates.try_recv() {
+        resynced |= matches!(update, ClientUpdate::Resync);
+    }
+    assert!(resynced);
+}
+
+#[tokio::test]
+async fn a_wrong_token_is_refused_until_told_to_try_again() {
+    let (_home, ochre) = engine().await;
+    let port = serve(&ochre).await;
+    let right = std::sync::Arc::new(std::sync::Mutex::new("wrong".to_owned()));
+    let token = right.clone();
+    let client = ws::connect(
+        move || {
+            Some(Endpoint {
+                host: "127.0.0.1".into(),
+                port,
+                token: token.lock().unwrap().clone(),
+            })
+        },
+        &tokio::runtime::Handle::current(),
+        quick(),
+    );
+    state_is(&client, "refused", |s| {
+        matches!(s, ConnectionState::Refused(_))
+    })
+    .await;
+    // Calls fail at once, they do not wait for a link that will not come.
+    assert_eq!(
+        client.call::<method::Ping>(Empty {}).await,
+        Err(ClientError::Closed)
+    );
+    *right.lock().unwrap() = TOKEN.to_owned();
+    client.reconnect();
+    state_is(&client, "connected", ConnectionState::is_connected).await;
+    with_limit("first sync", client.synced()).await;
+    with_limit("a call", client.call::<method::Ping>(Empty {}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_session_without_the_scope_is_refused_the_method_not_the_link() {
+    let (_home, ochre) = engine().await;
+    let port = serve(&ochre).await;
+    let token = tokio::task::spawn_blocking(move || {
+        let post = |path: &str, bearer: Option<&str>, body: serde_json::Value| {
+            let mut request = ureq::post(format!("http://127.0.0.1:{port}{path}"))
+                .content_type("application/json");
+            if let Some(bearer) = bearer {
+                request = request.header("Authorization", format!("Bearer {bearer}"));
+            }
+            let text = request
+                .send(body.to_string())
+                .unwrap()
+                .body_mut()
+                .read_to_string()
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()
+        };
+        let grant = post(
+            "/api/auth/grants",
+            Some(TOKEN),
+            json!({ "label": "reader", "scopes": ["read"] }),
+        );
+        let paired = post(
+            "/api/auth/pair",
+            None,
+            json!({ "secret": grant["secret"], "scopes": null }),
+        );
+        paired["token"].as_str().unwrap().to_owned()
+    })
+    .await
+    .unwrap();
+    let client = ws::connect(
+        move || {
+            Some(Endpoint {
+                host: "127.0.0.1".into(),
+                port,
+                token: token.clone(),
+            })
+        },
+        &tokio::runtime::Handle::current(),
+        quick(),
+    );
+    with_limit("first sync", client.synced()).await;
+    let refused = client.call_raw("project_new", json!({})).await.unwrap_err();
+    assert!(
+        matches!(&refused, ClientError::Wire(e) if e.code == "forbidden"),
+        "{refused:?}"
+    );
+    assert!(client.connection().is_connected());
+}
+
+/// A host that says hello in another protocol version.
+async fn old_host() -> (u16, Arc<AtomicU16>) {
+    use futures_util::SinkExt;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let opened = Arc::new(AtomicU16::new(0));
+    let count = opened.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut first = [0u8; 4];
+            stream.peek(&mut first).await.unwrap();
+            if &first == b"POST" {
+                let mut head = vec![0u8; 4096];
+                let _ = stream.read(&mut head).await.unwrap();
+                let body = r#"{"ticket":"t"}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+                continue;
+            }
+            count.fetch_add(1, Ordering::SeqCst);
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let hello = ochre_wire::ServerMessage::Hello {
+                protocol: ochre_wire::PROTOCOL + 1,
+                host_id: "h".into(),
+                home_id: "x".into(),
+                features: vec![],
+            };
+            let _ = socket
+                .send(tokio_tungstenite::tungstenite::Message::text(
+                    serde_json::to_string(&hello).unwrap(),
+                ))
+                .await;
+            // Held open: the client must be the one to leave.
+            tokio::spawn(async move {
+                let _socket = socket;
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    (port, opened)
+}
+
+#[tokio::test]
+async fn a_host_with_another_protocol_version_is_not_used() {
+    let (port, opened) = old_host().await;
+    let client = ws::connect(
+        move || {
+            Some(Endpoint {
+                host: "127.0.0.1".into(),
+                port,
+                token: TOKEN.into(),
+            })
+        },
+        &tokio::runtime::Handle::current(),
+        quick(),
+    );
+    state_is(&client, "incompatible", |s| {
+        matches!(s, ConnectionState::Incompatible { .. })
+    })
+    .await;
+    assert_eq!(
+        client.connection(),
+        ConnectionState::Incompatible {
+            host: ochre_wire::PROTOCOL + 1,
+            client: ochre_wire::PROTOCOL
+        }
+    );
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        client.call::<method::Ping>(Empty {}).await,
+        Err(ClientError::Closed)
+    );
+    // It is not retried by itself; only a person's retry tries again.
+    client.reconnect();
+    let mut state = client.watch_connection();
+    with_limit(
+        "a second try",
+        state.wait_for(|s| matches!(s, ConnectionState::Connecting)),
+    )
+    .await
+    .unwrap();
+    state_is(&client, "incompatible again", |s| {
+        matches!(s, ConnectionState::Incompatible { .. })
+    })
+    .await;
+    assert_eq!(opened.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn an_owner_that_starts_late_is_found_by_the_backoff() {
+    let (_home, ochre) = engine().await;
+    let proxy = Proxy::start(serve(&ochre).await).await;
+    proxy.up.store(false, Ordering::SeqCst);
+    let endpoint = proxy.endpoint();
+    let client = ws::connect(
+        move || Some(endpoint.clone()),
+        &tokio::runtime::Handle::current(),
+        quick(),
+    );
+    state_is(
+        &client,
+        "failing",
+        |s| matches!(s, ConnectionState::Reconnecting { attempt, .. } if *attempt >= 2),
+    )
+    .await;
+    proxy.up.store(true, Ordering::SeqCst);
+    with_limit("first sync", client.synced()).await;
+    assert!(client.connection().is_connected());
+}

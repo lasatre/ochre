@@ -46,6 +46,16 @@ pub(crate) struct Terminals {
 }
 
 impl Terminals {
+    /// Every terminal this client holds a copy of.
+    pub(crate) fn followed(&self) -> Vec<(ThreadId, String)> {
+        self.by_terminal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect()
+    }
+
     /// Takes a pushed frame in; `false` when it is a delta the copy cannot apply.
     pub(crate) fn take(&self, frame: &TerminalFrame) -> bool {
         let mut all = self.by_terminal.lock().unwrap_or_else(|e| e.into_inner());

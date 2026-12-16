@@ -245,7 +245,9 @@ impl Session {
                             break;
                         }
                         at = seq;
-                        if event_thread(&event) == Some(thread_id) {
+                        // The shell stream carries the shell events; a client that resumed both
+                        // would see them twice.
+                        if event_thread(&event) == Some(thread_id) && !is_shell_event(&event) {
                             events.push(event);
                         }
                     }

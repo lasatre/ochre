@@ -57,3 +57,5 @@ pub fn router(ochre: Ochre, token: String) -> Router {
 mod auth_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ws_tests;

@@ -199,6 +199,9 @@ pub struct WireError {
     pub data: Option<Value>,
 }
 
+/// The code a transport gives the calls a dropped connection left unanswered.
+pub const DISCONNECTED: &str = "disconnected";
+
 impl WireError {
     pub fn new(code: &str, message: impl Into<String>) -> Self {
         Self {

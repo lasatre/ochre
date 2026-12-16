@@ -99,6 +99,11 @@ pub fn desktop(
         link = Some(ui_args[at + 1].clone());
         ui_args.drain(at..=at + 1);
     }
+    // `OCHRE_UI_LINK=ws` attaches to an owner that already runs, over its WebSocket; anything
+    // else (`local`, `auto`, unset) starts the owner here and uses the in-process link.
+    if std::env::var("OCHRE_UI_LINK").is_ok_and(|v| v.eq_ignore_ascii_case("ws")) {
+        return attach(rt, ui_args, link);
+    }
     let (ochre, _lock) = rt.block_on(owner::become_owner(0))?;
     if let Some(link) = link {
         ochre.queue_prompt_link(&link);
@@ -112,6 +117,47 @@ pub fn desktop(
     client.refresh_blocking();
     client.synced_blocking(std::time::Duration::from_secs(10));
     let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(ochre.config().home.clone()));
+    ochre_ui::run(client, platform, handle, ui_args)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The window as a client of the owner that already runs (`OCHRE_UI_LINK=ws`).
+#[cfg(feature = "ui")]
+fn attach(
+    rt: &tokio::runtime::Runtime,
+    ui_args: Vec<String>,
+    link: Option<String>,
+) -> anyhow::Result<ExitCode> {
+    let home = ochre_engine::paths::home();
+    let handle = rt.handle().clone();
+    let running = owner::read_endpoint();
+    if !rt.block_on(async {
+        match &running {
+            Some(endpoint) => owner::alive(endpoint).await,
+            None => false,
+        }
+    }) {
+        anyhow::bail!(
+            "OCHRE_UI_LINK=ws needs a running Ochre for {}; start one with `ochre serve`",
+            home.display()
+        );
+    }
+    if let Some(link) = link {
+        rt.block_on(forward_link(&link))
+            .map_err(anyhow::Error::msg)?;
+    }
+    let client = ochre_client::ws::connect_home(&home, &handle, Default::default());
+    // Waits for the connection like the in-process link's first frame does; a host that does
+    // not answer shows its state instead of an empty window.
+    client.synced_blocking(std::time::Duration::from_secs(10));
+    if !client.connection().is_connected() {
+        anyhow::bail!(
+            "could not connect to the running Ochre: {:?}",
+            client.connection()
+        );
+    }
+    client.refresh_blocking();
+    let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(home));
     ochre_ui::run(client, platform, handle, ui_args)?;
     Ok(ExitCode::SUCCESS)
 }

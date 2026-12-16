@@ -27,7 +27,7 @@ ochre-engine.workspace = true
 ochre-mcp.workspace = true
 ochre-host.workspace = true
 ochre-ui = { path = "../ochre-ui", optional = true }
-ochre-client = { workspace = true, optional = true }
+ochre-client = { workspace = true, optional = true, features = ["ws"] }
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
