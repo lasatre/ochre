@@ -35,7 +35,7 @@ keys.rs	0	4
 labels.rs	0	1
 lib.rs	0	1
 links_ui.rs	0	1
-mcp_app_ui.rs	3	5
+mcp_app_ui.rs	1	5
 message_actions.rs	3	0
 notify_ui.rs	3	1
 open_in.rs	0	1

@@ -8,9 +8,9 @@ use crate::client::Client;
 use ochre_core::{ProjectId, ThreadId};
 use ochre_wire::method;
 use ochre_wire::preview::{
-    AdjustParams, BrowserHistory, CloseParams, FaviconParams, HistoryEntry, OpenParams,
-    PreviewPatch, PreviewRegistry, PreviewTab, RecordingTab, ReportParams, TabParams, TabReport,
-    TabsView, TitleParams, VisitParams,
+    AdjustParams, BrowserHistory, CloseParams, FaviconParams, PreviewPatch, PreviewRegistry,
+    PreviewTab, RecordingTab, ReportParams, TabParams, TabReport, TabsView, TitleParams,
+    VisitParams,
 };
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
@@ -128,7 +128,7 @@ impl Client {
         profile: Option<&str>,
     ) -> Result<PreviewTab, String> {
         let tab = self
-            .call_blocking::<method::PreviewOpen>(OpenParams {
+            .call_blocking::<method::PreviewOpen>(ochre_wire::preview::OpenParams {
                 thread: thread.clone(),
                 input: input.map(str::to_owned),
                 profile: profile.map(str::to_owned),
@@ -221,7 +221,7 @@ impl Client {
     /// The pages a project's previews visited, newest first. The first read of a project asks the
     /// host (blocking); the copy follows this client's own visits after that.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn browser_history(&self, project: &ProjectId) -> Vec<HistoryEntry> {
+    pub fn browser_history(&self, project: &ProjectId) -> Vec<ochre_wire::preview::HistoryEntry> {
         let known = self
             .inner
             .preview

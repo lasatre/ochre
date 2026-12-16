@@ -647,11 +647,16 @@ impl AppState {
                 let _ = reply.send(());
             }
             AppEvent::SendMessage(text, reply) => {
-                let thread = dialog.row.thread.clone();
-                let ochre = self.ochre.clone();
+                let thread_id = dialog.row.thread.clone();
+                let client = self.client.clone();
                 self.rt_handle().spawn(async move {
-                    let sent = ochre.send(&thread, &text).await;
-                    let _ = reply.send(sent.map(|_| ()).map_err(|e| e.to_string()));
+                    let sent = client
+                        .call::<ochre_wire::method::Send>(ochre_wire::SendParams {
+                            thread_id,
+                            text,
+                        })
+                        .await;
+                    let _ = reply.send(sent.map(|_| ()).map_err(|e| e.message()));
                 });
             }
             AppEvent::DisplayMode {
