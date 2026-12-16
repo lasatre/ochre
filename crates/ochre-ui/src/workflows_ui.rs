@@ -52,6 +52,9 @@ pub(crate) struct WorkflowsPage {
     reason: TextEdit,
     error: Option<String>,
     defs: Option<Box<Definitions>>,
+    /// Titles of the runs that thread chips name, and the runs already asked for.
+    chip_titles: std::collections::BTreeMap<String, String>,
+    chip_asked: std::collections::BTreeSet<String>,
 }
 
 const STARTER: &str = "const { workflow, step, ask, stop, title } = T3;\n\nworkflow(\n  \"my-workflow\",\n  { version: 1, payload: Schema.Struct({ name: Schema.String }) },\n  Effect.fn(function* (payload) {\n    yield* title(`Hello ${payload.name}`);\n    const answer = yield* ask(\"ok\", { title: `Run for ${payload.name}?`, choices: [\"Yes\", \"No\"] });\n    if (Option.isNone(answer) || answer.value.choice === \"No\") return yield* stop(\"declined\");\n    return yield* step(\"done\", { returns: Schema.String }, Effect.succeed(`Hello ${payload.name}`));\n  }),\n);\n";
@@ -1149,14 +1152,51 @@ fn source_field(d: &Definitions, kit: &Kit) -> El {
         .child(col().w_full().padding(10.0).child(field))
 }
 
+impl AppState {
+    /// Asks the host for the title of the run the open thread belongs to, once per run.
+    pub(crate) fn load_workflow_chip_title(&mut self) {
+        let Some(link) = self
+            .thread
+            .as_ref()
+            .and_then(|thread| thread.summary.thread.workflow.as_ref())
+        else {
+            return;
+        };
+        let run_id = link.run_id.clone();
+        if !self.workflows.chip_asked.insert(run_id.clone()) {
+            return;
+        }
+        let client = self.client.clone();
+        self.spawn_message(async move {
+            let title = client
+                .call::<method::WorkflowsViewMethod>(ViewParams {
+                    show_skipped: false,
+                    selected: Some(run_id.clone()),
+                })
+                .await
+                .ok()
+                .and_then(|view| view.view)
+                .map(|view| view.run.title);
+            crate::app::Incoming::WorkflowChipTitle(run_id, title)
+        });
+    }
+
+    pub(crate) fn workflow_chip_title(&mut self, run_id: String, title: Option<String>) {
+        // A run the host does not know keeps the chip's id as its name.
+        if let Some(title) = title {
+            self.workflows.chip_titles.insert(run_id, title);
+        }
+    }
+}
+
 /// The header chip of a workflow agent's thread: back to its run.
 pub(crate) fn thread_chip(state: &AppState, kit: &Kit) -> Option<El> {
     let link = state.thread.as_ref()?.summary.thread.workflow.clone()?;
     let title = state
-        .ochre
-        .workflows()
-        .and_then(|e| e.run(&link.run_id).ok())
-        .map(|v| v.run.title)
+        .workflows
+        .chip_titles
+        .get(&link.run_id)
+        .cloned()
         .unwrap_or_else(|| link.run_id.clone());
     let run = link.run_id;
     Some(

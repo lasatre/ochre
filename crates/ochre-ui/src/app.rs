@@ -52,6 +52,8 @@ pub(crate) enum Incoming {
     Update(Update),
     /// The replica took in new summaries of these threads.
     Summaries(Vec<ThreadId>),
+    /// The title of the workflow run a thread chip names, if the host knows the run.
+    WorkflowChipTitle(String, Option<String>),
     /// The machine's power and lock state was read.
     HostPower(ochre_wire::background::Host),
     /// A look for a newer provider version finished.
@@ -1461,6 +1463,10 @@ impl AppState {
                         }
                     }
                 }
+                Incoming::WorkflowChipTitle(run_id, title) => {
+                    changed = true;
+                    self.workflow_chip_title(run_id, title);
+                }
                 Incoming::Summaries(ids) => {
                     changed = true;
                     refresh = true;
@@ -2180,6 +2186,7 @@ impl AppState {
             self.terminal_panes = crate::terminals::Panes::default();
         }
         self.refresh_live_session();
+        self.load_workflow_chip_title();
         if self.selected != self.suggestion_asked {
             self.suggestion_asked.clone_from(&self.selected);
             if let Some(id) = self.selected.clone() {
@@ -3976,7 +3983,7 @@ impl AppState {
             })
             .collect();
         // T3's error for a file that went missing while the answer was drafted; the answer stays.
-        let dir = self.ochre.attachments_dir();
+        let dir = self.platform.attachments_dir();
         if let Some(gone) = files
             .values()
             .flatten()

@@ -59,6 +59,12 @@ pub trait Platform: Send + Sync {
     /// Brings this app's window to the front.
     fn focus_own_window(&self);
 
+    /// Where the host keeps attachments, when this window can read the folder itself (it runs
+    /// beside the host).
+    fn attachments_dir(&self) -> std::path::PathBuf {
+        self.data_dir().join("attachments")
+    }
+
     /// The voice fake when headless runs ask for it.
     fn voice_fake(&self) -> Option<VoiceFake>;
 }

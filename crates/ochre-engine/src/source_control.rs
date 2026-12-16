@@ -90,22 +90,7 @@ pub(crate) fn lookup_pr(
     Ok(prs.into_iter().find(|p| p.head_ref == branch))
 }
 
-/// Where a new repository is published: GitHub, or GitLab's default host (`GITLAB_HOST`).
-pub fn publish_host(provider: crate::forge::ForgeKind) -> String {
-    match provider {
-        crate::forge::ForgeKind::GitLab => std::env::var("GITLAB_HOST")
-            .ok()
-            .map(|h| {
-                h.trim()
-                    .trim_start_matches("https://")
-                    .trim_end_matches('/')
-                    .to_owned()
-            })
-            .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| "gitlab.com".to_owned()),
-        _ => "github.com".to_owned(),
-    }
-}
+pub use ochre_wire::source_control::publish_host;
 
 /// The checkout's status (T3's `vcs.refreshStatus`): `remote` also fetches the upstream (at
 /// most every 15 s) and looks up the branch's pull request (cached).

@@ -267,16 +267,16 @@ impl AppState {
             false,
             Cta::None,
         );
-        let (ochre, link) = (self.ochre.clone(), link.to_owned());
+        let (client, link) = (self.client.clone(), link.to_owned());
         self.spawn_message(async move {
-            let result = async {
-                std::fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
-                ochre
-                    .clone_project(&url, &parent.to_string_lossy())
-                    .await
-                    .map_err(|e| e.to_string())
-            }
-            .await;
+            let result = client
+                .call::<ochre_wire::method::ProjectClone>(ochre_wire::projects::CloneParams {
+                    url,
+                    parent: parent.to_string_lossy().into_owned(),
+                })
+                .await
+                .map(|created| created.project_id)
+                .map_err(|e| crate::client_calls::engine_text(&e));
             Incoming::LinkCloned { link, result }
         });
     }

@@ -197,3 +197,20 @@ pub struct DetailParams {
     pub root: Root,
     pub number: u64,
 }
+
+/// Where a new repository is published: GitHub, or GitLab's default host (`GITLAB_HOST`).
+pub fn publish_host(provider: ForgeKind) -> String {
+    match provider {
+        ForgeKind::GitLab => std::env::var("GITLAB_HOST")
+            .ok()
+            .map(|h| {
+                h.trim()
+                    .trim_start_matches("https://")
+                    .trim_end_matches('/')
+                    .to_owned()
+            })
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "gitlab.com".to_owned()),
+        _ => "github.com".to_owned(),
+    }
+}

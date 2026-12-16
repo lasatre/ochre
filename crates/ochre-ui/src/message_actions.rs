@@ -399,7 +399,7 @@ impl AppState {
         if let Some(thread) = url.strip_prefix(crate::view::THREAD_CHIP) {
             self.open_thread_chip(ochre_core::ThreadId::from(thread), tx.mods().cmd, tx);
         } else if let Some(file) = url.strip_prefix(ATTACHMENT_LINK) {
-            let path = self.ochre.attachments_dir().join(file);
+            let path = self.platform.attachments_dir().join(file);
             let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
             let _ = tx.open_url(&url);
         } else if url == LABEL_LINK {

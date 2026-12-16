@@ -2631,7 +2631,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                         .key("git-publish-repo"),
                 )
                 .child(
-                    text(ochre_engine::source_control::publish_host(p.kind))
+                    text(ochre_wire::source_control::publish_host(p.kind))
                         .font(kit.ty.small)
                         .color(kit.c.text_muted),
                 )

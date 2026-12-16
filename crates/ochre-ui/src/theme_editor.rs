@@ -320,7 +320,7 @@ impl ThemeDraft {
         }
         let id = themes::id_from_name(name);
         state
-            .ochre
+            .client
             .custom_themes()
             .iter()
             .find(|t| {

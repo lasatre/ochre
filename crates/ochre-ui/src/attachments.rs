@@ -304,7 +304,7 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
     if refs.is_empty() {
         return None;
     }
-    let dir = state.ochre.attachments_dir();
+    let dir = state.platform.attachments_dir();
     let gallery: Vec<(String, String)> = refs
         .iter()
         .filter(|r| image_type(&r.file).is_some())

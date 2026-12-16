@@ -902,6 +902,10 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::projects::CloneParams,
     ) -> Result<ochre_wire::projects::Created, WireError> {
+        // A clone lands in a folder that may not exist yet (the prompt link's `projects`).
+        if !p.parent.trim().is_empty() {
+            let _ = tokio::fs::create_dir_all(&p.parent).await;
+        }
         let project_id = ctx
             .ochre
             .clone_project(&p.url, &p.parent)

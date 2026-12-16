@@ -1439,7 +1439,7 @@ fn webhook_fields(state: &AppState, e: &ScheduleEditor, mut body: El, kit: &Kit)
 pub(crate) fn other_dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     if let Some((what, id)) = &state.schedule_confirm {
         let title = state
-            .ochre
+            .client
             .scheduled_task(id)
             .map(|t| t.title)
             .unwrap_or_default();
@@ -1673,7 +1673,7 @@ pub(crate) fn automation_row(
     let key = format!("automation-{item_id}");
     let open = state.expanded.contains(&key);
     let title = state
-        .ochre
+        .client
         .scheduled_task(task_id)
         .map(|t| t.title)
         .unwrap_or_else(|| prompt.lines().next().unwrap_or_default().to_owned());
