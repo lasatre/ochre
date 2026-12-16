@@ -193,6 +193,28 @@ sleep 2
 stop_owner "$home8"
 files_dir="$(cygpath -m "$run/files" 2>/dev/null || echo "$run/files")"
 
+# A ninth home for tasks and subagents: a thread that delegated a task (a child thread), a thread
+# that ran a provider subagent, a supervised thread the delegating script asks for a write, a thread
+# that runs a scheduled task (bound to it) and a second thread to leave unread. The ids of the children
+# are found once from the sidebar.
+home9="$run/home9"; mkdir -p "$home9" "$run/repo-dg"
+(cd "$run/repo-dg" && git init -q . && printf 'fn main() {}\n' > main.rs && git add . && git -c user.name=t -c user.email=t@t commit -qm init)
+nine() { OCHRE_HOME="$(winpath "$home9")" env "${iso[@]}" "$exe" "$@" 2>/dev/null; }
+project9="$(nine project create "$(winpath "$run/repo-dg")" | field project_id)"
+thread9="$(nine thread launch --project "$project9" --wait "delegate:look around the repository" | field thread_id)"
+thread9s="$(nine thread launch --project "$project9" --wait "subagent" | field thread_id)"
+thread9w="$(nine thread launch --project "$project9" --permission-mode supervised --wait "hello" | field thread_id)"
+sleep 3
+stop_owner "$home9"
+# The task rows' keys hold the ids of their items, which are new on every seed: find them once.
+child_row() {
+  printf '{"events":[{"t":0.3,"type":"tap","key":"thread-%s"},{"t":4.0,"type":"mark","name":"find"}]}' "$1" > "$run/out/child-find.json"
+  OCHRE_HOME="$(winpath "$home9")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/child-find.json")" --tree "$(winpath "$run/out/child-find.tree.json")" \
+    --at mark:find --size 1280x800 >/dev/null 2>&1
+  grep -oE '"key": *"subagent-elapsed-[0-9a-f-]{36}"' "$run/out/child-find.tree.json" | head -1 | grep -oE '[0-9a-f]{8}-[0-9a-f-]{27}'
+}
+task_item="$(child_row "$thread9")"; sub_item="$(child_row "$thread9s")"
+
 fail=0
 # run_script <script file> <home> <project> <thread>
 run_script() {
@@ -200,7 +222,7 @@ run_script() {
   name="$(basename "$script" .json)"; tag="$name${mark:+@$mark}"
   # OCHRE_ONLY=<regex> runs only the scripts whose name matches (for iterating on one).
   if [ -n "${OCHRE_ONLY:-}" ] && ! [[ "$name" =~ $OCHRE_ONLY ]]; then return; fi
-  sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g" "$script" > "$run/out/$name.json"
+  sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g; s/TASK_ITEM/${task_item:-none}/g; s/SUB_ITEM/${sub_item:-none}/g" "$script" > "$run/out/$name.json"
   rm -f "$run/out/$tag.terms.raw.json"
   OCHRE_UI_TERMINAL_DUMP="$(winpath "$run/out/$tag.terms.raw.json")" OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
     ${mark:+--at mark:$mark} --size 1280x800 >/dev/null 2>"$run/out/$tag.err"
@@ -261,7 +283,7 @@ for script in "$here"/*.json; do
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments) continue ;; esac
+  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -327,11 +349,20 @@ for name in html-rows mcp-app; do
 done
 # Approvals, a revert from a message and a fork run against the seventh home, each mark from a fresh copy (they change the thread).
 # approval answers the thread that waits; the others use the one with two turns.
-for name in approval revert fork side-chat; do
+for name in approval revert fork side-chat thread-menu diff-turns; do
   t="$thread7"; [ "$name" = approval ] && t="$thread7b"
   for mark in $(grep -oE '"mark", *"name": *"[a-z-]+"|"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
     rm -rf "$run/home7x"; cp -r "$home7" "$run/home7x"
     run_script "$here/$name.json" "$run/home7x" "$project7" "$t" "$mark"
+  done
+done
+# Tasks and subagents run against the ninth home, each mark from a fresh copy (opening a child marks it seen).
+# The parent is the thread that delegated or ran the subagent; the approval script asks a supervised thread to delegate a write.
+for name in task-rows subagent-rows family-approval; do
+  t="$thread9"; [ "$name" = subagent-rows ] && t="$thread9s"; [ "$name" = family-approval ] && t="$thread9w"
+  for mark in $(grep -oE '"mark", *"name": *"[a-z-]+"|"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    rm -rf "$run/home9x"; cp -r "$home9" "$run/home9x"
+    run_script "$here/$name.json" "$run/home9x" "$project9" "$t" "$mark"
   done
 done
 # The sidebar shelves and the composer run against the eighth home, each mark from a fresh copy

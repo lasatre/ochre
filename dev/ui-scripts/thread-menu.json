@@ -1,0 +1,7 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},
+{"t":2.0,"type":"tap","key":"thread-actions"},
+{"t":2.8,"type":"mark","name":"menu"},
+{"t":3.0,"type":"menu-pick","id":"tools"},
+{"t":4.0,"type":"mark","name":"tools"},
+{"t":4.2,"type":"tap","key":"thread-tool-skill-doc-writer-switch"},
+{"t":5.2,"type":"mark","name":"toggled"}]}

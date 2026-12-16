@@ -1,0 +1,1 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":1.0,"type":"mark","name":"row"},{"t":1.2,"type":"key","cmd":true,"name":"d"},{"t":4.0,"type":"mark","name":"panel"},{"t":4.2,"type":"tap","key":"diff-scope-trigger"},{"t":5.5,"type":"mark","name":"scopes"},{"t":5.7,"type":"tap","key":"diff-scope-latest-turn"},{"t":8.0,"type":"mark","name":"latest"}]}

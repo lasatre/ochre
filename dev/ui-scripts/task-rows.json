@@ -1,0 +1,6 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},
+{"t":3.0,"type":"mark","name":"parent"},
+{"t":3.2,"type":"tap","key":"TASK_ITEM"},
+{"t":6.0,"type":"mark","name":"child"},
+{"t":6.2,"type":"tap","key":"toggle-thread-details"},
+{"t":7.5,"type":"mark","name":"relations"}]}
