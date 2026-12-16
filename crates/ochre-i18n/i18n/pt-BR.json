@@ -900,7 +900,6 @@
   "4314e052a3524c51": "Favoritos",
   "431c7cd6d50102b7": "Remove worktrees sem uso quando threads ativas ou arquivadas são excluídas. Worktrees com alterações locais são mantidos.",
   "431f261556bd1db8": "Automático",
-  "4333d220c55ba5e4": "Falha na consulta ao workspace.",
   "4350ab8128b18105": "Fazer pull",
   "435dd01dc4455e95": "Tokens processados por hora, por provedor",
   "43a18c0bc37988f4": "Novos commits foram enviados. Um merge ou uma revisão ainda se aplica a {sha}.",

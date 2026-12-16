@@ -900,7 +900,6 @@
   "4314e052a3524c51": "Favoriter",
   "431c7cd6d50102b7": "Ta bort oanvända worktrees när aktiva eller arkiverade trådar tas bort. Worktrees med lokala ändringar behålls.",
   "431f261556bd1db8": "Auto",
-  "4333d220c55ba5e4": "Frågan mot arbetsytan misslyckades.",
   "4350ab8128b18105": "Pulla",
   "435dd01dc4455e95": "Bearbetade token per timme per leverantör",
   "43a18c0bc37988f4": "Nya commits har pushats. En merge eller granskning gäller fortfarande {sha}.",

@@ -900,7 +900,6 @@
   "4314e052a3524c51": "Favoritos",
   "431c7cd6d50102b7": "Quita los worktrees sin uso cuando se eliminan hilos activos o archivados. Se conservan los worktrees con cambios locales.",
   "431f261556bd1db8": "Automático",
-  "4333d220c55ba5e4": "Falló la consulta al espacio de trabajo.",
   "4350ab8128b18105": "Hacer pull",
   "435dd01dc4455e95": "Tokens procesados por hora y proveedor",
   "43a18c0bc37988f4": "Se enviaron nuevos commits. Una fusión o revisión sigue aplicándose a {sha}.",

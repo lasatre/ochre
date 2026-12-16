@@ -900,7 +900,6 @@
   "4314e052a3524c51": "Favoris",
   "431c7cd6d50102b7": "Supprime les worktrees inutilisés quand des fils actifs ou archivés sont supprimés. Les worktrees avec des modifications locales sont conservés.",
   "431f261556bd1db8": "Auto",
-  "4333d220c55ba5e4": "Échec de la requête sur l’espace de travail.",
   "4350ab8128b18105": "Tirer",
   "435dd01dc4455e95": "Tokens traités par heure et par fournisseur",
   "43a18c0bc37988f4": "De nouveaux commits ont été poussés. Une fusion ou une revue s’applique toujours à {sha}.",

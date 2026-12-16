@@ -900,7 +900,6 @@
   "4314e052a3524c51": "Favoriten",
   "431c7cd6d50102b7": "Ungenutzte Worktrees entfernen, wenn aktive oder archivierte Threads gelöscht werden. Worktrees mit lokalen Änderungen bleiben erhalten.",
   "431f261556bd1db8": "Automatisch",
-  "4333d220c55ba5e4": "Abfrage des Arbeitsbereichs fehlgeschlagen.",
   "4350ab8128b18105": "Pullen",
   "435dd01dc4455e95": "Verarbeitete Tokens pro Stunde nach Anbieter",
   "43a18c0bc37988f4": "Neue Commits wurden gepusht. Ein Merge oder Review gilt weiterhin für {sha}.",
