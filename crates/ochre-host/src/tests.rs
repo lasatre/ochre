@@ -3135,3 +3135,38 @@ async fn thread_commands_run_on_the_host_and_a_window_cannot_delegate_or_claim_a
     };
     assert_eq!(error.unwrap().code, "forbidden");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_host_says_where_an_unreadable_settings_file_went_and_what_a_new_thread_starts_with() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("settings.json"), "{ not json").unwrap();
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(home.path().join("no-such-claude")),
+        opencode_binary: Some(home.path().join("no-such-opencode")),
+        gh_binary: Some(home.path().join("no-such-gh")),
+        glab_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let slices = call(&ctx, "bootstrap", Value::Null).await.unwrap();
+    let moved = slices["host"]["settings_recovered"].as_str().unwrap();
+    assert!(moved.contains("settings"), "{moved}");
+    assert_eq!(
+        Some(moved.to_owned()),
+        ochre.settings_recovered().map(|p| p.display().to_string())
+    );
+
+    let chosen = call(&ctx, "new_thread_model", json!({})).await.unwrap();
+    let (provider, model, effort) = ochre.new_thread_model(None);
+    assert_eq!(chosen["provider"], json!(provider));
+    assert_eq!(chosen["model"], json!(model));
+    assert_eq!(chosen["effort"], json!(effort));
+}

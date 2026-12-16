@@ -1036,12 +1036,12 @@ impl AppState {
     /// T3's "Could not read settings" gate, as a toast: Ochre starts on defaults and says
     /// where the unreadable file went.
     pub(crate) fn warn_settings_recovered(&mut self) {
-        let Some(path) = self.ochre.settings_recovered().map(|p| p.to_owned()) else {
+        let Some(path) = self.client.host_info().settings_recovered else {
             return;
         };
         let moved = t!(
             "The file was moved to {path}; Ochre started with default settings.",
-            path = path.display().to_string()
+            path = path.as_str()
         );
         self.toast_with(
             t!("Could not read settings"),
@@ -1052,7 +1052,7 @@ impl AppState {
             true,
             vec![(
                 crate::browser_capture::reveal_label(),
-                crate::fanout::ToastAction::RevealSettings(path),
+                crate::fanout::ToastAction::RevealSettings(std::path::PathBuf::from(&path)),
             )],
         );
     }

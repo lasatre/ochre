@@ -368,6 +368,9 @@ pub struct HostInfo {
     pub home: String,
     /// The port of the host's MCP server; 0 when it listens on none.
     pub mcp_port: u16,
+    /// Where the unreadable `settings.json` of this run was moved (the host started on defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_recovered: Option<String>,
 }
 
 /// Where another app reaches the host's MCP server, with the token that opens it.

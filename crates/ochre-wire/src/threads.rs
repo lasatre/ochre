@@ -311,6 +311,23 @@ pub struct SoleWorktree {
     pub path: Option<String>,
 }
 
+/// `new_thread_model`'s arguments: the project the draft is for (none: the global settings).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewThreadModelParams {
+    #[serde(default)]
+    pub project: Option<ProjectId>,
+}
+
+/// The agent, model and effort a new thread starts with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewThreadModel {
+    pub provider: ProviderKind,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
 /// A tool approval a thread's task, subagent or side chat is waiting on, with the title of the
 /// thread that asks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -213,6 +213,10 @@ mod handlers {
             host: HostInfo {
                 home: ctx.ochre.config().home.display().to_string(),
                 mcp_port: ctx.ochre.config().mcp_port,
+                settings_recovered: ctx
+                    .ochre
+                    .settings_recovered()
+                    .map(|path| path.display().to_string()),
             },
         })
     }
@@ -577,6 +581,18 @@ mod handlers {
             .await
             .map_err(error)?;
         Ok(Empty {})
+    }
+
+    pub async fn new_thread_model(
+        ctx: &Ctx,
+        p: threads::NewThreadModelParams,
+    ) -> Result<threads::NewThreadModel, WireError> {
+        let (provider, model, effort) = ctx.ochre.new_thread_model(p.project.as_ref());
+        Ok(threads::NewThreadModel {
+            provider,
+            model,
+            effort,
+        })
     }
 
     pub async fn thread_family_requests(

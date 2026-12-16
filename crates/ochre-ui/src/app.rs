@@ -838,7 +838,7 @@ impl AppState {
         crate::diff_sources::set_files_collapsed(settings.diffs.files_collapsed);
         crate::shelf::set_working_shelf(settings.working_shelf);
         crate::shelf::set_snooze_presets(&settings.snooze_presets);
-        let (draft_provider, draft_model, draft_effort) = ochre.new_thread_model(None);
+        let (draft_provider, draft_model, draft_effort) = client.new_thread_model(None);
         let permission_mode = if ochre_engine::provider::capabilities(draft_provider)
             .permission_modes
             .contains(&settings.default_permission_mode)
@@ -2477,7 +2477,7 @@ impl AppState {
             None => self.settings.clone(),
         };
         // T3's fallback model stands in while the default agent is out of usage.
-        let (provider, model, effort) = self.ochre.new_thread_model(self.draft_project.as_ref());
+        let (provider, model, effort) = self.client.new_thread_model(self.draft_project.as_ref());
         self.draft_provider = provider;
         // T3's default is full access; an agent without it starts supervised.
         self.permission_mode = if ochre_engine::provider::capabilities(provider)

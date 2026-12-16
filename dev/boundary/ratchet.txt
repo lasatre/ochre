@@ -1,7 +1,7 @@
 # file<TAB>facade calls<TAB>ochre_engine paths
 actions.rs	0	1
 annotation_card.rs	0	1
-app.rs	14	31
+app.rs	12	31
 archive_page.rs	0	1
 attachments.rs	2	3
 background_ui.rs	0	1
@@ -28,7 +28,6 @@ html_dialog.rs	0	5
 html_row.rs	1	0
 issue_detail.rs	2	1
 issue_settings.rs	0	1
-keybindings_ui.rs	1	0
 keys.rs	0	4
 labels.rs	0	1
 lib.rs	0	1

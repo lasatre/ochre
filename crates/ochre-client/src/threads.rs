@@ -408,6 +408,31 @@ impl Client {
         .map(|_| ())
     }
 
+    /// What a new thread starts with: the project's agent and model, or the fallback while the
+    /// default agent is out of usage. Waits for the host, so ask when a draft opens, not per frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new_thread_model(
+        &self,
+        project: Option<&ochre_core::ProjectId>,
+    ) -> (ochre_core::ProviderKind, Option<String>, Option<String>) {
+        let asked = self.call_blocking::<method::NewThreadModelMethod>(
+            ochre_wire::threads::NewThreadModelParams {
+                project: project.cloned(),
+            },
+        );
+        match asked {
+            Ok(chosen) => (chosen.provider, chosen.model, chosen.effort),
+            Err(_) => {
+                let settings = self.settings();
+                (
+                    settings.default_provider,
+                    settings.default_model.clone(),
+                    settings.default_effort.clone(),
+                )
+            }
+        }
+    }
+
     /// The tool approvals the tasks, subagents and side chats under a thread wait on, each with
     /// the title of the thread that asks.
     pub async fn family_requests(
