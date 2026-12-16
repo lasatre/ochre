@@ -2,7 +2,7 @@
 //! (`ThreadRelationshipsControl.tsx`): the thread's parent, forks and subagents, and its side
 //! chats, each a row that opens the thread.
 
-use ochre_core::{Millis, Thread, ThreadActivity, ThreadId, TurnStatus};
+use ochre_core::{Millis, Thread, ThreadActivity, ThreadId};
 use ochre_engine::ThreadSummary;
 use ochre_i18n::{jsx, t};
 use ochre_wire::settings::SideThreadOpenTarget;
@@ -47,52 +47,16 @@ pub(crate) struct Related {
 
 /// When a child thread's work began and, once it stopped, ended (T3's `deriveSubagentElapsedMs`
 /// inputs): an `end` of `None` is a child still working.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Timing {
-    pub(crate) start: Millis,
-    pub(crate) end: Option<Millis>,
-}
-
-impl Timing {
-    pub(crate) fn elapsed(&self, now: Millis) -> Millis {
-        (self.end.unwrap_or(now) - self.start).max(0)
-    }
-}
+pub(crate) use ochre_wire::Timing;
 
 /// The time `child`'s turns span: from the first start, to the last end unless a turn is open.
 pub(crate) fn child_timing(state: &AppState, child: &ThreadId) -> Option<Timing> {
-    state.ochre.read(|s| {
-        let mut start: Option<Millis> = None;
-        let mut end: Option<Millis> = None;
-        let mut live = false;
-        for turn in s.turns_of(child) {
-            let began = turn.started_at.unwrap_or(turn.created_at);
-            start = Some(start.map_or(began, |at| at.min(began)));
-            if turn.status.is_open() {
-                live = true;
-            } else if let Some(ended) = turn.ended_at {
-                end = Some(end.map_or(ended, |at| at.max(ended)));
-            }
-        }
-        let start = start?;
-        if live {
-            Some(Timing { start, end: None })
-        } else {
-            end.map(|end| Timing {
-                start,
-                end: Some(end),
-            })
-        }
-    })
+    state.summary_of(child)?.timing
 }
 
 /// Whether `child`'s last turn failed.
 pub(crate) fn child_failed(state: &AppState, child: &ThreadId) -> bool {
-    state.ochre.read(|s| {
-        s.turns_of(child)
-            .max_by_key(|t| t.created_at)
-            .is_some_and(|t| matches!(t.status, TurnStatus::Failed { .. }))
-    })
+    state.summary_of(child).is_some_and(|s| s.last_failed)
 }
 
 /// T3's `AgentElapsed` text: "12s", "2m 05s", "1h 05m"; `compact` is the lineage row's "12s",
@@ -331,10 +295,11 @@ pub(crate) fn block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> 
         && first.kind == Kind::Parent
         && &first.id == parent
     {
-        first.merge = Some(state.ochre.read(|s| {
-            s.turns_of(&thread.id)
-                .any(|t| t.status == TurnStatus::Completed)
-        }));
+        first.merge = Some(
+            state
+                .summary_of(&thread.id)
+                .is_some_and(|s| s.has_completed_turn),
+        );
     }
     let now = crate::view::now_millis();
     let lineage = crate::details_items::visible(a, "lineage") && relations.lineage_shown();
@@ -875,6 +840,12 @@ mod tests {
             unread: false,
             failed: false,
             latest_user_message_at: None,
+            notice: Default::default(),
+            timing: None,
+            last_failed: false,
+            has_completed_turn: false,
+            has_user_message: false,
+            child_status: None,
         }
     }
 

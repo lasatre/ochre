@@ -1,5 +1,6 @@
 //! Read models the UI and outside clients share with the engine.
 
+use crate::thread_notify::Notice;
 use ochre_core::{Item, Millis, Request, Thread, ThreadActivity, Turn};
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +31,55 @@ pub struct ThreadSummary {
     /// they started, not one Ochre resumed by itself.
     #[serde(default)]
     pub latest_user_message_at: Option<Millis>,
+    /// What the notifier needs; left out while it holds nothing (a quiet thread).
+    #[serde(default, skip_serializing_if = "Notice::is_default")]
+    pub notice: Notice,
+    /// The span of the thread's turns: from the first start to the last end, or still open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<Timing>,
+    /// The latest turn (by creation) failed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_failed: bool,
+    /// Some turn completed (a fork can hand its work back).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_completed_turn: bool,
+    /// The user wrote in it; derived for side chats only (the one place it is asked).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_user_message: bool,
+    /// How a delegated task or a provider's subagent is doing; `None` for other threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_status: Option<ChildStatus>,
+}
+
+/// The time a thread's turns span (`end` is `None` while one is open).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timing {
+    pub start: Millis,
+    pub end: Option<Millis>,
+}
+
+impl Timing {
+    pub fn elapsed(&self, now: Millis) -> Millis {
+        (self.end.unwrap_or(now) - self.start).max(0)
+    }
+}
+
+/// T3's subagent row labels; `Queued`, `Waiting` and `Running` are the live ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChildStatus {
+    Queued,
+    Waiting,
+    Running,
+    Completed,
+    Failed,
+    Stopped,
+}
+
+impl ChildStatus {
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::Queued | Self::Waiting | Self::Running)
+    }
 }
 
 /// A thread with its history, for reading.

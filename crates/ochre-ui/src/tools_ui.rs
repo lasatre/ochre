@@ -524,10 +524,10 @@ pub(crate) fn thread_tools_dialog(state: &AppState, kit: &Kit, overlays: &mut Ve
         return;
     };
     let list = state.tools_list(Some(thread_id), None);
-    let busy = state.ochre.read(|s| s.open_turn(thread_id).is_some());
-    let overrides = state
-        .ochre
-        .read(|s| s.threads.get(thread_id).map(|t| t.tool_overrides.clone()))
+    let summary = state.summary_of(thread_id);
+    let busy = summary.is_some_and(|s| s.activity != ochre_core::ThreadActivity::Idle);
+    let overrides = summary
+        .map(|s| s.thread.tool_overrides.clone())
         .unwrap_or_default();
     let tool_row = |key: String, name: String, on: bool, settings_on: bool, skill: bool| {
         let differs = on != settings_on;

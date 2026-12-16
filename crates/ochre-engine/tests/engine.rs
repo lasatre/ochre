@@ -5106,6 +5106,68 @@ async fn the_notifier_sees_completions_and_approvals_and_ignores_child_threads()
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_carries_what_the_window_used_to_read_from_the_state() {
+    use ochre_engine::thread_notify::{Need, see};
+    let e = env().await;
+    let summary = |id: &ThreadId| e.ochre.thread_summaries(std::slice::from_ref(id)).remove(0);
+    // The notifier's view from the summary is the one `see` reads from the state.
+    let same = |id: &ThreadId| {
+        let now = 1_700_000_000_000;
+        let (from_state, from_summary) = (e.ochre.read(|s| see(s, id, now)), summary(id).seen(now));
+        assert_eq!(from_state, from_summary);
+        from_summary
+    };
+
+    let (done, _) = e.launch("hello").await;
+    let s = summary(&done);
+    assert!(s.has_completed_turn && !s.last_failed && !s.has_user_message);
+    let timing = s.timing.unwrap();
+    assert!(timing.end.is_some_and(|end| end >= timing.start));
+    assert_eq!(s.child_status, None);
+    assert!(same(&done).unwrap().observation.settled);
+
+    let (failed, _) = e.launch("fail").await;
+    let s = summary(&failed);
+    assert!(s.last_failed && !s.has_completed_turn);
+    assert_eq!(same(&failed).unwrap().need, Some(Need::Failed));
+
+    let (asking, _) = e.launch("write:new.txt").await;
+    assert_eq!(same(&asking).unwrap().need, Some(Need::Approval));
+
+    let (hanging, _) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::FullAccess,
+            prompt: Some("hang".into()),
+            delegated_from: None,
+        })
+        .await
+        .unwrap();
+    until_running(&e, &hanging).await;
+    let s = summary(&hanging);
+    assert_eq!(s.timing.map(|t| t.end), Some(None));
+    assert!(!s.has_completed_turn);
+    same(&hanging);
+    e.ochre.interrupt(&hanging).await.unwrap();
+
+    // Only side chats say whether the user wrote in them (they are the one place it is asked).
+    let side = e
+        .ochre
+        .start_side_chat(&done, Some("what is it doing?"), None)
+        .await
+        .unwrap();
+    e.ochre.wait(&side, WAIT).await.unwrap();
+    assert!(summary(&side).has_user_message);
+    assert!(same(&side).is_none());
+}
+
 fn goal_of(e: &Env, thread: &ThreadId) -> Option<ProviderGoal> {
     e.ochre
         .read(|s| s.threads.get(thread).and_then(|t| t.goal.clone()))

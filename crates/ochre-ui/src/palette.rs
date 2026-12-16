@@ -1597,6 +1597,12 @@ mod tests {
             unread: false,
             failed: false,
             latest_user_message_at: None,
+            notice: Default::default(),
+            timing: None,
+            last_failed: false,
+            has_completed_turn: false,
+            has_user_message: false,
+            child_status: None,
         }
     }
 

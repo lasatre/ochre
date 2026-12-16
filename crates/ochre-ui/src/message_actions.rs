@@ -604,11 +604,9 @@ pub(crate) fn with_thread_titles<'a>(
         let url = &after[..end];
         let title = thread_link_id(url)
             .and_then(|id| {
-                state.ochre.read(|s| {
-                    s.threads
-                        .get(&ochre_core::ThreadId::from(id))
-                        .map(|t| t.title.clone())
-                })
+                state
+                    .summary_of(&ochre_core::ThreadId::from(id))
+                    .map(|s| s.thread.title.clone())
             })
             .map(|t| t.trim().to_owned())
             .filter(|t| !t.is_empty())

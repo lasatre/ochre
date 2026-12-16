@@ -7,8 +7,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
 use ochre_core::{Event, ThreadId};
-use ochre_engine::thread_notify::{Gate, Kind, Need, Observation, Seen, notification_tag, see};
 use ochre_i18n::{jsx, msg, t};
+use ochre_wire::ThreadSummary;
+use ochre_wire::thread_notify::{Gate, Kind, Need, Observation, Seen, notification_tag};
 use rune::Tx;
 
 use crate::app::{AppState, Incoming};
@@ -111,8 +112,9 @@ impl AppState {
     /// Looks at every thread once so what already happened is never announced, and starts the
     /// notifier's picture of them.
     pub(crate) fn notify_baseline(&mut self) {
-        let ids: Vec<ThreadId> = self.ochre.read(|s| s.threads.keys().cloned().collect());
-        self.notify_observe(ids, true);
+        let all = self.ochre.list_threads(None, true);
+        let ids = all.iter().map(|s| s.thread.id.clone()).collect();
+        self.notify_look(ids, all, true);
         self.notifier.baselined = true;
     }
 
@@ -160,19 +162,30 @@ impl AppState {
             return;
         }
         self.notifier.gate.pause();
-        let ids: Vec<ThreadId> = self.ochre.read(|s| s.threads.keys().cloned().collect());
+        let all = self.ochre.list_threads(None, true);
+        let ids: Vec<ThreadId> = all.iter().map(|s| s.thread.id.clone()).collect();
         let live: HashSet<ThreadId> = ids.iter().cloned().collect();
         self.notifier.previous.retain(|id, _| live.contains(id));
         self.notifier.seen.retain(|id, _| live.contains(id));
         self.notifier.gate.retain(&live);
-        self.notify_observe(ids, false);
+        self.notify_look(ids, all, false);
     }
 
     fn notify_observe(&mut self, ids: Vec<ThreadId>, quiet: bool) {
+        let found = self.ochre.thread_summaries(&ids);
+        self.notify_look(ids, found, quiet);
+    }
+
+    /// Looks at `ids`, whose current summaries are `found` (a thread missing from it is gone).
+    fn notify_look(&mut self, ids: Vec<ThreadId>, found: Vec<ThreadSummary>, quiet: bool) {
         let now = now_millis();
         let now_ms = self.notifier.now_ms();
+        let found: HashMap<ThreadId, ThreadSummary> = found
+            .into_iter()
+            .map(|s| (s.thread.id.clone(), s))
+            .collect();
         for id in ids {
-            let Some(seen) = self.ochre.read(|s| see(s, &id, now)) else {
+            let Some(seen) = found.get(&id).and_then(|s| s.seen(now)) else {
                 self.notifier.previous.remove(&id);
                 self.notifier.seen.remove(&id);
                 continue;

@@ -942,12 +942,11 @@ pub(crate) fn remove_project_dialog(state: &AppState, kit: &Kit, overlays: &mut 
     let Some(project) = state.projects.iter().find(|p| &p.id == id) else {
         return;
     };
-    let threads = state.ochre.read(|s| {
-        s.threads
-            .values()
-            .filter(|t| &t.project_id == id && !t.archived)
-            .count()
-    });
+    let threads = state
+        .threads
+        .iter()
+        .filter(|s| &s.thread.project_id == id && !s.thread.archived)
+        .count();
     let title = match threads {
         0 => t!("Remove project \"{label}\"?", label = project.name),
         count => t!(

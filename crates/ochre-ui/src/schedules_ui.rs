@@ -482,7 +482,7 @@ pub(crate) fn schedules_page(
     let now = now_ms();
     let project = state.settings_project.clone();
     let tasks: Vec<ScheduledTask> = state
-        .ochre
+        .client
         .scheduled_tasks()
         .into_iter()
         .filter(|t| project.as_ref().is_none_or(|p| &t.project_id == p))

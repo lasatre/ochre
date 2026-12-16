@@ -2374,16 +2374,17 @@ fn provider_child(item: &Item, state: &AppState) -> Option<ThreadId> {
     let ItemKind::ToolCall { call_id, .. } = &item.kind else {
         return None;
     };
-    state.ochre.read(|s| {
-        s.threads
-            .values()
-            .find(|t| {
-                t.provider_subagent.as_ref().is_some_and(|p| {
-                    p.parent_thread_id == item.thread_id && &p.tool_use_id == call_id
-                })
-            })
-            .map(|t| t.id.clone())
-    })
+    state
+        .threads
+        .iter()
+        .chain(&state.archived)
+        .map(|s| &s.thread)
+        .find(|t| {
+            t.provider_subagent
+                .as_ref()
+                .is_some_and(|p| p.parent_thread_id == item.thread_id && &p.tool_use_id == call_id)
+        })
+        .map(|t| t.id.clone())
 }
 
 /// T3's `ProviderSubagentBar`, in place of the composer: a provider's own subagent runs on its
@@ -2541,21 +2542,15 @@ fn subagent_status_label(status: &str) -> String {
 
 /// T3's subagent row labels, and whether the child still works.
 fn subagent_status(state: &AppState, child: &ThreadId) -> (&'static str, bool) {
-    state.ochre.read(|s| {
-        let waiting = s.pending_requests(Some(child)).next().is_some();
-        match (
-            s.open_turn(child),
-            s.turns_of(child).last().map(|t| &t.status),
-        ) {
-            (Some(t), _) if t.status == ochre_core::TurnStatus::Queued => ("Queued", true),
-            (Some(_), _) if waiting => ("Waiting", true),
-            (Some(_), _) => ("Running", true),
-            (None, Some(ochre_core::TurnStatus::Completed)) => ("Completed", false),
-            (None, Some(ochre_core::TurnStatus::Failed { .. })) => ("Failed", false),
-            (None, Some(_)) => ("Stopped", false),
-            (None, None) => ("Queued", true),
-        }
-    })
+    use ochre_wire::ChildStatus as C;
+    match state.summary_of(child).and_then(|s| s.child_status) {
+        Some(C::Waiting) => ("Waiting", true),
+        Some(C::Running) => ("Running", true),
+        Some(C::Completed) => ("Completed", false),
+        Some(C::Failed) => ("Failed", false),
+        Some(C::Stopped) => ("Stopped", false),
+        Some(C::Queued) | None => ("Queued", true),
+    }
 }
 
 fn render_delegated(item: &Item, child: &ThreadId, state: &AppState, kit: &Kit) -> El {
@@ -4723,6 +4718,12 @@ mod tests {
                 unread: false,
                 failed: false,
                 latest_user_message_at: None,
+                notice: Default::default(),
+                timing: None,
+                last_failed: false,
+                has_completed_turn: false,
+                has_user_message: false,
+                child_status: None,
             },
             turns: vec![turn(status)],
             items,

@@ -324,7 +324,8 @@ pub use ochre_wire::threads::{LaunchThread, NewWorktree};
 pub use ochre_wire::projects::ImportSummary;
 
 pub use ochre_wire::providers::ProviderStatus;
-pub use ochre_wire::{ThreadSummary, ThreadView};
+pub use ochre_wire::thread_notify::Notice;
+pub use ochre_wire::{ChildStatus, ThreadSummary, ThreadView, Timing};
 
 /// The service facade. Cheap to clone. Every user capability is a method here (ADR-007).
 #[derive(Clone)]
@@ -6401,7 +6402,16 @@ impl Ochre {
 }
 
 fn summary(s: &State, t: &Thread) -> ThreadSummary {
+    let derived = Derived::of(s, t);
     ThreadSummary {
+        notice: notice_of(s, t),
+        timing: derived.timing,
+        last_failed: derived.last_failed,
+        has_completed_turn: derived.has_completed_turn,
+        has_user_message: t.side_chat.is_some()
+            && s.items_of(&t.id)
+                .any(|i| matches!(i.kind, ItemKind::UserMessage { .. })),
+        child_status: derived.child_status,
         thread: t.clone(),
         activity: s.activity(&t.id),
         pending_requests: s.pending_requests(Some(&t.id)).count(),
@@ -6419,6 +6429,81 @@ fn summary(s: &State, t: &Thread) -> ThreadSummary {
             .map(|turn| turn.created_at)
             .max(),
     }
+}
+
+/// One look at a thread's turns, for the summary fields that read them.
+struct Derived {
+    timing: Option<Timing>,
+    last_failed: bool,
+    has_completed_turn: bool,
+    child_status: Option<ChildStatus>,
+}
+
+impl Derived {
+    fn of(s: &State, t: &Thread) -> Self {
+        let mut start: Option<Millis> = None;
+        let mut end: Option<Millis> = None;
+        let (mut live, mut open, mut queued) = (false, false, false);
+        let mut completed = false;
+        let mut newest: Option<&Turn> = None;
+        let mut last: Option<&Turn> = None;
+        for turn in s.turns_of(&t.id) {
+            let began = turn.started_at.unwrap_or(turn.created_at);
+            start = Some(start.map_or(began, |at| at.min(began)));
+            if turn.status.is_open() {
+                live = true;
+                if !turn.waiting && !open {
+                    open = true;
+                    queued = turn.status == TurnStatus::Queued;
+                }
+            } else if let Some(ended) = turn.ended_at {
+                end = Some(end.map_or(ended, |at| at.max(ended)));
+            }
+            completed |= turn.status == TurnStatus::Completed;
+            if newest.is_none_or(|n| turn.created_at >= n.created_at) {
+                newest = Some(turn);
+            }
+            last = Some(turn);
+        }
+        let timing = start.and_then(|start| match (live, end) {
+            (true, _) => Some(Timing { start, end: None }),
+            (false, Some(end)) => Some(Timing {
+                start,
+                end: Some(end),
+            }),
+            (false, None) => None,
+        });
+        let is_child = t.provider_subagent.is_some() || t.delegated_from.is_some();
+        let child_status = is_child.then(|| {
+            let waiting = s.pending_requests(Some(&t.id)).next().is_some();
+            match (open, last.map(|l| &l.status)) {
+                (true, _) if queued => ChildStatus::Queued,
+                (true, _) if waiting => ChildStatus::Waiting,
+                (true, _) => ChildStatus::Running,
+                (false, Some(TurnStatus::Completed)) => ChildStatus::Completed,
+                (false, Some(TurnStatus::Failed { .. })) => ChildStatus::Failed,
+                (false, Some(_)) => ChildStatus::Stopped,
+                (false, None) => ChildStatus::Queued,
+            }
+        });
+        Self {
+            timing,
+            last_failed: newest.is_some_and(|n| matches!(n.status, TurnStatus::Failed { .. })),
+            has_completed_turn: completed,
+            child_status,
+        }
+    }
+}
+
+/// The notifier's view of a thread, as the summary carries it (see `see`).
+fn notice_of(s: &State, t: &Thread) -> Notice {
+    crate::thread_notify::see(s, &t.id, 0)
+        .map(|seen| Notice {
+            observation: seen.observation,
+            need: seen.need,
+            quiet: seen.options.quiet,
+        })
+        .unwrap_or_default()
 }
 
 /// T3's early wake for a snoozed thread: any pending approval, a question asked after the

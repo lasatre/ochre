@@ -825,7 +825,7 @@ impl AppState {
         let thread = selected.as_ref().and_then(|id| ochre.read_thread(id));
         let settings = client.settings();
         let custom_search_url = settings.browser.custom_search_url.clone();
-        crate::theme::set_custom(&ochre.custom_themes());
+        crate::theme::set_custom(&client.custom_themes());
         let acp_edits = crate::acp_ui::agent_edits(&settings.acp_agents);
         crate::theme::set_diff_scheme(settings.diffs.color_scheme);
         crate::diff_sources::set_files_collapsed(settings.diffs.files_collapsed);
@@ -5877,6 +5877,14 @@ impl AppState {
             self.expanded.insert(format!("fold-{turn}"));
         }
         tx.scroll_into_view(item.to_string());
+    }
+
+    /// The summary of a thread the window lists, archived ones included.
+    pub(crate) fn summary_of(&self, id: &ThreadId) -> Option<&ThreadSummary> {
+        self.threads
+            .iter()
+            .chain(&self.archived)
+            .find(|s| &s.thread.id == id)
     }
 
     /// The last finished turn the provider can branch from, if any.

@@ -264,19 +264,12 @@ impl AppState {
         if query.trim().is_empty() {
             return Vec::new();
         }
-        let spoke: std::collections::HashSet<ThreadId> = self.ochre.read(|s| {
-            s.items
-                .values()
-                .filter(|i| matches!(i.kind, ochre_core::ItemKind::UserMessage { .. }))
-                .map(|i| i.thread_id.clone())
-                .collect()
-        });
         let own_side = |s: &ThreadSummary| {
             s.thread
                 .side_chat
                 .as_ref()
                 .is_some_and(|side| &side.parent_thread_id == open)
-                && spoke.contains(&s.thread.id)
+                && s.has_user_message
         };
         let mut found: Vec<&ThreadSummary> = self
             .threads
@@ -594,7 +587,7 @@ impl AppState {
     /// A thread chip's click (T3's `ThreadContextChip`): a side chat opens as a tab beside its
     /// parent, any other thread, or a modified click, opens as itself.
     pub(crate) fn open_thread_chip(&mut self, id: ThreadId, modified: bool, tx: &mut Tx) {
-        let Some(thread) = self.ochre.read(|s| s.threads.get(&id).cloned()) else {
+        let Some(thread) = self.summary_of(&id).map(|s| s.thread.clone()) else {
             return;
         };
         match thread.side_chat {
@@ -1284,6 +1277,12 @@ pub(crate) mod tests {
             unread: false,
             failed: false,
             latest_user_message_at: None,
+            notice: Default::default(),
+            timing: None,
+            last_failed: false,
+            has_completed_turn: false,
+            has_user_message: false,
+            child_status: None,
         }
     }
 

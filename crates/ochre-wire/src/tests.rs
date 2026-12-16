@@ -51,7 +51,45 @@ fn summary(state: &State, id: &ThreadId) -> ThreadSummary {
         unread: false,
         failed: false,
         latest_user_message_at: None,
+        notice: Default::default(),
+        timing: None,
+        last_failed: false,
+        has_completed_turn: false,
+        has_user_message: false,
+        child_status: None,
     }
+}
+
+#[test]
+fn the_derived_summary_fields_round_trip_and_stay_off_the_wire_when_empty() {
+    let (state, id) = sample();
+    let quiet = summary(&state, &id);
+    let text = serde_json::to_string(&quiet).unwrap();
+    for field in ["notice", "timing", "last_failed", "child_status"] {
+        assert!(!text.contains(field), "{field} in {text}");
+    }
+    roundtrip(&quiet);
+    let busy = ThreadSummary {
+        notice: thread_notify::Notice {
+            observation: thread_notify::Observation {
+                attention: Some("approval:r1".into()),
+                request_id: Some("r1".into()),
+                ..Default::default()
+            },
+            need: Some(thread_notify::Need::Approval),
+            quiet: true,
+        },
+        timing: Some(Timing {
+            start: 5,
+            end: None,
+        }),
+        last_failed: true,
+        has_completed_turn: true,
+        has_user_message: true,
+        child_status: Some(ChildStatus::Waiting),
+        ..quiet
+    };
+    roundtrip(&busy);
 }
 
 fn frame(thread: &ThreadId) -> TerminalFrame {
