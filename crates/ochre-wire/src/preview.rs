@@ -4,6 +4,8 @@
 //! owns the web views; this is what agents and the CLI can read and drive.
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ochre_core::ThreadId;
 use serde::{Deserialize, Serialize};
@@ -13,7 +15,7 @@ use url::Url;
 // Address bar
 
 /// Why an address could not be opened (T3's `PreviewUrlNormalizationError.reason`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UrlError {
     Empty,
     Parse,
@@ -593,6 +595,19 @@ impl BrowserHistory {
         self.by_project.get(project).map_or(&[], Vec::as_slice)
     }
 
+    /// Takes in a project's entries as the host holds them (a client's copy of the history).
+    pub fn set_entries(&mut self, project: &str, entries: Vec<HistoryEntry>) {
+        if entries.is_empty() {
+            self.by_project.remove(project);
+        } else {
+            self.by_project.insert(project.to_owned(), entries);
+        }
+    }
+
+    pub fn has_project(&self, project: &str) -> bool {
+        self.by_project.contains_key(project)
+    }
+
     /// Records a visit; returns whether anything changed.
     pub fn record_visit(&mut self, project: &str, url: &str, at: i64) -> bool {
         let Some(normalized) = normalize_history_url(url) else {
@@ -1162,7 +1177,7 @@ pub fn resize_viewport_from_rail(
 // Tabs
 
 /// T3's `PreviewNavStatus`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "tag")]
 pub enum NavStatus {
     Idle,
@@ -1183,7 +1198,7 @@ pub enum NavStatus {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Download {
     pub file_name: String,
     /// Where the browser saved it, when it did.
@@ -1216,7 +1231,7 @@ impl NavStatus {
 }
 
 /// One browser tab of a thread (T3's `PreviewSessionSnapshot`).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PreviewTab {
     pub tab_id: String,
     pub thread_id: ThreadId,
@@ -1234,11 +1249,402 @@ pub struct PreviewTab {
 }
 
 /// What a tab reports back after the page moved.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabReport {
     pub nav: NavStatus,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+}
+
+/// The tabs of every thread, in the order they were opened (T3's `PreviewManager`).
+#[derive(Default)]
+pub struct PreviewRegistry {
+    tabs: Mutex<Vec<PreviewTab>>,
+    sequence: AtomicU64,
+    revision: AtomicU64,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn to_base36(mut n: u64) -> String {
+    if n == 0 {
+        return "0".to_owned();
+    }
+    let mut digits = Vec::new();
+    while n > 0 {
+        digits.push(char::from_digit((n % 36) as u32, 36).unwrap_or('0'));
+        n /= 36;
+    }
+    digits.iter().rev().collect()
+}
+
+impl PreviewRegistry {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<PreviewTab>> {
+        self.tabs.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn bump(&self) {
+        self.revision.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Tells watchers something about the tabs changed that the registry does not hold (a
+    /// recording began or ended).
+    pub fn touch(&self) {
+        self.bump();
+    }
+
+    /// A client's copy takes in the host's tabs; the revision moves when they differ.
+    pub fn replace(&self, tabs: Vec<PreviewTab>) -> bool {
+        let changed = {
+            let mut held = self.lock();
+            // The clocks of the two sides differ: a tab that only moved its stamp is the same.
+            let same = held.len() == tabs.len()
+                && held.iter().zip(&tabs).all(|(a, b)| {
+                    let mut a = a.clone();
+                    a.updated_at = b.updated_at;
+                    a == *b
+                });
+            if same {
+                false
+            } else {
+                *held = tabs;
+                true
+            }
+        };
+        if changed {
+            self.bump();
+        }
+        changed
+    }
+
+    /// Puts a tab the host opened into a client's copy.
+    pub fn insert(&self, tab: PreviewTab) {
+        {
+            let mut held = self.lock();
+            held.retain(|t| !(t.thread_id == tab.thread_id && t.tab_id == tab.tab_id));
+            held.push(tab);
+        }
+        self.bump();
+    }
+
+    /// Every tab of every thread, oldest first.
+    pub fn all(&self) -> Vec<PreviewTab> {
+        self.lock().clone()
+    }
+
+    /// Moves whenever a tab opens, closes or changes.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Relaxed)
+    }
+
+    /// Opens a tab on `url` (already normalized) or on nothing.
+    pub fn open(&self, thread: &ThreadId, url: Option<&str>) -> PreviewTab {
+        self.open_with(
+            thread,
+            url,
+            1.0,
+            "system",
+            Viewport::Fill,
+            crate::browser_profile::DEFAULT_ID,
+        )
+    }
+
+    /// [`Self::open`] with the zoom, appearance and size a new tab starts with.
+    pub fn open_with(
+        &self,
+        thread: &ThreadId,
+        url: Option<&str>,
+        zoom: f64,
+        appearance: &str,
+        viewport: Viewport,
+        profile_id: &str,
+    ) -> PreviewTab {
+        let n = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        let tab = PreviewTab {
+            tab_id: format!("tab_{}", to_base36(n)),
+            thread_id: thread.clone(),
+            nav: url.map_or(NavStatus::Idle, |url| NavStatus::Loading {
+                url: url.to_owned(),
+                title: String::new(),
+            }),
+            can_go_back: false,
+            can_go_forward: false,
+            favicon: None,
+            zoom,
+            appearance: appearance.to_owned(),
+            viewport,
+            profile_id: profile_id.to_owned(),
+            updated_at: now_ms(),
+        };
+        self.lock().push(tab.clone());
+        self.bump();
+        tab
+    }
+
+    pub fn get(&self, thread: &ThreadId, tab_id: &str) -> Option<PreviewTab> {
+        self.lock()
+            .iter()
+            .find(|t| &t.thread_id == thread && t.tab_id == tab_id)
+            .cloned()
+    }
+
+    /// Every thread's tabs that use a browser profile.
+    pub fn in_profile(&self, profile_id: &str) -> Vec<PreviewTab> {
+        self.lock()
+            .iter()
+            .filter(|t| t.profile_id == profile_id)
+            .cloned()
+            .collect()
+    }
+
+    /// A thread's tabs, oldest first.
+    pub fn list(&self, thread: &ThreadId) -> Vec<PreviewTab> {
+        self.lock()
+            .iter()
+            .filter(|t| &t.thread_id == thread)
+            .cloned()
+            .collect()
+    }
+
+    /// Records where a tab is now; `false` when the tab is gone or nothing changed.
+    pub fn report(&self, thread: &ThreadId, tab_id: &str, report: TabReport) -> bool {
+        let changed = {
+            let mut tabs = self.lock();
+            let Some(tab) = tabs
+                .iter_mut()
+                .find(|t| &t.thread_id == thread && t.tab_id == tab_id)
+            else {
+                return false;
+            };
+            let same = tab.nav == report.nav
+                && tab.can_go_back == report.can_go_back
+                && tab.can_go_forward == report.can_go_forward;
+            if !same {
+                tab.nav = report.nav;
+                tab.can_go_back = report.can_go_back;
+                tab.can_go_forward = report.can_go_forward;
+                tab.updated_at = now_ms();
+            }
+            !same
+        };
+        if changed {
+            self.bump();
+        }
+        changed
+    }
+
+    /// Changes a tab's zoom, appearance or size; `false` when the tab is gone or nothing changed.
+    pub fn adjust(
+        &self,
+        thread: &ThreadId,
+        tab_id: &str,
+        change: impl FnOnce(&mut PreviewTab),
+    ) -> bool {
+        let changed = {
+            let mut tabs = self.lock();
+            let Some(tab) = tabs
+                .iter_mut()
+                .find(|t| &t.thread_id == thread && t.tab_id == tab_id)
+            else {
+                return false;
+            };
+            let before = (tab.zoom, tab.appearance.clone(), tab.viewport.clone());
+            change(tab);
+            let same = before == (tab.zoom, tab.appearance.clone(), tab.viewport.clone());
+            if !same {
+                tab.updated_at = now_ms();
+            }
+            !same
+        };
+        if changed {
+            self.bump();
+        }
+        changed
+    }
+
+    pub fn set_favicon(&self, thread: &ThreadId, tab_id: &str, favicon: &str) {
+        let changed = {
+            let mut tabs = self.lock();
+            tabs.iter_mut()
+                .find(|t| &t.thread_id == thread && t.tab_id == tab_id)
+                .is_some_and(|tab| {
+                    let same = tab.favicon.as_deref() == Some(favicon);
+                    tab.favicon = Some(favicon.to_owned());
+                    !same
+                })
+        };
+        if changed {
+            self.bump();
+        }
+    }
+
+    /// Closes one tab, or every tab of the thread; returns the ids closed.
+    pub fn close(&self, thread: &ThreadId, tab_id: Option<&str>) -> Vec<String> {
+        let mut closed = Vec::new();
+        self.lock().retain(|t| {
+            let target = &t.thread_id == thread && tab_id.is_none_or(|id| id == t.tab_id);
+            if target {
+                closed.push(t.tab_id.clone());
+            }
+            !target
+        });
+        if !closed.is_empty() {
+            self.bump();
+        }
+        closed
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The wire's view of the tabs
+
+/// The topic a client watches to follow the tabs (the host pushes a [`TabsView`] when they move).
+pub const TOPIC: &str = "preview-tabs";
+
+/// A tab being recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingTab {
+    pub thread: ThreadId,
+    pub tab: String,
+}
+
+/// Every thread's tabs, with what is being recorded. A client keeps one copy and reads it in the
+/// render path.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TabsView {
+    pub revision: u64,
+    pub tabs: Vec<PreviewTab>,
+    pub recording: Vec<RecordingTab>,
+}
+
+/// `preview_open`: a tab in the thread on what the address bar would open for `input`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenParams {
+    pub thread: ThreadId,
+    #[serde(default)]
+    pub input: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+/// `preview_close`: one tab, or every tab of the thread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseParams {
+    pub thread: ThreadId,
+    #[serde(default)]
+    pub tab: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Closed {
+    pub tabs: Vec<String>,
+}
+
+/// A tab of a thread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabParams {
+    pub thread: ThreadId,
+    pub tab: String,
+}
+
+/// `preview_report`: where a tab is now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportParams {
+    pub thread: ThreadId,
+    pub tab: String,
+    pub report: TabReport,
+}
+
+/// What `preview_adjust` changes of a tab; a field that is none stays as it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PreviewPatch {
+    #[serde(default)]
+    pub zoom: Option<f64>,
+    #[serde(default)]
+    pub appearance: Option<String>,
+    #[serde(default)]
+    pub viewport: Option<Viewport>,
+}
+
+impl PreviewPatch {
+    pub fn zoom(zoom: f64) -> Self {
+        Self {
+            zoom: Some(zoom),
+            ..Self::default()
+        }
+    }
+
+    pub fn appearance(appearance: impl Into<String>) -> Self {
+        Self {
+            appearance: Some(appearance.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn viewport(viewport: Viewport) -> Self {
+        Self {
+            viewport: Some(viewport),
+            ..Self::default()
+        }
+    }
+
+    pub fn apply(&self, tab: &mut PreviewTab) {
+        if let Some(zoom) = self.zoom {
+            tab.zoom = zoom;
+        }
+        if let Some(appearance) = &self.appearance {
+            tab.appearance.clone_from(appearance);
+        }
+        if let Some(viewport) = &self.viewport {
+            tab.viewport = viewport.clone();
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdjustParams {
+    pub thread: ThreadId,
+    pub tab: String,
+    pub patch: PreviewPatch,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FaviconParams {
+    pub thread: ThreadId,
+    pub tab: String,
+    pub favicon: String,
+}
+
+/// A page of a project's history: `record_visit` and `remove_url` take the address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisitParams {
+    pub project: ochre_core::ProjectId,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitleParams {
+    pub project: ochre_core::ProjectId,
+    pub url: String,
+    pub title: String,
+    pub only_if_untitled: bool,
+}
+
+/// `preview_server_urls_set`: the addresses the empty state also probes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerUrls {
+    pub urls: Vec<String>,
+}
+
+/// `recording_theme_set`: the window's colours, for the agent's cursor in recordings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingColors {
+    pub primary: [u8; 3],
+    pub background: [u8; 3],
 }
 
 #[cfg(test)]

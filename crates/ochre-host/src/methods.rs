@@ -1468,6 +1468,27 @@ mod handlers {
                 .await?;
                 (bytes.0, bytes.1)
             }
+            AssetRef::BrowserIcon { href } => {
+                let path = tokio::task::spawn_blocking(move || ochre.browser_favicon(&href))
+                    .await
+                    .map_err(|e| WireError::new("internal", e.to_string()))?
+                    .ok_or_else(|| WireError::new(ochre_wire::workspace::MISSING, "icon"))?;
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let (dir, file) = (
+                    path.parent()
+                        .map(std::path::Path::to_path_buf)
+                        .unwrap_or_default(),
+                    name.clone(),
+                );
+                let bytes = blocking(move || {
+                    ochre_engine::workspace::read_bytes(&dir, &file, ASSET_MAX_BYTES)
+                })
+                .await?;
+                (name, bytes)
+            }
             AssetRef::Favicon { project, .. } => {
                 let path = ochre
                     .project_favicon(&project)
@@ -2216,6 +2237,115 @@ mod handlers {
 
     pub async fn text_generator_remove(ctx: &Ctx, p: IdParams) -> Result<Empty, WireError> {
         ctx.ochre.remove_text_generator(&p.id).map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn browser_history(
+        ctx: &Ctx,
+        p: ochre_wire::projects::ProjectParams,
+    ) -> Result<Vec<ochre_wire::preview::HistoryEntry>, WireError> {
+        let ochre = ctx.ochre.clone();
+        tokio::task::spawn_blocking(move || ochre.browser_history(&p.project_id))
+            .await
+            .map_err(|e| WireError::new("internal", e.to_string()))
+    }
+
+    pub async fn browser_visit_record(
+        ctx: &Ctx,
+        p: ochre_wire::preview::VisitParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.browser_record_visit(&p.project, &p.url);
+        Ok(Empty {})
+    }
+
+    pub async fn browser_title_record(
+        ctx: &Ctx,
+        p: ochre_wire::preview::TitleParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .browser_record_title(&p.project, &p.url, &p.title, p.only_if_untitled);
+        Ok(Empty {})
+    }
+
+    pub async fn browser_history_remove(
+        ctx: &Ctx,
+        p: ochre_wire::preview::VisitParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.browser_remove_history_url(&p.project, &p.url);
+        Ok(Empty {})
+    }
+
+    pub async fn preview_server_urls_set(
+        ctx: &Ctx,
+        p: ochre_wire::preview::ServerUrls,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.set_preview_server_urls(&p.urls);
+        Ok(Empty {})
+    }
+
+    pub async fn recording_theme_set(
+        ctx: &Ctx,
+        p: ochre_wire::preview::RecordingColors,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.set_recording_theme(p.primary, p.background);
+        Ok(Empty {})
+    }
+
+    pub async fn preview_tabs(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<ochre_wire::preview::TabsView, WireError> {
+        Ok(ctx.ochre.preview_view())
+    }
+
+    pub async fn preview_open(
+        ctx: &Ctx,
+        p: ochre_wire::preview::OpenParams,
+    ) -> Result<ochre_wire::preview::PreviewTab, WireError> {
+        ctx.ochre
+            .preview_open_in(&p.thread, p.input.as_deref(), p.profile.as_deref())
+            .map_err(|e| WireError::new("preview-url", e.to_string()))
+    }
+
+    pub async fn preview_close(
+        ctx: &Ctx,
+        p: ochre_wire::preview::CloseParams,
+    ) -> Result<ochre_wire::preview::Closed, WireError> {
+        Ok(ochre_wire::preview::Closed {
+            tabs: ctx.ochre.preview_close(&p.thread, p.tab.as_deref()),
+        })
+    }
+
+    pub async fn preview_report(
+        ctx: &Ctx,
+        p: ochre_wire::preview::ReportParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.preview_report(&p.thread, &p.tab, p.report);
+        Ok(Empty {})
+    }
+
+    pub async fn preview_adjust(
+        ctx: &Ctx,
+        p: ochre_wire::preview::AdjustParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .preview_adjust(&p.thread, &p.tab, |tab| p.patch.apply(tab));
+        Ok(Empty {})
+    }
+
+    pub async fn preview_favicon_set(
+        ctx: &Ctx,
+        p: ochre_wire::preview::FaviconParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.preview_set_favicon(&p.thread, &p.tab, &p.favicon);
+        Ok(Empty {})
+    }
+
+    pub async fn preview_human_input(
+        ctx: &Ctx,
+        p: ochre_wire::preview::TabParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.preview_human_input(&p.thread, &p.tab);
         Ok(Empty {})
     }
 

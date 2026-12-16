@@ -229,12 +229,12 @@ mod tests {
     fn open_tab(state: &mut AppState) -> String {
         let thread = state.selected.clone().expect("thread");
         let tab = state
-            .ochre
-            .preview_open(&thread, Some("https://example.com/"))
+            .client
+            .preview_open(&thread, Some("https://example.com/"), None)
             .expect("opens");
         state.browser_refresh_tabs();
         state.ensure_page(&tab.tab_id, &thread, Some("https://example.com/"));
-        state.ochre.preview_report(
+        state.client.preview_report(
             &thread,
             &tab.tab_id,
             TabReport {

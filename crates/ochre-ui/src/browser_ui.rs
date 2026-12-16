@@ -176,6 +176,8 @@ pub(crate) struct Page {
 
 #[derive(Default)]
 pub(crate) struct Browser {
+    /// Keeps the client's copy of the tabs following the host's.
+    pub(crate) follow: Option<TopicWatch>,
     factory: Option<Box<dyn ViewFactory>>,
     #[cfg(any(test, debug_assertions))]
     pub(crate) fake: Option<Rc<ochre_webview::fake::FakeFactory>>,
@@ -214,8 +216,7 @@ pub(crate) struct Browser {
     pub(crate) servers: Vec<ochre_wire::preview::PreviewableServer>,
     next_check: f64,
     /// Icons by origin, saved to disk, and the origins being fetched.
-    favicons: HashMap<String, std::path::PathBuf>,
-    favicons_fetching: std::collections::HashSet<String>,
+    favicons: HashMap<String, ochre_wire::workspace::AssetRef>,
     /// Unreachable page: details shown.
     pub(crate) details: bool,
     pub(crate) tools: crate::browser_tools::BrowserTools,
@@ -449,7 +450,7 @@ impl AppState {
                     }
                 });
             });
-            self.ochre.browser_prepare();
+            ochre_wire::browser_profile::prepare(&self.platform.data_dir().join("browser"));
             return Some(Box::new(ochre_webview::wry_view::WryFactory::new(parent)));
         }
         // Headless runs have no window: a stand-in that remembers what it is asked.
@@ -513,7 +514,7 @@ impl AppState {
         }
         let (sink, wake) = self.page_sink(tab);
         let registered = self
-            .ochre
+            .client
             .preview_tabs(thread)
             .into_iter()
             .find(|t| t.tab_id == tab);
@@ -632,10 +633,10 @@ impl AppState {
         profile: Option<&str>,
     ) -> Option<(String, bool)> {
         let thread = self.browser_thread()?;
-        let tab = match self.ochre.preview_open_in(&thread, input, profile) {
+        let tab = match self.client.preview_open(&thread, input, profile) {
             Ok(tab) => tab,
-            Err(error) => {
-                self.address_toast(&error);
+            Err(_) => {
+                self.address_toast();
                 return None;
             }
         };
@@ -657,8 +658,7 @@ impl AppState {
     }
 
     /// T3's "Could not open this address".
-    fn address_toast(&mut self, error: &ochre_wire::preview::UrlError) {
-        let _ = error;
+    fn address_toast(&mut self) {
         self.toast(
             t!("Could not open this address"),
             Some(t!("Enter an http or https URL.")),
@@ -676,7 +676,7 @@ impl AppState {
     pub(crate) fn browser_submit(&mut self, tab: &str, input: &str, _tx: &mut Tx) {
         match resolve_address_bar_input(input, &self.settings.browser.search_template()) {
             Ok(url) => self.browser_load(tab, &url),
-            Err(error) => self.address_toast(&error),
+            Err(_) => self.address_toast(),
         }
     }
 
@@ -688,7 +688,7 @@ impl AppState {
         let Some(current) = self.browser.tab(tab).cloned() else {
             return;
         };
-        self.ochre.preview_report(
+        self.client.preview_report(
             &thread,
             tab,
             TabReport {
@@ -767,7 +767,7 @@ impl AppState {
                 can_go_back: page.view.can_go_back(),
                 can_go_forward: page.view.can_go_forward(),
             };
-            self.ochre.preview_report(&thread, tab, report);
+            self.client.preview_report(&thread, tab, report);
             self.browser_refresh_tabs();
         }
     }
@@ -782,7 +782,7 @@ impl AppState {
             .or_else(|| self.browser_thread())
         {
             let closing = self
-                .ochre
+                .client
                 .preview_tabs(&thread)
                 .into_iter()
                 .find(|t| t.tab_id == tab);
@@ -796,7 +796,7 @@ impl AppState {
                     .closed_profiles
                     .insert(tab.to_owned(), closing.profile_id);
             }
-            self.ochre.preview_close(&thread, Some(tab));
+            self.client.preview_close(&thread, Some(tab));
         }
         self.browser_popout_close(tab);
         self.browser.pages.remove(tab);
@@ -833,7 +833,7 @@ impl AppState {
     pub(crate) fn restore_browser_tabs(&mut self) {
         if let Some(thread) = self.browser_thread() {
             let floating = self.browser.tools.float.as_ref().map(|f| f.tab.clone());
-            for tab in self.ochre.preview_tabs(&thread) {
+            for tab in self.client.preview_tabs(&thread) {
                 if floating.as_deref() == Some(tab.tab_id.as_str()) {
                     continue;
                 }
@@ -850,18 +850,18 @@ impl AppState {
     /// Reads the open thread's tabs again when the registry moved; drops pages of tabs that no
     /// longer exist. Returns whether the registry changed.
     pub(crate) fn browser_refresh_tabs(&mut self) -> bool {
-        let revision = self.ochre.preview_revision();
+        let revision = self.client.preview_revision();
         if revision == self.browser.seen_revision {
             return false;
         }
         self.browser.seen_revision = revision;
         self.browser.tabs = self
             .browser_thread()
-            .map(|t| self.ochre.preview_tabs(&t))
+            .map(|t| self.client.preview_tabs(&t))
             .unwrap_or_default();
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.browser.pages.retain(|id, page| {
-            ochre
+            client
                 .preview_tabs(&page.thread)
                 .iter()
                 .any(|t| t.tab_id == *id)
@@ -917,13 +917,13 @@ impl AppState {
     pub(crate) fn reload_recent(&mut self) {
         self.browser.recent = self
             .project_id()
-            .map(|p| self.ochre.browser_history(&p))
+            .map(|p| self.client.browser_history(&p))
             .unwrap_or_default();
     }
 
     pub(crate) fn browser_remove_recent(&mut self, url: &str) {
         if let Some(project) = self.project_id() {
-            self.ochre.browser_remove_history_url(&project, url);
+            self.client.browser_remove_history_url(&project, url);
             self.reload_recent();
         }
     }
@@ -933,7 +933,7 @@ impl AppState {
             return;
         }
         if let Some(project) = self.project_id() {
-            self.ochre.browser_record_visit(&project, url);
+            self.client.browser_record_visit(&project, url);
             self.reload_recent();
         }
     }
@@ -1062,7 +1062,7 @@ impl AppState {
         let event = self.browser_auth_holds(tab, event)?;
         let thread = self.browser.pages.get(tab).map(|p| p.thread.clone())?;
         let current = self
-            .ochre
+            .client
             .preview_tabs(&thread)
             .into_iter()
             .find(|t| t.tab_id == tab)?;
@@ -1119,7 +1119,7 @@ impl AppState {
                 _ => None,
             },
             ViewEvent::Favicon(href) => {
-                self.ochre.preview_set_favicon(&thread, tab, &href);
+                self.client.preview_set_favicon(&thread, tab, &href);
                 if let Some(origin) = current.nav.url().and_then(ochre_wire::preview::url_origin) {
                     self.fetch_favicon(origin, href);
                 }
@@ -1185,14 +1185,15 @@ impl AppState {
                 current.nav,
                 NavStatus::Loading { .. } | NavStatus::LoadFailed { .. }
             ) {
-                self.ochre.browser_record_visit(&project, url);
+                self.client.browser_record_visit(&project, url);
             }
             if !title.is_empty() {
-                self.ochre.browser_record_title(&project, url, title, false);
+                self.client
+                    .browser_record_title(&project, url, title, false);
             }
             self.reload_recent();
         }
-        self.ochre.preview_report(
+        self.client.preview_report(
             &thread,
             tab,
             TabReport {
@@ -1225,35 +1226,20 @@ impl AppState {
 
     /// Fetches a page's icon off the UI thread, once per origin.
     fn fetch_favicon(&mut self, origin: String, href: String) {
-        if self.browser.favicons.contains_key(&origin)
-            || !self.browser.favicons_fetching.insert(origin.clone())
-        {
-            return;
-        }
-        let ochre = self.ochre.clone();
-        self.spawn_message(async move {
-            let path = tokio::task::spawn_blocking(move || ochre.browser_favicon(&href))
-                .await
-                .ok()
-                .flatten();
-            Incoming::FaviconReady { origin, path }
-        });
-    }
-
-    pub(crate) fn favicon_ready(&mut self, origin: String, path: Option<std::path::PathBuf>) {
-        self.browser.favicons_fetching.remove(&origin);
-        if let Some(path) = path {
-            self.browser.favicons.insert(origin, path);
-        }
+        // The host fetches the icon once, when the image is first drawn.
+        self.browser
+            .favicons
+            .entry(origin)
+            .or_insert(ochre_wire::workspace::AssetRef::BrowserIcon { href });
     }
 
     /// The icon saved for an address's origin, as an element `size` points square.
     pub(crate) fn favicon_for(&self, url: &str, size: f32) -> Option<rune::El> {
-        let path = self
+        let asset = self
             .browser
             .favicons
             .get(&ochre_wire::preview::url_origin(url)?)?;
-        let pixels = self.thumbs.get_file(path, 64);
+        let pixels = self.thumbs.get(&self.client, asset, 64);
         (pixels.size().0 > 0).then(|| {
             rune::el()
                 .size(size, size)
@@ -1343,7 +1329,11 @@ impl AppState {
                     let (Some(thread), Ok(zoom)) = (self.browser_thread(), v.parse::<f64>()) else {
                         continue;
                     };
-                    self.ochre.preview_adjust(&thread, tab, |t| t.zoom = zoom);
+                    self.client.preview_adjust(
+                        &thread,
+                        tab,
+                        ochre_wire::preview::PreviewPatch::zoom(zoom),
+                    );
                     if let Some(page) = self.browser.pages.get(tab) {
                         page.view().set_zoom(zoom);
                     }
@@ -1383,7 +1373,7 @@ impl AppState {
                 |i: usize| u8::from_str_radix(hex.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0);
             [at(1), at(3), at(5)]
         };
-        self.ochre
+        self.client
             .set_recording_theme(bytes(look.kit.c.bg_accent), bytes(look.kit.c.bg_base));
         self.browser.tools.theme_for = Some(Box::new(key));
     }
@@ -1440,7 +1430,7 @@ impl AppState {
         }
         if !empty_shown {
             if self.browser.guard.take().is_some() {
-                self.ochre.set_preview_server_urls(&[]);
+                self.client.preview_server_urls(&[]);
                 self.browser.servers.clear();
                 changed = true;
             }
@@ -1460,7 +1450,7 @@ impl AppState {
                     .collect()
             })
             .unwrap_or_default();
-        self.ochre.set_preview_server_urls(&configured);
+        self.client.preview_server_urls(&configured);
         let seq = self.client.topic_arrivals(ochre_wire::port_scanner::TOPIC);
         if seq != self.browser.servers_seq {
             self.browser.servers_seq = seq;
@@ -2117,7 +2107,7 @@ pub(crate) mod tests {
             "events follow the new page"
         );
         // A call for a tab that no longer exists fails instead of hanging.
-        state.ochre.preview_close(&thread, Some(&id));
+        state.client.preview_close(&thread, Some(&id));
         state.browser.pages.remove(&id);
         let (reply, mut answer) = tokio::sync::oneshot::channel();
         state.agent_cdp(
@@ -2147,10 +2137,10 @@ pub(crate) mod tests {
                 .contains(&"load http://localhost:3000/next".to_owned())
         );
         assert!(matches!(
-            state.ochre.preview_tabs(&thread)[0].nav,
+            state.client.preview_tabs(&thread)[0].nav,
             NavStatus::Loading { .. }
         ));
-        state.ochre.preview_close(&thread, Some(&id));
+        state.client.preview_close(&thread, Some(&id));
         state.browser_refresh_tabs();
         assert!(!state.browser.has_page(&id));
     }

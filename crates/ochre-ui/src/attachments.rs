@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+
 use std::rc::Rc;
 
 use ochre_i18n::t;
@@ -87,8 +87,6 @@ pub(crate) fn attachment(file: &str) -> AssetRef {
 pub(crate) struct Thumbnails {
     images: Rc<RefCell<HashMap<(AssetRef, u32), Pixels>>>,
     icons: Rc<RefCell<HashMap<String, Pixels>>>,
-    /// Files of this machine the engine reports by path (browser icons, until S22 makes them assets).
-    files: Rc<RefCell<HashMap<(PathBuf, u32), Pixels>>>,
 }
 
 /// Reads an asset from the host and decodes it, at most `edge` pixels on the longer side.
@@ -129,33 +127,6 @@ impl Thumbnails {
 }
 
 impl Thumbnails {
-    /// The image file at `path` on this machine, at most `edge` pixels on its longer side.
-    pub(crate) fn get_file(&self, path: &Path, edge: u32) -> Pixels {
-        let key = (path.to_path_buf(), edge);
-        if let Some(p) = self.files.borrow().get(&key) {
-            return p.clone();
-        }
-        let pixels = Pixels::new();
-        self.files.borrow_mut().insert(key, pixels.clone());
-        let (path, target) = (path.to_path_buf(), pixels.clone());
-        std::thread::spawn(move || {
-            let name = path.to_string_lossy().into_owned();
-            if let Some(img) = std::fs::read(&path)
-                .ok()
-                .and_then(|data| decode(&name, &data, edge))
-            {
-                let img = if img.width().max(img.height()) > edge {
-                    img.thumbnail(edge, edge)
-                } else {
-                    img
-                };
-                let rgba = img.to_rgba8();
-                target.set(rgba.width(), rgba.height(), rgba.into_raw());
-            }
-        });
-        pixels
-    }
-
     /// The icon of the app a SnapShot captured (64 pixels, kept in its sidecar), decoded once.
     pub(crate) fn app_icon(
         &self,

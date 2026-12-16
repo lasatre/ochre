@@ -141,11 +141,6 @@ pub(crate) enum Incoming {
     ProcessRead,
     /// Stopping a thread's dev server finished.
     ServerStopped(Result<(), ochre_wire::port_scanner::StopError>),
-    /// A page's icon was fetched (`None`: it could not be).
-    FaviconReady {
-        origin: String,
-        path: Option<std::path::PathBuf>,
-    },
     /// A web view of a Browser tab reported something.
     BrowserEvent(String, ochre_webview::ViewEvent),
     /// A web view has results waiting for the UI thread.
@@ -793,6 +788,7 @@ impl AppState {
     pub(crate) fn new(ochre: Ochre, rt: Handle) -> Self {
         let (sender, receiver) = channel();
         let (client, platform) = crate::platform::local_window(&ochre, &rt);
+        let follow = client.preview_follow();
         let source_hosts = crate::source_hosts_ui::SourceHostsUi::new(&client);
         let projects = ochre.list_projects();
         let threads = ochre.list_threads(None, false);
@@ -1044,6 +1040,7 @@ impl AppState {
                 #[allow(unused_mut)]
                 let mut browser = crate::browser_ui::Browser::default();
                 browser.tools.custom_url.replace_text(&custom_search_url);
+                browser.follow = Some(follow);
                 #[cfg(debug_assertions)]
                 {
                     browser.debug_open = std::env::var("OCHRE_DEBUG_OPEN_BROWSER").ok();
@@ -1493,10 +1490,6 @@ impl AppState {
                 }
                 Incoming::HtmlSnapshot { key, result } => {
                     self.html_snapshot_ready(key, result);
-                    changed = true;
-                }
-                Incoming::FaviconReady { origin, path } => {
-                    self.favicon_ready(origin, path);
                     changed = true;
                 }
                 Incoming::ProfileDataKept(name) => {

@@ -5,6 +5,7 @@
 
 mod client;
 mod link;
+mod preview;
 mod update;
 
 pub use client::{Client, ClientError, ThreadWatch, TopicWatch};

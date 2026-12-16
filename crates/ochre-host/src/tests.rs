@@ -2637,3 +2637,114 @@ async fn issue_methods_read_and_act_on_the_host() {
         );
     }
 }
+
+#[tokio::test]
+async fn preview_tabs_and_browser_history_are_wire_methods() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let thread = "01a27b01-27b3-70dd-9147-ad3a736a10c7";
+    let tab = call(
+        &ctx,
+        "preview_open",
+        json!({ "thread": thread, "input": "localhost:3000/app" }),
+    )
+    .await
+    .unwrap();
+    let id = tab["tab_id"].as_str().unwrap().to_owned();
+    assert_eq!(tab["nav"]["url"], "http://localhost:3000/app");
+    let bad = call(
+        &ctx,
+        "preview_open",
+        json!({ "thread": thread, "input": "ftp://nope" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(bad.code, "preview-url");
+
+    call(
+        &ctx,
+        "preview_adjust",
+        json!({ "thread": thread, "tab": id, "patch": { "zoom": 1.5 } }),
+    )
+    .await
+    .unwrap();
+    call(
+        &ctx,
+        "preview_report",
+        json!({ "thread": thread, "tab": id, "report": {
+            "nav": { "tag": "Success", "url": "http://localhost:3000/app", "title": "App" },
+            "can_go_back": true, "can_go_forward": false } }),
+    )
+    .await
+    .unwrap();
+    let view = call(&ctx, "preview_tabs", json!({})).await.unwrap();
+    assert_eq!(view["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(view["tabs"][0]["zoom"], 1.5);
+    assert_eq!(view["tabs"][0]["nav"]["title"], "App");
+    assert_eq!(view["revision"], json!(ochre.preview_revision()));
+
+    let closed = call(
+        &ctx,
+        "preview_close",
+        json!({ "thread": thread, "tab": id }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(closed["tabs"], json!([id]));
+    let view = call(&ctx, "preview_tabs", json!({})).await.unwrap();
+    assert!(view["tabs"].as_array().unwrap().is_empty());
+
+    let project = "01a27b01-27b3-70dd-9147-ad3a736a10c8";
+    call(
+        &ctx,
+        "browser_visit_record",
+        json!({ "project": project, "url": "http://localhost:3000/a" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &ctx,
+        "browser_title_record",
+        json!({ "project": project, "url": "http://localhost:3000/a", "title": "A", "only_if_untitled": false }),
+    )
+    .await
+    .unwrap();
+    let history = call(&ctx, "browser_history", json!({ "project_id": project }))
+        .await
+        .unwrap();
+    assert_eq!(history[0]["url"], "http://localhost:3000/a");
+    assert_eq!(history[0]["title"], "A");
+    call(
+        &ctx,
+        "browser_history_remove",
+        json!({ "project": project, "url": "http://localhost:3000/a" }),
+    )
+    .await
+    .unwrap();
+    let history = call(&ctx, "browser_history", json!({ "project_id": project }))
+        .await
+        .unwrap();
+    assert!(history.as_array().unwrap().is_empty());
+
+    // A read-only session may look at the tabs but not open one.
+    let (mut guest, mut rx) = session(&ochre, Scopes::only([Scope::Read]));
+    guest
+        .client_message(request(1, "preview_open", json!({ "thread": thread })))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+    guest
+        .client_message(request(2, "preview_tabs", json!({})))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert!(error.is_none());
+}

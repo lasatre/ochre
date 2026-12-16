@@ -85,6 +85,8 @@ pub enum AssetRef {
     },
     /// A file of a workspace.
     Workspace { root: Root, path: String },
+    /// The icon a page named (an http(s) or `data:` address), fetched once by the host.
+    BrowserIcon { href: String },
 }
 
 /// `asset_get`'s answer.

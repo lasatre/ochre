@@ -91,5 +91,22 @@ impl Ochre {
                 })
             },
         );
+
+        let (versioned, read) = (Arc::downgrade(&self.inner), Arc::downgrade(&self.inner));
+        feeds.register_source(
+            ochre_wire::preview::TOPIC,
+            || {},
+            || {},
+            move || {
+                versioned
+                    .upgrade()
+                    .map_or(0, |inner| Ochre { inner }.preview_revision())
+            },
+            move || {
+                read.upgrade().map_or(serde_json::Value::Null, |inner| {
+                    json(&Ochre { inner }.preview_view())
+                })
+            },
+        );
     }
 }

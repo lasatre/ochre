@@ -1,5 +1,7 @@
 //! T3's browser profiles: the shape and the pure rules.
 
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 pub const NAME_MAX_LENGTH: usize = 48;
@@ -135,4 +137,57 @@ pub fn create_with_id(
         name: name.chars().take(NAME_MAX_LENGTH).collect(),
         kind: ProfileKind::Persistent,
     })
+}
+
+/// A profile's data folder, under `<browser>/profiles`. Ids that are not plain file names are
+/// hex-encoded, so no id can name another folder.
+pub fn data_dir(browser: &Path, id: &str) -> PathBuf {
+    let plain = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !id.starts_with("x-");
+    let folder = if plain {
+        id.to_owned()
+    } else {
+        let hex: String = id.bytes().map(|b| format!("{b:02x}")).collect();
+        format!("x-{}", &hex[..hex.len().min(120)])
+    };
+    browser.join("profiles").join(folder)
+}
+
+/// Moves the folder the browser had before profiles (`<browser>/default`) to where the default
+/// profile lives now. Run before any page opens.
+pub fn migrate_legacy(browser: &Path) {
+    let old = browser.join("default");
+    let new = data_dir(browser, DEFAULT_ID);
+    if old.is_dir() && !new.exists() {
+        if let Some(parent) = new.parent() {
+            std::fs::create_dir_all(parent).unwrap_or_default();
+        }
+        std::fs::rename(&old, &new).unwrap_or_default();
+    }
+}
+
+/// Before the first page opens: moves the folder from before profiles to the default profile's
+/// place and clears what a closed Incognito left in its folder.
+pub fn prepare(browser: &Path) {
+    migrate_legacy(browser);
+    std::fs::remove_dir_all(data_dir(browser, INCOGNITO_ID)).unwrap_or_default();
+}
+
+/// Deletes a profile's data folder, trying again while the browser still holds files (it
+/// takes a moment to let go after its pages close). Runs on its own thread.
+pub fn delete_data(dir: PathBuf, done: impl FnOnce(bool) + Send + 'static) {
+    std::thread::spawn(move || {
+        for attempt in 0..20 {
+            if !dir.exists() || std::fs::remove_dir_all(&dir).is_ok() {
+                done(true);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250 + 50 * attempt));
+        }
+        done(false);
+    });
 }

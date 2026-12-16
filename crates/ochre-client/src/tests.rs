@@ -274,3 +274,94 @@ async fn the_steps_of_a_request_reach_its_listener_before_the_answer() {
     // Only this request's steps, in order.
     assert_eq!(*steps.lock().unwrap(), vec![1, 2]);
 }
+
+fn report(url: &str) -> ochre_wire::preview::TabReport {
+    ochre_wire::preview::TabReport {
+        nav: ochre_wire::preview::NavStatus::Success {
+            url: url.to_owned(),
+            title: String::new(),
+        },
+        can_go_back: false,
+        can_go_forward: false,
+    }
+}
+
+fn tab(id: &str, thread: &ochre_core::ThreadId) -> ochre_wire::preview::PreviewTab {
+    ochre_wire::preview::PreviewRegistry::default()
+        .open_with(
+            thread,
+            None,
+            1.0,
+            "system",
+            ochre_wire::preview::Viewport::Fill,
+            "default",
+        )
+        .tap_id(id)
+}
+
+trait TapId {
+    fn tap_id(self, id: &str) -> Self;
+}
+
+impl TapId for ochre_wire::preview::PreviewTab {
+    fn tap_id(mut self, id: &str) -> Self {
+        self.tab_id = id.to_owned();
+        self
+    }
+}
+
+#[tokio::test]
+async fn a_change_to_a_tab_is_seen_at_once_and_reports_coalesce_on_the_way_to_the_host() {
+    let (client, mut host) = client().await;
+    let thread = ochre_core::ThreadId::from("t");
+    // The host's view: one tab.
+    client.inner.preview.accept(ochre_wire::preview::TabsView {
+        revision: 1,
+        tabs: vec![tab("tab_1", &thread)],
+        recording: Vec::new(),
+    });
+    assert_eq!(client.preview_tabs(&thread).len(), 1);
+    let before = client.preview_revision();
+
+    // Three reports while nothing is sent yet: the copy follows each, the host gets the newest.
+    assert!(client.preview_report(&thread, "tab_1", report("http://a/")));
+    assert!(client.preview_report(&thread, "tab_1", report("http://b/")));
+    assert!(client.preview_report(&thread, "tab_1", report("http://c/")));
+    assert_eq!(client.preview_tabs(&thread)[0].nav.url(), Some("http://c/"));
+    assert!(client.preview_revision() > before);
+
+    // A view from the host that is older than our change does not undo it.
+    client.inner.preview.accept(ochre_wire::preview::TabsView {
+        revision: 1,
+        tabs: vec![tab("tab_1", &thread)],
+        recording: Vec::new(),
+    });
+    assert_eq!(client.preview_tabs(&thread)[0].nav.url(), Some("http://c/"));
+
+    let mut sent = Vec::new();
+    while let Some(ClientMessage::Request { id, method, params }) = host.incoming.recv().await {
+        if method == "preview_tabs" {
+            host.outgoing
+                .send(ServerMessage::ok(
+                    id,
+                    serde_json::to_value(ochre_wire::preview::TabsView::default()).unwrap(),
+                ))
+                .await
+                .unwrap();
+            break;
+        }
+        sent.push((method, params));
+        host.outgoing
+            .send(ServerMessage::ok(id, serde_json::json!({})))
+            .await
+            .unwrap();
+    }
+    // The first report may already have left before the others joined it; the last one is
+    // always the newest, and never more than the three.
+    assert!(!sent.is_empty() && sent.len() <= 3, "{sent:?}");
+    assert_eq!(sent.last().unwrap().0, "preview_report");
+    assert_eq!(sent.last().unwrap().1["report"]["nav"]["url"], "http://c/");
+    // With the queue empty the host's answer is the truth again.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(client.preview_tabs(&thread).is_empty());
+}

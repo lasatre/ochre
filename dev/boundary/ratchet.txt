@@ -8,13 +8,12 @@ auth_ui.rs	1	0
 background_ui.rs	2	1
 boring_sidebar.rs	0	1
 branches.rs	0	2
-browser_agent.rs	4	1
+browser_agent.rs	1	1
 browser_annotate.rs	1	0
 browser_auth.rs	0	1
-browser_capture.rs	5	1
-browser_profiles.rs	3	1
-browser_tools.rs	1	0
-browser_ui.rs	25	3
+browser_capture.rs	4	1
+browser_profiles.rs	0	1
+browser_ui.rs	1	3
 chat_links.rs	0	2
 client_calls.rs	9	0
 commands.rs	0	2

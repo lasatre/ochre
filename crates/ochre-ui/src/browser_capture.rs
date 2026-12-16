@@ -95,7 +95,7 @@ impl AppState {
         if !self.browser.tools.capture.busy.insert(tab.clone()) {
             return;
         }
-        let recording = self.ochre.preview_recording_tabs(&thread).contains(&tab);
+        let recording = self.client.preview_recording_tabs(&thread).contains(&tab);
         let ochre = self.ochre.clone();
         self.spawn_message(async move {
             Incoming::BrowserCapture(if recording {
@@ -306,7 +306,7 @@ impl AppState {
 /// T3's dot pulses; a pulse would repaint the window continuously, so Ochre's stays still.
 pub(crate) fn camera_button(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
     let recording = state
-        .ochre
+        .client
         .preview_recording_tabs(&tab.thread_id)
         .contains(&tab.tab_id);
     let enabled = recording || AppState::capture_available(tab);

@@ -813,6 +813,11 @@ impl PreviewAutomation {
         self.recordings.tabs_of(thread)
     }
 
+    /// Every tab being recorded, with its thread.
+    pub fn recording_all(&self) -> Vec<(ThreadId, String)> {
+        self.recordings.all()
+    }
+
     /// A person's screenshot of one of their tabs (the camera button).
     pub async fn capture_screenshot(
         &self,

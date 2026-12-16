@@ -819,10 +819,7 @@ impl Ochre {
     /// Before the first page opens: moves the folder from before profiles to the default
     /// profile's place and clears what a closed Incognito left in its folder.
     pub fn browser_prepare(&self) {
-        let browser = self.browser_dir();
-        crate::browser_profile::migrate_legacy(&browser);
-        std::fs::remove_dir_all(self.browser_profile_dir(crate::browser_profile::INCOGNITO_ID))
-            .unwrap_or_default();
+        crate::browser_profile::prepare(&self.browser_dir());
     }
 
     /// T3's browser profiles: the built-ins, then the user's.
@@ -843,6 +840,23 @@ impl Ochre {
     /// Moves whenever a thread's tab opens, closes or changes, so a window can follow.
     pub fn preview_revision(&self) -> u64 {
         self.inner.preview.revision()
+    }
+
+    /// Every thread's tabs with the recordings that run, as a client keeps them.
+    pub fn preview_view(&self) -> ochre_wire::preview::TabsView {
+        // The revision first: a change after it shows up as a newer revision on the next read.
+        let revision = self.inner.preview.revision();
+        ochre_wire::preview::TabsView {
+            revision,
+            tabs: self.inner.preview.all(),
+            recording: self
+                .inner
+                .automation
+                .recording_all()
+                .into_iter()
+                .map(|(thread, tab)| ochre_wire::preview::RecordingTab { thread, tab })
+                .collect(),
+        }
     }
 
     /// Opens a browser tab in the thread, on what the address bar would open for `input` (or on

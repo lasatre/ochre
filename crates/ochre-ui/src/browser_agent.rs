@@ -318,7 +318,7 @@ impl AppState {
                 self.browser.agent_links.remove(&tab);
                 self.close_browser_tab(&tab);
                 // The thread may not be the one on screen.
-                self.ochre.preview_close(&thread, Some(&tab));
+                self.client.preview_close(&thread, Some(&tab));
                 let _ = reply.send(());
             }
             BrowserJob::Appearance {
@@ -327,8 +327,11 @@ impl AppState {
                 appearance,
                 reply,
             } => {
-                self.ochre
-                    .preview_adjust(&thread, &tab, |t| t.appearance = appearance.clone());
+                self.client.preview_adjust(
+                    &thread,
+                    &tab,
+                    ochre_wire::preview::PreviewPatch::appearance(appearance.clone()),
+                );
                 if let Some(page) = self.browser.pages.get(&tab) {
                     page.view()
                         .set_color_scheme(ochre_wire::preview::emulated_color_scheme(&appearance));
@@ -370,10 +373,7 @@ impl AppState {
         show: bool,
         profile: &str,
     ) -> Result<String, String> {
-        let tab = self
-            .ochre
-            .preview_open_in(thread, url, Some(profile))
-            .map_err(|e| e.to_string())?;
+        let tab = self.client.preview_open(thread, url, Some(profile))?;
         let id = tab.tab_id.clone();
         self.browser_refresh_tabs();
         if let Some(url) = tab.nav.url().map(str::to_owned) {
@@ -408,7 +408,7 @@ impl AppState {
         tab: &str,
     ) -> Result<Arc<dyn PageLink>, String> {
         let url = self
-            .ochre
+            .client
             .preview_tabs(thread)
             .into_iter()
             .find(|t| t.tab_id == tab)
@@ -471,12 +471,12 @@ impl AppState {
         url: &str,
     ) -> Result<(), String> {
         let current = self
-            .ochre
+            .client
             .preview_tabs(thread)
             .into_iter()
             .find(|t| t.tab_id == tab)
             .ok_or_else(|| "The tab is closed.".to_owned())?;
-        self.ochre.preview_report(
+        self.client.preview_report(
             thread,
             tab,
             TabReport {
@@ -501,8 +501,11 @@ impl AppState {
 
     /// A size for a tab the window may not be showing: the page gets the emulated size either way.
     fn agent_viewport(&mut self, thread: &ThreadId, tab: &str, viewport: Viewport) {
-        self.ochre
-            .preview_adjust(thread, tab, |t| t.viewport = viewport.clone());
+        self.client.preview_adjust(
+            thread,
+            tab,
+            ochre_wire::preview::PreviewPatch::viewport(viewport.clone()),
+        );
         self.browser_refresh_tabs();
         if self.browser.tools.areas.contains_key(tab) {
             self.relayout(tab);
@@ -538,7 +541,7 @@ impl AppState {
         // A page the window let go of (too many open) is made again for the call.
         if !self.browser.pages.contains_key(tab) {
             let Some(entry) = self
-                .ochre
+                .client
                 .preview_tabs(thread)
                 .into_iter()
                 .find(|t| t.tab_id == tab)
@@ -570,7 +573,7 @@ impl AppState {
     /// The page says a person used it.
     pub(crate) fn agent_browser_human_input(&self, tab: &str) {
         if let Some(thread) = self.browser.page_thread(tab) {
-            self.ochre.preview_human_input(&thread, tab);
+            self.client.preview_human_input(&thread, tab);
         }
     }
 

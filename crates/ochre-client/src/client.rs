@@ -36,7 +36,7 @@ type Pending = Mutex<HashMap<u64, oneshot::Sender<Result<Value, WireError>>>>;
 /// Who hears the steps of a request that is still running.
 type Progress = Mutex<HashMap<u64, Arc<dyn Fn(Value) + Send + Sync>>>;
 
-struct Inner {
+pub(crate) struct Inner {
     outgoing: mpsc::UnboundedSender<ClientMessage>,
     next_id: AtomicU64,
     pending: Pending,
@@ -57,7 +57,8 @@ struct Inner {
     topics: Mutex<Topics>,
     /// The model lists whose probe this client asked for since the lists were last read.
     probing: Mutex<std::collections::HashSet<(ochre_core::ProviderKind, Option<String>)>>,
-    runtime: tokio::runtime::Handle,
+    pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) preview: crate::preview::Mirror,
     #[cfg_attr(
         target_arch = "wasm32",
         expect(dead_code, reason = "no timers in the browser build")
@@ -77,7 +78,7 @@ struct Topics {
 /// A handle on one link; cloning is cheap and every clone shares the link and its replica.
 #[derive(Clone)]
 pub struct Client {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl ClientError {
@@ -121,6 +122,7 @@ impl Client {
             topics: Mutex::default(),
             probing: Mutex::default(),
             runtime: runtime.clone(),
+            preview: Default::default(),
             timeout,
         });
         let reader = inner.clone();
@@ -809,6 +811,11 @@ impl Inner {
             Push::PromptLink => ClientUpdate::PromptLink,
             Push::Reach => ClientUpdate::Reach,
             Push::Topic { topic, data } => {
+                if topic == ochre_wire::preview::TOPIC
+                    && let Ok(view) = serde_json::from_value(data.clone())
+                {
+                    self.preview.accept(view);
+                }
                 let mut topics = self.topics.lock().unwrap_or_else(|e| e.into_inner());
                 // Data that arrives after the last holder left is not kept.
                 if topics.holders.contains_key(&topic) {

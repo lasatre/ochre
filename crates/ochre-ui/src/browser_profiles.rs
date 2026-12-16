@@ -130,7 +130,7 @@ impl AppState {
             .find(|p| p.id == id)
             .map_or_else(String::new, |p| p.name);
         let live = self
-            .ochre
+            .client
             .preview_tabs_in_profile(id)
             .into_iter()
             .find_map(|t| self.browser.pages.get(&t.tab_id).map(|p| (t.tab_id, p)));
@@ -157,7 +157,7 @@ impl AppState {
     }
 
     fn profile_dir(&self, id: &str) -> std::path::PathBuf {
-        self.ochre.browser_profile_dir(id)
+        ochre_wire::browser_profile::data_dir(&self.platform.data_dir().join("browser"), id)
     }
 
     /// Opens the profile in a page nobody sees, clears it and closes the page once the
@@ -214,7 +214,7 @@ impl AppState {
         }
         // T3 leaves the profile's open tabs running (they fall back to "Default" in the list);
         // their cookies are cleared now and the folder goes once the last of them closes.
-        let in_use = !self.ochre.preview_tabs_in_profile(&profile.id).is_empty();
+        let in_use = !self.client.preview_tabs_in_profile(&profile.id).is_empty();
         if in_use {
             self.profile_clear_data(&profile.id);
             self.browser
@@ -253,7 +253,7 @@ impl AppState {
             .profiles
             .orphans
             .iter()
-            .filter(|id| self.ochre.preview_tabs_in_profile(id).is_empty())
+            .filter(|id| self.client.preview_tabs_in_profile(id).is_empty())
             .cloned()
             .collect();
         for id in done {
@@ -574,8 +574,8 @@ mod tests {
         let thread = state.selected.clone().expect("thread");
         let open = |state: &mut AppState, profile: Option<&str>| {
             let tab = state
-                .ochre
-                .preview_open_in(&thread, Some("https://example.com/"), profile)
+                .client
+                .preview_open(&thread, Some("https://example.com/"), profile)
                 .expect("opens");
             state.browser_refresh_tabs();
             state.ensure_page(&tab.tab_id, &thread, Some("https://example.com/"));
@@ -592,7 +592,7 @@ mod tests {
             let v = fake_view(&state, view);
             (v.data_dir.clone(), v.incognito)
         };
-        let dir = |id: &str| Some(state.ochre.browser_profile_dir(id));
+        let dir = |id: &str| Some(state.profile_dir(id));
         assert_eq!(folder(0), (dir("default"), false));
         assert_eq!(folder(1), (dir(&work.id), false));
         assert_eq!(folder(2), (dir("incognito"), true));
@@ -607,7 +607,10 @@ mod tests {
         let work = state.profile_add().expect("room");
         state.profile_set_default(&work.id);
         let thread = state.selected.clone().expect("thread");
-        let tab = state.ochre.preview_open(&thread, None).expect("opens");
+        let tab = state
+            .client
+            .preview_open(&thread, None, None)
+            .expect("opens");
         assert_eq!(tab.profile_id, work.id);
         // The profile's name is on the tab's More menu and toolbar badge.
         assert_eq!(state.tab_profile(&tab).name, "New profile");
@@ -619,12 +622,12 @@ mod tests {
         let work = state.profile_add().expect("room");
         let thread = state.selected.clone().expect("thread");
         let tab = state
-            .ochre
-            .preview_open_in(&thread, Some("https://example.com/"), Some(&work.id))
+            .client
+            .preview_open(&thread, Some("https://example.com/"), Some(&work.id))
             .expect("opens");
         state.browser_refresh_tabs();
         state.ensure_page(&tab.tab_id, &thread, Some("https://example.com/"));
-        let folder = state.ochre.browser_profile_dir(&work.id);
+        let folder = state.profile_dir(&work.id);
         std::fs::create_dir_all(&folder).expect("folder");
         std::fs::write(folder.join("Cookies"), "jar").expect("file");
         state.browser.tools.profiles.pending_removal = state
@@ -636,7 +639,7 @@ mod tests {
         assert!(state.browser.has_page(&tab.tab_id));
         assert!(folder.exists());
         state.close_browser_tab(&tab.tab_id);
-        state.ochre.preview_close(&thread, Some(&tab.tab_id));
+        state.client.preview_close(&thread, Some(&tab.tab_id));
         state.profile_orphans_sweep();
         for _ in 0..40 {
             if !folder.exists() {
@@ -652,8 +655,8 @@ mod tests {
         let mut state = crate::browser_ui::tests::state();
         let thread = state.selected.clone().expect("thread");
         let tab = state
-            .ochre
-            .preview_open_in(&thread, Some("https://example.com/"), None)
+            .client
+            .preview_open(&thread, Some("https://example.com/"), None)
             .expect("opens");
         state.browser_refresh_tabs();
         state.ensure_page(&tab.tab_id, &thread, Some("https://example.com/"));

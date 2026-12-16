@@ -7,8 +7,9 @@ use std::collections::{HashMap, HashSet};
 use ochre_i18n::{jsx, t};
 use ochre_webview::Bounds;
 use ochre_wire::preview::{
-    NavStatus, PreviewTab, ResizeDirection, VIEWPORT_RESIZE_RAIL, Viewport, emulated_color_scheme,
-    next_zoom_level, resize_freeform_viewport, resize_viewport_from_rail, viewport_layout,
+    NavStatus, PreviewPatch, PreviewTab, ResizeDirection, VIEWPORT_RESIZE_RAIL, Viewport,
+    emulated_color_scheme, next_zoom_level, resize_freeform_viewport, resize_viewport_from_rail,
+    viewport_layout,
 };
 use rune::{Drag, Key, KeyEvent, Phase, PopupItem, PopupMenu, TextEdit, Tx};
 
@@ -196,7 +197,8 @@ impl AppState {
             ZoomChange::Out => next_zoom_level(current.zoom, false),
             ZoomChange::Reset => 1.0,
         };
-        self.ochre.preview_adjust(&thread, tab, |t| t.zoom = zoom);
+        self.client
+            .preview_adjust(&thread, tab, PreviewPatch::zoom(zoom));
         if let Some(page) = self.browser.pages.get(tab) {
             page.view().set_zoom(zoom);
         }
@@ -208,8 +210,8 @@ impl AppState {
         let Some(thread) = self.tab_thread(tab) else {
             return;
         };
-        self.ochre
-            .preview_adjust(&thread, tab, |t| t.appearance = appearance.to_owned());
+        self.client
+            .preview_adjust(&thread, tab, PreviewPatch::appearance(appearance));
         if let Some(page) = self.browser.pages.get(tab) {
             page.view()
                 .set_color_scheme(emulated_color_scheme(appearance));
@@ -221,8 +223,8 @@ impl AppState {
         let Some(thread) = self.tab_thread(tab) else {
             return;
         };
-        self.ochre
-            .preview_adjust(&thread, tab, |t| t.viewport = viewport.clone());
+        self.client
+            .preview_adjust(&thread, tab, PreviewPatch::viewport(viewport.clone()));
         self.browser_refresh_tabs();
         self.relayout(tab);
     }

@@ -863,8 +863,8 @@ mod tests {
         let thread = state.selected.clone().expect("thread");
         let mut open = || {
             let tab = state
-                .ochre
-                .preview_open(&thread, Some("https://example.com/"))
+                .client
+                .preview_open(&thread, Some("https://example.com/"), None)
                 .expect("opens");
             state.browser_refresh_tabs();
             tab.tab_id

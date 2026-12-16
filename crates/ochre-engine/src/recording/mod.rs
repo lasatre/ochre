@@ -368,6 +368,17 @@ impl Recordings {
             .collect()
     }
 
+    /// Every tab being recorded, with its thread.
+    pub fn all(&self) -> Vec<(ThreadId, String)> {
+        self.slots()
+            .iter()
+            .filter_map(|(tab, slot)| match slot {
+                Slot::Active(active) => Some((active.thread.clone(), tab.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn started_at(&self, tab: &str) -> Option<String> {
         match self.slots().get(tab) {
             Some(Slot::Active(active)) => Some(active.started_at.clone()),

@@ -1,12 +1,10 @@
 //! T3's browser profiles (`packages/contracts/src/browserProfile.ts`): separate cookies and
 //! logins per profile, a built-in "Default" and a built-in "Incognito" that keeps nothing.
 
-use std::path::{Path, PathBuf};
-
 pub use ochre_wire::browser_profile::{
     BrowserProfile, DEFAULT_ID, ID_MAX_LENGTH, INCOGNITO_ID, MAX_COUNT, NAME_MAX_LENGTH,
-    ProfileKind, built_in, create_with_id, default_id, find, is_built_in, resolve,
-    resolve_requested, unique_name, valid_id,
+    ProfileKind, built_in, create_with_id, data_dir, default_id, delete_data, find, is_built_in,
+    migrate_legacy, prepare, resolve, resolve_requested, unique_name, valid_id,
 };
 
 /// A new profile of the user's own (`None` at the limit).
@@ -14,55 +12,10 @@ pub fn create(user: &[BrowserProfile], base_name: &str) -> Option<BrowserProfile
     create_with_id(user, base_name, format!("profile-{}", uuid::Uuid::new_v4()))
 }
 
-/// A profile's data folder, under `<browser>/profiles`. Ids that are not plain file names are
-/// hex-encoded, so no id can name another folder.
-pub fn data_dir(browser: &Path, id: &str) -> PathBuf {
-    let plain = !id.is_empty()
-        && id.len() <= 64
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        && !id.starts_with("x-");
-    let folder = if plain {
-        id.to_owned()
-    } else {
-        let hex: String = id.bytes().map(|b| format!("{b:02x}")).collect();
-        format!("x-{}", &hex[..hex.len().min(120)])
-    };
-    browser.join("profiles").join(folder)
-}
-
-/// Moves the folder the browser had before profiles (`<browser>/default`) to where the default
-/// profile lives now. Run before any page opens.
-pub fn migrate_legacy(browser: &Path) {
-    let old = browser.join("default");
-    let new = data_dir(browser, DEFAULT_ID);
-    if old.is_dir() && !new.exists() {
-        if let Some(parent) = new.parent() {
-            std::fs::create_dir_all(parent).unwrap_or_default();
-        }
-        std::fs::rename(&old, &new).unwrap_or_default();
-    }
-}
-
-/// Deletes a profile's data folder, trying again while the browser still holds files (it
-/// takes a moment to let go after its pages close). Runs on its own thread.
-pub fn delete_data(dir: PathBuf, done: impl FnOnce(bool) + Send + 'static) {
-    std::thread::spawn(move || {
-        for attempt in 0..20 {
-            if !dir.exists() || std::fs::remove_dir_all(&dir).is_ok() {
-                done(true);
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(250 + 50 * attempt));
-        }
-        done(false);
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn user(id: &str, name: &str) -> BrowserProfile {
         BrowserProfile {
