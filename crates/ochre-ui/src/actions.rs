@@ -323,21 +323,17 @@ impl AppState {
         let terminal_id = self.add_terminal_for_action();
         self.terminal_open = true;
         self.focus_active_terminal(tx);
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = tokio::task::spawn_blocking(move || {
-                ochre
-                    .run_chat_command(&thread_id, &terminal_id, &command)
-                    .map(|()| (thread_id, terminal_id))
-            })
-            .await;
-            match result {
-                Ok(Ok((thread_id, terminal_id))) => Incoming::Update(Update::Terminal {
+            match client
+                .run_chat_command(&thread_id, &terminal_id, &command)
+                .await
+            {
+                Ok(()) => Incoming::Update(Update::Terminal {
                     thread_id,
                     terminal_id,
                 }),
-                Ok(Err(error)) => Incoming::Failed(error.to_string()),
-                Err(error) => Incoming::Failed(error.to_string()),
+                Err(error) => Incoming::Failed(crate::client_calls::engine_text(&error)),
             }
         });
     }

@@ -11,10 +11,10 @@ use ochre_core::{
     Event, ItemId, PermissionMode, Project, ProjectId, ProviderKind, RequestDecision, RequestId,
     ThreadActivity, ThreadId, TurnId,
 };
-use ochre_engine::terminal::{Key, Modifiers, encode_key};
 use ochre_engine::{LaunchThread, Ochre, ThreadSummary, ThreadView, Update};
 use ochre_i18n::t;
 use ochre_wire::settings::{Settings, Webhook};
+use ochre_wire::terminal_keys::{Key, Modifiers, encode_key};
 use rune::{Key as RuneKey, KeyEvent, TextEdit, Tx, Waker};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
@@ -334,6 +334,16 @@ pub(crate) enum Incoming {
         result: ochre_wire::workspace::ContentSearch,
     },
     Failed(String),
+    /// A selection's text came back from the host.
+    TerminalSelected {
+        pane: String,
+        text: String,
+        start: usize,
+        end: usize,
+        then: crate::terminals::SelectedFor,
+    },
+    /// A key, resize or scroll sent to a terminal was refused.
+    TerminalWriteFailed(String),
     RefsLoaded {
         scope: crate::branches::RefScope,
         result: Result<Vec<ochre_wire::git::GitRef>, String>,
@@ -1119,6 +1129,8 @@ impl AppState {
         let _subscription = self.rt.spawn(async move {
             loop {
                 let message = match updates.recv().await {
+                    // A terminal's screen comes from the host, as pushes (the client's updates).
+                    Ok(Update::Terminal { .. }) => continue,
                     Ok(update) => Incoming::Update(update),
                     Err(RecvError::Lagged(_)) => Incoming::Resync,
                     Err(RecvError::Closed) => break,
@@ -1139,6 +1151,25 @@ impl AppState {
                         ochre_client::ClientUpdate::Reread(_) | ochre_client::ClientUpdate::Reach,
                     ) => {
                         if sender.send(Incoming::ClientChanged).is_err() {
+                            break;
+                        }
+                        wake();
+                    }
+                    Ok(ochre_client::ClientUpdate::Terminal {
+                        thread_id,
+                        terminal_id,
+                    }) => {
+                        let update = Update::Terminal {
+                            thread_id,
+                            terminal_id,
+                        };
+                        if sender.send(Incoming::Update(update)).is_err() {
+                            break;
+                        }
+                        wake();
+                    }
+                    Ok(ochre_client::ClientUpdate::TerminalFailed(message)) => {
+                        if sender.send(Incoming::TerminalWriteFailed(message)).is_err() {
                             break;
                         }
                         wake();
@@ -1572,11 +1603,27 @@ impl AppState {
                     terminal_id,
                 }) => {
                     changed = true;
-                    if thread_id.as_str() == ochre_engine::SETUP_THREAD_ID {
+                    if thread_id.as_str() == ochre_wire::SETUP_THREAD_ID {
                         self.welcome_terminal_updated(&terminal_id);
+                    } else if thread_id.as_str() == ochre_wire::AUTH_THREAD_ID {
+                        self.refresh_terminal(&terminal_id);
                     } else {
                         self.terminal_updated(&thread_id, &terminal_id, tx);
                     }
+                }
+                Incoming::TerminalSelected {
+                    pane,
+                    text,
+                    start,
+                    end,
+                    then,
+                } => {
+                    changed = true;
+                    self.terminal_selected(&pane, text, start, end, then, tx);
+                }
+                Incoming::TerminalWriteFailed(message) => {
+                    changed = true;
+                    self.terminal_write_failed(&message);
                 }
                 Incoming::SetupTerminal { id, state } => {
                     changed = true;
@@ -3777,20 +3824,16 @@ impl AppState {
     }
 
     pub(crate) fn paste_terminal(&mut self, text: &str) {
-        if let Some(terminal) = self
-            .active_terminal_id()
-            .and_then(|id| self.pane_terminal(&id))
-            && let Err(error) = terminal.write(text.as_bytes())
-        {
-            self.terminal_write_failed(&error);
+        if let Some(id) = self.active_terminal_id() {
+            self.pane_input(&id, ochre_client::TerminalInput::Write(text.to_owned()));
         }
     }
 
     /// T3's "Terminal write failed" toast.
-    fn terminal_write_failed(&mut self, error: &dyn std::fmt::Display) {
+    fn terminal_write_failed(&mut self, error: &str) {
         self.toast(
             t!("Terminal write failed"),
-            Some(error.to_string()),
+            Some(error.to_owned()),
             true,
             ochre_wire::source_control::Cta::None,
         );
@@ -3826,7 +3869,7 @@ impl AppState {
         {
             return true;
         }
-        let Some(terminal) = self.pane_terminal(terminal_id) else {
+        let Some(state) = self.pane_state(terminal_id) else {
             return false;
         };
         self.terminal_panes.selections.remove(terminal_id);
@@ -3840,7 +3883,7 @@ impl AppState {
             alt: event.mods.alt,
             super_key: event.mods.logo,
         };
-        let app_cursor = terminal.app_cursor();
+        let app_cursor = state.app_cursor;
         let bytes = match &event.key {
             RuneKey::Text(text) if !modifiers.ctrl && !modifiers.alt && !modifiers.super_key => {
                 text.as_bytes().to_vec()
@@ -3871,13 +3914,11 @@ impl AppState {
         if bytes.is_empty() {
             return true;
         }
-        match terminal.write(&bytes) {
-            Ok(()) => true,
-            Err(error) => {
-                self.terminal_write_failed(&error);
-                true
-            }
-        }
+        self.pane_input(
+            terminal_id,
+            ochre_client::TerminalInput::Write(String::from_utf8_lossy(&bytes).into_owned()),
+        );
+        true
     }
 
     // ---- Settings (ADR-007: a UI capability, saved on change as T3's settings route does). ----

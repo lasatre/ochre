@@ -34,6 +34,8 @@ export OCHRE_GT_BIN="$(fake gt)" OCHRE_AZ_BIN="$(fake az)" OCHRE_FAKE_WEBVIEW=ok
 # fake ACP agent. Every ochre call below runs through `env "${iso[@]}"`.
 mkdir -p "$run/iso/home" "$run/iso/appdata" "$run/iso/localappdata" "$run/iso/xdg/data" "$run/iso/xdg/config" "$run/iso/xdg/cache" "$run/iso/xdg/state"
 export OCHRE_OPENCODE_BIN="$(fake acp)"
+# Terminals run a scripted shell (fixed banner and prompt), never this machine's PowerShell.
+export OCHRE_TERMINAL_SHELL="$(fake shell)"
 # The About page offers "Add to PATH" depending on this machine's PATH and registry.
 export OCHRE_NO_CLI_PATH_ROW=1
 iso=(USERPROFILE="$(winpath "$run/iso/home")" HOME="$(winpath "$run/iso/home")"
@@ -151,14 +153,17 @@ run_script() {
   # OCHRE_ONLY=<regex> runs only the scripts whose name matches (for iterating on one).
   if [ -n "${OCHRE_ONLY:-}" ] && ! [[ "$name" =~ $OCHRE_ONLY ]]; then return; fi
   sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g" "$script" > "$run/out/$name.json"
-  OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
+  rm -f "$run/out/$tag.terms.raw.json"
+  OCHRE_UI_TERMINAL_DUMP="$(winpath "$run/out/$tag.terms.raw.json")" OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
     ${mark:+--at mark:$mark} --size 1280x800 >/dev/null 2>"$run/out/$tag.err"
   if [ ! -f "$run/out/$tag.tree.json" ]; then
     echo "SKIP  $tag ($(tail -1 "$run/out/$tag.err"))"
     return
   fi
   # Ids, clock times and sub-point layout jitter differ between runs.
-  sed -E "s/$thread/THREAD/g; s/$project/PROJECT/g; s/wfr_[0-9a-f]+/RUN/g; s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/UUID/g; s/[0-9]{13}/MILLIS/g; s/[0-9]{1,2}:[0-9]{2}( [AP]M)?/CLOCK/g" \
+  # The run directory's name differs on every run; JSON writes each backslash twice.
+  rundir_json="$(winpath "$run" | sed 's/\\/\\\\\\\\/g')"
+  sed -E "s|$rundir_json|RUNDIR|g; s/$thread/THREAD/g; s/$project/PROJECT/g; s/wfr_[0-9a-f]+/RUN/g; s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/UUID/g; s/[0-9]{13}/MILLIS/g; s/[0-9]{1,2}:[0-9]{2}( [AP]M)?/CLOCK/g" \
     "$run/out/$tag.tree.json" | python3 -c '
 import re, sys
 # Fractional layout values, memory sizes and relative times differ between runs; the tree:
@@ -175,6 +180,21 @@ text = re.sub(r"-?[0-9]+\.[0-9]+", "N", re.sub(r"[0-9.]+ ?[MKG]?B(/s)?\b|\b[0-9.
 # The newest Claude Code version comes from the network and moves on its own.
 sys.stdout.write(re.sub(r"install N\.[0-9]+\.", "install VERSION.", text))
 ' > "$run/out/$tag.norm.json"
+  # Terminals: every screen the window drew last, cell for cell (the tree holds no cell text).
+  if [ -f "$run/out/$tag.terms.raw.json" ]; then
+    # The Welcome terminal's id ends in the time it was opened.
+    sed -E 's/[0-9]{13}/MILLIS/g' "$run/out/$tag.terms.raw.json" > "$run/out/$tag.terms.json"
+    tbase="$here/baseline/$tag.terms.json"
+    if [ "$mode" = "--record" ]; then
+      cp "$run/out/$tag.terms.json" "$tbase"; echo "RECORD $tag (terminals)"
+    elif [ ! -f "$tbase" ]; then
+      echo "NEW   $tag (terminals; no baseline; run with --record)"
+    elif diff -q "$tbase" "$run/out/$tag.terms.json" >/dev/null; then
+      echo "SAME  $tag (terminals)"
+    else
+      echo "DIFF  $tag (terminals)"; fail=1
+    fi
+  fi
   base="$here/baseline/$tag.tree.json"
   if [ "$mode" = "--record" ]; then
     cp "$run/out/$tag.norm.json" "$base"; echo "RECORD $tag"
@@ -193,7 +213,7 @@ for script in "$here"/*.json; do
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app) continue ;; esac
+  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -217,6 +237,13 @@ for name in repositories-details repositories-draft repositories-settings action
     # Each mark starts from the seeded state: imports and picks persist in the home.
     rm -rf "$run/home4x"; cp -r "$home4" "$run/home4x"
     run_script "$here/$name.json" "$run/home4x" "$project4" "$thread5" "$mark"
+  done
+done
+# Terminals, each mark on a fresh copy of the main home (a run leaves layouts and histories in it).
+for name in terminal-io terminals terminal-menu auth-terminal welcome-terminal; do
+  for mark in $(grep -oE '"mark", *"name": *"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    rm -rf "$run/home1x"; cp -r "$run/home" "$run/home1x"
+    run_script "$here/$name.json" "$run/home1x" "$project" "$thread" "$mark"
   done
 done
 for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/branch-toolbar.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do

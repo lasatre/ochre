@@ -8,9 +8,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ochre_client::{TerminalInput, TerminalState};
 use ochre_core::ThreadId;
 use ochre_engine::Update;
-use ochre_engine::terminal::{Screen, Terminal};
+use ochre_wire::{AUTH_THREAD_ID, CellPoint, SETUP_THREAD_ID, Screen};
 use rune::Tx;
 use serde::{Deserialize, Serialize};
 
@@ -224,7 +225,9 @@ impl Layouts {
 /// The selected thread's terminal screens, by terminal id.
 #[derive(Default)]
 pub(crate) struct Panes {
-    pub(crate) screens: HashMap<String, Screen>,
+    screens: HashMap<String, Arc<Screen>>,
+    /// The text last copied or added to the chat, with its line range (the debug dump shows it).
+    pub(crate) last_selection: Option<(String, usize, usize)>,
     pub(crate) cells: HashMap<String, (u16, u16)>,
     pub(crate) selections: HashMap<String, Selection>,
     /// Where the current drag started, until it moves.
@@ -236,6 +239,81 @@ pub(crate) struct Panes {
     pub(crate) hover_due: Option<(String, f64)>,
     /// The link a press began on, opened when the button comes up on it with no drag.
     pub(crate) press_link: Option<crate::links_ui::TerminalLink>,
+}
+
+impl Panes {
+    pub(crate) fn screen(&self, terminal_id: &str) -> Option<&Screen> {
+        self.screens.get(terminal_id).map(|screen| &**screen)
+    }
+
+    pub(crate) fn set_screen(&mut self, terminal_id: String, screen: Arc<Screen>) {
+        self.screens.insert(terminal_id, screen);
+        self.dump();
+    }
+
+    pub(crate) fn drop_screen(&mut self, terminal_id: &str) {
+        if self.screens.remove(terminal_id).is_some() {
+            self.dump();
+        }
+    }
+
+    /// `OCHRE_UI_TERMINAL_DUMP=<file>` (debug builds): every screen the window draws, written
+    /// whenever one changes, so a headless run can compare terminals cell for cell (the element
+    /// tree holds no cell text).
+    #[cfg(debug_assertions)]
+    fn dump(&self) {
+        let Some(path) = std::env::var_os("OCHRE_UI_TERMINAL_DUMP") else {
+            return;
+        };
+        let hex = |c: ochre_wire::Rgb| format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+        let mut panes: std::collections::BTreeMap<&str, serde_json::Value> = self
+            .screens
+            .iter()
+            .map(|(id, screen)| {
+                let rows: Vec<serde_json::Value> = screen
+                    .rows_cells
+                    .iter()
+                    .map(|row| {
+                        let mut runs: Vec<(String, String, String, u8)> = Vec::new();
+                        for cell in &row.cells {
+                            let flags = u8::from(cell.bold)
+                                | u8::from(cell.italic) << 1
+                                | u8::from(cell.underline) << 2
+                                | u8::from(cell.inverse) << 3;
+                            let (fg, bg) = (hex(cell.fg), hex(cell.bg));
+                            match runs.last_mut() {
+                                Some(run) if run.1 == fg && run.2 == bg && run.3 == flags => {
+                                    run.0.push(cell.ch);
+                                }
+                                _ => runs.push((cell.ch.to_string(), fg, bg, flags)),
+                            }
+                        }
+                        serde_json::json!(runs)
+                    })
+                    .collect();
+                let cursor = &screen.cursor;
+                (
+                    id.as_str(),
+                    serde_json::json!({
+                        "cols": screen.cols,
+                        "rows": screen.rows,
+                        "offset": screen.display_offset,
+                        "cursor": [cursor.row, cursor.col, format!("{:?}", cursor.shape), cursor.visible],
+                        "lines": rows,
+                    }),
+                )
+            })
+            .collect();
+        if let Some((text, start, end)) = &self.last_selection {
+            panes.insert("_selection", serde_json::json!([text, start, end]));
+        }
+        if let Ok(text) = serde_json::to_string_pretty(&panes) {
+            let _ = std::fs::write(path, text);
+        }
+    }
+
+    #[cfg(not(debug_assertions))]
+    fn dump(&self) {}
 }
 
 pub(crate) fn input_key(terminal_id: &str) -> String {
@@ -358,8 +436,12 @@ impl AppState {
         let Some(thread_id) = self.selected.clone() else {
             return;
         };
-        self.ochre.close_terminal(&thread_id, terminal_id);
-        self.terminal_panes.screens.remove(terminal_id);
+        let (client, id) = (self.client.clone(), terminal_id.to_owned());
+        client.terminal_forget(&thread_id, terminal_id);
+        self.rt.spawn(async move {
+            let _ = client.terminal_close(&thread_id, &id).await;
+        });
+        self.terminal_panes.drop_screen(terminal_id);
         self.terminal_panes.cells.remove(terminal_id);
         self.edit_layout(|l| l.remove(terminal_id));
         if self.terminal_layout().is_none() {
@@ -380,51 +462,64 @@ impl AppState {
             .unwrap_or_default();
         for terminal_id in ids {
             if self
-                .ochre
+                .client
                 .terminal(&thread_id, &terminal_id)
-                .is_some_and(|t| t.exit_status().is_none())
+                .is_some_and(|t| t.exit_status.is_none())
             {
                 self.refresh_terminal(&terminal_id);
                 continue;
             }
-            // Spawning a shell takes a few hundred ms; its first output arrives as an update.
+            // Spawning a shell takes a few hundred ms; its first screen arrives as an update.
             self.terminal_panes.cells.remove(&terminal_id);
-            let (ochre, thread_id) = (self.ochre.clone(), thread_id.clone());
+            let (client, thread_id) = (self.client.clone(), thread_id.clone());
             let (cols, rows) = (120, 30);
             self.spawn_message(async move {
-                let opened = tokio::task::spawn_blocking(move || {
-                    let result = ochre.open_terminal(&thread_id, &terminal_id, cols, rows);
-                    (thread_id, terminal_id, result.map(|_| ()))
-                })
-                .await;
-                match opened {
-                    Ok((thread_id, terminal_id, Ok(()))) => Incoming::Update(Update::Terminal {
+                match client
+                    .terminal_open(&thread_id, &terminal_id, cols, rows)
+                    .await
+                {
+                    Ok(()) => Incoming::Update(Update::Terminal {
                         thread_id,
                         terminal_id,
                     }),
-                    Ok((_, _, Err(error))) => Incoming::Failed(error.to_string()),
-                    Err(error) => Incoming::Failed(error.to_string()),
+                    Err(error) => Incoming::Failed(crate::client_calls::engine_text(&error)),
                 }
             });
         }
     }
 
-    pub(crate) fn pane_terminal(&self, terminal_id: &str) -> Option<Arc<Terminal>> {
-        if crate::welcome_terminal::is_setup_pane(terminal_id) {
-            return self.ochre.setup_terminal(terminal_id);
-        }
-        // A provider's login terminal belongs to no thread.
-        if let Some(target) = crate::auth_ui::target_of_terminal(terminal_id) {
-            return self.ochre.auth_terminal(&target);
-        }
-        self.ochre.terminal(self.selected.as_ref()?, terminal_id)
+    /// Where a pane's terminal lives on the host: a thread's, Welcome's setup shell, or a
+    /// provider's login terminal (which belongs to no thread).
+    pub(crate) fn pane_address(&self, terminal_id: &str) -> Option<(ThreadId, String)> {
+        let thread = if crate::welcome_terminal::is_setup_pane(terminal_id) {
+            ThreadId::from(SETUP_THREAD_ID)
+        } else if crate::auth_ui::target_of_terminal(terminal_id).is_some() {
+            ThreadId::from(AUTH_THREAD_ID)
+        } else {
+            self.selected.clone()?
+        };
+        Some((thread, terminal_id.to_owned()))
     }
 
-    fn refresh_terminal(&mut self, terminal_id: &str) {
-        if let Some(terminal) = self.pane_terminal(terminal_id) {
+    /// The pane's terminal as last pushed by the host.
+    pub(crate) fn pane_state(&self, terminal_id: &str) -> Option<TerminalState> {
+        let (thread, id) = self.pane_address(terminal_id)?;
+        self.client.terminal(&thread, &id)
+    }
+
+    /// Keys, a resize or a scroll for the pane's terminal; they reach it in the order made.
+    pub(crate) fn pane_input(&self, terminal_id: &str, input: TerminalInput) -> bool {
+        let Some((thread, id)) = self.pane_address(terminal_id) else {
+            return false;
+        };
+        self.client.terminal_input(&thread, &id, input);
+        true
+    }
+
+    pub(crate) fn refresh_terminal(&mut self, terminal_id: &str) {
+        if let Some(state) = self.pane_state(terminal_id) {
             self.terminal_panes
-                .screens
-                .insert(terminal_id.to_owned(), terminal.snapshot());
+                .set_screen(terminal_id.to_owned(), state.screen);
         }
     }
 
@@ -441,31 +536,11 @@ impl AppState {
         let Some(thread_id) = self.selected.clone() else {
             return;
         };
-        let live: Vec<String> = self
-            .ochre
-            .terminal_ids(&thread_id)
-            .into_iter()
-            .filter(|id| {
-                self.ochre
-                    .terminal(&thread_id, id)
-                    .is_some_and(|t| t.exit_status().is_none())
-            })
-            .collect();
-        let missing: Vec<String> = live
-            .into_iter()
-            .filter(|id| {
-                !self
-                    .terminal_layout()
-                    .is_some_and(|l| l.ids().any(|t| t == id))
-            })
-            .collect();
-        if missing.is_empty() {
-            return;
-        }
-        self.edit_layout(|l| {
-            for id in missing {
-                l.adopt(&id);
-            }
+        // The host lists the thread's terminals and from then on tells this window of every
+        // one that starts; each one's first screen arrives as an update and joins the layout.
+        let client = self.client.clone();
+        self.rt.spawn(async move {
+            let _ = client.terminal_ids(&thread_id).await;
         });
     }
 
@@ -479,21 +554,27 @@ impl AppState {
         if self.selected.as_ref() != Some(thread_id) {
             return;
         }
-        if !self
-            .terminal_layout()
-            .is_some_and(|l| l.ids().any(|t| t == terminal_id))
-        {
-            self.adopt_thread_terminals();
-            if !self
+        let known = |state: &AppState| {
+            state
                 .terminal_layout()
                 .is_some_and(|l| l.ids().any(|t| t == terminal_id))
-            {
+        };
+        if !known(self) {
+            // One the engine opened on its own (the setup action, an agent's run) joins the
+            // layout in a group of its own.
+            let live = self
+                .client
+                .terminal(thread_id, terminal_id)
+                .is_some_and(|t| t.exit_status.is_none());
+            if !live {
                 return;
             }
+            let id = terminal_id.to_owned();
+            self.edit_layout(|l| l.adopt(&id));
         }
         let exited = self
-            .pane_terminal(terminal_id)
-            .is_some_and(|t| t.exit_status().is_some());
+            .pane_state(terminal_id)
+            .is_some_and(|t| t.exit_status.is_some());
         if exited {
             self.close_terminal(terminal_id, tx);
         } else if self.terminal_open {
@@ -508,21 +589,14 @@ impl AppState {
         self.terminal_panes
             .cells
             .insert(terminal_id.to_owned(), (cols, rows));
-        if let Some(terminal) = self.pane_terminal(terminal_id) {
-            if let Err(error) = terminal.resize(cols, rows) {
-                self.error = Some(error.to_string());
-            }
-            self.terminal_panes
-                .screens
-                .insert(terminal_id.to_owned(), terminal.snapshot());
-        }
+        self.pane_input(terminal_id, TerminalInput::Resize { cols, rows });
         true
     }
 
     pub(crate) fn scroll_pane(&mut self, terminal_id: &str, delta: f32) -> bool {
-        let Some(terminal) = self.pane_terminal(terminal_id) else {
+        if self.pane_state(terminal_id).is_none() {
             return false;
-        };
+        }
         if delta == 0.0 {
             return true;
         }
@@ -531,11 +605,7 @@ impl AppState {
         } else {
             (delta / 18.0).round() as i32
         };
-        terminal.scroll(lines);
-        self.terminal_panes
-            .screens
-            .insert(terminal_id.to_owned(), terminal.snapshot());
-        true
+        self.pane_input(terminal_id, TerminalInput::Scroll(lines))
     }
 }
 
@@ -587,6 +657,13 @@ mod tests {
     }
 }
 
+/// What a selection read from the host is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelectedFor {
+    Copy,
+    Chat,
+}
+
 /// A terminal selection in grid lines (negative into scrollback; scrolling does not move it)
 /// and columns, from where the drag started to where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -625,7 +702,7 @@ impl AppState {
         cell: (f32, f32),
         tx: &mut Tx,
     ) {
-        let Some(screen) = self.terminal_panes.screens.get(terminal_id) else {
+        let Some(screen) = self.terminal_panes.screen(terminal_id) else {
             return;
         };
         let col = ((drag.x / cell.0).floor().max(0.0) as usize).min(screen.cols.saturating_sub(1));
@@ -668,39 +745,84 @@ impl AppState {
         }
     }
 
-    /// The selection's text and T3's 1-based buffer line range.
-    fn selected(&self, terminal_id: &str) -> Option<(String, usize, usize)> {
-        let selection = self.terminal_panes.selections.get(terminal_id)?;
-        let terminal = self.pane_terminal(terminal_id)?;
-        let offset = terminal.snapshot().display_offset as i32;
+    fn note_selection(&mut self, text: &str, start: usize, end: usize) {
+        self.terminal_panes.last_selection = Some((text.to_owned(), start, end));
+        self.terminal_panes.dump();
+    }
+
+    /// Reads the selection's text from the host (scrollback lives there) and its T3 1-based
+    /// buffer line range; [`Self::terminal_selected`] gets them.
+    fn read_selection(&mut self, terminal_id: &str, then: SelectedFor) {
+        let Some(selection) = self.terminal_panes.selections.get(terminal_id).copied() else {
+            return;
+        };
+        let (Some(state), Some((thread, id))) =
+            (self.pane_state(terminal_id), self.pane_address(terminal_id))
+        else {
+            return;
+        };
+        let offset = state.screen.display_offset as i32;
         let ((l0, c0), (l1, c1)) = selection.ordered();
-        let text = terminal.selection_text(
-            ochre_engine::terminal::CellPoint {
-                row: l0 + offset,
-                col: c0,
-            },
-            ochre_engine::terminal::CellPoint {
-                row: l1 + offset,
-                col: c1,
-            },
-        );
-        let history = terminal.history_lines() as i32;
+        let history = state.history as i32;
         let line = |l: i32| (l + history + 1).max(1) as usize;
-        Some((text, line(l0), line(l1)))
+        let (first, last) = (line(l0), line(l1));
+        let start = CellPoint {
+            row: l0 + offset,
+            col: c0,
+        };
+        let end = CellPoint {
+            row: l1 + offset,
+            col: c1,
+        };
+        let (client, pane) = (self.client.clone(), terminal_id.to_owned());
+        self.spawn_message(async move {
+            match client
+                .terminal_selection_text(&thread, &id, start, end)
+                .await
+            {
+                Ok(text) => Incoming::TerminalSelected {
+                    pane,
+                    text,
+                    start: first,
+                    end: last,
+                    then,
+                },
+                Err(error) => Incoming::Failed(crate::client_calls::engine_text(&error)),
+            }
+        });
+    }
+
+    /// The selection's text arrived: copy it, or add it to the chat.
+    pub(crate) fn terminal_selected(
+        &mut self,
+        pane: &str,
+        text: String,
+        start: usize,
+        end: usize,
+        then: SelectedFor,
+        tx: &mut Tx,
+    ) {
+        self.note_selection(&text, start, end);
+        match then {
+            SelectedFor::Copy => tx.copy(text),
+            SelectedFor::Chat => self.add_terminal_selection_to_chat(pane, text, start, end, tx),
+        }
     }
 
     /// T3's "Select all": the whole buffer, scrollback included.
     fn select_all_terminal(&mut self, terminal_id: &str) {
-        let Some(terminal) = self.pane_terminal(terminal_id) else {
+        let Some(state) = self.pane_state(terminal_id) else {
             return;
         };
-        let screen = terminal.snapshot();
-        let top = -(terminal.history_lines() as i32);
+        let top = -(state.history as i32);
         self.terminal_panes.selections.insert(
             terminal_id.to_owned(),
             Selection {
                 anchor: (top, 0),
-                head: (screen.rows as i32 - 1, screen.cols.saturating_sub(1)),
+                head: (
+                    state.screen.rows as i32 - 1,
+                    state.screen.cols.saturating_sub(1),
+                ),
             },
         );
     }
@@ -724,11 +846,9 @@ impl AppState {
             menu,
             press,
             move |state: &mut AppState, picked, tx: &mut Tx| match picked {
-                Some("add-to-chat") => state.add_terminal_selection_to_chat(&id, tx),
+                Some("add-to-chat") => state.read_selection(&id, SelectedFor::Chat),
                 Some("copy") => {
-                    if let Some((text, _, _)) = state.selected(&id) {
-                        tx.copy(text);
-                    }
+                    state.read_selection(&id, SelectedFor::Copy);
                     tx.focus(input_key(&id), false);
                 }
                 Some("paste") => {
@@ -740,13 +860,7 @@ impl AppState {
                     tx.focus(input_key(&id), false);
                 }
                 Some("scroll-to-bottom") => {
-                    if let Some(terminal) = state.pane_terminal(&id) {
-                        terminal.scroll_to_bottom();
-                        state
-                            .terminal_panes
-                            .screens
-                            .insert(id.clone(), terminal.snapshot());
-                    }
+                    state.pane_input(&id, TerminalInput::ScrollToBottom);
                     tx.focus(input_key(&id), false);
                 }
                 _ => {}
@@ -755,10 +869,14 @@ impl AppState {
     }
 
     /// "Add to chat": the selection goes into the composer as T3's terminal context.
-    fn add_terminal_selection_to_chat(&mut self, terminal_id: &str, tx: &mut Tx) {
-        let Some((text, start, end)) = self.selected(terminal_id) else {
-            return;
-        };
+    fn add_terminal_selection_to_chat(
+        &mut self,
+        terminal_id: &str,
+        text: String,
+        start: usize,
+        end: usize,
+        tx: &mut Tx,
+    ) {
         if text.trim().is_empty() {
             return;
         }

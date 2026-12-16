@@ -1,9 +1,7 @@
 use ochre_i18n::{jsx, t};
 use std::rc::Rc;
 
-use ochre_engine::terminal::{
-    CursorShape, DEFAULT_BACKGROUND, DEFAULT_FOREGROUND, Rgb, ScreenCell, ScreenRow,
-};
+use ochre_wire::{CursorShape, DEFAULT_BACKGROUND, DEFAULT_FOREGROUND, Rgb, ScreenCell, ScreenRow};
 use rune::{Color, Cursor, Drag, El, GridRow, Phase, Span, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 
@@ -502,7 +500,7 @@ impl AppState {
 }
 
 pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) -> El {
-    let Some(screen) = state.terminal_panes.screens.get(terminal_id) else {
+    let Some(screen) = state.terminal_panes.screen(terminal_id) else {
         // Holds the pane's focus key until the shell draws, so a new terminal has focus (and its
         // shortcuts) at once.
         let key_id = terminal_id.to_owned();
@@ -719,12 +717,7 @@ fn rgb(color: Rgb) -> Color {
     }
 }
 
-fn terminal_cursor(
-    screen: &ochre_engine::terminal::Screen,
-    cell_w: f32,
-    cell_h: f32,
-    kit: &Kit,
-) -> El {
+fn terminal_cursor(screen: &ochre_wire::Screen, cell_w: f32, cell_h: f32, kit: &Kit) -> El {
     let x = screen.cursor.col as f32 * cell_w;
     let y = screen.cursor.row as f32 * cell_h;
     let color = kit.c.text_base.alpha(0.58);

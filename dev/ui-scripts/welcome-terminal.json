@@ -1,0 +1,13 @@
+{"events": [
+  {"t": 0.3, "type": "key", "cmd": true, "name": "k"},
+  {"t": 0.5, "type": "type", "text": "settings"},
+  {"t": 0.8, "type": "key", "name": "Enter"},
+  {"t": 1.8, "type": "tap", "key": "settings-nav-About"},
+  {"t": 2.4, "type": "tap", "key": "settings-welcome-open"},
+  {"t": 8.0, "type": "tap", "key": "welcome-add-more"},
+  {"t": 9.0, "type": "mark", "name": "welcome"},
+  {"t": 9.2, "type": "tap", "key": "welcome-agent-action-Codex"},
+  {"t": 15.0, "type": "mark", "name": "typed"},
+  {"t": 15.2, "type": "tap", "key": "welcome-terminal-close"},
+  {"t": 17.0, "type": "mark", "name": "closed"}
+]}

@@ -298,20 +298,23 @@ impl AppState {
             return;
         };
         let (id, command) = (t.id.clone(), t.command.clone());
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let opened = tokio::task::spawn_blocking({
-                let id = id.clone();
-                move || match ochre.open_setup_terminal(&id, COLS, ROWS) {
-                    Err(_) => Setup::OpenFailed,
-                    Ok(terminal) => match terminal.write(command.as_bytes()) {
-                        Ok(()) => Setup::Ready,
-                        Err(_) => Setup::WriteFailed,
-                    },
-                }
-            })
-            .await
-            .unwrap_or(Setup::OpenFailed);
+            let thread_id = ochre_core::ThreadId::from(ochre_wire::SETUP_THREAD_ID);
+            let opened = match client.terminal_open(&thread_id, &id, COLS, ROWS).await {
+                Err(_) => Setup::OpenFailed,
+                Ok(()) => match client
+                    .call::<ochre_wire::method::TerminalWrite>(ochre_wire::TerminalWriteParams {
+                        thread_id,
+                        terminal_id: id.clone(),
+                        data: command,
+                    })
+                    .await
+                {
+                    Ok(_) => Setup::Ready,
+                    Err(_) => Setup::WriteFailed,
+                },
+            };
             Incoming::SetupTerminal { id, state: opened }
         });
     }
@@ -329,16 +332,21 @@ impl AppState {
                 self.refresh_setup_screen(id);
             }
             // Closed while it opened: end the shell that just came up.
-            None => self.ochre.close_setup_terminal(id),
+            None => self.close_setup_terminal(id),
         }
     }
 
     fn refresh_setup_screen(&mut self, id: &str) {
-        if let Some(terminal) = self.ochre.setup_terminal(id) {
-            self.terminal_panes
-                .screens
-                .insert(id.to_owned(), terminal.snapshot());
-        }
+        self.refresh_terminal(id);
+    }
+
+    /// Ends a setup shell on the host and forgets its history.
+    fn close_setup_terminal(&self, id: &str) {
+        let (client, id) = (self.client.clone(), id.to_owned());
+        self.rt.spawn(async move {
+            let thread_id = ochre_core::ThreadId::from(ochre_wire::SETUP_THREAD_ID);
+            let _ = client.terminal_close(&thread_id, &id).await;
+        });
     }
 
     /// New output, or the shell exited (T3 closes the panel when its shell exits).
@@ -353,10 +361,7 @@ impl AppState {
             return;
         };
         t.output_at = Some(clock);
-        let exited = self
-            .ochre
-            .setup_terminal(id)
-            .is_some_and(|t| t.exit_status().is_some());
+        let exited = self.pane_state(id).is_some_and(|t| t.exit_status.is_some());
         if exited {
             self.welcome_close_terminal();
         } else {
@@ -392,8 +397,8 @@ impl AppState {
         let Some(t) = self.welcome.as_mut().and_then(|page| page.terminal.take()) else {
             return false;
         };
-        self.ochre.close_setup_terminal(&t.id);
-        self.terminal_panes.screens.remove(&t.id);
+        self.close_setup_terminal(&t.id);
+        self.terminal_panes.drop_screen(&t.id);
         self.terminal_panes.selections.remove(&t.id);
         self.terminal_panes.cells.remove(&t.id);
         true

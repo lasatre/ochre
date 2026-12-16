@@ -94,7 +94,7 @@ impl AppState {
 
     /// The text of one row of a pane's screen, a character for each column.
     fn terminal_row_text(&self, terminal_id: &str, row: usize) -> Option<String> {
-        let screen = self.terminal_panes.screens.get(terminal_id)?;
+        let screen = self.terminal_panes.screen(terminal_id)?;
         let cells = &screen.rows_cells.get(row)?.cells;
         Some(cells.iter().map(|c| c.ch).collect())
     }
@@ -144,7 +144,7 @@ impl AppState {
         cell: (f32, f32),
         tx: &mut Tx,
     ) {
-        let Some(screen) = self.terminal_panes.screens.get(terminal_id) else {
+        let Some(screen) = self.terminal_panes.screen(terminal_id) else {
             return;
         };
         let column = (x / cell.0).floor().max(0.0) as usize;
@@ -239,26 +239,26 @@ impl AppState {
 mod tests {
     use super::*;
 
-    fn screen_with(lines: &[&str]) -> ochre_engine::terminal::Screen {
+    fn screen_with(lines: &[&str]) -> ochre_wire::Screen {
         let cols = 60;
-        ochre_engine::terminal::Screen {
+        ochre_wire::Screen {
             cols,
             rows: lines.len(),
             rows_cells: lines
                 .iter()
-                .map(|line| ochre_engine::terminal::ScreenRow {
+                .map(|line| ochre_wire::ScreenRow {
                     cells: (0..cols)
-                        .map(|c| ochre_engine::terminal::ScreenCell {
+                        .map(|c| ochre_wire::ScreenCell {
                             ch: line.chars().nth(c).unwrap_or(' '),
                             ..Default::default()
                         })
                         .collect(),
                 })
                 .collect(),
-            cursor: ochre_engine::terminal::CursorInfo {
+            cursor: ochre_wire::Cursor {
                 row: 0,
                 col: 0,
-                shape: ochre_engine::terminal::CursorShape::Block,
+                shape: ochre_wire::CursorShape::Block,
                 visible: false,
             },
             display_offset: 0,
@@ -284,9 +284,12 @@ mod tests {
     #[test]
     fn a_terminal_url_is_a_link_under_the_pointer_and_prose_is_not() {
         let mut state = crate::browser_ui::tests::state();
-        state.terminal_panes.screens.insert(
+        state.terminal_panes.set_screen(
             "t1".into(),
-            screen_with(&["ready on http://localhost:3000/app, ok", "nothing here"]),
+            std::sync::Arc::new(screen_with(&[
+                "ready on http://localhost:3000/app, ok",
+                "nothing here",
+            ])),
         );
         let cell = (8.0, 16.0);
         let mut tx = rune::Tx::default();

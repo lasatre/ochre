@@ -310,3 +310,10 @@ refcounted `Feeds`: the first watcher starts the work and the last stops it.
 Consequences: Each later step moves one area of facade calls onto the wire and lowers the counts in `dev/boundary/ratchet.txt`; the headless
 equivalence run (`dev/ui-scripts/run-all.sh`) guards that the window still looks the same. Paths and files that cross the wire become roots and
 asset references in the steps that need them.
+
+Amendment (S24, terminals): the plan's `TerminalView` trait and a `cells` field in the frame were not needed. The frame's runs already hold one
+character per cell, so the client rebuilds the engine's grid exactly, and the window has one implementation (the client's mirror) instead of
+two behind a trait. What the plan did not say and the step added: frames after the first carry only the changed rows (per-client row
+fingerprints on the host), the first change after a quiet spell is sent at once so typing does not wait for the 50 ms tick, input to a terminal
+travels on an ordered lane (calls on one session run concurrently otherwise, so keys could swap), and the login and setup terminals are
+addressed by pseudo thread ids. Known limit: the scroll position belongs to the terminal on the host, so two windows share it.

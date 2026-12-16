@@ -773,6 +773,15 @@ fn main() {
         );
         return;
     }
+    // The sign-in terminal: a fixed screen that ends when a line is typed.
+    if std::env::args().skip(1).take(2).eq(["auth", "login"]) {
+        println!("fake claude login");
+        println!("press Enter to finish");
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        println!("signed in");
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("acp") {
         acp();
         return;

@@ -1,0 +1,12 @@
+{"events": [
+  {"t": 0.3, "type": "key", "cmd": true, "name": "k"},
+  {"t": 0.5, "type": "type", "text": "settings"},
+  {"t": 0.8, "type": "key", "name": "Enter"},
+  {"t": 1.8, "type": "tap", "key": "settings-nav-Providers"},
+  {"t": 3.5, "type": "mark", "name": "providers"},
+  {"t": 4.0, "type": "tap", "key": "auth-sign-in-ClaudeCode"},
+  {"t": 8.0, "type": "mark", "name": "terminal"},
+  {"t": 8.2, "type": "tap", "key": "auth:ClaudeCode-terminal-input"},
+  {"t": 8.5, "type": "key", "name": "Enter"},
+  {"t": 12.0, "type": "mark", "name": "done"}
+]}

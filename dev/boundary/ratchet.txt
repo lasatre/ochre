@@ -1,10 +1,9 @@
 # file<TAB>facade calls<TAB>ochre_engine paths
-actions.rs	1	1
+actions.rs	0	1
 annotation_card.rs	0	1
-app.rs	50	34
+app.rs	50	32
 archive_page.rs	0	1
 attachments.rs	2	3
-auth_ui.rs	1	0
 background_ui.rs	2	1
 boring_sidebar.rs	0	1
 branches.rs	0	2
@@ -62,8 +61,7 @@ sidebar.rs	0	7
 snap_shot_ui.rs	4	0
 source_hosts_ui.rs	0	1
 stream_filter.rs	0	1
-terminal_view.rs	0	2
-terminals.rs	6	2
+terminals.rs	0	1
 text_generators_ui.rs	1	0
 theme.rs	0	1
 theme_search.rs	1	0
@@ -78,5 +76,5 @@ usage_page.rs	2	1
 view.rs	4	6
 voice_ui.rs	3	0
 welcome.rs	0	1
-welcome_terminal.rs	5	1
+welcome_terminal.rs	0	1
 workspace_sync.rs	0	1

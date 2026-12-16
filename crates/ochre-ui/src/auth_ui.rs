@@ -21,13 +21,7 @@ pub(crate) fn target_of_terminal(id: &str) -> Option<Target> {
 }
 
 pub(crate) fn target_of_key(key: &str) -> Option<Target> {
-    if let Some(id) = key.strip_prefix("acp:") {
-        return Some(Target::Agent(id.to_owned()));
-    }
-    ProviderKind::SUPPORTED
-        .into_iter()
-        .find(|k| format!("{k:?}") == key)
-        .map(Target::Builtin)
+    Target::from_key(key)
 }
 
 fn provider_label(state: &AppState, target: &Target) -> String {
@@ -475,11 +469,14 @@ impl AppState {
         }
         let id = terminal_id(&target);
         if matches!(s.interaction, Interaction::Terminal) {
-            if let Some(t) = self.ochre.auth_terminal(&target) {
-                self.terminal_panes.screens.insert(id, t.snapshot());
+            // The host pushes the login terminal's screen once it is followed.
+            if self.terminal_panes.screen(&id).is_none()
+                && let Some((thread, pane)) = self.pane_address(&id)
+            {
+                self.client.terminal_attach(&thread, &pane);
             }
         } else {
-            self.terminal_panes.screens.remove(&id);
+            self.terminal_panes.drop_screen(&id);
         }
         self.auth_states.insert(key.to_owned(), s);
     }
