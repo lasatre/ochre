@@ -167,6 +167,32 @@ OCHRE_HOME="$(winpath "$home7")" env "${iso[@]}" "$exe" ui --script "$(winpath "
   --at mark:find --size 1280x800 >/dev/null 2>&1
 fork_key="$(grep -oE '"key": *"fork-[0-9a-f-]{36}"' "$run/out/fork-find.tree.json" | head -1 | grep -oE 'fork-[0-9a-f-]{36}')"
 
+# An eighth home for the sidebar shelves and the composer: a project with a target thread, two
+# pinned threads, a snoozed one, a settled one and a thread whose plan is ready (plan mode, idle).
+# Files for the attach scripts sit beside the repository.
+home8="$run/home8"; mkdir -p "$home8" "$run/repo-sh" "$run/files"
+(cd "$run/repo-sh" && git init -q . && printf 'fn main() {}\n' > main.rs && git add . && git -c user.name=t -c user.email=t@t commit -qm init)
+printf 'some notes\n' > "$run/files/notes.txt"; cp "$here/seed/icon.png" "$run/files/image.png"
+eight() { OCHRE_HOME="$(winpath "$home8")" env "${iso[@]}" "$exe" "$@" 2>/dev/null; }
+project8="$(eight project create "$(winpath "$run/repo-sh")" | field project_id)"
+thread8="$(eight thread launch --project "$project8" --wait "hello" | field thread_id)"
+for n in pin1 pin2 snooze settle; do
+  t="$(eight thread launch --project "$project8" --wait "$n" | field thread_id)"
+  case "$n" in
+    pin*) eight thread shelve "$t" pin >/dev/null ;;
+    snooze) eight thread shelve "$t" snooze --until 1893456000000 >/dev/null ;;
+    settle) eight thread shelve "$t" settle >/dev/null ;;
+  esac
+done
+plan8="$(eight thread launch --project "$project8" --permission-mode plan "plan" | field thread_id)"
+sleep 2
+request8="$(eight request list | field id)"
+eight request allow "$request8" >/dev/null
+eight thread wait "$plan8" >/dev/null
+sleep 2
+stop_owner "$home8"
+files_dir="$(cygpath -m "$run/files" 2>/dev/null || echo "$run/files")"
+
 fail=0
 # run_script <script file> <home> <project> <thread>
 run_script() {
@@ -174,7 +200,7 @@ run_script() {
   name="$(basename "$script" .json)"; tag="$name${mark:+@$mark}"
   # OCHRE_ONLY=<regex> runs only the scripts whose name matches (for iterating on one).
   if [ -n "${OCHRE_ONLY:-}" ] && ! [[ "$name" =~ $OCHRE_ONLY ]]; then return; fi
-  sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g" "$script" > "$run/out/$name.json"
+  sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g" "$script" > "$run/out/$name.json"
   rm -f "$run/out/$tag.terms.raw.json"
   OCHRE_UI_TERMINAL_DUMP="$(winpath "$run/out/$tag.terms.raw.json")" OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
     ${mark:+--at mark:$mark} --size 1280x800 >/dev/null 2>"$run/out/$tag.err"
@@ -235,7 +261,7 @@ for script in "$here"/*.json; do
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat) continue ;; esac
+  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -306,6 +332,16 @@ for name in approval revert fork side-chat; do
   for mark in $(grep -oE '"mark", *"name": *"[a-z-]+"|"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
     rm -rf "$run/home7x"; cp -r "$home7" "$run/home7x"
     run_script "$here/$name.json" "$run/home7x" "$project7" "$t" "$mark"
+  done
+done
+# The sidebar shelves and the composer run against the eighth home, each mark from a fresh copy
+# (they pin, settle, send and attach). Prompt suggestions are on for the one script that shows them.
+for name in queue shelves sidebar-drag plan-ready prompt-suggestion question-attachments attachments; do
+  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    rm -rf "$run/home8x"; cp -r "$home8" "$run/home8x"
+    [ "$name" = queue ] && printf '{"follow_up":"queue"}' > "$run/home8x/settings.json"
+    [ "$name" = prompt-suggestion ] && printf '{"prompt_suggestions":true}' > "$run/home8x/settings.json"
+    run_script "$here/$name.json" "$run/home8x" "$project8" "$thread8" "$mark"
   done
 done
 [ -z "${OCHRE_RUN_DIR:-}" ] && rm -rf "$run"

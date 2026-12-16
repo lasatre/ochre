@@ -1,6 +1,8 @@
-{"events":[{"t":0.3,"type":"tap","key":"sidebar-snoozed"},
-{"t":0.5,"type":"tap","key":"sidebar-settled"},
-{"t":0.7,"type":"tap","key":"thread-actions"},
-{"t":0.9,"type":"menu-pick","id":"settle"},
-{"t":1.5,"type":"mark","name":"settled"},
+{"events":[{"t":0.2,"type":"tap","key":"THREAD_KEY"},
+{"t":0.6,"type":"tap","key":"sidebar-snoozed"},
+{"t":0.8,"type":"tap","key":"sidebar-settled"},
+{"t":1.0,"type":"mark","name":"open"},
+{"t":1.2,"type":"tap","key":"thread-actions"},
+{"t":1.4,"type":"menu-pick","id":"settle"},
+{"t":2.0,"type":"mark","name":"settled"},
 {"t":8.0,"type":"mark","name":"end"}]}
