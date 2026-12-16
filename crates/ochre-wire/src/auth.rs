@@ -98,6 +98,17 @@ impl Target {
             Target::Builtin(kind) => format!("{kind:?}"),
         }
     }
+
+    /// The target a [`Self::key`] names.
+    pub fn from_key(key: &str) -> Option<Target> {
+        if let Some(id) = key.strip_prefix("acp:") {
+            return Some(Target::Agent(id.to_owned()));
+        }
+        ProviderKind::SUPPORTED
+            .into_iter()
+            .find(|k| format!("{k:?}") == key)
+            .map(Target::Builtin)
+    }
 }
 
 /// Methods that act on one sign-in.

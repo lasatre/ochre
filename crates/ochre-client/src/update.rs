@@ -1,7 +1,7 @@
 //! What a client hears besides answers, after the replica has taken it in.
 
 use ochre_core::{Event, ItemId, ThreadId, TurnId};
-use ochre_wire::{Reread, TerminalFrame};
+use ochre_wire::Reread;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -23,7 +23,13 @@ pub enum ClientUpdate {
         item_id: ItemId,
         text: String,
     },
-    Terminal(Box<TerminalFrame>),
+    /// A terminal's copy changed ([`crate::Client::terminal`] reads it).
+    Terminal {
+        thread_id: ThreadId,
+        terminal_id: String,
+    },
+    /// A key, resize or scroll sent to a terminal was refused.
+    TerminalFailed(String),
     /// Something outside the log changed; read it again.
     Reread(Reread),
     PromptLink,

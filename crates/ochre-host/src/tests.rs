@@ -665,7 +665,14 @@ async fn a_terminal_opens_resizes_and_reports_a_frame() {
         tokio::sync::mpsc::channel(8).0,
     );
     let open = json!({ "thread_id": t, "terminal_id": "term-1", "cols": 60, "rows": 12 });
-    let frame = call(&ctx, "terminal_open", open.clone()).await.unwrap();
+    call(&ctx, "terminal_open", open.clone()).await.unwrap();
+    let frame = call(
+        &ctx,
+        "terminal_read",
+        json!({ "thread_id": t, "terminal_id": "term-1" }),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         (frame["cols"].clone(), frame["rows"].clone()),
         (json!(60), json!(12))
@@ -704,24 +711,39 @@ async fn a_terminal_opens_resizes_and_reports_a_frame() {
     assert!(!s.has_dirty_terminals(), "this socket attached nothing");
     s.client_message(request(
         1,
-        "terminal_read",
+        "terminal_attach",
         json!({ "thread_id": t, "terminal_id": "term-1" }),
     ))
     .await;
     answer(&mut rx).await;
+    // Attaching asks for the whole screen; a client that has it is sent only what changes.
+    s.terminals_requested().await;
+    s.flush_terminals().await;
+    let sent = take(&mut rx);
+    let [
+        ServerMessage::Push {
+            push: Push::Terminal { frame },
+        },
+    ] = &sent[..]
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!((frame.changed.clone(), frame.lines.len()), (None, 20));
     s.update(Update::Terminal {
         thread_id: t.clone(),
         terminal_id: "term-1".into(),
     })
     .await;
-    assert!(s.has_dirty_terminals());
     s.flush_terminals().await;
-    assert!(matches!(
-        &take(&mut rx)[..],
-        [ServerMessage::Push {
-            push: Push::Terminal { .. }
-        }]
-    ));
+    for message in take(&mut rx) {
+        let ServerMessage::Push {
+            push: Push::Terminal { frame },
+        } = message
+        else {
+            panic!("{message:?}");
+        };
+        assert!(frame.changed.is_some(), "a second frame is a delta");
+    }
     ochre.close_terminal(&t, "term-1");
 }
 

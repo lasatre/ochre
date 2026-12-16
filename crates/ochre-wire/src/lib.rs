@@ -63,6 +63,7 @@ pub mod snapshot;
 pub mod source_control;
 pub mod task_folders;
 mod terminal;
+pub mod terminal_keys;
 pub mod text_generators;
 pub mod themes;
 pub mod thread_notify;

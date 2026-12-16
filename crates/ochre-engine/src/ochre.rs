@@ -6524,7 +6524,7 @@ pub fn ready_plan(s: &State, t: &Thread) -> Option<String> {
 
 /// The thread id Welcome's install and sign-in terminals live under (T3's
 /// `AGENT_ONBOARDING_THREAD_ID`); no such thread exists.
-pub const SETUP_THREAD_ID: &str = "onboarding-agent-setup";
+pub use ochre_wire::SETUP_THREAD_ID;
 
 /// T3's continuation after a usage limit resets.
 /// One context transfer between threads (T3's `OrchestrationV2ContextTransfer`).

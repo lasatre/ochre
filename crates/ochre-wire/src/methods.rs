@@ -64,10 +64,11 @@ use crate::workspace::{
 };
 use crate::worktree_setup::{Cancelled, SetupParams, SetupRead};
 use crate::{
-    AccessList, CreateGrantParams, CreatedGrant, DispatchParams, EndpointInfo, FileDiff,
-    FilePathParams, IdParams, ListThreadsParams, Present, RespondParams, SecretCopy, SecretName,
-    SecretSet, SendParams, SendResult, SettingsSaved, SettingsUpdate, Slices, TerminalFrame,
-    TerminalOpenParams, TerminalParams, TerminalWriteParams, ThreadDiffParams, ThreadParams,
+    AccessList, ChatCommandParams, CreateGrantParams, CreatedGrant, DispatchParams, EndpointInfo,
+    FileDiff, FilePathParams, IdParams, ListThreadsParams, Present, RespondParams, SecretCopy,
+    SecretName, SecretSet, SendParams, SendResult, SettingsSaved, SettingsUpdate, Slices,
+    TerminalFrame, TerminalIdList, TerminalOpenParams, TerminalParams, TerminalScrollParams,
+    TerminalSelectionParams, TerminalText, TerminalWriteParams, ThreadDiffParams, ThreadParams,
     ThreadSummary, ThreadView, TopicParams,
 };
 use crate::{Entry, HostPath, ReadFile, RefreshLimits, Revoked, UsageAnswers, UsageRequests};
@@ -105,7 +106,14 @@ macro_rules! method_table {
             dispatch: Dispatch(DispatchParams) -> Empty, Operate;
             send: Send(SendParams) -> SendResult, Operate;
             respond_request: RespondRequest(RespondParams) -> Empty, Operate;
-            terminal_open: TerminalOpen(TerminalOpenParams) -> TerminalFrame, Operate;
+            terminal_open: TerminalOpen(TerminalOpenParams) -> Empty, Operate;
+            terminal_attach: TerminalAttach(TerminalParams) -> Empty, Read;
+            terminal_close: TerminalClose(TerminalParams) -> Empty, Operate;
+            terminal_ids: TerminalIds(ThreadParams) -> TerminalIdList, Read;
+            terminal_scroll: TerminalScroll(TerminalScrollParams) -> Empty, Operate;
+            terminal_scroll_bottom: TerminalScrollBottom(TerminalParams) -> Empty, Operate;
+            terminal_selection_text: TerminalSelectionText(TerminalSelectionParams) -> TerminalText, Read;
+            run_chat_command: RunChatCommand(ChatCommandParams) -> Empty, Operate;
             terminal_write: TerminalWrite(TerminalWriteParams) -> Empty, Operate;
             terminal_resize: TerminalResize(TerminalOpenParams) -> Empty, Operate;
             file_list: FileList(FilePathParams) -> Vec<Entry>, Files;

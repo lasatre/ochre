@@ -8,14 +8,13 @@
 //! env blocklist, and tree termination on Windows.
 
 mod error;
-mod key;
 mod palette;
 mod screen;
 mod shell;
 mod terminal;
 
 pub use error::TerminalError;
-pub use key::{Key, Modifiers, encode_key};
+pub use ochre_wire::terminal_keys::{Key, Modifiers, encode_key};
 pub use palette::{DEFAULT_BACKGROUND, DEFAULT_FOREGROUND, Rgb};
 pub use screen::{CellPoint, CursorInfo, CursorShape, Screen, ScreenCell, ScreenRow};
 pub use terminal::{SpawnOptions, Terminal, WakerFn};

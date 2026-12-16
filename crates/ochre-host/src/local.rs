@@ -50,6 +50,7 @@ async fn serve(
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             _ = tick.tick(), if session.has_dirty_terminals() => session.flush_terminals().await,
+            _ = session.terminals_requested() => session.flush_terminals().await,
             _ = outgoing.closed() => break,
         }
     }

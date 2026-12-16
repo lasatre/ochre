@@ -10,9 +10,18 @@ use ochre_wire::{
     ClientMessage, PROTOCOL, Push, Reread, Scope, Scopes, ServerMessage, WireError, event_thread,
     is_shell_event, scope_of,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+
+/// A terminal's output reaches a client at most this often (the first change after a quiet
+/// spell goes at once, so a typed key echoes without delay).
+const TERMINAL_TICK: Duration = Duration::from_millis(50);
+
+type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// Events read from the log per step; a client far behind is caught up a page at a time.
 const PAGE: usize = 500;
@@ -33,6 +42,11 @@ pub struct Session {
     /// below it are in what was sent, so the stream skips them.
     threads: BTreeMap<ThreadId, u64>,
     dirty_terminals: BTreeSet<(ThreadId, String)>,
+    /// What each terminal's client has been sent, so the next frame carries only what changed.
+    terminal_sent: HashMap<(ThreadId, String), terminal::Sent>,
+    last_flush: Instant,
+    /// Input that must reach a terminal in the order it was typed runs one at a time here.
+    lane: OnceLock<mpsc::UnboundedSender<Job>>,
 }
 
 impl Session {
@@ -49,6 +63,9 @@ impl Session {
             cursor: None,
             threads: BTreeMap::new(),
             dirty_terminals: BTreeSet::new(),
+            terminal_sent: HashMap::new(),
+            last_flush: Instant::now() - TERMINAL_TICK,
+            lane: OnceLock::new(),
         }
     }
 
@@ -108,11 +125,18 @@ impl Session {
         // The reverse channel's answers and page events change nothing in the log and arrive in
         // streams: they are not held for the shell stream.
         let changes_state = matches!(scope_of(&method), Some(Scope::Operate | Scope::Admin))
-            && !method.starts_with("host_");
+            && !method.starts_with("host_")
+            && !method.starts_with("terminal_")
+            && method != "run_chat_command";
+        // Keys, resizes and scrolls of a terminal run in the order they were sent.
+        let ordered = matches!(
+            method.as_str(),
+            "terminal_write" | "terminal_resize" | "terminal_scroll" | "terminal_scroll_bottom"
+        );
         let (mut ctx, out) = (self.ctx.clone(), self.out.clone());
         ctx.request = id;
         // Requests run beside the stream, so a slow one blocks nothing.
-        tokio::spawn(async move {
+        let work = async move {
             let message = match denied {
                 Some(error) => ServerMessage::err(id, error),
                 None => match call(&ctx, &method, params).await {
@@ -133,7 +157,21 @@ impl Session {
                 },
             };
             let _ = out.send(message).await;
-        });
+        };
+        if ordered {
+            let lane = self.lane.get_or_init(|| {
+                let (jobs, mut queue) = mpsc::unbounded_channel::<Job>();
+                tokio::spawn(async move {
+                    while let Some(job) = queue.recv().await {
+                        job.await;
+                    }
+                });
+                jobs
+            });
+            let _ = lane.send(Box::pin(work));
+        } else {
+            tokio::spawn(work);
+        }
     }
 
     async fn subscribe(&mut self, since: Option<u64>) {
@@ -313,21 +351,48 @@ impl Session {
                 terminal_id,
             } => {
                 let key = (thread_id, terminal_id);
-                let attached = self
+                let following = self
                     .ctx
-                    .attached
+                    .following
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .contains(&key);
+                    .contains(&key.0);
+                let attached = {
+                    let mut set = self.ctx.attached.lock().unwrap_or_else(|e| e.into_inner());
+                    if following {
+                        set.insert(key.clone());
+                    }
+                    set.contains(&key)
+                };
                 if attached {
                     self.dirty_terminals.insert(key);
+                    // The first change after a quiet spell goes now; a busy shell is one frame
+                    // per tick.
+                    if self.last_flush.elapsed() >= TERMINAL_TICK {
+                        self.flush_terminals().await;
+                    }
                 }
             }
             Update::Catalog => self.reread(Reread::Catalog).await,
             Update::Cleanup => self.reread(Reread::Cleanup).await,
             Update::ScheduledTasks => self.reread(Reread::ScheduledTasks).await,
             Update::Workflows => self.reread(Reread::Workflows).await,
-            Update::AcpAuth(key) => self.reread(Reread::AcpAuth(key)).await,
+            Update::AcpAuth(key) => {
+                let terminal = (
+                    ThreadId::from(ochre_wire::AUTH_THREAD_ID),
+                    format!("auth:{key}"),
+                );
+                let attached = self
+                    .ctx
+                    .attached
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&terminal);
+                if attached {
+                    self.dirty_terminals.insert(terminal);
+                }
+                self.reread(Reread::AcpAuth(key)).await
+            }
             Update::Antigravity => self.reread(Reread::Antigravity).await,
             Update::UsageLimits => self.reread(Reread::UsageLimits).await,
             Update::Themes => self.reread(Reread::Themes).await,
@@ -379,19 +444,45 @@ impl Session {
         !self.dirty_terminals.is_empty()
     }
 
-    /// Sends the screen of every terminal that changed since the last call. The pump calls it a
-    /// few times a second, so a busy shell is one frame per tick.
+    /// Resolves when a request asked for a terminal's screen (an open, an attach, a scroll, a
+    /// resize): the pump then calls [`Self::flush_terminals`] at once.
+    pub async fn terminals_requested(&self) {
+        self.ctx.requested.wake.notified().await;
+    }
+
+    /// Sends what changed on every terminal that changed since the last call: whole screens for
+    /// the ones a request asked about, the changed rows for the rest. The pump calls it a few
+    /// times a second, so a busy shell is one frame per tick.
     pub async fn flush_terminals(&mut self) {
-        for (thread_id, terminal_id) in std::mem::take(&mut self.dirty_terminals) {
-            if let Some(term) = self.ctx.ochre.terminal(&thread_id, &terminal_id) {
-                let frame = terminal::frame(&thread_id, &terminal_id, &term);
-                self.send(ServerMessage::Push {
-                    push: Push::Terminal {
-                        frame: Box::new(frame),
-                    },
-                })
-                .await;
-            }
+        self.last_flush = Instant::now();
+        let asked = std::mem::take(
+            &mut *self
+                .ctx
+                .requested
+                .keys
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        for key in asked {
+            self.terminal_sent.remove(&key);
+            self.dirty_terminals.insert(key);
+        }
+        for key in std::mem::take(&mut self.dirty_terminals) {
+            let Some(term) = crate::methods::terminal_of(&self.ctx, &key.0, &key.1) else {
+                self.terminal_sent.remove(&key);
+                continue;
+            };
+            let full = terminal::frame(&key.0, &key.1, &term);
+            let Some(frame) = terminal::delta(full, self.terminal_sent.entry(key).or_default())
+            else {
+                continue;
+            };
+            self.send(ServerMessage::Push {
+                push: Push::Terminal {
+                    frame: Box::new(frame),
+                },
+            })
+            .await;
         }
     }
 }

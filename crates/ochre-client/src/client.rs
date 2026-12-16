@@ -59,6 +59,7 @@ pub(crate) struct Inner {
     probing: Mutex<std::collections::HashSet<(ochre_core::ProviderKind, Option<String>)>>,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) preview: crate::preview::Mirror,
+    pub(crate) terminals: crate::terminals::Terminals,
     #[cfg_attr(
         target_arch = "wasm32",
         expect(dead_code, reason = "no timers in the browser build")
@@ -123,6 +124,7 @@ impl Client {
             probing: Mutex::default(),
             runtime: runtime.clone(),
             preview: Default::default(),
+            terminals: Default::default(),
             timeout,
         });
         let reader = inner.clone();
@@ -201,6 +203,44 @@ impl Client {
         });
         let value = self.send_request(M::NAME, params, Some(listener)).await?;
         serde_json::from_value(value).map_err(|e| ClientError::Decode(e.to_string()))
+    }
+
+    /// Sends a request now, in the order of the calls to this method, without waiting. A failure
+    /// reaches `failed` (on the runtime), as the answer of any other call would. Keys typed
+    /// into a terminal go this way: each one leaves before the next is made.
+    pub(crate) fn send_in_order(
+        &self,
+        method: &str,
+        params: Value,
+        failed: impl FnOnce(&Client, ClientError) + Send + 'static,
+    ) {
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let (answer, answered) = oneshot::channel();
+        self.inner
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, answer);
+        let sent = self.send(ClientMessage::Request {
+            id,
+            method: method.to_owned(),
+            params,
+        });
+        if let Err(error) = sent {
+            self.inner.take(id);
+            failed(self, error);
+            return;
+        }
+        let client = self.clone();
+        self.inner.runtime.spawn(async move {
+            match client.wait(answered).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) | Err(error) => {
+                    client.inner.take(id);
+                    failed(&client, error);
+                }
+            }
+        });
     }
 
     pub async fn call_raw(&self, method: &str, params: Value) -> Result<Value, ClientError> {
@@ -696,7 +736,7 @@ impl Inner {
             .remove(&id)
     }
 
-    fn announce(&self, update: ClientUpdate) {
+    pub(crate) fn announce(&self, update: ClientUpdate) {
         let _ = self.updates.send(update);
     }
 
@@ -806,7 +846,21 @@ impl Inner {
                 item_id,
                 text,
             },
-            Push::Terminal { frame } => ClientUpdate::Terminal(frame),
+            Push::Terminal { frame } => {
+                let (thread_id, terminal_id) = (frame.thread_id.clone(), frame.terminal_id.clone());
+                if !self.terminals.take(&frame) {
+                    // A delta the copy cannot take: ask for the whole screen again.
+                    let client = Client {
+                        inner: self.clone(),
+                    };
+                    client.terminal_attach(&thread_id, &terminal_id);
+                    return;
+                }
+                ClientUpdate::Terminal {
+                    thread_id,
+                    terminal_id,
+                }
+            }
             Push::PromptSuggestion { thread_id } => ClientUpdate::PromptSuggestion(thread_id),
             Push::PromptLink => ClientUpdate::PromptLink,
             Push::Reach => ClientUpdate::Reach,

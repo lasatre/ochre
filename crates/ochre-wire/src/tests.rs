@@ -69,6 +69,9 @@ fn frame(thread: &ThreadId) -> TerminalFrame {
         display_offset: 0,
         title: "sh".into(),
         exit_status: None,
+        history: 0,
+        app_cursor: false,
+        changed: None,
         lines: vec![vec![Run {
             text: "$ ".into(),
             fg: [1, 2, 3],
@@ -365,4 +368,58 @@ fn roots_and_assets_round_trip_and_the_old_thread_form_still_reads() {
         project: ProjectId::new(),
         chosen: None,
     });
+}
+
+fn run(text: &str, flags: u8) -> Run {
+    Run {
+        text: text.into(),
+        fg: [9, 9, 9],
+        bg: [0, 0, 0],
+        flags,
+    }
+}
+
+fn two_rows(first: &str, second: &str) -> TerminalFrame {
+    TerminalFrame {
+        cols: 4,
+        rows: 2,
+        lines: vec![vec![run(first, 0)], vec![run(second, FLAG_BOLD)]],
+        ..frame(&ThreadId::new())
+    }
+}
+
+#[test]
+fn a_terminal_screen_is_rebuilt_cell_for_cell_from_a_full_frame_and_its_deltas() {
+    // A wide character keeps its blank spacer cell: one character per cell.
+    let mut screen = Screen::from_frame(&two_rows("\u{4e16} ab", "cd  ")).unwrap();
+    assert_eq!(screen.rows_cells[0].cells[0].ch, '\u{4e16}');
+    assert_eq!(screen.rows_cells[0].cells[1].ch, ' ');
+    assert!(screen.rows_cells[1].cells[0].bold);
+    assert_eq!(screen.text(), "\u{4e16} ab\ncd");
+
+    // A delta replaces only the rows it names.
+    let mut delta = two_rows("", "xy  ");
+    delta.changed = Some(vec![1]);
+    delta.lines = vec![vec![run("xy  ", 0)]];
+    delta.cursor.row = 0;
+    assert!(screen.apply(&delta));
+    assert_eq!(screen.text(), "\u{4e16} ab\nxy");
+    assert_eq!(screen.cursor.row, 0);
+
+    // A delta for another size, or a row that is not there, cannot be taken.
+    let mut other_size = delta.clone();
+    other_size.cols = 5;
+    assert!(!screen.apply(&other_size));
+    delta.changed = Some(vec![7]);
+    assert!(!screen.apply(&delta));
+    assert!(Screen::from_frame(&delta).is_none());
+}
+
+#[test]
+fn rows_with_other_text_or_style_have_other_fingerprints() {
+    let one = row_hash(&[run("ab", 0)]);
+    assert_eq!(one, row_hash(&[run("ab", 0)]));
+    assert_ne!(one, row_hash(&[run("ac", 0)]));
+    assert_ne!(one, row_hash(&[run("ab", FLAG_BOLD)]));
+    assert_ne!(one, row_hash(&[run("a", 0), run("b", 0)]));
 }

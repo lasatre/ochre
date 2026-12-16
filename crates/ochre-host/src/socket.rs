@@ -78,6 +78,7 @@ async fn serve(host: Host, scopes: Scopes, session_id: Option<String>, socket: W
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             _ = tick.tick(), if session.has_dirty_terminals() => session.flush_terminals().await,
+            _ = session.terminals_requested() => session.flush_terminals().await,
             ended = revoked.recv() => match ended {
                 Ok(id) if session_id.as_deref() == Some(id.as_str()) => break,
                 Err(broadcast::error::RecvError::Lagged(_)) => {

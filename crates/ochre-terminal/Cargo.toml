@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "UI-agnostic terminal core for Ochre: PTY + VT emulator grid snapshot"
 
 [dependencies]
+ochre-wire.workspace = true
 alacritty_terminal = "0.26.0"
 portable-pty = "0.9.0"
 parking_lot = "0.12.4"

@@ -14,6 +14,10 @@ use ochre_wire::themes::openvsx::Extension;
 use ochre_wire::themes::{Icon, Installed, Theme, ThemeIds, ThemeSearch};
 use ochre_wire::trace_diagnostics::TraceDiagnostics;
 use ochre_wire::{
+    AUTH_THREAD_ID, ChatCommandParams, SETUP_THREAD_ID, TerminalIdList, TerminalScrollParams,
+    TerminalSelectionParams, TerminalText,
+};
+use ochre_wire::{
     AccessList, CreateGrantParams, CreatedGrant, DispatchParams, Empty, EndpointInfo, Entry,
     FileDiff, FilePathParams, HostInfo, HostPath, IdParams, ListThreadsParams, PolicyState,
     Present, Push, ReadFile, RespondParams, Revoked, Scopes, SecretCopy, SecretName, SecretSet,
@@ -29,6 +33,13 @@ use tokio::sync::mpsc;
 
 /// Terminals a socket opened or read, whose output it is pushed.
 pub type Attached = Arc<Mutex<BTreeSet<(ThreadId, String)>>>;
+
+/// Terminals whose whole screen a request wants sent now, and the wake-up for the pump.
+#[derive(Default)]
+pub struct Requests {
+    pub keys: Mutex<BTreeSet<(ThreadId, String)>>,
+    pub wake: tokio::sync::Notify,
+}
 
 /// One watched topic: the engine's guard keeps the sampler running and the task sends what it
 /// reads; dropping this stops both.
@@ -55,6 +66,9 @@ const TOPIC_TICK: std::time::Duration = std::time::Duration::from_millis(250);
 pub struct Ctx {
     pub ochre: Ochre,
     pub attached: Attached,
+    pub requested: Arc<Requests>,
+    /// Threads whose terminals this socket follows: each one that starts is pushed.
+    pub following: Arc<Mutex<BTreeSet<ThreadId>>>,
     pub topics: Topics,
     /// How far the shell stream has been sent, once the client subscribed to it.
     pub synced: Arc<tokio::sync::watch::Sender<Option<u64>>>,
@@ -80,6 +94,8 @@ impl Ctx {
             claims: Arc::new(crate::relay::Claims::new(ochre.clone(), out.clone())),
             ochre,
             attached: Attached::default(),
+            requested: Arc::default(),
+            following: Arc::default(),
             topics: Topics::default(),
             synced: Arc::new(tokio::sync::watch::channel(None).0),
             out,
@@ -270,22 +286,101 @@ mod handlers {
         Ok(Empty {})
     }
 
-    pub async fn terminal_open(
-        ctx: &Ctx,
-        p: TerminalOpenParams,
-    ) -> Result<TerminalFrame, WireError> {
-        let term = ctx
-            .ochre
-            .open_terminal(&p.thread_id, &p.terminal_id, p.cols, p.rows)
-            .map_err(error)?;
-        attach(ctx, &p.thread_id, &p.terminal_id);
+    /// Starts the terminal (or finds the live one) and sends this socket its screen as a push.
+    /// Welcome's setup shells (`SETUP_THREAD_ID`) are opened the same way; a login terminal
+    /// (`AUTH_THREAD_ID`) belongs to its sign-in and is never opened here.
+    pub async fn terminal_open(ctx: &Ctx, p: TerminalOpenParams) -> Result<Empty, WireError> {
+        let (ochre, thread_id, terminal_id) = (&ctx.ochre, &p.thread_id, &p.terminal_id);
+        let opened = match thread_id.as_str() {
+            AUTH_THREAD_ID => {
+                return Err(WireError::new(
+                    "invalid",
+                    "a login terminal is not opened here",
+                ));
+            }
+            SETUP_THREAD_ID => ochre.open_setup_terminal(terminal_id, p.cols, p.rows),
+            _ => ochre.open_terminal(thread_id, terminal_id, p.cols, p.rows),
+        };
+        opened.map_err(error)?;
+        request_screen(ctx, thread_id, terminal_id);
+        Ok(Empty {})
+    }
+
+    /// One screen, read now. It changes nothing for the push stream.
+    pub async fn terminal_read(ctx: &Ctx, p: TerminalParams) -> Result<TerminalFrame, WireError> {
+        let term = open(ctx, &p.thread_id, &p.terminal_id)?;
         Ok(terminal::frame(&p.thread_id, &p.terminal_id, &term))
     }
 
-    pub async fn terminal_read(ctx: &Ctx, p: TerminalParams) -> Result<TerminalFrame, WireError> {
+    /// Pushes this socket the terminal's screen now and again whenever it changes.
+    pub async fn terminal_attach(ctx: &Ctx, p: TerminalParams) -> Result<Empty, WireError> {
+        open(ctx, &p.thread_id, &p.terminal_id)?;
+        request_screen(ctx, &p.thread_id, &p.terminal_id);
+        Ok(Empty {})
+    }
+
+    /// Ends the shell and forgets its history.
+    pub async fn terminal_close(ctx: &Ctx, p: TerminalParams) -> Result<Empty, WireError> {
+        match p.thread_id.as_str() {
+            AUTH_THREAD_ID => {}
+            SETUP_THREAD_ID => ctx.ochre.close_setup_terminal(&p.terminal_id),
+            _ => ctx.ochre.close_terminal(&p.thread_id, &p.terminal_id),
+        }
+        ctx.attached
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(p.thread_id, p.terminal_id));
+        Ok(Empty {})
+    }
+
+    /// The thread's running terminals. Their screens are pushed to this socket, and so is every
+    /// terminal of the thread that starts later (an action, an agent's run).
+    pub async fn terminal_ids(ctx: &Ctx, p: ThreadParams) -> Result<TerminalIdList, WireError> {
+        ctx.following
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(p.thread_id.clone());
+        let ids = ctx.ochre.terminal_ids(&p.thread_id);
+        for id in &ids {
+            request_screen(ctx, &p.thread_id, id);
+        }
+        Ok(TerminalIdList { ids })
+    }
+
+    pub async fn terminal_scroll(ctx: &Ctx, p: TerminalScrollParams) -> Result<Empty, WireError> {
+        open(ctx, &p.thread_id, &p.terminal_id)?.scroll(p.lines);
+        mark_dirty(ctx, &p.thread_id, &p.terminal_id);
+        Ok(Empty {})
+    }
+
+    pub async fn terminal_scroll_bottom(ctx: &Ctx, p: TerminalParams) -> Result<Empty, WireError> {
+        open(ctx, &p.thread_id, &p.terminal_id)?.scroll_to_bottom();
+        mark_dirty(ctx, &p.thread_id, &p.terminal_id);
+        Ok(Empty {})
+    }
+
+    /// Text between two points of the buffer, scrollback included; only the host holds it.
+    pub async fn terminal_selection_text(
+        ctx: &Ctx,
+        p: TerminalSelectionParams,
+    ) -> Result<TerminalText, WireError> {
         let term = open(ctx, &p.thread_id, &p.terminal_id)?;
-        attach(ctx, &p.thread_id, &p.terminal_id);
-        Ok(terminal::frame(&p.thread_id, &p.terminal_id, &term))
+        let point = |p: ochre_wire::CellPoint| ochre_engine::terminal::CellPoint {
+            row: p.row,
+            col: p.col,
+        };
+        Ok(TerminalText {
+            text: term.selection_text(point(p.start), point(p.end)),
+        })
+    }
+
+    /// A chat code block's "Run in terminal".
+    pub async fn run_chat_command(ctx: &Ctx, p: ChatCommandParams) -> Result<Empty, WireError> {
+        ctx.ochre
+            .run_chat_command(&p.thread_id, &p.terminal_id, &p.command)
+            .map_err(error)?;
+        request_screen(ctx, &p.thread_id, &p.terminal_id);
+        Ok(Empty {})
     }
 
     pub async fn terminal_write(ctx: &Ctx, p: TerminalWriteParams) -> Result<Empty, WireError> {
@@ -299,6 +394,7 @@ mod handlers {
         open(ctx, &p.thread_id, &p.terminal_id)?
             .resize(p.cols, p.rows)
             .map_err(|e| WireError::new("invalid", e.to_string()))?;
+        mark_dirty(ctx, &p.thread_id, &p.terminal_id);
         Ok(Empty {})
     }
 
@@ -503,11 +599,13 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::project_file::RunScript,
     ) -> Result<Empty, WireError> {
+        let (thread_id, terminal_id) = (p.thread_id.clone(), p.terminal_id.clone());
         on_facade(ctx, move |o| {
             o.run_project_script(&p.thread_id, &p.script_id, &p.terminal_id)
         })
         .await?
         .map_err(error)?;
+        request_screen(ctx, &thread_id, &terminal_id);
         Ok(Empty {})
     }
 
@@ -2569,8 +2667,7 @@ mod handlers {
         thread_id: &ThreadId,
         terminal_id: &str,
     ) -> Result<Arc<ochre_engine::terminal::Terminal>, WireError> {
-        ctx.ochre
-            .terminal(thread_id, terminal_id)
+        super::terminal_of(ctx, thread_id, terminal_id)
             .ok_or_else(|| WireError::new("not-found", format!("terminal {terminal_id}")))
     }
 }
@@ -2629,11 +2726,44 @@ async fn pump(
     }
 }
 
-fn attach(ctx: &Ctx, thread_id: &ThreadId, terminal_id: &str) {
+/// A terminal by address: a thread's, Welcome's setup shell, or a provider's login terminal.
+pub fn terminal_of(
+    ctx: &Ctx,
+    thread_id: &ThreadId,
+    terminal_id: &str,
+) -> Option<Arc<ochre_engine::terminal::Terminal>> {
+    if thread_id.as_str() == AUTH_THREAD_ID {
+        let target = ochre_wire::auth::Target::from_key(terminal_id.strip_prefix("auth:")?)?;
+        return ctx.ochre.auth_terminal(&target);
+    }
+    ctx.ochre.terminal(thread_id, terminal_id)
+}
+
+/// Pushes this socket the terminal's whole screen now and its changes from then on.
+fn request_screen(ctx: &Ctx, thread_id: &ThreadId, terminal_id: &str) {
     ctx.attached
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert((thread_id.clone(), terminal_id.to_owned()));
+    mark_dirty(ctx, thread_id, terminal_id);
+}
+
+/// A request changed what the terminal shows: the pump pushes it at once.
+fn mark_dirty(ctx: &Ctx, thread_id: &ThreadId, terminal_id: &str) {
+    let key = (thread_id.clone(), terminal_id.to_owned());
+    let attached = ctx
+        .attached
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&key);
+    if attached {
+        ctx.requested
+            .keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key);
+        ctx.requested.wake.notify_one();
+    }
 }
 
 async fn blocking<T: Send + 'static>(

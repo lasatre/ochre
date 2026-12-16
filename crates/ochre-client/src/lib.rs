@@ -7,10 +7,12 @@ mod client;
 mod host;
 mod link;
 mod preview;
+mod terminals;
 mod update;
 
 pub use client::{Client, ClientError, ThreadWatch, TopicWatch};
 pub use link::{Link, LinkEnd};
+pub use terminals::{TerminalInput, TerminalState};
 pub use update::ClientUpdate;
 
 #[cfg(test)]
