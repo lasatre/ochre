@@ -2349,6 +2349,104 @@ mod handlers {
         Ok(Empty {})
     }
 
+    pub async fn preview_screenshot(
+        ctx: &Ctx,
+        p: ochre_wire::preview::TabParams,
+    ) -> Result<ochre_wire::recording::Artifact, WireError> {
+        ctx.ochre
+            .preview_screenshot(&p.thread, &p.tab)
+            .await
+            .map_err(|e| WireError::new("browser", e))
+    }
+
+    pub async fn preview_recording_start(
+        ctx: &Ctx,
+        p: ochre_wire::preview::TabParams,
+    ) -> Result<ochre_wire::recording::Started, WireError> {
+        ctx.ochre
+            .preview_recording_start(&p.thread, &p.tab)
+            .await
+            .map(|since| ochre_wire::recording::Started { since })
+            .map_err(|e| WireError::new("browser", e))
+    }
+
+    pub async fn preview_recording_stop(
+        ctx: &Ctx,
+        p: ochre_wire::recording::StopParams,
+    ) -> Result<ochre_wire::recording::Artifact, WireError> {
+        ctx.ochre
+            .preview_recording_stop(&p.tab)
+            .await
+            .map_err(|e| WireError::new("browser", e))
+    }
+
+    fn picture(
+        snapshot: ochre_engine::html_render::snapshot::Snapshot,
+    ) -> ochre_wire::html_render::snapshot::Picture {
+        ochre_wire::html_render::snapshot::Picture {
+            file: snapshot
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            content_height: snapshot.content_height,
+        }
+    }
+
+    pub async fn html_snapshot(
+        ctx: &Ctx,
+        p: ochre_wire::html_render::snapshot::SnapshotParams,
+    ) -> Result<ochre_wire::html_render::snapshot::Picture, WireError> {
+        ctx.ochre
+            .html_snapshot(&p.attachment_id, p.width, p.scale, &p.theme)
+            .await
+            .map(picture)
+            .map_err(|e| WireError::new("html", e))
+    }
+
+    pub async fn html_document(
+        ctx: &Ctx,
+        p: ochre_wire::mcp_app::DocumentParams,
+    ) -> Result<ochre_wire::mcp_app::DocumentText, WireError> {
+        let file = ctx
+            .ochre
+            .html_render_file(&p.attachment_id)
+            .ok_or_else(|| WireError::new("invalid", "The page has no valid name."))?;
+        tokio::task::spawn_blocking(move || std::fs::read_to_string(file))
+            .await
+            .map_err(|e| WireError::new("internal", e.to_string()))?
+            .map(|html| ochre_wire::mcp_app::DocumentText { html })
+            .map_err(|_| WireError::new(ochre_wire::workspace::MISSING, "The page is missing."))
+    }
+
+    pub async fn mcp_app_snapshot(
+        ctx: &Ctx,
+        p: ochre_wire::mcp_app::SnapshotParams,
+    ) -> Result<ochre_wire::html_render::snapshot::Picture, WireError> {
+        ctx.ochre
+            .mcp_app_snapshot(&p.thread, &p.item_id, p.width, p.scale, &p.theme)
+            .await
+            .map(picture)
+            .map_err(|e| WireError::new("html", e))
+    }
+
+    pub async fn mcp_app_call(
+        ctx: &Ctx,
+        p: ochre_wire::mcp_app::ItemParams,
+    ) -> Result<Option<ochre_wire::mcp_app::AppCall>, WireError> {
+        Ok(ctx.ochre.mcp_app_call(&p.item_id))
+    }
+
+    pub async fn mcp_app_tool_info(
+        ctx: &Ctx,
+        p: ochre_wire::mcp_app::ToolInfoParams,
+    ) -> Result<ochre_wire::mcp_app::ToolInfo, WireError> {
+        ctx.ochre
+            .mcp_app_tool_info(&p.thread, &p.item_id, &p.name)
+            .await
+            .map_err(|e| WireError::new("mcp-app", e.to_string()))
+    }
+
     pub async fn network_view(ctx: &Ctx, _: Empty) -> Result<ochre_wire::reach::View, WireError> {
         Ok(ctx.ochre.reach().view())
     }

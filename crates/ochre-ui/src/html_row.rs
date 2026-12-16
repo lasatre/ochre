@@ -9,12 +9,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 
 use ochre_core::{Item, ItemId, ItemKind};
-use ochre_engine::html_render::snapshot::SnapshotKey;
-use ochre_engine::html_render::{COLUMN_WIDTH, Reference, frame_height, reference_from_tool_call};
 use ochre_i18n::{jsx, t};
+use ochre_wire::html_render::snapshot::SnapshotKey;
+use ochre_wire::html_render::{COLUMN_WIDTH, Reference, frame_height, reference_from_tool_call};
 use ochre_wire::settings::HtmlPreviewWidth;
 use rune::{El, Pixels, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -114,7 +113,7 @@ pub(crate) fn reference_of(item: &Item) -> Option<Reference> {
 /// A rendered picture and its decoded image, which is let go of when it is far off screen.
 struct Picture {
     content_height: u32,
-    path: PathBuf,
+    file: String,
     pixels: RefCell<Option<Pixels>>,
     bytes: usize,
     last_used: Cell<f64>,
@@ -174,15 +173,28 @@ impl HtmlRows {
     }
 
     /// The decoded picture to draw, started on a thread of its own when it is not decoded.
-    fn pixels(&self, key: &SnapshotKey, clock: f64) -> Option<Pixels> {
+    fn pixels(
+        &self,
+        key: &SnapshotKey,
+        clock: f64,
+        client: &ochre_client::Client,
+    ) -> Option<Pixels> {
         let picture = self.pictures.get(key)?;
         picture.last_used.set(clock);
         let mut slot = picture.pixels.borrow_mut();
         if slot.is_none() {
             let pixels = Pixels::new();
-            let (path, target) = (picture.path.clone(), pixels.clone());
+            let (client, file, target) = (client.clone(), picture.file.clone(), pixels.clone());
             std::thread::spawn(move || {
-                if let Ok(image) = image::open(&path) {
+                use base64::Engine as _;
+                let asset = ochre_wire::workspace::AssetRef::Attachment { file };
+                let Ok(got) = client.call_blocking::<ochre_wire::method::AssetGet>(asset) else {
+                    return;
+                };
+                let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(got.data) else {
+                    return;
+                };
+                if let Ok(image) = image::load_from_memory(&bytes) {
                     let rgba = image.to_rgba8();
                     target.set(rgba.width(), rgba.height(), rgba.into_raw());
                 }
@@ -264,7 +276,7 @@ pub(crate) fn render(
         let picture = rows.pictures.get(key)?;
         Some((key, picture))
     });
-    let pixels = shown.and_then(|(key, _)| rows.pixels(key, state.clock));
+    let pixels = shown.and_then(|(key, _)| rows.pixels(key, state.clock, &state.client));
     let picture_width = shown.map_or(lane.width, |(key, _)| (key.width as f32).min(lane.width));
     let content = shown
         .map(|(_, picture)| picture.content_height)
@@ -394,7 +406,7 @@ fn closed_row(item_id: &ItemId, app: &AppRow, attachment_id: &str, kit: &Kit) ->
 /// `OCHRE_DEBUG_HTML_SNAPSHOT=<png>`: every page's picture is this file, saved where the engine
 /// looks, for headless checks that have no capture view (debug builds only).
 #[cfg(debug_assertions)]
-fn debug_premade_picture(ochre: &ochre_engine::Ochre, key: &SnapshotKey) {
+fn debug_premade_picture(dir: &std::path::Path, key: &SnapshotKey) {
     let Ok(png) = std::env::var("OCHRE_DEBUG_HTML_SNAPSHOT") else {
         return;
     };
@@ -402,8 +414,7 @@ fn debug_premade_picture(ochre: &ochre_engine::Ochre, key: &SnapshotKey) {
         return;
     };
     let content = (pixels as f32 / (key.scale as f32 / 100.0)).round() as u32;
-    let dir = ochre.attachments_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::create_dir_all(dir);
     let _ = std::fs::copy(&png, dir.join(key.file_name(content)));
 }
 
@@ -512,26 +523,45 @@ impl AppState {
                 continue;
             }
             rows.pending.insert(key.clone());
-            let (ochre, theme, width) = (self.ochre.clone(), theme.clone(), lane.width);
+            let (client, theme, width) = (self.client.clone(), theme.clone(), lane.width);
             let app = self.html_rows.apps.borrow().get(&id).cloned();
+            #[cfg(debug_assertions)]
+            let attachments = self.platform.data_dir().join("attachments");
             self.spawn_message(async move {
                 #[cfg(debug_assertions)]
-                debug_premade_picture(&ochre, &key);
+                debug_premade_picture(&attachments, &key);
                 let result = match app {
                     Some(app) => {
-                        ochre
-                            .mcp_app_snapshot(&app.thread, &app.item, width, scale, &theme)
+                        client
+                            .call::<ochre_wire::method::McpAppSnapshotMethod>(
+                                ochre_wire::mcp_app::SnapshotParams {
+                                    thread: app.thread,
+                                    item_id: app.item,
+                                    width,
+                                    scale,
+                                    theme,
+                                },
+                            )
                             .await
                     }
                     None => {
-                        ochre
-                            .html_snapshot(&key.attachment_id, width, scale, &theme)
+                        client
+                            .call::<ochre_wire::method::HtmlSnapshotMethod>(
+                                ochre_wire::html_render::snapshot::SnapshotParams {
+                                    attachment_id: key.attachment_id.clone(),
+                                    width,
+                                    scale,
+                                    theme,
+                                },
+                            )
                             .await
                     }
                 };
                 Incoming::HtmlSnapshot {
                     key,
-                    result: result.map(|s| (s.path, s.content_height)),
+                    result: result
+                        .map(|p| (p.file, p.content_height))
+                        .map_err(|e| e.message()),
                 }
             });
         }
@@ -542,12 +572,12 @@ impl AppState {
     pub(crate) fn html_snapshot_ready(
         &mut self,
         key: SnapshotKey,
-        result: Result<(PathBuf, u32), String>,
+        result: Result<(String, u32), String>,
     ) {
         let rows = &mut *self.html_rows;
         rows.pending.remove(&key);
         match result {
-            Ok((path, content_height)) => {
+            Ok((file, content_height)) => {
                 rows.heights
                     .borrow_mut()
                     .remember(&key.attachment_id, content_height);
@@ -561,7 +591,7 @@ impl AppState {
                     key.clone(),
                     Picture {
                         content_height,
-                        path,
+                        file,
                         pixels: RefCell::new(None),
                         bytes,
                         last_used: Cell::new(self.clock),
@@ -706,7 +736,7 @@ mod tests {
     fn a_finished_picture_is_shown_and_a_failed_one_says_so() {
         let mut state = crate::browser_ui::tests::state();
         let key = key_in(&state, "p-html", 688.0);
-        state.html_snapshot_ready(key.clone(), Ok((std::path::PathBuf::from("x.png"), 412)));
+        state.html_snapshot_ready(key.clone(), Ok(("x.png".into(), 412)));
         assert_eq!(state.html_rows.shown.get("p-html"), Some(&key));
         assert_eq!(state.html_rows.heights.borrow().get("p-html"), Some(412));
         // A later failure keeps what is shown.
@@ -724,11 +754,11 @@ mod tests {
     fn a_new_theme_forgets_the_old_themes_pictures() {
         let mut state = crate::browser_ui::tests::state();
         let old = key_in(&state, "p-html", 688.0);
-        state.html_snapshot_ready(old.clone(), Ok((std::path::PathBuf::from("a.png"), 100)));
+        state.html_snapshot_ready(old.clone(), Ok(("a.png".into(), 100)));
         state.settings.appearance.contrast = 150;
         let new = key_in(&state, "p-html", 688.0);
         assert_ne!(old, new);
-        state.html_snapshot_ready(new.clone(), Ok((std::path::PathBuf::from("b.png"), 100)));
+        state.html_snapshot_ready(new.clone(), Ok(("b.png".into(), 100)));
         assert!(!state.html_rows.pictures.contains_key(&old));
         assert_eq!(state.html_rows.shown.get("p-html"), Some(&new));
     }
@@ -743,7 +773,7 @@ mod tests {
                 key,
                 Picture {
                     content_height: 100,
-                    path: PathBuf::new(),
+                    file: String::new(),
                     pixels: RefCell::new(Some(Pixels::new())),
                     bytes: 1000,
                     last_used: Cell::new(100.0),

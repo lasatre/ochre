@@ -245,13 +245,7 @@ pub async fn statuses(
 
 /// What an app may know about one of its server's tools: whether it may call it, whether it asks
 /// first, and the tool itself (T3's `toolInfo`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ToolInfo {
-    pub callable: bool,
-    pub read_only: bool,
-    pub title: Option<String>,
-    pub tool: Option<Value>,
-}
+pub use ochre_wire::mcp_app::ToolInfo;
 
 pub async fn tool_info(
     control: &dyn Control,

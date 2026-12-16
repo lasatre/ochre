@@ -166,8 +166,8 @@ pub(crate) enum Incoming {
         event: crate::mcp_app_ui::AppEvent,
     },
     HtmlSnapshot {
-        key: ochre_engine::html_render::snapshot::SnapshotKey,
-        result: Result<(std::path::PathBuf, u32), String>,
+        key: ochre_wire::html_render::snapshot::SnapshotKey,
+        result: Result<(String, u32), String>,
     },
     /// A signal to a process finished.
     ProcessSignaled {

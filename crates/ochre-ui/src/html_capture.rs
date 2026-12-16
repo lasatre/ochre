@@ -15,8 +15,9 @@ use ochre_engine::automation::{BoxFut, CdpEvent, PageLink};
 use ochre_engine::html_render::HtmlHost;
 use ochre_engine::html_render::capture::{EVENTS, PAGE_ORIGIN};
 use ochre_engine::html_render::proxy::PublicProxy;
-use ochre_engine::html_render::theme::{Theme, default_theme};
+use ochre_engine::html_render::theme::default_theme;
 use ochre_webview::{Sandbox, View, ViewSpec};
+use ochre_wire::html_render::theme::Theme;
 use serde_json::Value;
 use tokio::sync::{broadcast, oneshot};
 

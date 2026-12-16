@@ -310,6 +310,14 @@ macro_rules! method_table {
             preview_adjust: PreviewAdjust($crate::preview::AdjustParams) -> Empty, Operate;
             preview_favicon_set: PreviewFaviconSet($crate::preview::FaviconParams) -> Empty, Operate;
             preview_human_input: PreviewHumanInput($crate::preview::TabParams) -> Empty, Operate;
+            preview_screenshot: PreviewScreenshot($crate::preview::TabParams) -> $crate::recording::Artifact, Operate;
+            preview_recording_start: PreviewRecordingStart($crate::preview::TabParams) -> $crate::recording::Started, Operate;
+            preview_recording_stop: PreviewRecordingStop($crate::recording::StopParams) -> $crate::recording::Artifact, Operate;
+            html_snapshot: HtmlSnapshotMethod($crate::html_render::snapshot::SnapshotParams) -> $crate::html_render::snapshot::Picture, Operate;
+            html_document: HtmlDocument($crate::mcp_app::DocumentParams) -> $crate::mcp_app::DocumentText, Read;
+            mcp_app_snapshot: McpAppSnapshotMethod($crate::mcp_app::SnapshotParams) -> $crate::html_render::snapshot::Picture, Operate;
+            mcp_app_call: McpAppCallRead($crate::mcp_app::ItemParams) -> Option<$crate::mcp_app::AppCall>, Read;
+            mcp_app_tool_info: McpAppToolInfoRead($crate::mcp_app::ToolInfoParams) -> $crate::mcp_app::ToolInfo, Operate;
             network_view: NetworkViewRead(Empty) -> $crate::reach::View, Owner;
             network_addresses: NetworkAddresses(Empty) -> Vec<$crate::reach::Candidate>, Owner;
             network_apply: NetworkApply($crate::reach::Patch) -> Empty, Owner;

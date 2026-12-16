@@ -2748,3 +2748,65 @@ async fn preview_tabs_and_browser_history_are_wire_methods() {
     };
     assert!(error.is_none());
 }
+
+#[tokio::test]
+async fn pages_pictures_and_recordings_are_wire_methods_that_fail_without_a_window() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    // A stored page is read back as text; a missing or oddly named one is refused.
+    std::fs::create_dir_all(ochre.attachments_dir()).unwrap();
+    std::fs::write(ochre.attachments_dir().join("page-1.html"), "<p>hi</p>").unwrap();
+    let page = call(&ctx, "html_document", json!({ "attachment_id": "page-1" }))
+        .await
+        .unwrap();
+    assert_eq!(page["html"], "<p>hi</p>");
+    let missing = call(&ctx, "html_document", json!({ "attachment_id": "page-2" }))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, ochre_wire::workspace::MISSING);
+    let odd = call(&ctx, "html_document", json!({ "attachment_id": "../x" }))
+        .await
+        .unwrap_err();
+    assert_eq!(odd.code, "invalid");
+
+    // Without a window to render, a picture, a screenshot and a recording say so.
+    let theme = json!({ "dark": true, "variables": [] });
+    let snapshot = call(
+        &ctx,
+        "html_snapshot",
+        json!({ "attachment_id": "page-1", "width": 640.0, "scale": 1.0, "theme": theme }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(snapshot.code, "html");
+    let thread = "01a27b01-27b3-70dd-9147-ad3a736a10c7";
+    for (method, params) in [
+        (
+            "preview_screenshot",
+            json!({ "thread": thread, "tab": "tab_1" }),
+        ),
+        (
+            "preview_recording_start",
+            json!({ "thread": thread, "tab": "tab_1" }),
+        ),
+        ("preview_recording_stop", json!({ "tab": "tab_1" })),
+    ] {
+        let error = call(&ctx, method, params).await.unwrap_err();
+        assert_eq!(error.code, "browser", "{method}");
+    }
+
+    // An item that is no app has no app call.
+    let none = call(
+        &ctx,
+        "mcp_app_call",
+        json!({ "item_id": "01a27b01-27b3-70dd-9147-ad3a736a10c7" }),
+    )
+    .await
+    .unwrap();
+    assert!(none.is_null());
+}

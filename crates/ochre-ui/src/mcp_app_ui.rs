@@ -13,16 +13,15 @@ use std::sync::Arc;
 
 use ochre_core::{Item, ItemId, ItemKind, ThreadId};
 use ochre_engine::automation::{BoxFut, PageLink};
-use ochre_engine::html_render::Reference as HtmlReference;
 use ochre_engine::html_render::capture::{Capturer, user_is_active};
 use ochre_engine::mcp_app::driver::{
     AppRun, Command, Facts, Frame, Interaction, arguments_of, drive,
 };
-use ochre_engine::mcp_app::host::DisplayMode;
-use ochre_engine::mcp_app::{
-    DEFAULT_HEIGHT, MAX_HEIGHT, MIN_HEIGHT, Reference, app_from_tool_call,
-};
 use ochre_i18n::{jsx, t};
+use ochre_wire::html_render::Reference as HtmlReference;
+use ochre_wire::mcp_app::{
+    DEFAULT_HEIGHT, DisplayMode, MAX_HEIGHT, MIN_HEIGHT, Reference, app_from_tool_call,
+};
 use rune::{Color, El, Key, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 use tokio::sync::{mpsc, oneshot};
@@ -363,13 +362,11 @@ impl AppState {
 
     fn start_app_view(&mut self, dialog: &mut McpAppDialog) -> Result<(), String> {
         let generation = dialog.generation;
-        let file = self
-            .ochre
-            .mcp_app_file(&dialog.row.app.attachment_id)
-            .ok_or("the app has no valid name")?;
+        let attachment_id = dialog.row.app.attachment_id.clone();
         let call = self
-            .ochre
-            .mcp_app_call(&dialog.row.item)
+            .call_text::<ochre_wire::method::McpAppCallRead>(ochre_wire::mcp_app::ItemParams {
+                item_id: dialog.row.item.clone(),
+            })?
             .ok_or("this tool call has no app")?;
         let proxy_port = self.html_proxy_port()?;
         let spec = ochre_webview::ViewSpec {
@@ -420,8 +417,8 @@ impl AppState {
             arguments: arguments_of(&call.input),
             result: call.result,
         };
-        let (ochre, thread, item) = (
-            self.ochre.clone(),
+        let (client, thread, item) = (
+            self.client.clone(),
             dialog.row.thread.clone(),
             dialog.row.item.clone(),
         );
@@ -433,10 +430,13 @@ impl AppState {
         );
         self.rt_handle().spawn(async move {
             let opened = async {
-                let html = tokio::task::spawn_blocking(move || std::fs::read_to_string(file))
+                let html = client
+                    .call::<ochre_wire::method::HtmlDocument>(ochre_wire::mcp_app::DocumentParams {
+                        attachment_id,
+                    })
                     .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|_| "the app's document is missing".to_owned())?;
+                    .map_err(|_| "the app's document is missing".to_owned())?
+                    .html;
                 let capturer = Arc::new(Capturer::open(link).await?);
                 let messages = capturer.install_app_bridge().await?;
                 tokio::time::timeout(
@@ -445,8 +445,14 @@ impl AppState {
                 )
                 .await
                 .map_err(|_| "the app did not finish loading".to_owned())??;
-                let tool = ochre
-                    .mcp_app_tool_info(&thread, &item, &tool_name)
+                let tool = client
+                    .call::<ochre_wire::method::McpAppToolInfoRead>(
+                        ochre_wire::mcp_app::ToolInfoParams {
+                            thread,
+                            item_id: item,
+                            name: tool_name,
+                        },
+                    )
                     .await
                     .ok()
                     .and_then(|info| info.tool);

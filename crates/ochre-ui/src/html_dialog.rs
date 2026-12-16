@@ -23,10 +23,10 @@ use ochre_engine::html_render::capture::{Capturer, user_is_active};
 use ochre_engine::html_render::protocol::{
     ImageRequest, KeyDown, LinkRequest, PageMessage, read_ipc,
 };
-use ochre_engine::html_render::theme::Theme;
-use ochre_engine::html_render::{Reference, frame_height};
 use ochre_i18n::t;
 use ochre_webview::{Sandbox, View, ViewEvent, ViewSpec};
+use ochre_wire::html_render::theme::Theme;
+use ochre_wire::html_render::{Reference, frame_height};
 use ochre_wire::keybindings::Resolved;
 use rune::{Color, El, Key, Tx, col, el, row, text};
 use rune_kit::Kit;
@@ -296,7 +296,7 @@ pub(crate) struct HtmlDialog {
 
 pub(crate) fn theme_key(theme: &Theme) -> u64 {
     let mut hasher = DefaultHasher::new();
-    ochre_engine::html_render::snapshot::theme_hash(theme).hash(&mut hasher);
+    ochre_wire::html_render::snapshot::theme_hash(theme).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -356,10 +356,7 @@ impl AppState {
     /// Makes the live view and starts serving the page into it.
     fn start_dialog_view(&mut self, dialog: &mut HtmlDialog) -> Result<(), String> {
         let generation = dialog.generation;
-        let file = self
-            .ochre
-            .html_render_file(&dialog.reference.attachment_id)
-            .ok_or("the page has no valid name")?;
+        let (client, attachment_id) = (self.client.clone(), dialog.reference.attachment_id.clone());
         let proxy_port = self.html_proxy_port()?;
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
         let sink: ochre_webview::EventSink = {
@@ -404,10 +401,13 @@ impl AppState {
         let served = link.clone();
         self.rt_handle().spawn(async move {
             let opened = async {
-                let html = tokio::task::spawn_blocking(move || std::fs::read_to_string(file))
+                let html = client
+                    .call::<ochre_wire::method::HtmlDocument>(ochre_wire::mcp_app::DocumentParams {
+                        attachment_id,
+                    })
                     .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|_| "the page's file is missing".to_owned())?;
+                    .map_err(|e| e.message())?
+                    .html;
                 let capturer = Capturer::open(served).await?;
                 tokio::time::timeout(
                     LOAD_TIMEOUT,
@@ -639,7 +639,11 @@ impl AppState {
             self.open_link(&clicked.src, false, tx);
             return;
         }
-        let dir = self.ochre.attachments_dir().join("html-images");
+        let dir = self
+            .platform
+            .data_dir()
+            .join("attachments")
+            .join("html-images");
         let _ = std::fs::create_dir_all(&dir);
         let mut gallery: Vec<(String, String)> = Vec::new();
         let mut shown = 0;

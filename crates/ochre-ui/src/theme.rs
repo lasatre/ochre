@@ -252,7 +252,7 @@ pub(crate) fn html_theme(
     appearance: &Appearance,
     system_dark: bool,
     ask: Option<bool>,
-) -> ochre_engine::html_render::theme::Theme {
+) -> ochre_wire::html_render::theme::Theme {
     let (dark, r) = applied(appearance, system_dark, ask);
     let k = Contrast::new(appearance.contrast, dark);
     let canvas = r.get("canvas");

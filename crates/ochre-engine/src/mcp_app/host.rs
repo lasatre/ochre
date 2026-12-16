@@ -21,31 +21,7 @@ pub const TEARDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// The longest name an app's download may carry, in UTF-16 units like T3's.
 const MAX_DOWNLOAD_NAME: usize = 200;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DisplayMode {
-    Inline,
-    Fullscreen,
-    Pip,
-}
-
-impl DisplayMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Inline => "inline",
-            Self::Fullscreen => "fullscreen",
-            Self::Pip => "pip",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        Some(match text {
-            "inline" => Self::Inline,
-            "fullscreen" => Self::Fullscreen,
-            "pip" => Self::Pip,
-            _ => return None,
-        })
-    }
-}
+pub use ochre_wire::mcp_app::DisplayMode;
 
 /// A file an app asks to save.
 #[derive(Clone, Debug, PartialEq, Eq)]

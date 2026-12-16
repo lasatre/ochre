@@ -6,9 +6,9 @@
 use std::collections::HashSet;
 
 use ochre_core::ThreadId;
-use ochre_engine::recording::Artifact;
 use ochre_i18n::t;
 use ochre_wire::preview::{NavStatus, PreviewTab};
+use ochre_wire::recording::Artifact;
 use rune::{El, Tx, el};
 use rune_kit::Kit;
 
@@ -96,16 +96,34 @@ impl AppState {
             return;
         }
         let recording = self.client.preview_recording_tabs(&thread).contains(&tab);
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
+            let params = ochre_wire::preview::TabParams {
+                thread,
+                tab: tab.clone(),
+            };
             Incoming::BrowserCapture(if recording {
-                let result = ochre.preview_recording_stop(&tab).await;
+                let result = client
+                    .call::<ochre_wire::method::PreviewRecordingStop>(
+                        ochre_wire::recording::StopParams { tab: tab.clone() },
+                    )
+                    .await
+                    .map_err(|e| e.message());
                 Done::Stopped { tab, result }
             } else if record {
-                let result = ochre.preview_recording_start(&thread, &tab).await;
+                let result = client
+                    .call::<ochre_wire::method::PreviewRecordingStart>(params)
+                    .await
+                    .map(|started| started.since)
+                    .map_err(|e| e.message());
                 Done::Started { tab, result }
             } else {
-                Done::Screenshot(ochre.preview_screenshot(&thread, &tab).await)
+                Done::Screenshot(
+                    client
+                        .call::<ochre_wire::method::PreviewScreenshot>(params)
+                        .await
+                        .map_err(|e| e.message()),
+                )
             })
         });
     }

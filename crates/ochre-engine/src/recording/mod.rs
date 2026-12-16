@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ochre_core::ThreadId;
-use serde_json::{Value, json};
 
 pub use session::{Finished, Options, Session};
 
@@ -55,29 +54,7 @@ pub struct Env {
     pub options: Options,
 }
 
-/// A saved screenshot or recording (T3's `DesktopPreviewRecordingArtifact`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Artifact {
-    pub id: String,
-    pub tab_id: String,
-    pub path: PathBuf,
-    pub mime_type: String,
-    pub size_bytes: u64,
-    pub created_at: String,
-}
-
-impl Artifact {
-    pub fn json(&self) -> Value {
-        json!({
-            "id": self.id,
-            "tabId": self.tab_id,
-            "path": self.path.display().to_string(),
-            "mimeType": self.mime_type,
-            "sizeBytes": self.size_bytes,
-            "createdAt": self.created_at,
-        })
-    }
-}
+pub use ochre_wire::recording::Artifact;
 
 pub fn base36(mut n: u128) -> String {
     if n == 0 {

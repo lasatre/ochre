@@ -1,7 +1,7 @@
 # file<TAB>facade calls<TAB>ochre_engine paths
 actions.rs	1	1
 annotation_card.rs	0	1
-app.rs	50	35
+app.rs	50	34
 archive_page.rs	0	1
 attachments.rs	2	3
 auth_ui.rs	1	0
@@ -11,7 +11,6 @@ branches.rs	0	2
 browser_agent.rs	1	1
 browser_annotate.rs	1	0
 browser_auth.rs	0	1
-browser_capture.rs	4	1
 browser_profiles.rs	0	1
 browser_ui.rs	1	3
 chat_links.rs	0	2
@@ -27,8 +26,8 @@ files.rs	0	1
 git_actions.rs	0	1
 goal_ui.rs	1	0
 html_capture.rs	1	5
-html_dialog.rs	1	8
-html_row.rs	2	3
+html_dialog.rs	0	5
+html_row.rs	1	0
 issue_detail.rs	2	1
 issue_settings.rs	0	1
 keybindings_ui.rs	1	0
@@ -36,7 +35,7 @@ keys.rs	0	4
 labels.rs	0	1
 lib.rs	0	1
 links_ui.rs	0	1
-mcp_app_ui.rs	4	8
+mcp_app_ui.rs	3	5
 message_actions.rs	3	0
 notify_ui.rs	3	1
 open_in.rs	0	1
@@ -65,7 +64,7 @@ stream_filter.rs	0	1
 terminal_view.rs	0	2
 terminals.rs	6	2
 text_generators_ui.rs	1	0
-theme.rs	0	2
+theme.rs	0	1
 theme_search.rs	1	0
 thread_find.rs	2	1
 thread_menu.rs	2	0
