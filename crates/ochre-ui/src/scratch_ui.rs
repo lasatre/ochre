@@ -105,7 +105,7 @@ impl AppState {
         match result {
             Ok(project_id) => {
                 self.scratch.available = true;
-                self.projects = self.ochre.list_projects();
+                self.projects = self.read_projects();
                 self.sync_scratch_id();
                 self.new_thread(project_id);
             }

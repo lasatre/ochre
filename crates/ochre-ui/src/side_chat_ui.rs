@@ -226,6 +226,8 @@ pub(crate) fn mention_candidates(
 /// One open side chat: its thread as last read.
 pub(crate) struct Pane {
     pub(crate) view: Option<ThreadView>,
+    /// The side chat's stream, held while its tab is open.
+    pub(crate) _watch: Option<ochre_client::ThreadWatch>,
 }
 
 #[derive(Default)]
@@ -430,8 +432,15 @@ impl AppState {
 
     /// Shows a side chat as a tab of the open thread's right panel.
     pub(crate) fn open_side_tab(&mut self, id: ThreadId, tx: &mut Tx) {
-        let view = self.ochre.read_thread(&id);
-        self.side_chats.panes.insert(id.clone(), Pane { view });
+        let watch = self.watch_thread(&id);
+        let view = self.read_view(&id);
+        self.side_chats.panes.insert(
+            id.clone(),
+            Pane {
+                view,
+                _watch: watch,
+            },
+        );
         self.load_side_draft(&id);
         self.show_tab(Tab::Side(id.clone()));
         tx.focus_when_shown(crate::composer::key(&Some(id), "composer"), false);
@@ -492,16 +501,22 @@ impl AppState {
         let mut active = None;
         for key in &saved.tabs {
             let id = ThreadId::from(key.as_str());
-            let Some(view) = self.ochre.read_thread(&id) else {
+            let Some(summary) = self.client_or_engine_summary(&id) else {
                 continue;
             };
-            let beside = ochre_core::side_chat::child_parent(&view.summary.thread) == Some(&parent);
+            let beside = ochre_core::side_chat::child_parent(&summary.thread) == Some(&parent);
             if !beside {
                 continue;
             }
-            self.side_chats
-                .panes
-                .insert(id.clone(), Pane { view: Some(view) });
+            let watch = self.watch_thread(&id);
+            let view = self.read_view(&id);
+            self.side_chats.panes.insert(
+                id.clone(),
+                Pane {
+                    view,
+                    _watch: watch,
+                },
+            );
             self.load_side_draft(&id);
             if saved.active.as_deref() == Some(key.as_str()) {
                 active = Some(self.files.tabs.len());
@@ -524,13 +539,25 @@ impl AppState {
             })
             .collect();
         for id in shown {
-            let view = self.ochre.read_thread(&id);
+            let view = self.read_view(&id);
             if let Some(view) = &view {
                 self.streaming.retain(|item_id, stream| {
                     stream.thread_id != id || !view.items.iter().any(|item| &item.id == item_id)
                 });
             }
-            self.side_chats.panes.insert(id, Pane { view });
+            match self.side_chats.panes.get_mut(&id) {
+                Some(pane) => pane.view = view,
+                None => {
+                    let watch = self.watch_thread(&id);
+                    self.side_chats.panes.insert(
+                        id,
+                        Pane {
+                            view,
+                            _watch: watch,
+                        },
+                    );
+                }
+            }
         }
     }
 
@@ -627,7 +654,7 @@ impl AppState {
 
     /// The tab is `Reopen closed tab`'s to show again, if the side chat still exists.
     pub(crate) fn reopen_side_tab(&mut self, id: ThreadId, tx: &mut Tx) -> bool {
-        if self.ochre.read_thread(&id).is_none() {
+        if !self.thread_exists(&id) {
             return false;
         }
         self.open_side_tab(id, tx);
@@ -956,7 +983,7 @@ pub(crate) fn pane(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
                 .key("side-delete")
                 .opacity(if view.is_some() { 1.0 } else { 0.4 })
                 .on_press(move |state: &mut AppState| {
-                    if state.ochre.read_thread(&delete_id).is_some() {
+                    if state.thread_exists(&delete_id) {
                         state.request_delete_side(delete_id.clone());
                     }
                 }),

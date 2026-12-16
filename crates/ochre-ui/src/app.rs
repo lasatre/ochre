@@ -7,6 +7,7 @@ use crate::view::now_millis;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use crate::thread_source::ThreadSource;
 use ochre_core::{
     Event, ItemId, PermissionMode, Project, ProjectId, ProviderKind, RequestDecision, RequestId,
     ThreadActivity, ThreadId, TurnId,
@@ -49,6 +50,8 @@ pub(crate) enum Incoming {
         Result<Vec<crate::attachments::Pending>, String>,
     ),
     Update(Update),
+    /// The replica took in new summaries of these threads.
+    Summaries(Vec<ThreadId>),
     /// The machine's power and lock state was read.
     HostPower(ochre_wire::background::Host),
     /// A look for a newer provider version finished.
@@ -541,6 +544,12 @@ pub(crate) struct AppState {
     pub(crate) threads: Vec<ThreadSummary>,
     pub(crate) selected: Option<ThreadId>,
     pub(crate) thread: Option<ThreadView>,
+    /// Where the lists and the open thread are read from (a debug switch, see `thread_source`).
+    pub(crate) thread_source: ThreadSource,
+    /// The open thread's stream: held while the thread is shown, so it arrives as deltas.
+    pub(crate) thread_watch: Option<ochre_client::ThreadWatch>,
+    /// Whether the open thread's provider session runs, with what the answer was asked for.
+    pub(crate) live_session: Option<(crate::thread_source::LiveKey, bool)>,
     pub(crate) streaming: BTreeMap<ItemId, StreamingText>,
     /// The output so far of running commands, by their row; dropped once the row has its output.
     pub(crate) live_output: BTreeMap<ItemId, StreamingText>,
@@ -816,20 +825,94 @@ pub(crate) fn wake_every(clock: f64, next: &mut f64, secs: f64, tx: &mut Tx) {
     tx.wake_at(*next);
 }
 
+/// What the window does with one of the client's updates.
+pub(crate) fn incoming(update: ochre_client::ClientUpdate) -> Option<Incoming> {
+    Some(match update {
+        ochre_client::ClientUpdate::Committed(events) => {
+            Incoming::Update(Update::Committed(events))
+        }
+        ochre_client::ClientUpdate::Summaries(ids) => Incoming::Summaries(ids),
+        ochre_client::ClientUpdate::TextDelta {
+            thread_id,
+            turn_id,
+            item_id,
+            text,
+        } => Incoming::Update(Update::TextDelta {
+            thread_id,
+            turn_id,
+            item_id,
+            text,
+        }),
+        ochre_client::ClientUpdate::OutputDelta {
+            thread_id,
+            turn_id,
+            item_id,
+            text,
+        } => Incoming::Update(Update::OutputDelta {
+            thread_id,
+            turn_id,
+            item_id,
+            text,
+        }),
+        ochre_client::ClientUpdate::Reread(topic) => Incoming::Update(match topic {
+            ochre_wire::Reread::Catalog => Update::Catalog,
+            ochre_wire::Reread::Cleanup => Update::Cleanup,
+            ochre_wire::Reread::ScheduledTasks => Update::ScheduledTasks,
+            ochre_wire::Reread::Workflows => Update::Workflows,
+            ochre_wire::Reread::AcpAuth(key) => Update::AcpAuth(key),
+            ochre_wire::Reread::Antigravity => Update::Antigravity,
+            ochre_wire::Reread::UsageLimits => Update::UsageLimits,
+            ochre_wire::Reread::Themes => Update::Themes,
+            ochre_wire::Reread::Keybindings => Update::Keybindings,
+            ochre_wire::Reread::Settings => Update::Settings,
+        }),
+        ochre_client::ClientUpdate::PromptLink => Incoming::Update(Update::PromptLink),
+        ochre_client::ClientUpdate::PromptSuggestion(id) => {
+            Incoming::Update(Update::PromptSuggestion(id))
+        }
+        ochre_client::ClientUpdate::Reach => Incoming::Update(Update::Reach),
+        ochre_client::ClientUpdate::Resync => Incoming::Resync,
+        // Terminals, host jobs and topics have their own listeners.
+        ochre_client::ClientUpdate::Terminal { .. }
+        | ochre_client::ClientUpdate::TerminalFailed(_)
+        | ochre_client::ClientUpdate::HostJob { .. }
+        | ochre_client::ClientUpdate::Topic { .. } => return None,
+    })
+}
+
 impl AppState {
     pub(crate) fn new(ochre: Ochre, rt: Handle) -> Self {
         let (sender, receiver) = channel();
         let (client, platform) = crate::platform::local_window(&ochre, &rt);
         let follow = client.preview_follow();
         let source_hosts = crate::source_hosts_ui::SourceHostsUi::new(&client);
-        let projects = ochre.list_projects();
-        let threads = ochre.list_threads(None, false);
-        let archived = archived_threads(&ochre);
+        let thread_source = ThreadSource::from_env();
+        let (projects, threads, all) = match thread_source {
+            ThreadSource::Replica => (
+                client.list_projects(),
+                client.list_threads(false),
+                client.list_threads(true),
+            ),
+            ThreadSource::Engine => (
+                ochre.list_projects(),
+                ochre.list_threads(None, false),
+                ochre.list_threads(None, true),
+            ),
+        };
+        let archived = archived_of(all);
         let selected = threads
             .iter()
             .find(|summary| crate::sidebar::listed(summary))
             .map(|summary| summary.thread.id.clone());
-        let thread = selected.as_ref().and_then(|id| ochre.read_thread(id));
+        let (thread_watch, thread) = match (thread_source, &selected) {
+            (ThreadSource::Replica, Some(id)) => {
+                let watch = client.watch(id);
+                client.thread_ready_blocking(id, std::time::Duration::from_secs(2));
+                (Some(watch), client.thread(id))
+            }
+            (ThreadSource::Engine, Some(id)) => (None, ochre.read_thread(id)),
+            (_, None) => (None, None),
+        };
         let settings = client.settings();
         let custom_search_url = settings.browser.custom_search_url.clone();
         crate::theme::set_custom(&client.custom_themes());
@@ -852,6 +935,9 @@ impl AppState {
         let memory = crate::composer_memory::ComposerMemory::open(platform.data_dir());
         let terminal_layouts = crate::terminals::Layouts::open(platform.data_dir());
         let mut state = Self {
+            thread_source,
+            thread_watch,
+            live_session: None,
             fresh_armed: BTreeSet::new(),
             keep_history: BTreeSet::new(),
             skill_descriptions: None,
@@ -1135,6 +1221,7 @@ impl AppState {
             state.main_composer.picker.options = thread.summary.thread.model_options.clone();
         }
         state.load_draft();
+        state.refresh_live_session();
         state.restore_side_tabs();
         state.sync_diffs();
         state.sync_profile_names();
@@ -1150,23 +1237,28 @@ impl AppState {
         );
         crate::host_runner::HostRunner::start(self.client.clone(), preview, html, &self.rt);
         self.warn_settings_recovered();
-        let mut updates = self.ochre.subscribe();
-        let sender = self.sender.clone();
-        let _subscription = self.rt.spawn(async move {
-            loop {
-                let message = match updates.recv().await {
-                    // A terminal's screen comes from the host, as pushes (the client's updates).
-                    Ok(Update::Terminal { .. }) => continue,
-                    Ok(update) => Incoming::Update(update),
-                    Err(RecvError::Lagged(_)) => Incoming::Resync,
-                    Err(RecvError::Closed) => break,
-                };
-                if sender.send(message).is_err() {
-                    break;
+        // The engine's own stream, only while the engine is read directly (the debug switch);
+        // otherwise everything below arrives from the host through the client.
+        if self.thread_source == ThreadSource::Engine {
+            let mut updates = self.ochre.subscribe();
+            let (sender, wake) = (self.sender.clone(), self.wake.clone());
+            let _subscription = self.rt.spawn(async move {
+                loop {
+                    let message = match updates.recv().await {
+                        // A terminal's screen comes from the host, as pushes (the client's updates).
+                        Ok(Update::Terminal { .. }) => continue,
+                        Ok(update) => Incoming::Update(update),
+                        Err(RecvError::Lagged(_)) => Incoming::Resync,
+                        Err(RecvError::Closed) => break,
+                    };
+                    if sender.send(message).is_err() {
+                        break;
+                    }
+                    wake();
                 }
-                wake();
-            }
-        });
+            });
+        }
+        let from_client = self.thread_source == ThreadSource::Replica;
         // A slice the client keeps (settings, reports) was read again: paint what it holds now.
         let mut slices = self.client.listen();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
@@ -1174,9 +1266,13 @@ impl AppState {
             loop {
                 match slices.recv().await {
                     Ok(
-                        ochre_client::ClientUpdate::Reread(_) | ochre_client::ClientUpdate::Reach,
+                        update @ (ochre_client::ClientUpdate::Reread(_)
+                        | ochre_client::ClientUpdate::Reach),
                     ) => {
-                        if sender.send(Incoming::ClientChanged).is_err() {
+                        let mapped = from_client.then(|| incoming(update)).flatten();
+                        if sender.send(Incoming::ClientChanged).is_err()
+                            || mapped.is_some_and(|m| sender.send(m).is_err())
+                        {
                             break;
                         }
                         wake();
@@ -1200,7 +1296,23 @@ impl AppState {
                         }
                         wake();
                     }
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Ok(update) => {
+                        if let Some(message) = from_client.then(|| incoming(update)).flatten() {
+                            if sender.send(message).is_err() {
+                                break;
+                            }
+                            wake();
+                        }
+                    }
+                    // A listener that fell behind reads everything again.
+                    Err(RecvError::Lagged(_)) => {
+                        if from_client {
+                            if sender.send(Incoming::Resync).is_err() {
+                                break;
+                            }
+                            wake();
+                        }
+                    }
                     Err(RecvError::Closed) => break,
                 }
             }
@@ -1348,6 +1460,11 @@ impl AppState {
                             }
                         }
                     }
+                }
+                Incoming::Summaries(ids) => {
+                    changed = true;
+                    refresh = true;
+                    self.notify_summaries(ids);
                 }
                 Incoming::Resync => {
                     changed = true;
@@ -1734,7 +1851,7 @@ impl AppState {
                             self.palette_open = false;
                             self.palette_view.clear();
                             self.error = None;
-                            self.projects = self.ochre.list_projects();
+                            self.projects = self.read_projects();
                             self.new_thread(project_id);
                             refresh = true;
                         }
@@ -2045,18 +2162,24 @@ impl AppState {
     }
 
     pub(crate) fn refresh(&mut self) {
-        self.projects = self.ochre.list_projects();
+        self.projects = self.read_projects();
         self.sync_scratch_id();
-        self.threads = self.ochre.list_threads(None, false);
-        self.archived = archived_threads(&self.ochre);
-        self.thread = self
+        let all = self.read_threads(true);
+        self.threads = all.iter().filter(|s| !s.thread.archived).cloned().collect();
+        self.archived = archived_of(all);
+        self.sync_thread_watch();
+        self.thread = self.selected.as_ref().and_then(|id| self.read_view(id));
+        // A thread whose history has not arrived yet is loading, not gone.
+        if self
             .selected
             .as_ref()
-            .and_then(|id| self.ochre.read_thread(id));
-        if self.selected.is_some() && self.thread.is_none() {
+            .is_some_and(|id| self.thread.is_none() && !self.thread_exists(id))
+        {
             self.selected = None;
+            self.thread_watch = None;
             self.terminal_panes = crate::terminals::Panes::default();
         }
+        self.refresh_live_session();
         if self.selected != self.suggestion_asked {
             self.suggestion_asked.clone_from(&self.selected);
             if let Some(id) = self.selected.clone() {
@@ -2115,7 +2238,7 @@ impl AppState {
 
     fn exists(&self, location: &Location) -> bool {
         match location {
-            Location::Thread(id) => self.ochre.read_thread(id).is_some(),
+            Location::Thread(id) => self.thread_exists(id),
             Location::Draft(project) => self.projects.iter().any(|p| &p.id == project),
         }
     }
@@ -2370,10 +2493,9 @@ impl AppState {
         self.main_composer.multi = None;
         self.load_draft();
         self.draft_project = None;
-        self.thread = self
-            .selected
-            .as_ref()
-            .and_then(|id| self.ochre.read_thread(id));
+        self.sync_thread_watch();
+        self.thread = self.selected.as_ref().and_then(|id| self.read_view(id));
+        self.refresh_live_session();
         self.diff_panel = None;
         self.files = crate::files::Files::default();
         self.sync_workspace();
@@ -2430,6 +2552,7 @@ impl AppState {
         self.keep_multi();
         self.selected = None;
         self.thread = None;
+        self.sync_thread_watch();
         self.draft_project = Some(project_id.clone());
         self.restore_multi();
         self.load_draft();
@@ -5638,11 +5761,9 @@ impl AppState {
     }
 }
 
-/// The archived half of `list_threads(None, true)`, oldest last.
-fn archived_threads(ochre: &Ochre) -> Vec<ThreadSummary> {
-    ochre
-        .list_threads(None, true)
-        .into_iter()
+/// The archived half of every thread listed, oldest last.
+fn archived_of(all: Vec<ThreadSummary>) -> Vec<ThreadSummary> {
+    all.into_iter()
         .filter(|summary| summary.thread.archived)
         .collect()
 }

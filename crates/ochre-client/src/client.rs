@@ -663,6 +663,57 @@ impl Client {
         }
     }
 
+    /// Resolves once the replica holds the thread's history, that is, once its snapshot (or a
+    /// replay up to the head) has arrived after [`Self::watch`]. A thread the host does not
+    /// have never resolves: bound the wait.
+    pub async fn thread_ready(&self, thread_id: &ThreadId) {
+        // Listening first, so a snapshot that lands between the check and the wait is not missed.
+        let mut updates = self.listen();
+        loop {
+            if self.replica(|r| r.thread_seqs.contains_key(thread_id)) {
+                return;
+            }
+            if let Err(broadcast::error::RecvError::Closed) = updates.recv().await {
+                return;
+            }
+        }
+    }
+
+    /// [`Self::thread_ready`] for code that cannot await, for at most `limit`. Scaffolding on
+    /// the in-process link, where the snapshot is a hop away; false when the time ran out.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn thread_ready_blocking(&self, thread_id: &ThreadId, limit: Duration) -> bool {
+        let (client, runtime, id) = (self.clone(), self.inner.runtime.clone(), thread_id.clone());
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    runtime.block_on(async {
+                        tokio::time::timeout(limit, client.thread_ready(&id))
+                            .await
+                            .is_ok()
+                    })
+                })
+                .join()
+                .unwrap_or(false)
+        })
+    }
+
+    /// [`Self::synced`] for code that cannot await, for at most `limit`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn synced_blocking(&self, limit: Duration) -> bool {
+        let (client, runtime) = (self.clone(), self.inner.runtime.clone());
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    runtime.block_on(async {
+                        tokio::time::timeout(limit, client.synced()).await.is_ok()
+                    })
+                })
+                .join()
+                .unwrap_or(false)
+        })
+    }
+
     /// Threads with a watch, for tests and diagnostics.
     pub fn watched(&self) -> usize {
         self.inner
@@ -678,6 +729,12 @@ impl Client {
 pub struct ThreadWatch {
     client: Client,
     thread_id: ThreadId,
+}
+
+impl ThreadWatch {
+    pub fn thread_id(&self) -> &ThreadId {
+        &self.thread_id
+    }
 }
 
 /// One holder's interest in a topic; the host stops its sampler when the last is dropped.

@@ -3051,6 +3051,10 @@ async fn thread_commands_run_on_the_host_and_a_window_cannot_delegate_or_claim_a
         .await
         .unwrap();
     assert_eq!(flag["value"], false);
+    let live = call(&ctx, "thread_has_live_session", json!({ "thread_id": id }))
+        .await
+        .unwrap();
+    assert_eq!(live["value"], false);
     let sole = call(&ctx, "thread_sole_worktree", json!({ "thread_id": id }))
         .await
         .unwrap();
@@ -3169,4 +3173,166 @@ async fn the_host_says_where_an_unreadable_settings_file_went_and_what_a_new_thr
     assert_eq!(chosen["provider"], json!(provider));
     assert_eq!(chosen["model"], json!(model));
     assert_eq!(chosen["effort"], json!(effort));
+}
+
+/// Bytes a watching client receives for one more message in a thread that already holds `before`
+/// messages: the open thread arrives as deltas, never as the whole thread again.
+async fn bytes_for_one_more_message(before: usize) -> usize {
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "one").await;
+    let t = thread(&ochre, &p).await;
+    for _ in 0..before {
+        say(&ochre, &t).await;
+    }
+    let (mut s, mut rx) = session(&ochre, Scopes::owner());
+    s.client_message(ClientMessage::Subscribe { since: None })
+        .await;
+    s.client_message(ClientMessage::SubscribeThread {
+        thread_id: t.clone(),
+        since: None,
+    })
+    .await;
+    let mut replica = Replica::default();
+    feed(&mut replica, &take(&mut rx));
+    assert!(replica.thread_seqs.contains_key(&t));
+    say(&ochre, &t).await;
+    s.drain().await;
+    let got = take(&mut rx);
+    assert!(has_thread_event(&got), "{got:?}");
+    feed(&mut replica, &got);
+    assert_eq!(replica.thread_view(&t).unwrap().items.len(), before + 1);
+    got.iter()
+        .map(|m| serde_json::to_vec(m).unwrap().len())
+        .sum()
+}
+
+fn has_thread_event(messages: &[ServerMessage]) -> bool {
+    messages.iter().any(|m| {
+        matches!(m, ServerMessage::Events { events, .. } | ServerMessage::ThreadEvents { events, .. }
+            if events.iter().any(|e| matches!(e, Event::ItemUpserted { .. })))
+    })
+}
+
+#[tokio::test]
+async fn a_commit_in_a_watched_thread_costs_the_same_however_long_the_thread_is() {
+    let short = bytes_for_one_more_message(2).await;
+    let long = bytes_for_one_more_message(300).await;
+    println!("one more message sent {short} bytes after 2 and {long} after 300");
+    // Ids and counters may differ by a few digits; the thread's length must not show.
+    assert!(
+        long <= short + 256,
+        "a commit sent {short} bytes in a short thread and {long} in a long one"
+    );
+}
+
+#[tokio::test]
+async fn a_thread_watched_over_the_local_link_is_ready_once_and_forgotten_on_drop() {
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "one").await;
+    let t = thread(&ochre, &p).await;
+    say(&ochre, &t).await;
+    let client = local_client(&ochre, Scopes::owner()).await;
+    client.synced().await;
+    assert!(client.thread(&t).is_none());
+    let watch = client.watch(&t);
+    tokio::time::timeout(std::time::Duration::from_secs(10), client.thread_ready(&t))
+        .await
+        .expect("the snapshot arrives");
+    assert!(!client.thread(&t).unwrap().items.is_empty());
+    // A second holder shares the stream and is ready at once.
+    let second = client.watch(&t);
+    client.thread_ready(&t).await;
+    drop(watch);
+    assert!(client.thread(&t).is_some());
+    drop(second);
+    assert!(client.thread(&t).is_none());
+    assert_eq!(client.watched(), 0);
+}
+
+#[tokio::test]
+async fn an_event_committed_between_the_subscription_and_its_snapshot_is_neither_lost_nor_doubled()
+{
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "one").await;
+    let t = thread(&ochre, &p).await;
+    say(&ochre, &t).await;
+    let (mut s, mut rx) = session(&ochre, Scopes::owner());
+    let mut replica = Replica::default();
+    s.client_message(ClientMessage::Subscribe { since: None })
+        .await;
+    feed(&mut replica, &take(&mut rx));
+    // The log moves on while the thread's snapshot is being asked for and read.
+    s.client_message(ClientMessage::SubscribeThread {
+        thread_id: t.clone(),
+        since: None,
+    })
+    .await;
+    say(&ochre, &t).await;
+    s.drain().await;
+    let all = take(&mut rx);
+    assert_eq!(kinds(&all)[0], "thread-snapshot", "{all:?}");
+    feed(&mut replica, &all);
+    // The shell stream's copy of the same event is not applied twice: the replica orders by seq.
+    feed(&mut replica, &all[1..]);
+    let view = replica.thread_view(&t).unwrap();
+    assert_eq!(view.items.len(), ochre.read_thread(&t).unwrap().items.len());
+}
+
+fn median(mut times: Vec<std::time::Duration>) -> std::time::Duration {
+    times.sort();
+    times[times.len() / 2]
+}
+
+/// Prints how long a commit takes to reach the window's replica compared with the engine's own
+/// update, and what one refresh of the open thread costs from each (`--ignored --nocapture`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "prints timings"]
+async fn commit_to_replica_latency_and_thread_read_cost() {
+    use std::time::Instant;
+    for before in [2usize, 1500] {
+        let (_home, ochre) = engine().await;
+        let p = project(&ochre, "one").await;
+        let t = thread(&ochre, &p).await;
+        for _ in 0..before {
+            say(&ochre, &t).await;
+        }
+        let client = local_client(&ochre, Scopes::owner()).await;
+        client.synced().await;
+        let _watch = client.watch(&t);
+        client.thread_ready(&t).await;
+        let (mut engine_updates, mut client_updates) = (ochre.subscribe(), client.listen());
+        let (mut to_engine, mut to_client) = (Vec::new(), Vec::new());
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            while engine_updates.try_recv().is_ok() {}
+            while client_updates.try_recv().is_ok() {}
+            let started = Instant::now();
+            say(&ochre, &t).await;
+            while !matches!(engine_updates.recv().await, Ok(Update::Committed(_))) {}
+            to_engine.push(started.elapsed());
+            while !matches!(
+                client_updates.recv().await,
+                Ok(ochre_client::ClientUpdate::Committed(_))
+            ) {}
+            to_client.push(started.elapsed());
+        }
+        let read = |f: &dyn Fn()| {
+            let started = Instant::now();
+            for _ in 0..20 {
+                f();
+            }
+            started.elapsed() / 20
+        };
+        let from_engine = read(&|| {
+            std::hint::black_box(ochre.read_thread(&t));
+        });
+        let from_replica = read(&|| {
+            std::hint::black_box(client.thread(&t));
+        });
+        println!(
+            "thread of {before} messages: commit seen by the engine after {:?}, by the replica after {:?}; reading the open thread: engine {from_engine:?}, replica {from_replica:?}",
+            median(to_engine),
+            median(to_client)
+        );
+    }
 }

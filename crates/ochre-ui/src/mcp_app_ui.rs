@@ -664,10 +664,16 @@ impl AppState {
                 active,
                 reply,
             } => {
-                let awaiting = !self
-                    .ochre
-                    .pending_requests(Some(&dialog.row.thread))
-                    .is_empty();
+                let awaiting = match self.thread_source {
+                    crate::thread_source::ThreadSource::Replica => self
+                        .client
+                        .summary(&dialog.row.thread)
+                        .is_some_and(|summary| summary.pending_requests > 0),
+                    crate::thread_source::ThreadSource::Engine => !self
+                        .ochre
+                        .pending_requests(Some(&dialog.row.thread))
+                        .is_empty(),
+                };
                 let dialog = self.mcp_dialog.as_mut();
                 let applied = match (mode, dialog) {
                     (DisplayMode::Fullscreen, Some(dialog)) => {

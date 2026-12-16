@@ -229,14 +229,13 @@ impl AppState {
         self.close_pr_page();
         self.settings_open = false;
         let prefs = self.settings.issues.list.clone();
+        let projects = self.read_projects();
         let page = &mut self.issues;
         page.open = true;
         page.menu = Dropdown::None;
         page.q.replace_text(prefs.q.as_deref().unwrap_or_default());
         page.q_sent = prefs.q.clone().unwrap_or_default();
-        page.projects = self
-            .ochre
-            .list_projects()
+        page.projects = projects
             .into_iter()
             .filter(|p| p.archived_at.is_none())
             .map(|p| (p.id.to_string(), p.name))

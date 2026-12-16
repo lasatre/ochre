@@ -112,7 +112,7 @@ impl AppState {
     /// Looks at every thread once so what already happened is never announced, and starts the
     /// notifier's picture of them.
     pub(crate) fn notify_baseline(&mut self) {
-        let all = self.ochre.list_threads(None, true);
+        let all = self.read_threads(true);
         let ids = all.iter().map(|s| s.thread.id.clone()).collect();
         self.notify_look(ids, all, true);
         self.notifier.baselined = true;
@@ -128,6 +128,9 @@ impl AppState {
         }
         let mut touched: Vec<ThreadId> = Vec::new();
         let mut gone: Vec<ThreadId> = Vec::new();
+        // Read from the host, the window hears only of the shell's and the open thread's events;
+        // what happened to every other thread arrives as its summary (`notify_summaries`).
+        let from_events = self.thread_source == crate::thread_source::ThreadSource::Engine;
         for event in events {
             let id = match event {
                 Event::ThreadUpserted { thread } => &thread.id,
@@ -140,7 +143,7 @@ impl AppState {
                 }
                 _ => continue,
             };
-            if !touched.contains(id) {
+            if from_events && !touched.contains(id) {
                 touched.push(id.clone());
             }
         }
@@ -155,6 +158,17 @@ impl AppState {
         self.notify_observe(touched, false);
     }
 
+    /// The host sent new summaries of these threads: each is looked at against what was seen.
+    pub(crate) fn notify_summaries(&mut self, ids: Vec<ThreadId>) {
+        if !self.notifications_on() {
+            return;
+        }
+        if !self.notifier.baselined {
+            self.notify_baseline();
+        }
+        self.notify_observe(ids, false);
+    }
+
     /// The engine's update stream lagged: what was missed is looked at again, and the grace
     /// timers stop until then (T3's reconnect).
     pub(crate) fn notify_resync(&mut self) {
@@ -162,7 +176,7 @@ impl AppState {
             return;
         }
         self.notifier.gate.pause();
-        let all = self.ochre.list_threads(None, true);
+        let all = self.read_threads(true);
         let ids: Vec<ThreadId> = all.iter().map(|s| s.thread.id.clone()).collect();
         let live: HashSet<ThreadId> = ids.iter().cloned().collect();
         self.notifier.previous.retain(|id, _| live.contains(id));
@@ -172,7 +186,7 @@ impl AppState {
     }
 
     fn notify_observe(&mut self, ids: Vec<ThreadId>, quiet: bool) {
-        let found = self.ochre.thread_summaries(&ids);
+        let found = self.read_summaries(&ids);
         self.notify_look(ids, found, quiet);
     }
 

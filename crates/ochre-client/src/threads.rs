@@ -433,6 +433,14 @@ impl Client {
         }
     }
 
+    /// Whether the thread's provider session is running (T3's `canDetachThreadProviderSession`).
+    pub async fn has_live_session(&self, thread_id: &ThreadId) -> Result<bool, ClientError> {
+        let flag = self
+            .call::<method::ThreadHasLiveSession>(thread(thread_id))
+            .await?;
+        Ok(flag.value)
+    }
+
     /// The tool approvals the tasks, subagents and side chats under a thread wait on, each with
     /// the title of the thread that asks.
     pub async fn family_requests(

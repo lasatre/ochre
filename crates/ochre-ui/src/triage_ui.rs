@@ -145,7 +145,7 @@ impl AppState {
             Ok(_) if self.current_view() != running.from => {}
             Ok((project_id, prompt)) => {
                 self.scratch.available = true;
-                self.projects = self.ochre.list_projects();
+                self.projects = self.read_projects();
                 self.sync_scratch_id();
                 self.new_thread(project_id);
                 crate::commands::restore(&mut self.cs_mut().edit, &prompt);

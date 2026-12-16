@@ -289,7 +289,7 @@ impl AppState {
     ) {
         match result {
             Ok(project) => {
-                self.projects = self.ochre.list_projects();
+                self.projects = self.read_projects();
                 self.open_prompt_link_in(link, Some(project), tx);
             }
             Err(error) => {

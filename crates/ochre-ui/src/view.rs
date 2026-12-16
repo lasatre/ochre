@@ -3213,7 +3213,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         }
         // T3 says so when a request waits on a provider that is no longer running.
         if !embedded
-            && !state.ochre.has_live_session(&thread.summary.thread.id)
+            && !state.has_live_session(&thread.summary.thread.id)
             && thread
                 .requests
                 .iter()

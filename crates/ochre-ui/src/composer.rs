@@ -313,10 +313,13 @@ mod tests {
             requests: Vec::new(),
         };
         let id = ThreadId::from(id);
-        state
-            .side_chats
-            .panes
-            .insert(id.clone(), SidePane { view: Some(view) });
+        state.side_chats.panes.insert(
+            id.clone(),
+            SidePane {
+                view: Some(view),
+                _watch: None,
+            },
+        );
         state.side_chats.slots.insert(id.clone(), Box::default());
         id
     }

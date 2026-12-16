@@ -376,7 +376,6 @@ pub(crate) fn block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> 
             "thread-details-lineage",
             lineage_heading(relations.running_agents()),
             state
-                .ochre
                 .has_live_session(&thread.id)
                 .then(|| disconnect_menu(thread.id.clone(), kit)),
         );
@@ -851,6 +850,7 @@ impl AppState {
 
     /// "Disconnect agent session".
     pub(crate) fn disconnect_session(&mut self, id: ThreadId) {
+        self.session_let_go(&id);
         let client = self.client.clone();
         self.spawn_message(async move {
             match client.disconnect_session(&id).await {

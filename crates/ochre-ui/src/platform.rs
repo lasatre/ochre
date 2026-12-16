@@ -73,6 +73,8 @@ pub(crate) fn local_window(
     let client = ochre_client::Client::over(link, rt);
     // The first frame reads key rules and themes, so they are in before the window exists.
     client.refresh_blocking();
+    // ... and so do the lists the first frame shows.
+    client.synced_blocking(std::time::Duration::from_secs(10));
     (
         client,
         std::sync::Arc::new(NativePlatform::new(ochre.config().home.clone())),

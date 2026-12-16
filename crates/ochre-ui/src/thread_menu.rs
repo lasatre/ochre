@@ -111,6 +111,7 @@ impl AppState {
         let Some(thread) = self.selected.clone() else {
             return;
         };
+        self.session_let_go(&thread);
         let client = self.client.clone();
         self.spawn_unit(async move {
             client

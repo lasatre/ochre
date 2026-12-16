@@ -138,6 +138,7 @@ macro_rules! method_table {
             plan_implement: PlanImplement($crate::threads::ImplementParams) -> SendResult, Operate;
             secret_answer: SecretAnswerMethod($crate::threads::SecretAnswerParams) -> Empty, Operate;
             new_thread_model: NewThreadModelMethod($crate::threads::NewThreadModelParams) -> $crate::threads::NewThreadModel, Read;
+            thread_has_live_session: ThreadHasLiveSession(ThreadParams) -> $crate::threads::Flag, Read;
             thread_family_requests: ThreadFamilyRequests(ThreadParams) -> $crate::threads::FamilyRequests, Read;
             thread_search: ThreadSearch($crate::thread_search::SearchParams) -> $crate::thread_search::Matches, Read;
             thread_restore_isolated: ThreadRestoreIsolated(ThreadParams) -> $crate::threads::Flag, Read;

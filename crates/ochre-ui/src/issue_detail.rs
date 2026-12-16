@@ -592,7 +592,7 @@ impl AppState {
     /// The thread view re-reads its links (the thread's own copy changed).
     fn refresh_thread_after_link(&mut self) {
         if let Some(id) = self.selected.clone() {
-            self.thread = self.ochre.read_thread(&id);
+            self.thread = self.read_view(&id);
         }
     }
 
@@ -2012,7 +2012,7 @@ pub(crate) fn link_picker(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let Some(key) = &state.issues.link_picker else {
         return;
     };
-    let mut threads = state.ochre.list_threads(None, false);
+    let mut threads = state.read_threads(false);
     threads.sort_by_key(|s| std::cmp::Reverse(s.thread.updated_at));
     let identity = state
         .issue_view(key)

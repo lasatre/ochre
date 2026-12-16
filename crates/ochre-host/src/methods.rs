@@ -595,6 +595,15 @@ mod handlers {
         })
     }
 
+    pub async fn thread_has_live_session(
+        ctx: &Ctx,
+        p: ThreadParams,
+    ) -> Result<threads::Flag, WireError> {
+        Ok(threads::Flag {
+            value: ctx.ochre.has_live_session(&p.thread_id),
+        })
+    }
+
     pub async fn thread_family_requests(
         ctx: &Ctx,
         p: ThreadParams,
