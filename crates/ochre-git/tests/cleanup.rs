@@ -21,19 +21,26 @@ fn git(cwd: &Path, args: &[&str]) {
 }
 
 fn repo_with_worktree() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
-    let dir = tempfile::TempDir::new().unwrap();
+    let dir = tempfile::TempDir::new().expect("ok");
     let main = dir.path().join("main");
-    fs::create_dir_all(&main).unwrap();
+    fs::create_dir_all(&main).expect("ok");
     git(&main, &["init", "-q", "-b", "main"]);
     git(&main, &["config", "user.email", "o@example.com"]);
     git(&main, &["config", "user.name", "O"]);
-    fs::write(main.join("a.txt"), "a\n").unwrap();
+    fs::write(main.join("a.txt"), "a\n").expect("ok");
     git(&main, &["add", "-A"]);
     git(&main, &["commit", "-q", "-m", "one"]);
     let wt = dir.path().join("wt");
     git(
         &main,
-        &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat",
+            wt.to_str().expect("ok"),
+        ],
     );
     (dir, main, wt)
 }
@@ -46,9 +53,9 @@ fn a_paused_merge_autostash_keeps_the_worktree() {
         .current_dir(&wt)
         .args(["rev-parse", "--git-path", "MERGE_AUTOSTASH"])
         .output()
-        .unwrap();
+        .expect("ok");
     let path = wt.join(String::from_utf8_lossy(&gitdir.stdout).trim());
-    fs::write(&path, "stash\n").unwrap();
+    fs::write(&path, "stash\n").expect("ok");
     assert!(operation_in_progress(&wt));
     let _ = main;
 }
@@ -56,12 +63,12 @@ fn a_paused_merge_autostash_keeps_the_worktree() {
 #[test]
 fn a_refused_removal_leaves_untracked_files_and_a_clean_one_takes_them() {
     let (_dir, main, wt) = repo_with_worktree();
-    fs::write(wt.join("scratch.log"), "x").unwrap();
-    fs::write(wt.join("a.txt"), "changed\n").unwrap();
-    let err = remove_for_cleanup(&main, &wt, true).unwrap_err();
+    fs::write(wt.join("scratch.log"), "x").expect("ok");
+    fs::write(wt.join("a.txt"), "changed\n").expect("ok");
+    let err = remove_for_cleanup(&main, &wt, true).expect_err("fails");
     assert!(err.contains("uncommitted"), "{err}");
     assert!(wt.join("scratch.log").exists(), "nothing was cleaned first");
     git(&wt, &["checkout", "--", "a.txt"]);
-    remove_for_cleanup(&main, &wt, true).unwrap();
+    remove_for_cleanup(&main, &wt, true).expect("ok");
     assert!(!wt.exists());
 }

@@ -41,14 +41,35 @@ impl Ochre {
         if !due {
             return status;
         }
-        match self.vcs_pull(cwd.to_path_buf()).await {
-            Ok(_) => {
+        // Read again once the checkout is free: a manual pull or a branch switch may have
+        // happened while this one waited (T3's `autoPullDefaultBranch`).
+        let expected = status.local.ref_name.clone();
+        let env = self.forge_env(cwd);
+        let path = cwd.to_path_buf();
+        let pulled = tokio::task::spawn_blocking(move || {
+            ochre_git::vcs::pull_if(&path.clone(), || {
+                let local = crate::source_control::status(&env, &path, false);
+                local.is_repo
+                    && local.local.ref_name == expected
+                    && local.has_upstream
+                    && local.ahead == 0
+                    && local.behind > 0
+                    && !local.local.has_working_tree_changes
+            })
+            .map_err(|e| e.0)
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+        match pulled {
+            Ok(Some(_)) => {
                 // The local read has no remote half: keep what the remote read found.
                 let mut fresh = self.local_status(cwd.to_path_buf()).await;
                 fresh.pr = status.pr;
                 fresh.forge = status.forge;
                 fresh
             }
+            Ok(None) => status,
             Err(e) => {
                 tracing::info!(error = %e, cwd = %cwd.display(), "auto pull did not fast-forward");
                 status

@@ -935,7 +935,7 @@ fn a_branch_being_bisected_in_a_detached_worktree_stays_held() {
             "-q",
             "-b",
             "feat",
-            holder.to_str().unwrap(),
+            holder.to_str().expect("ok"),
         ],
     );
     run_git(&holder, &["bisect", "start"]);
@@ -946,7 +946,7 @@ fn a_branch_being_bisected_in_a_detached_worktree_stays_held() {
             .current_dir(&holder)
             .args(["symbolic-ref", "-q", "HEAD"])
             .status()
-            .unwrap()
+            .expect("ok")
             .success(),
         "the bisect detaches HEAD"
     );

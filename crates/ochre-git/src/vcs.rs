@@ -723,8 +723,39 @@ pub fn push(cwd: &Path) -> Result<PushOutcome> {
     })
 }
 
+/// One lock per checkout, so a manual pull and an automatic one never run together (T3 #52950).
+fn checkout_lock(cwd: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = crate::refs::work_tree_root(cwd)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| cwd.to_path_buf());
+    let key = PathBuf::from(key.to_string_lossy().replace('\\', "/").to_lowercase());
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    Arc::clone(locks.entry(key).or_default())
+}
+
 /// `git pull --ff-only` on the current branch.
 pub fn pull(cwd: &Path) -> Result<PullOutcome> {
+    pull_if(cwd, || true)?.ok_or_else(|| VcsError("The checkout changed.".into()))
+}
+
+/// Pulls when `still_due` says so once the checkout's lock is held: the check an automatic pull
+/// makes again after waiting for a manual one. `None` when it no longer is.
+pub fn pull_if(cwd: &Path, still_due: impl FnOnce() -> bool) -> Result<Option<PullOutcome>> {
+    let lock = checkout_lock(cwd);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if !still_due() {
+        return Ok(None);
+    }
+    pull_unlocked(cwd).map(Some)
+}
+
+fn pull_unlocked(cwd: &Path) -> Result<PullOutcome> {
     let Some(branch) = current_branch(cwd)? else {
         return Err(VcsError("Cannot pull from detached HEAD.".into()));
     };
