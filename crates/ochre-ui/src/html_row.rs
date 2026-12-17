@@ -406,16 +406,28 @@ fn closed_row(item_id: &ItemId, app: &AppRow, attachment_id: &str, kit: &Kit) ->
 /// `OCHRE_DEBUG_HTML_SNAPSHOT=<png>`: every page's picture is this file, saved where the engine
 /// looks, for headless checks that have no capture view (debug builds only).
 #[cfg(debug_assertions)]
-fn debug_premade_picture(dir: &std::path::Path, key: &SnapshotKey) {
-    let Ok(png) = std::env::var("OCHRE_DEBUG_HTML_SNAPSHOT") else {
+fn debug_premade_picture(
+    platform: &dyn crate::platform::Platform,
+    dir: &std::path::Path,
+    key: &SnapshotKey,
+) {
+    let Some(png) = platform.env("OCHRE_DEBUG_HTML_SNAPSHOT") else {
         return;
     };
-    let Ok((_, pixels)) = image::image_dimensions(&png) else {
+    let png = std::path::Path::new(&png);
+    let Ok(bytes) = platform.read(png) else {
+        return;
+    };
+    let Ok((_, pixels)) = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())
+        .and_then(|reader| reader.into_dimensions().map_err(|e| e.to_string()))
+    else {
         return;
     };
     let content = (pixels as f32 / (key.scale as f32 / 100.0)).round() as u32;
-    let _ = std::fs::create_dir_all(dir);
-    let _ = std::fs::copy(&png, dir.join(key.file_name(content)));
+    let _ = platform.create_dir_all(dir);
+    let _ = platform.copy(png, &dir.join(key.file_name(content)));
 }
 
 impl AppState {
@@ -423,8 +435,9 @@ impl AppState {
     /// real-window checks that re-render pictures (debug builds).
     #[cfg(debug_assertions)]
     fn debug_flip_scheme(&mut self) {
-        let Some(after) = std::env::var("OCHRE_DEBUG_FLIP_SCHEME")
-            .ok()
+        let Some(after) = self
+            .platform
+            .env("OCHRE_DEBUG_FLIP_SCHEME")
             .and_then(|v| v.trim().parse::<f64>().ok())
         else {
             return;
@@ -446,7 +459,7 @@ impl AppState {
     /// once (debug builds; real-window checks have no input to press the button with).
     #[cfg(debug_assertions)]
     fn debug_open_html_dialog(&mut self) {
-        let Ok(zoom) = std::env::var("OCHRE_DEBUG_HTML_DIALOG") else {
+        let Some(zoom) = self.platform.env("OCHRE_DEBUG_HTML_DIALOG") else {
             return;
         };
         if self.html_rows.debug_opened || self.html_dialog.is_some() {
@@ -466,8 +479,9 @@ impl AppState {
     /// that many seconds (debug builds; real-window checks have no input to press the button with).
     #[cfg(debug_assertions)]
     fn debug_open_mcp_dialog(&mut self) {
-        let Some(after) = std::env::var("OCHRE_DEBUG_MCP_APP_DIALOG")
-            .ok()
+        let Some(after) = self
+            .platform
+            .env("OCHRE_DEBUG_MCP_APP_DIALOG")
             .and_then(|v| v.trim().parse::<f64>().ok())
         else {
             return;
@@ -527,9 +541,11 @@ impl AppState {
             let app = self.html_rows.apps.borrow().get(&id).cloned();
             #[cfg(debug_assertions)]
             let attachments = self.platform.data_dir().join("attachments");
+            #[cfg(debug_assertions)]
+            let platform = self.platform.clone();
             self.spawn_message(async move {
                 #[cfg(debug_assertions)]
-                debug_premade_picture(&attachments, &key);
+                debug_premade_picture(&*platform, &attachments, &key);
                 let result = match app {
                     Some(app) => {
                         client

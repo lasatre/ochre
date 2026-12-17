@@ -584,7 +584,7 @@ impl AppState {
             .filter(jsx!("Theme file"), &["json"]),
             move |state: &mut AppState, picked, _| {
                 if let Ok(Some(path)) = picked
-                    && let Err(e) = std::fs::write(&path, &body)
+                    && let Err(e) = state.platform.write(&path, body.as_bytes())
                 {
                     state.error = Some(t!(
                         "Could not save {display}: {e}",
@@ -759,7 +759,7 @@ impl AppState {
                 let Ok(Some(paths)) = picked else {
                     return;
                 };
-                let sources = read_theme_files(paths);
+                let sources = read_theme_files(&*state.platform, paths);
                 state.import_themes(sources);
             },
         );
@@ -768,14 +768,15 @@ impl AppState {
 
 /// Reads theme files for import: `(file name, text)`, with T3's wording when one is unusable.
 fn read_theme_files(
+    platform: &dyn crate::platform::Platform,
     paths: Vec<std::path::PathBuf>,
 ) -> Vec<(Option<String>, Result<String, String>)> {
     paths
         .into_iter()
         .map(|p| {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
-            let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-            let text = if !p.is_file() || p.extension().is_none_or(|e| !e.eq_ignore_ascii_case("json")) {
+            let size = platform.file_len(&p).unwrap_or(0);
+            let text = if !platform.is_file(&p) || p.extension().is_none_or(|e| !e.eq_ignore_ascii_case("json")) {
                 Err(t!("That is not a theme file."))
             } else if size > FILE_LIMIT {
                 Err(format!(
@@ -784,8 +785,11 @@ fn read_theme_files(
                     FILE_LIMIT / 1024
                 ))
             } else {
-                std::fs::read_to_string(&p)
-                    .map_err(|_| t!("Could not read that file. Paste the JSON below instead."))
+                platform
+                    .read(&p)
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .ok_or_else(|| t!("Could not read that file. Paste the JSON below instead."))
             };
             (name, text)
         })
@@ -1407,7 +1411,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .border(1.0, kit.c.border_muted)
                 .border_dash(4.0, 3.0)
                 .on_drop_files(|state: &mut AppState, paths: &[std::path::PathBuf], _| {
-                    state.import_themes(read_theme_files(paths.to_vec()));
+                    state.import_themes(read_theme_files(&*state.platform, paths.to_vec()));
                 })
                 .child(
                     col()

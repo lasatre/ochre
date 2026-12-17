@@ -386,7 +386,7 @@ impl AppState {
     pub(crate) fn debug_annotate_tick(&mut self, tab: &str, tx: &mut Tx) {
         use ochre_wire::preview::NavStatus;
         if self.browser.tools.debug_annotate.is_none()
-            && std::env::var_os("OCHRE_DEBUG_ANNOTATE").is_some()
+            && self.platform.env("OCHRE_DEBUG_ANNOTATE").is_some()
             && !self.browser.tools.debug_annotate_started
             && self
                 .browser
@@ -398,7 +398,7 @@ impl AppState {
             self.annotate_toggle(tab);
         }
         let now = self.clock;
-        if std::env::var_os("OCHRE_DEBUG_ANNOTATE").is_some() {
+        if self.platform.env("OCHRE_DEBUG_ANNOTATE").is_some() {
             tx.wake_at(now + 0.25);
         }
         let ready = self
@@ -418,6 +418,7 @@ impl AppState {
             return;
         };
         script.next_at = now + wait / 1000.0;
+        let platform = self.platform.clone();
         if let Some(page) = self.browser.pages.get(tab) {
             let name = method.clone();
             page.view().cdp_send(
@@ -432,7 +433,7 @@ impl AppState {
                             .as_str()
                             .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
                         {
-                            let _ = std::fs::write(path, png);
+                            let _ = platform.write(std::path::Path::new(&path), &png);
                         }
                     }
                     _ => {}
@@ -442,10 +443,14 @@ impl AppState {
     }
 
     fn debug_annotate_begin(&mut self, _tab: &str) {
-        let Some(path) = std::env::var_os("OCHRE_DEBUG_ANNOTATE") else {
+        let Some(path) = self.platform.env("OCHRE_DEBUG_ANNOTATE") else {
             return;
         };
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(text) = self
+            .platform
+            .read(std::path::Path::new(&path))
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        else {
             return;
         };
         let Ok(Value::Array(steps)) = serde_json::from_str::<Value>(&text) else {

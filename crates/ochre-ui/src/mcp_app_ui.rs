@@ -786,7 +786,7 @@ impl AppState {
                 let _ = reply.send(applied);
             }
             AppEvent::Save { name, bytes, reply } => {
-                let saved = save_download(&name, &bytes);
+                let saved = save_download(&*self.platform, &name, &bytes);
                 match &saved {
                     Ok(_) => self.toast(
                         t!("Downloaded {fileName}", fileName = name.as_str()),
@@ -819,27 +819,36 @@ impl AppState {
 }
 
 /// Saves a file an app offered to the person's Downloads folder, under a name that is free.
-fn save_download(name: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
-    let dir = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(|h| std::path::PathBuf::from(h).join("Downloads"))
+fn save_download(
+    platform: &dyn crate::platform::Platform,
+    name: &str,
+    bytes: &[u8],
+) -> Result<std::path::PathBuf, String> {
+    let dir = platform
+        .home_dir()
+        .map(|h| h.join("Downloads"))
         .ok_or("there is no Downloads folder")?;
-    save_in(&dir, name, bytes)
+    save_in(platform, &dir, name, bytes)
 }
 
-fn save_in(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+fn save_in(
+    platform: &dyn crate::platform::Platform,
+    dir: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<std::path::PathBuf, String> {
+    platform.create_dir_all(dir).map_err(|e| e.to_string())?;
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
         _ => (name, String::new()),
     };
     let mut path = dir.join(name);
     let mut n = 1;
-    while path.exists() {
+    while platform.exists(&path) {
         n += 1;
         path = dir.join(format!("{stem} ({n}){extension}"));
     }
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    platform.write(&path, bytes).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -1216,9 +1225,10 @@ mod tests {
     #[test]
     fn a_saved_file_never_replaces_one_already_there() {
         let dir = tempfile::tempdir().expect("dir");
-        let first = save_in(dir.path(), "report.csv", b"one").expect("saved");
-        let second = save_in(dir.path(), "report.csv", b"two").expect("saved");
-        let third = save_in(dir.path(), "notes", b"three").expect("saved");
+        let platform = crate::platform::native_for_tests();
+        let first = save_in(&*platform, dir.path(), "report.csv", b"one").expect("saved");
+        let second = save_in(&*platform, dir.path(), "report.csv", b"two").expect("saved");
+        let third = save_in(&*platform, dir.path(), "notes", b"three").expect("saved");
         assert_eq!(first, dir.path().join("report.csv"));
         assert_eq!(second, dir.path().join("report (2).csv"));
         assert_eq!(third, dir.path().join("notes"));

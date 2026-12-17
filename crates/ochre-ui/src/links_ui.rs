@@ -27,12 +27,6 @@ pub(crate) struct TerminalLink {
     pub(crate) kind: LinkKind,
 }
 
-fn home() -> Option<std::path::PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(std::path::PathBuf::from)
-}
-
 /// What activating a link opens: its URL, or its path (or the shorter reading of it) when that
 /// exists under `cwd`. `None` when there is nothing to open.
 fn link_target(
@@ -149,7 +143,11 @@ impl AppState {
         if found.kind == LinkKind::Url {
             return Some(found.text.clone());
         }
-        link_target(found, &self.workspace_root()?, home().as_deref())
+        link_target(
+            found,
+            &self.workspace_root()?,
+            self.platform.home_dir().as_deref(),
+        )
     }
 
     fn path_target(&self, text: &str) -> Option<terminal_links::PathTarget> {
@@ -157,7 +155,7 @@ impl AppState {
         Some(terminal_links::resolve_path_target(
             text,
             &cwd,
-            home().as_deref(),
+            self.platform.home_dir().as_deref(),
         ))
     }
 
@@ -240,7 +238,7 @@ impl AppState {
         let inside = root
             .as_ref()
             .and_then(|root| target.path.strip_prefix(root).ok())
-            .filter(|_| target.path.is_file())
+            .filter(|_| self.platform.is_file(&target.path))
             .map(|rel| rel.to_string_lossy().replace('\\', "/"));
         if let (Some(rel), false) = (inside, force_system) {
             self.open_file(&rel, target.line);

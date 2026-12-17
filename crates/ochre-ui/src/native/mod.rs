@@ -15,7 +15,7 @@ use ochre_wire::snapshot::{Captured, Skipped};
 use tokio::runtime::Handle;
 
 use crate::notify_ui::{Activation, SystemToast};
-use crate::platform::{AudioOutput, Cue, KeyWatch, Platform, Task, Views, VoiceFake};
+use crate::platform::{AudioOutput, Cue, DirEntryInfo, KeyWatch, Platform, Task, Views, VoiceFake};
 
 /// The desktop window: its data folder is the host's own, because the owner runs in-process.
 pub struct NativePlatform {
@@ -97,6 +97,78 @@ impl Platform for NativePlatform {
 
     fn add_to_path(&self, dir: &Path) -> Result<(), String> {
         path::add(dir)
+    }
+
+    fn env(&self, name: &str) -> Option<String> {
+        std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
+    }
+
+    fn home_dir(&self) -> Option<PathBuf> {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+    }
+
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        std::fs::read(path)
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        std::fs::write(path, bytes)
+    }
+
+    fn write_atomic(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(tmp, path)
+    }
+
+    fn append(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?
+            .write_all(bytes)
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        path.is_file()
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        std::fs::remove_file(path)
+    }
+
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(path)
+    }
+
+    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
+        std::fs::copy(from, to)
+    }
+
+    fn file_len(&self, path: &Path) -> Option<u64> {
+        std::fs::metadata(path).ok().map(|m| m.len())
+    }
+
+    fn list_dir(&self, path: &Path) -> std::io::Result<Vec<DirEntryInfo>> {
+        Ok(std::fs::read_dir(path)?
+            .flatten()
+            .map(|entry| DirEntryInfo {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                is_dir: std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir()),
+                path: entry.path(),
+            })
+            .collect())
     }
 
     fn audio_output(&self) -> Option<Box<dyn AudioOutput>> {

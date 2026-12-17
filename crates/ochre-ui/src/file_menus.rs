@@ -151,7 +151,7 @@ impl AppState {
             },
             move |state: &mut AppState, picked, _| {
                 if let Ok(Some(target)) = picked
-                    && let Err(e) = std::fs::copy(&source, &target)
+                    && let Err(e) = state.platform.copy(&source, &target)
                 {
                     state.error = Some(t!(
                         "Could not save {path}: {error}",

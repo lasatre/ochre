@@ -1025,7 +1025,7 @@ pub(crate) fn browse_rows(state: &AppState) -> Vec<BrowseRow> {
     let (dir, filter) = folders::split(&state.palette_query.text);
     let sep = if dir.contains('\\') { '\\' } else { '/' };
     let mut rows = Vec::new();
-    if let Some(parent) = folders::parent_query(&dir) {
+    if let Some(parent) = folders::parent_query(&*state.platform, &dir) {
         rows.push(BrowseRow {
             title: "..".into(),
             query: parent,
@@ -1357,8 +1357,8 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
     let Some(browse) = &state.browse else {
         return el();
     };
-    let typed = folders::target(&state.palette_query.text);
-    let exists = typed.as_ref().is_some_and(|p| p.is_dir());
+    let typed = folders::target(&*state.platform, &state.palette_query.text);
+    let exists = typed.as_ref().is_some_and(|p| state.platform.is_dir(p));
     let cloning = browse.clone_url.is_some();
     let input = TextArea::new(&state.palette_query)
         .label(jsx!("Folder path"))
@@ -1494,10 +1494,10 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
     })
     .control_size(ControlSize::Small)
     .variant(ButtonVariant::Ghost)
-    .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+    .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
         let options = rune::FileDialogOptions {
             title: t!("Choose a folder"),
-            directory: folders::expand(&dir),
+            directory: folders::expand(&*state.platform, &dir),
             ..Default::default()
         };
         tx.open_folder(options, |state: &mut AppState, picked, _| {

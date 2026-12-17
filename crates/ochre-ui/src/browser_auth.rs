@@ -86,7 +86,7 @@ impl AppState {
         self.browser_unfloat(tab);
         // Debug builds only: answers at once with `user:password`, as no input is injected.
         #[cfg(debug_assertions)]
-        if let Ok(answer) = std::env::var("OCHRE_DEBUG_AUTH_ANSWER")
+        if let Some(answer) = self.platform.env("OCHRE_DEBUG_AUTH_ANSWER")
             && let Some((user, password)) = answer.split_once(':')
             && let Some(prompt) = self.browser.tools.auth.get_mut(tab)
         {

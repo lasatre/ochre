@@ -141,7 +141,7 @@ impl AppState {
         if let Some((_, page)) = live {
             page.view().clear_cookies();
             page.view().clear_cache();
-        } else if self.profile_dir(id).is_dir()
+        } else if self.platform.is_dir(&self.profile_dir(id))
             && let Err(error) = self.clear_with_hidden_page(id)
         {
             self.toast(

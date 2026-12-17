@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::platform::Platform;
 use crate::view::glyph;
 use crate::welcome::{band, icon_slot};
 
@@ -43,8 +44,8 @@ fn selection_file(home: &std::path::Path) -> std::path::PathBuf {
     home.join("welcome-import-selection.json")
 }
 
-fn load_selection(home: &std::path::Path) -> Option<Stored> {
-    serde_json::from_slice(&std::fs::read(selection_file(home)).ok()?).ok()
+fn load_selection(platform: &dyn Platform) -> Option<Stored> {
+    serde_json::from_slice(&platform.read(&selection_file(platform.data_dir())).ok()?).ok()
 }
 
 // -- what the page keeps ------------------------------------------------------------------------
@@ -449,7 +450,7 @@ impl AppState {
 
     /// Called when Welcome opens: a stored selection or Settings' shortcut reads history at once.
     pub(crate) fn welcome_projects_open(&mut self, review: bool) {
-        let stored = load_selection(self.platform.data_dir());
+        let stored = load_selection(&*self.platform);
         self.import_status = None;
         self.call_then::<ochre_wire::method::T3DatabaseFound>(
             ochre_wire::Empty {},
@@ -564,7 +565,9 @@ impl AppState {
         };
         // The page keeps its own copy, so a failed write cannot undo a choice.
         if let Ok(json) = serde_json::to_vec(&stored) {
-            let _ = std::fs::write(selection_file(self.platform.data_dir()), json);
+            let _ = self
+                .platform
+                .write(&selection_file(self.platform.data_dir()), &json);
         }
         if let Some(band) = self.band_mut() {
             band.selection = Some(stored);
@@ -739,7 +742,9 @@ impl AppState {
             state.welcome_end_terminal();
             state.welcome = None;
             if !keep {
-                let _ = std::fs::remove_file(selection_file(state.platform.data_dir()));
+                let _ = state
+                    .platform
+                    .remove_file(&selection_file(state.platform.data_dir()));
             }
             state.refresh();
             if let Some(project) = landing {

@@ -135,6 +135,8 @@ impl AppState {
         )
         .on_created({
             let popout = popout.clone();
+            #[cfg(debug_assertions)]
+            let platform = self.platform.clone();
             move |window| {
                 let parent: ParentWindow = {
                     let window = window.clone();
@@ -143,7 +145,7 @@ impl AppState {
                     })
                 };
                 #[cfg(debug_assertions)]
-                if std::env::var_os("OCHRE_DEBUG_BROWSER_LOG").is_some() {
+                if platform.env("OCHRE_DEBUG_BROWSER_LOG").is_some() {
                     eprintln!("popout window created");
                 }
                 popout.view.move_to(&parent);
@@ -151,7 +153,7 @@ impl AppState {
             }
         });
         #[cfg(debug_assertions)]
-        if std::env::var_os("OCHRE_DEBUG_BROWSER_LOG").is_some() {
+        if self.platform.env("OCHRE_DEBUG_BROWSER_LOG").is_some() {
             eprintln!("popout opening for {tab}");
         }
         let handle = rune::open_window(spec);
@@ -179,8 +181,9 @@ impl AppState {
             static STARTED: Cell<Option<f64>> = const { Cell::new(None) };
             static DONE: Cell<bool> = const { Cell::new(false) };
         }
-        let Some(seconds) = std::env::var("OCHRE_DEBUG_BROWSER_POPOUT")
-            .ok()
+        let Some(seconds) = self
+            .platform
+            .env("OCHRE_DEBUG_BROWSER_POPOUT")
             .and_then(|s| s.parse::<f64>().ok())
         else {
             return;

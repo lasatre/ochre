@@ -2229,7 +2229,8 @@ fn more_row(project: &ProjectId, hidden: usize, look: &Look) -> El {
 impl AppState {
     /// T3's `SidebarFolderDrop`: dropped folders become projects, files are turned away.
     pub(crate) fn drop_on_sidebar(&mut self, paths: &[std::path::PathBuf]) {
-        let (folders, files): (Vec<_>, Vec<_>) = paths.iter().partition(|p| p.is_dir());
+        let (folders, files): (Vec<_>, Vec<_>) =
+            paths.iter().partition(|p| self.platform.is_dir(p));
         for folder in folders {
             self.add_project_at(folder.clone());
         }

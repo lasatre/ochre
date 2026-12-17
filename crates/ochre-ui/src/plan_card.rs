@@ -172,7 +172,8 @@ pub(crate) fn card(
                                     .filter("Markdown", &["md"]),
                                     move |state: &mut AppState, picked, _| {
                                         if let Ok(Some(path)) = picked
-                                            && let Err(e) = std::fs::write(&path, &text)
+                                            && let Err(e) =
+                                                state.platform.write(&path, text.as_bytes())
                                         {
                                             state.error = Some(t!(
                                                 "Could not save {path}: {error}",

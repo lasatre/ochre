@@ -375,7 +375,7 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
     }
     for r in refs.iter().filter(|r| image_type(&r.file).is_none()) {
         let path = dir.join(&r.file);
-        let size = std::fs::metadata(&path).map(|m| m.len()).ok();
+        let size = state.platform.file_len(&path);
         let ext = r
             .file
             .rsplit_once('.')

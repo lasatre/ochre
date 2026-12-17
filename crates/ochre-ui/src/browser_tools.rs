@@ -167,7 +167,7 @@ impl AppState {
             )
         });
         #[cfg(debug_assertions)]
-        if std::env::var_os("OCHRE_DEBUG_BROWSER_LOG").is_some() {
+        if self.platform.env("OCHRE_DEBUG_BROWSER_LOG").is_some() {
             eprintln!(
                 "browser relayout {tab} area={area:?} zoom={zoom} bounds={bounds:?} device={device:?}"
             );

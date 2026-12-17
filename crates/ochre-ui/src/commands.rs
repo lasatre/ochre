@@ -10,6 +10,7 @@ use rune::{El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app::AppState;
+use crate::platform::Platform;
 use crate::view::glyph;
 
 /// What picking a row does.
@@ -209,28 +210,29 @@ pub(crate) fn entries(
 }
 
 /// Skill descriptions from their `SKILL.md` front matter: the user's and the project's skills.
-pub(crate) fn skill_descriptions(project_root: &Path) -> HashMap<String, String> {
+pub(crate) fn skill_descriptions(
+    platform: &dyn Platform,
+    project_root: &Path,
+) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+    let config = platform
+        .env("CLAUDE_CONFIG_DIR")
         .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(|h| std::path::PathBuf::from(h).join(".claude"))
-        });
+        .or_else(|| platform.home_dir().map(|h| h.join(".claude")));
     let roots = [
         config.map(|c| c.join("skills")),
         Some(project_root.join(".claude").join("skills")),
     ];
     for root in roots.into_iter().flatten() {
-        let Ok(dirs) = std::fs::read_dir(&root) else {
+        let Ok(dirs) = platform.list_dir(&root) else {
             continue;
         };
-        for dir in dirs.flatten() {
-            let Ok(text) = std::fs::read_to_string(dir.path().join("SKILL.md")) else {
+        for dir in dirs {
+            let Ok(bytes) = platform.read(&dir.path.join("SKILL.md")) else {
                 continue;
             };
-            let name = dir.file_name().to_string_lossy().into_owned();
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let name = dir.name;
             if let Some(d) = front_matter(&text, "description") {
                 out.entry(name).or_insert(d);
             }

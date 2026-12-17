@@ -94,12 +94,6 @@ pub(crate) fn resolve(root: &Path, home: Option<&Path>, href: &str) -> Option<Fi
     })
 }
 
-fn home() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-}
-
 /// Whether the integrated browser can show a file (T3's `isBrowserPreviewFile`).
 fn browser_previewable(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -113,7 +107,11 @@ fn browser_previewable(path: &Path) -> bool {
 impl AppState {
     /// The file `href` names in the open thread's folder.
     pub(crate) fn file_link(&self, href: &str) -> Option<FileTarget> {
-        resolve(&self.workspace_root()?, home().as_deref(), href)
+        resolve(
+            &self.workspace_root()?,
+            self.platform.home_dir().as_deref(),
+            href,
+        )
     }
 
     /// A click on a file link: the Files tab (T3's right panel) for a file of the workspace,
@@ -124,7 +122,7 @@ impl AppState {
                 .path
                 .strip_prefix(&root)
                 .ok()
-                .filter(|_| target.path.is_file())
+                .filter(|_| self.platform.is_file(&target.path))
                 .map(|rel| rel.to_string_lossy().replace('\\', "/"))
         });
         match inside {
@@ -138,7 +136,8 @@ impl AppState {
             line: target.line.and_then(|l| u32::try_from(l).ok()),
             column: target.column.and_then(|c| u32::try_from(c).ok()),
         };
-        self.open_in_editor_at(editor, target.path.clone(), target.path.is_file(), position);
+        let is_file = self.platform.is_file(&target.path);
+        self.open_in_editor_at(editor, target.path.clone(), is_file, position);
     }
 
     /// T3's context menu on a file link.
@@ -194,11 +193,8 @@ impl AppState {
                     state.open_in_browser_tab(&url, tx);
                 }
                 Some("reveal") => {
-                    state.open_in_editor(
-                        Some(FILE_MANAGER),
-                        target.path.clone(),
-                        target.path.is_file(),
-                    );
+                    let is_file = state.platform.is_file(&target.path);
+                    state.open_in_editor(Some(FILE_MANAGER), target.path.clone(), is_file);
                 }
                 Some("copy-relative") => {
                     tx.copy(format!(

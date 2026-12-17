@@ -19,6 +19,7 @@ use rune_kit::{
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::platform::Platform;
 use crate::view::glyph;
 
 /// T3's `TASK_FOLDER_DEFAULT_REPOSITORIES_MAX`.
@@ -249,7 +250,7 @@ impl AppState {
         let mut changed = false;
         if !self.repos.remembered_loaded {
             self.repos.remembered_loaded = true;
-            let (chosen, bases) = load_remembered(self.platform.data_dir());
+            let (chosen, bases) = load_remembered(&*self.platform);
             self.repos.remembered = chosen;
             self.repos.base_branches = bases;
         }
@@ -510,9 +511,9 @@ impl AppState {
             "chosen": self.repos.remembered,
             "base_branches": self.repos.base_branches,
         });
-        let _ = std::fs::write(
-            self.platform.data_dir().join(REMEMBERED_FILE),
-            file.to_string(),
+        let _ = self.platform.write(
+            &self.platform.data_dir().join(REMEMBERED_FILE),
+            file.to_string().as_bytes(),
         );
     }
 
@@ -729,7 +730,7 @@ impl AppState {
             return;
         };
         let query = add.path.text.trim().to_owned();
-        let Some(dir) = crate::folders::target(&query) else {
+        let Some(dir) = crate::folders::target(&*self.platform, &query) else {
             add.error = Some(jsx!(
                 "This connection cannot browse folders. Enter an absolute path."
             ));
@@ -867,7 +868,7 @@ const REMEMBERED_FILE: &str = "repository-choices.json";
 
 type Remembered = (HashMap<ProjectId, Vec<String>>, HashMap<ProjectId, String>);
 
-fn load_remembered(home: &Path) -> Remembered {
+fn load_remembered(platform: &dyn Platform) -> Remembered {
     #[derive(serde::Deserialize, Default)]
     struct File {
         #[serde(default)]
@@ -875,7 +876,8 @@ fn load_remembered(home: &Path) -> Remembered {
         #[serde(default)]
         base_branches: HashMap<ProjectId, String>,
     }
-    let file: File = std::fs::read(home.join(REMEMBERED_FILE))
+    let file: File = platform
+        .read(&platform.data_dir().join(REMEMBERED_FILE))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
@@ -1824,12 +1826,12 @@ fn add_folder_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     };
     let query = add.path.text.clone();
     let (dir, filter) = crate::folders::split(&query);
-    let names = crate::folders::expand(&dir)
-        .and_then(|d| crate::folders::list(&d).ok())
+    let names = crate::folders::expand(&*state.platform, &dir)
+        .and_then(|d| crate::folders::list(&*state.platform, &d).ok())
         .map(|names| crate::folders::matches(&names, &filter))
         .unwrap_or_default();
     let mut list = col().key("add-folder-list").w_full().max_h(200.0);
-    if let Some(parent) = crate::folders::parent_query(&dir) {
+    if let Some(parent) = crate::folders::parent_query(&*state.platform, &dir) {
         list = list.child(folder_row(kit, "add-folder-up".into(), "..".into(), parent));
     }
     for (index, name) in names.iter().take(100).enumerate() {
@@ -1841,7 +1843,8 @@ fn add_folder_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             next,
         ));
     }
-    let valid = crate::folders::target(&query).is_some_and(|p| p.is_dir());
+    let valid =
+        crate::folders::target(&*state.platform, &query).is_some_and(|p| state.platform.is_dir(&p));
     let actions = row()
         .w_full()
         .padding(16.0)
@@ -2034,13 +2037,14 @@ mod tests {
     #[test]
     fn the_last_choice_and_base_branch_of_each_project_are_read_back() {
         let dir = tempfile::tempdir().expect("dir");
-        assert!(load_remembered(dir.path()).0.is_empty());
+        let platform = crate::platform::native_at(dir.path().to_path_buf());
+        assert!(load_remembered(&*platform).0.is_empty());
         std::fs::write(
             dir.path().join(REMEMBERED_FILE),
             r#"{"chosen":{"p1":["/p/a"]},"base_branches":{"p1":"develop"}}"#,
         )
         .expect("write");
-        let (chosen, bases) = load_remembered(dir.path());
+        let (chosen, bases) = load_remembered(&*platform);
         assert_eq!(chosen[&ProjectId::from("p1")], ["/p/a"]);
         assert_eq!(bases[&ProjectId::from("p1")], "develop");
     }

@@ -450,7 +450,7 @@ impl AppState {
         drop(dialog.stop.take());
         if self.lightbox.is_none() {
             for file in dialog.images.drain(..) {
-                let _ = std::fs::remove_file(file);
+                let _ = self.platform.remove_file(&file);
             }
         } else {
             self.html_stale_images.append(&mut dialog.images);
@@ -644,7 +644,7 @@ impl AppState {
             .data_dir()
             .join("attachments")
             .join("html-images");
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = self.platform.create_dir_all(&dir);
         let mut gallery: Vec<(String, String)> = Vec::new();
         let mut shown = 0;
         let mut files: Vec<PathBuf> = Vec::new();
@@ -656,7 +656,7 @@ impl AppState {
             image.src.hash(&mut hasher);
             let name = format!("{:016x}.{extension}", hasher.finish());
             let path = dir.join(&name);
-            if std::fs::write(&path, bytes).is_err() {
+            if self.platform.write(&path, &bytes).is_err() {
                 continue;
             }
             if position == request.index {
@@ -679,7 +679,7 @@ impl AppState {
     pub(crate) fn html_images_sweep(&mut self) {
         if self.lightbox.is_none() {
             for file in self.html_stale_images.drain(..) {
-                let _ = std::fs::remove_file(file);
+                let _ = self.platform.remove_file(&file);
             }
         }
     }

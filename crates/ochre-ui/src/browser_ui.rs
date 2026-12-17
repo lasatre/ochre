@@ -1274,7 +1274,7 @@ impl AppState {
     /// opened by `OCHRE_DEBUG_OPEN_BROWSER` (debug builds; real-window checks have no input).
     #[cfg(debug_assertions)]
     fn debug_setup_tab(&mut self, tab: &str) {
-        let Ok(setup) = std::env::var("OCHRE_DEBUG_BROWSER_SETUP") else {
+        let Some(setup) = self.platform.env("OCHRE_DEBUG_BROWSER_SETUP") else {
             return;
         };
         for part in setup.split(';') {

@@ -900,6 +900,8 @@ impl AppState {
         platform: std::sync::Arc<dyn crate::platform::Platform>,
     ) -> Self {
         let (sender, receiver) = channel();
+        #[cfg(debug_assertions)]
+        let debug_open_browser = platform.env("OCHRE_DEBUG_OPEN_BROWSER");
         let follow = client.preview_follow();
         let source_hosts = crate::source_hosts_ui::SourceHostsUi::new(&client);
         let (projects, threads, all) = (
@@ -941,8 +943,9 @@ impl AppState {
         };
         let mut picker_model = TextEdit::default();
         picker_model.replace_text(draft_model.as_deref().unwrap_or(""));
-        let memory = crate::composer_memory::ComposerMemory::open(platform.data_dir());
-        let terminal_layouts = crate::terminals::Layouts::open(platform.data_dir());
+        let memory = crate::composer_memory::ComposerMemory::open(platform.clone());
+        let terminal_layouts = crate::terminals::Layouts::open(platform.clone());
+        let terminal_panes = crate::terminals::Panes::new(platform.clone());
         let mut state = Self {
             thread_watch,
             live_session: None,
@@ -1070,7 +1073,7 @@ impl AppState {
                 saved => f32::from(saved),
             },
             terminal_layouts,
-            terminal_panes: crate::terminals::Panes::default(),
+            terminal_panes,
             terminal_close_confirm: None,
             actions: crate::actions::Actions::default(),
             settings_open: false,
@@ -1173,7 +1176,7 @@ impl AppState {
                 browser.follow = Some(follow);
                 #[cfg(debug_assertions)]
                 {
-                    browser.debug_open = std::env::var("OCHRE_DEBUG_OPEN_BROWSER").ok();
+                    browser.debug_open = debug_open_browser;
                 }
                 Box::new(browser)
             },
@@ -1217,6 +1220,7 @@ impl AppState {
         state.sync_snooze_edits();
         state.sync_instances();
         state.extra.cli_path = crate::cli_path::CliPath::new(state.platform.path_offer());
+        crate::shelf::pin_now(state.platform.env("OCHRE_UI_SNOOZE_NOW"));
         state.refresh_endpoint();
         state.refresh_editors();
         state.probe_scratch();
@@ -2182,7 +2186,7 @@ impl AppState {
         {
             self.selected = None;
             self.thread_watch = None;
-            self.terminal_panes = crate::terminals::Panes::default();
+            self.terminal_panes = crate::terminals::Panes::new(self.platform.clone());
         }
         self.refresh_live_session();
         self.load_workflow_chip_title();
@@ -2515,7 +2519,7 @@ impl AppState {
         self.sync_workspace();
         self.restore_side_tabs();
         self.restore_browser_tabs();
-        self.terminal_panes = crate::terminals::Panes::default();
+        self.terminal_panes = crate::terminals::Panes::new(self.platform.clone());
         self.terminal_close_confirm = None;
         self.error = None;
         self.rollback_confirm = None;
@@ -2602,7 +2606,7 @@ impl AppState {
             id: None,
         });
         self.restore_browser_tabs();
-        self.terminal_panes = crate::terminals::Panes::default();
+        self.terminal_panes = crate::terminals::Panes::new(self.platform.clone());
         self.error = None;
         self.rollback_confirm = None;
         self.rollback_error = None;
@@ -2715,12 +2719,12 @@ impl AppState {
         browse.active = None;
         browse.error = None;
         let (dir, _) = crate::folders::split(&self.palette_query.text);
-        let path = crate::folders::expand(&dir);
+        let path = crate::folders::expand(&*self.platform, &dir);
         if path == browse.listed {
             return;
         }
         browse.listed = path.clone();
-        match path.map(|p| crate::folders::list(&p)) {
+        match path.map(|p| crate::folders::list(&*self.platform, &p)) {
             Some(Ok(names)) => {
                 browse.names = names;
                 browse.list_error = None;
@@ -2767,12 +2771,12 @@ impl AppState {
         let active = self.browse.as_ref().and_then(|b| b.active);
         match active.and_then(|i| rows.into_iter().nth(i)) {
             Some(row) if add_highlighted && !row.up => {
-                if let Some(path) = crate::folders::target(&row.query) {
+                if let Some(path) = crate::folders::target(&*self.platform, &row.query) {
                     self.submit_folder(path);
                 }
             }
             Some(row) => self.browse_set_query(row.query),
-            None => match crate::folders::target(&self.palette_query.text) {
+            None => match crate::folders::target(&*self.platform, &self.palette_query.text) {
                 Some(path) => self.submit_folder(path),
                 None => {
                     if let Some(browse) = self.browse.as_mut() {
@@ -3116,7 +3120,8 @@ impl AppState {
         {
             return;
         }
-        let descriptions = crate::commands::skill_descriptions(std::path::Path::new(&root));
+        let descriptions =
+            crate::commands::skill_descriptions(&*self.platform, std::path::Path::new(&root));
         self.skill_descriptions = Some((root, descriptions));
     }
 
@@ -3296,8 +3301,9 @@ impl AppState {
     pub(crate) fn attach_paths(&mut self, paths: Vec<PathBuf>) {
         let target = self.question_target();
         // T3 adds a dropped or pasted folder as an `@folder` reference instead of a file.
-        let paths = if target.is_none() && paths.iter().any(|p| p.is_dir()) {
-            let (folders, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir());
+        let paths = if target.is_none() && paths.iter().any(|p| self.platform.is_dir(p)) {
+            let (folders, files): (Vec<_>, Vec<_>) =
+                paths.into_iter().partition(|p| self.platform.is_dir(p));
             self.insert_folder_mentions(folders);
             files
         } else {
@@ -3307,16 +3313,17 @@ impl AppState {
             return;
         }
         let client = self.client.clone();
+        let platform = self.platform.clone();
         self.save_attachments(target, move || {
             paths
                 .into_iter()
-                .filter(|p| p.is_file())
+                .filter(|p| platform.is_file(p))
                 .map(|path| {
                     let name = path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "file".into());
-                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    let size = platform.file_len(&path).unwrap_or(0);
                     if size == 0 {
                         return Err(t!(
                             "''{name}'' is empty or could not be read.",
@@ -3329,7 +3336,7 @@ impl AppState {
                             name = name.as_str()
                         ));
                     }
-                    let bytes = std::fs::read(&path).map_err(|_| {
+                    let bytes = platform.read(&path).map_err(|_| {
                         t!(
                             "''{name}'' is empty or could not be read.",
                             name = name.as_str()
@@ -3992,7 +3999,7 @@ impl AppState {
         if let Some(gone) = files
             .values()
             .flatten()
-            .find(|f| !dir.join(&f.file).is_file())
+            .find(|f| !self.platform.is_file(&dir.join(&f.file)))
         {
             return self.say(t!(
                 "Attachment ''{name}'' is no longer available. Attach it again.",

@@ -4,9 +4,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ochre_i18n::t;
 use serde::{Deserialize, Serialize};
+
+use crate::platform::Platform;
 
 /// T3's `MAX_STASH_ENTRIES`.
 pub(crate) const MAX_STASH: usize = 100;
@@ -18,19 +21,17 @@ pub(crate) struct StashEntry {
     pub(crate) prompt: String,
 }
 
-fn load<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
-    std::fs::read(path)
+fn load<T: for<'de> Deserialize<'de> + Default>(platform: &dyn Platform, path: &Path) -> T {
+    platform
+        .read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
 
-fn save<T: Serialize>(path: &Path, value: &T) {
+fn save<T: Serialize>(platform: &dyn Platform, path: &Path, value: &T) {
     if let Ok(bytes) = serde_json::to_vec_pretty(value) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(tmp, path);
-        }
+        let _ = platform.write_atomic(path, &bytes);
     }
 }
 
@@ -48,6 +49,7 @@ pub(crate) struct ComposerMemory {
     stash_path: PathBuf,
     side_tabs_path: PathBuf,
     thread_branches_path: PathBuf,
+    platform: Arc<dyn Platform>,
     /// The branch of the local checkout each thread last ran on (T3's thread `branch`).
     pub(crate) thread_branches: BTreeMap<String, String>,
     /// Side chat tabs by the thread they sit beside.
@@ -59,20 +61,22 @@ pub(crate) struct ComposerMemory {
 }
 
 impl ComposerMemory {
-    pub(crate) fn open(home: &Path) -> Self {
+    pub(crate) fn open(platform: Arc<dyn Platform>) -> Self {
+        let home = platform.data_dir();
         let drafts_path = home.join("composer-drafts.json");
         let stash_path = home.join("prompt-stash.json");
         let side_tabs_path = home.join("side-chat-tabs.json");
         let thread_branches_path = home.join("thread-branches.json");
         Self {
-            thread_branches: load(&thread_branches_path),
+            thread_branches: load(&*platform, &thread_branches_path),
             thread_branches_path,
-            drafts: load(&drafts_path),
-            stash: load(&stash_path),
-            side_tabs: load(&side_tabs_path),
+            drafts: load(&*platform, &drafts_path),
+            stash: load(&*platform, &stash_path),
+            side_tabs: load(&*platform, &side_tabs_path),
             drafts_path,
             stash_path,
             side_tabs_path,
+            platform,
         }
     }
 
@@ -84,7 +88,7 @@ impl ComposerMemory {
             self.side_tabs.insert(parent.to_owned(), tabs.clone()) != Some(tabs)
         };
         if changed {
-            save(&self.side_tabs_path, &self.side_tabs);
+            save(&*self.platform, &self.side_tabs_path, &self.side_tabs);
         }
     }
 
@@ -99,7 +103,7 @@ impl ComposerMemory {
                 != Some(text)
         };
         if changed {
-            save(&self.drafts_path, &self.drafts);
+            save(&*self.platform, &self.drafts_path, &self.drafts);
         }
     }
 
@@ -110,7 +114,11 @@ impl ComposerMemory {
         }
         self.thread_branches
             .insert(thread.to_owned(), branch.to_owned());
-        save(&self.thread_branches_path, &self.thread_branches);
+        save(
+            &*self.platform,
+            &self.thread_branches_path,
+            &self.thread_branches,
+        );
         true
     }
 
@@ -131,14 +139,14 @@ impl ComposerMemory {
                 prompt: prompt.to_owned(),
             },
         );
-        save(&self.stash_path, &self.stash);
+        save(&*self.platform, &self.stash_path, &self.stash);
         true
     }
 
     pub(crate) fn take_stashed(&mut self, id: &str) -> Option<StashEntry> {
         let index = self.stash.iter().position(|e| e.id == id)?;
         let entry = self.stash.remove(index);
-        save(&self.stash_path, &self.stash);
+        save(&*self.platform, &self.stash_path, &self.stash);
         Some(entry)
     }
 }
@@ -252,17 +260,18 @@ mod tests {
     #[test]
     fn drafts_and_stash_persist() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let mut m = ComposerMemory::open(dir.path());
+        let platform = crate::platform::native_at(dir.path().to_path_buf());
+        let mut m = ComposerMemory::open(platform.clone());
         m.set_draft("t1", "half a thought");
         assert!(m.stash("later", 5));
-        let m2 = ComposerMemory::open(dir.path());
+        let m2 = ComposerMemory::open(platform.clone());
         assert_eq!(m2.draft("t1"), "half a thought");
         assert_eq!(m2.stash[0].prompt, "later");
         let mut m2 = m2;
         m2.set_draft("t1", "  ");
         let id = m2.stash[0].id.clone();
         assert_eq!(m2.take_stashed(&id).expect("stashed").prompt, "later");
-        let m3 = ComposerMemory::open(dir.path());
+        let m3 = ComposerMemory::open(platform);
         assert!(m3.drafts.is_empty() && m3.stash.is_empty());
     }
 }

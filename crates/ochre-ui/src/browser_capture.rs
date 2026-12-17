@@ -254,7 +254,9 @@ impl AppState {
             }
             ToastAction::CopyImage(path) => {
                 let action = action.clone();
-                let image = std::fs::read(path)
+                let image = self
+                    .platform
+                    .read(path)
                     .ok()
                     .and_then(rune::ClipboardImage::from_png);
                 let Some(image) = image else {
@@ -288,7 +290,7 @@ impl AppState {
     /// `OCHRE_DEBUG_BROWSER_CAPTURE=screenshot` or `record:<seconds>`: presses the camera once
     /// on the first page that loads (and again to end a recording), as a person would.
     pub(crate) fn debug_capture_tick(&mut self, tab: &str, tx: &mut Tx) {
-        let Some(script) = std::env::var("OCHRE_DEBUG_BROWSER_CAPTURE").ok() else {
+        let Some(script) = self.platform.env("OCHRE_DEBUG_BROWSER_CAPTURE") else {
             return;
         };
         let now = self.clock;

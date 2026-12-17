@@ -5,7 +5,7 @@
 
 use ochre_i18n::t;
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ochre_client::{TerminalInput, TerminalState};
@@ -16,6 +16,7 @@ use rune::Tx;
 use serde::{Deserialize, Serialize};
 
 use crate::app::{AppState, Incoming};
+use crate::platform::Platform;
 
 /// T3's `MAX_TERMINALS_PER_GROUP`.
 pub(crate) const MAX_PER_GROUP: usize = 4;
@@ -197,28 +198,31 @@ pub(crate) fn label(terminal_id: &str) -> String {
 
 /// The layouts of every thread that has terminals, saved as the user changes them.
 pub(crate) struct Layouts {
+    platform: Arc<dyn Platform>,
     path: PathBuf,
     pub(crate) by_thread: BTreeMap<ThreadId, Layout>,
 }
 
 impl Layouts {
-    pub(crate) fn open(home: &Path) -> Layouts {
-        let path = home.join("terminal-state.json");
-        let by_thread = std::fs::read(&path)
+    pub(crate) fn open(platform: Arc<dyn Platform>) -> Layouts {
+        let path = platform.data_dir().join("terminal-state.json");
+        let by_thread = platform
+            .read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        Layouts { path, by_thread }
+        Layouts {
+            path,
+            by_thread,
+            platform,
+        }
     }
 
     fn save(&self) {
         let Ok(bytes) = serde_json::to_vec_pretty(&self.by_thread) else {
             return;
         };
-        let tmp = self.path.with_extension("json.tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(tmp, &self.path);
-        }
+        let _ = self.platform.write_atomic(&self.path, &bytes);
     }
 }
 
@@ -239,9 +243,22 @@ pub(crate) struct Panes {
     pub(crate) hover_due: Option<(String, f64)>,
     /// The link a press began on, opened when the button comes up on it with no drag.
     pub(crate) press_link: Option<crate::links_ui::TerminalLink>,
+    /// Where the debug dump is written.
+    #[cfg(debug_assertions)]
+    platform: Option<Arc<dyn Platform>>,
 }
 
 impl Panes {
+    pub(crate) fn new(platform: Arc<dyn Platform>) -> Self {
+        #[cfg(not(debug_assertions))]
+        let _ = platform;
+        Self {
+            #[cfg(debug_assertions)]
+            platform: Some(platform),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn screen(&self, terminal_id: &str) -> Option<&Screen> {
         self.screens.get(terminal_id).map(|screen| &**screen)
     }
@@ -262,7 +279,10 @@ impl Panes {
     /// tree holds no cell text).
     #[cfg(debug_assertions)]
     fn dump(&self) {
-        let Some(path) = std::env::var_os("OCHRE_UI_TERMINAL_DUMP") else {
+        let Some(platform) = &self.platform else {
+            return;
+        };
+        let Some(path) = platform.env("OCHRE_UI_TERMINAL_DUMP") else {
             return;
         };
         let hex = |c: ochre_wire::Rgb| format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
@@ -308,7 +328,7 @@ impl Panes {
             panes.insert("_selection", serde_json::json!([text, start, end]));
         }
         if let Ok(text) = serde_json::to_string_pretty(&panes) {
-            let _ = std::fs::write(path, text);
+            let _ = platform.write(std::path::Path::new(&path), text.as_bytes());
         }
     }
 

@@ -45,6 +45,14 @@ pub struct Views {
     pub fake: Option<std::rc::Rc<ochre_webview::fake::FakeFactory>>,
 }
 
+/// One entry of a folder listing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirEntryInfo {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
+
 /// A running keyboard watch; dropping it stops it.
 pub type KeyWatch = Box<dyn Any>;
 
@@ -91,6 +99,41 @@ pub trait Platform: Send + Sync {
 
     /// Appends `dir` to the user's PATH.
     fn add_to_path(&self, dir: &Path) -> Result<(), String>;
+
+    /// An environment variable of this machine (debug switches, `CLAUDE_CONFIG_DIR`).
+    fn env(&self, name: &str) -> Option<String>;
+
+    /// The user's home folder on this machine.
+    fn home_dir(&self) -> Option<PathBuf>;
+
+    /// A file of this machine (client-private data, or a file the user picked).
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>>;
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()>;
+
+    /// Writes beside the file and renames over it, so a crash never leaves half a file.
+    fn write_atomic(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()>;
+
+    /// Appends to the file, making it when it is not there.
+    fn append(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()>;
+
+    /// Whether `path` is a file, a folder, or either (is there anything there).
+    fn is_file(&self, path: &Path) -> bool;
+
+    fn is_dir(&self, path: &Path) -> bool;
+
+    fn exists(&self, path: &Path) -> bool;
+
+    fn remove_file(&self, path: &Path) -> std::io::Result<()>;
+
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()>;
+
+    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64>;
+
+    /// The size of a file; `None` when it is not there.
+    fn file_len(&self, path: &Path) -> Option<u64>;
+
+    fn list_dir(&self, path: &Path) -> std::io::Result<Vec<DirEntryInfo>>;
 
     /// The speakers, when there are any.
     fn audio_output(&self) -> Option<Box<dyn AudioOutput>>;
@@ -154,6 +197,13 @@ impl StubPlatform {
     }
 }
 
+fn no_files() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "this machine has no files for the window",
+    )
+}
+
 impl Platform for StubPlatform {
     fn spawn(&self, task: Task) {
         (self.spawner)(task);
@@ -185,6 +235,62 @@ impl Platform for StubPlatform {
 
     fn add_to_path(&self, _: &Path) -> Result<(), String> {
         Err("the PATH cannot be changed here".to_owned())
+    }
+
+    fn env(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    fn home_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    fn read(&self, _: &Path) -> std::io::Result<Vec<u8>> {
+        Err(no_files())
+    }
+
+    fn write(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
+        Err(no_files())
+    }
+
+    fn write_atomic(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
+        Err(no_files())
+    }
+
+    fn append(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
+        Err(no_files())
+    }
+
+    fn is_file(&self, _: &Path) -> bool {
+        false
+    }
+
+    fn is_dir(&self, _: &Path) -> bool {
+        false
+    }
+
+    fn exists(&self, _: &Path) -> bool {
+        false
+    }
+
+    fn remove_file(&self, _: &Path) -> std::io::Result<()> {
+        Err(no_files())
+    }
+
+    fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
+        Err(no_files())
+    }
+
+    fn copy(&self, _: &Path, _: &Path) -> std::io::Result<u64> {
+        Err(no_files())
+    }
+
+    fn file_len(&self, _: &Path) -> Option<u64> {
+        None
+    }
+
+    fn list_dir(&self, _: &Path) -> std::io::Result<Vec<DirEntryInfo>> {
+        Err(no_files())
     }
 
     fn audio_output(&self) -> Option<Box<dyn AudioOutput>> {
@@ -239,6 +345,19 @@ impl crate::app::AppState {
         state.rt = Some(rt);
         state
     }
+}
+
+/// The desktop's platform over a runtime of its own, for tests of code that reads files.
+#[cfg(test)]
+pub(crate) fn native_for_tests() -> std::sync::Arc<dyn Platform> {
+    native_at(PathBuf::new())
+}
+
+/// [`native_for_tests`] with `data_dir` as the data folder.
+#[cfg(test)]
+pub(crate) fn native_at(data_dir: PathBuf) -> std::sync::Arc<dyn Platform> {
+    let rt = crate::test_home::keep(tokio::runtime::Runtime::new().expect("runtime"));
+    std::sync::Arc::new(crate::native::NativePlatform::new(data_dir, rt))
 }
 
 #[cfg(test)]

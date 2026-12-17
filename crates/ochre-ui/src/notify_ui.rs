@@ -322,26 +322,19 @@ impl AppState {
 /// checks must not play sounds or pop toasts on the desktop they run on.
 fn system(platform: std::sync::Arc<dyn Platform>) -> Box<dyn Out> {
     #[cfg(debug_assertions)]
-    if let Some(path) = std::env::var_os("OCHRE_NOTIFY_LOG") {
-        return Box::new(LogOut(std::path::PathBuf::from(path)));
+    if let Some(path) = platform.env("OCHRE_NOTIFY_LOG") {
+        return Box::new(LogOut(platform, std::path::PathBuf::from(path)));
     }
     Box::new(SystemOut(platform))
 }
 
 #[cfg(debug_assertions)]
-struct LogOut(std::path::PathBuf);
+struct LogOut(std::sync::Arc<dyn Platform>, std::path::PathBuf);
 
 #[cfg(debug_assertions)]
 impl LogOut {
     fn line(&self, value: serde_json::Value) {
-        use std::io::Write;
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.0)
-        {
-            let _ = writeln!(file, "{value}");
-        }
+        let _ = self.0.append(&self.1, format!("{value}\n").as_bytes());
     }
 }
 
@@ -356,7 +349,7 @@ impl Out for LogOut {
             "toast": { "title": toast.title, "body": toast.body, "tag": toast.tag, "long": toast.long },
             "thread": activate.thread.to_string(),
         }));
-        if std::env::var_os("OCHRE_NOTIFY_CLICK").is_some() {
+        if self.0.env("OCHRE_NOTIFY_CLICK").is_some() {
             activate.fire();
         }
     }

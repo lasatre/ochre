@@ -212,9 +212,7 @@ pub(crate) fn with_diagrams(
     // T3's `useOpenLink`: a link opens where "Open links in" says; Ctrl or ⌘ forces the system
     // browser.
     let root = state.workspace_root();
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(std::path::PathBuf::from);
+    let home = state.platform.home_dir();
     let (look_root, look_home) = (root.clone(), home.clone());
     let (help_root, help_home) = (root.clone(), home.clone());
     let (code_root, code_home) = (root.clone(), home.clone());
