@@ -2172,3 +2172,15 @@ Engine, provider, MCP and CLI half of the T3 changes after the surveys. UI strin
   `commandLabel.test.ts` is a unit test. The Windows-host flag is `cfg!(windows)` (the Ochre host's own; the thread's host OS is not in the state);
   there is no PowerShell or shell highlighter on the expanded command yet, so `command_highlight_language` is unused for now. Not ported: T3's
   "Declined command" and "Stopped command" labels (Ochre's calls have no declined or stopped state).
+- `project_monogram.rs` is T3's `projectMonogram.ts` (NFKC with Thai and Lao sara am kept whole, words and glyphs with their marks, Indic, Khmer,
+  Myanmar, Tai Tham, Tibetan, Chakma, Newa, Brahmi, Grantha, Siddham and Kawi conjuncts kept in one glyph, `ß` uppercasing to one initial); every
+  case of T3's `projectMonogram.test.ts` is a unit test. `projects::monogram` calls it. Not ported: `countProjectMonogramGraphemes` (T3 uses it
+  to size the tile text from `Intl.Segmenter`; Ochre's tile has one size).
+- `fuzzy.rs` folds the query and the text as T3's palette search does (NFC first, so decomposed accents and kana voicing marks join their letter,
+  then NFKD without marks, lowercase, `ς` to `σ`, curly apostrophes, `ł ø đ ð ħ ı`): "cafe" finds "Café", and か finds が. Not ported: the rest of
+  `paletteSearch.ts` (typo tolerance, exact phrases, message search, thread scoring by recency and use, linked pull requests, match hints and
+  highlight ranges that never cut a Hindi syllable or a skin-tone emoji): Ochre's palette ranks with the plain subsequence score above and shows no
+  highlights; that model is a whole feature (2,900 lines), not a rule for a helper.
+- Not ported: T3's `markdown-clipboard.ts` (copying a selection of the rendered page as Markdown, and a table's Copy as Markdown, CSV or HTML with
+  nested-list quotes, super and subscripts). It serializes browser DOM selections; Ochre's Markdown is drawn by `rune-kit`, which owns selection
+  and copy, and has no table copy menu. A message's copy button copies its Markdown source. Adding the table menu needs a rune-kit change.

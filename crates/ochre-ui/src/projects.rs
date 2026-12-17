@@ -133,45 +133,10 @@ fn title_case(name: &str) -> String {
 
 // ---- Monogram and colors ----
 
-fn single_glyph_script(c: char) -> bool {
-    matches!(c as u32,
-        0x3040..=0x30FF | 0x31F0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
-        | 0x20000..=0x2FFFF | 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
-}
-
 /// T3's `projectMonogram`: the first glyph of the first word, then its first digit, the last
 /// word's first glyph, or the word's last glyph; one glyph for CJK scripts; "PR" for none.
 pub(crate) fn monogram(name: &str) -> String {
-    let words: Vec<Vec<char>> = name
-        .trim()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| w.chars().collect())
-        .collect();
-    let Some(word) = words.first() else {
-        return "PR".into();
-    };
-    let first = word[0];
-    if single_glyph_script(first) {
-        return first.to_string();
-    }
-    let second = word[1..]
-        .iter()
-        .find(|c| c.is_numeric())
-        .copied()
-        .or_else(|| {
-            if words.len() > 1 {
-                words.last().and_then(|w| w.first().copied())
-            } else {
-                word.last().copied()
-            }
-        })
-        .unwrap_or(first);
-    format!("{first}{second}")
-        .to_uppercase()
-        .chars()
-        .take(2)
-        .collect()
+    crate::project_monogram::project_monogram(name)
 }
 
 /// T3's automatic color: a hash of the lowercased name over the 18 colors.

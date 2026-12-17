@@ -174,6 +174,7 @@ mod voice_ui;
 #[cfg(target_arch = "wasm32")]
 use voice_stub::{voice_dialogs, voice_page, voice_pill, voice_ui};
 mod command_label;
+mod project_monogram;
 mod welcome;
 mod welcome_projects;
 mod welcome_terminal;
