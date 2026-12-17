@@ -127,6 +127,27 @@ fn hidden_tracked_change(cwd: &Path) -> Option<String> {
         .map(|(_, (_, file))| reason(file))
 }
 
+/// Whether a merge, rebase, bisect or a paused merge's autostash is under way: even on a branch,
+/// such a worktree can hold work only in its state files (T3 #54284).
+pub fn operation_in_progress(cwd: &Path) -> bool {
+    const STATES: [&str; 5] = [
+        "rebase-merge",
+        "rebase-apply",
+        "MERGE_HEAD",
+        "MERGE_AUTOSTASH",
+        "BISECT_LOG",
+    ];
+    let mut args = vec!["rev-parse"];
+    for state in STATES {
+        args.extend(["--git-path", state]);
+    }
+    let Some(paths) = run_ok(cwd, &args) else {
+        return true;
+    };
+    let listed: Vec<&str> = paths.lines().collect();
+    listed.len() != STATES.len() || listed.iter().any(|p| cwd.join(p).exists())
+}
+
 /// Whether `head` is already contained in `base` (`git merge-base --is-ancestor`).
 pub fn is_ancestor(cwd: &Path, head: &str, base: &str) -> bool {
     succeeds(cwd, &["merge-base", "--is-ancestor", head, base])
@@ -152,11 +173,24 @@ pub fn fetch_remote_branch(cwd: &Path, remote: &str, branch: &str) -> bool {
 /// Removes a worktree for cleanup after its checks passed. `clean` first deletes untracked and
 /// ignored files (T3 does this when only tracked edits keep a worktree). The branch is kept.
 pub fn remove_for_cleanup(repo: &Path, path: &Path, clean: bool) -> Result<(), String> {
+    // Untracked files go with the removal itself, not before it, so a refusal keeps them
+    // (T3 #54304). Tracked changes still stop it: checked right before the forced removal.
     if clean {
-        let out =
-            git(path, &os_args(&["clean", "-ffdx"]), &[], None, true).map_err(|e| e.to_string())?;
-        if out.code != 0 {
-            return Err(format!("git clean failed: {}", out.stderr_text().trim()));
+        let status = git(
+            path,
+            &os_args(&[
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+                "--ignore-submodules=none",
+            ]),
+            &[],
+            None,
+            true,
+        )
+        .map_err(|e| e.to_string())?;
+        if status.code != 0 || !status.stdout.is_empty() {
+            return Err("has uncommitted changes".to_owned());
         }
     }
     let mut args = os_args(&[
@@ -164,12 +198,21 @@ pub fn remove_for_cleanup(repo: &Path, path: &Path, clean: bool) -> Result<(), S
         "status.showUntrackedFiles=normal",
         "worktree",
         "remove",
-        "--",
     ]);
+    if clean {
+        args.push(OsString::from("--force"));
+    }
+    args.push(OsString::from("--"));
     args.push(OsString::from(path.as_os_str()));
     let out = git(repo, &args, &[], None, true).map_err(|e| e.to_string())?;
     if out.code != 0 {
         return Err(out.stderr_text().trim().to_owned());
+    }
+    if path.exists() {
+        return Err(format!(
+            "'{}' is still there after deleting it",
+            path.display()
+        ));
     }
     Ok(())
 }

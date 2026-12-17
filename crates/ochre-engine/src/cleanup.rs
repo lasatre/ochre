@@ -69,6 +69,23 @@ fn path_key(p: &str) -> String {
     p.replace('\\', "/").trim_end_matches('/').to_lowercase()
 }
 
+/// Which threads share a worktree: its path with symbolic links resolved, because a thread can
+/// store the same folder through a link (T3 #53454). Network paths stay as written, since
+/// touching one from Windows signs in to its host.
+fn worktree_key(p: &str) -> String {
+    let normalized = p.replace('\\', "/");
+    if normalized.starts_with("//") {
+        return path_key(p);
+    }
+    match std::fs::canonicalize(p) {
+        Ok(real) => {
+            let real = real.to_string_lossy().into_owned();
+            path_key(real.strip_prefix(r"\\?\").unwrap_or(&real))
+        }
+        Err(_) => path_key(p),
+    }
+}
+
 pub(crate) fn report_path(home: &Path) -> PathBuf {
     home.join("worktree-cleanup.json")
 }
@@ -194,13 +211,13 @@ impl Ochre {
             let mut groups: HashMap<String, Vec<&Thread>> = HashMap::new();
             for t in s.threads.values() {
                 if let Some(w) = &t.worktree {
-                    groups.entry(path_key(&w.path)).or_default().push(t);
+                    groups.entry(worktree_key(&w.path)).or_default().push(t);
                 }
             }
             let mut out = vec![];
             let mut seen = HashSet::new();
             for d in &deleted {
-                let key = path_key(&d.worktree.path);
+                let key = worktree_key(&d.worktree.path);
                 seen.insert(key.clone());
                 let group = groups.get(&key).cloned().unwrap_or_default();
                 let (_, activity) = facts(&d.thread);
@@ -413,12 +430,13 @@ impl Ochre {
         {
             return keep("repository or branch changed");
         }
+        // A paused merge, rebase or bisect can hold work only in its state files (T3 #54284).
+        if git::operation_in_progress(path) {
+            return keep("repository or branch changed");
+        }
         let Some(head) = git::resolve_commit(path, "HEAD") else {
-            return Some(entry(
-                CleanupOutcome::Failed,
-                "the worktree has no commit",
-                None,
-            ));
+            // A deleted branch ref leaves HEAD unborn (T3 #58037).
+            return keep("branch ref is missing");
         };
         if !eligible {
             let remote = ochre_git::vcs::primary_remote(repo).ok().flatten();
@@ -502,6 +520,9 @@ impl Ochre {
         {
             return keep("repository or branch changed since check");
         }
+        if git::operation_in_progress(path) {
+            return keep("repository or branch changed since check");
+        }
         if git::resolve_commit(path, "HEAD").as_deref() != Some(head.as_str()) {
             return keep("commit changed since check");
         }
@@ -537,7 +558,11 @@ impl Ochre {
             .map(|r| git::folder_size(Path::new(&r.worktree_path)))
             .sum();
         let inspect = |checkout: &crate::task_folders::Checkout| {
-            let keep = git::local_changes_reason(&checkout.worktree_path, keep_when);
+            let keep = if git::operation_in_progress(&checkout.worktree_path) {
+                Some("repository or branch changed".to_owned())
+            } else {
+                git::local_changes_reason(&checkout.worktree_path, keep_when)
+            };
             crate::task_folders::Verdict {
                 keep,
                 force: keep_when == KeepWhen::TrackedChanges,
@@ -784,7 +809,7 @@ impl Ochre {
                 &o.id != thread_id
                     && o.worktree
                         .as_ref()
-                        .is_some_and(|x| path_key(&x.path) == path_key(&w.path))
+                        .is_some_and(|x| worktree_key(&x.path) == worktree_key(&w.path))
             });
             (!shared).then_some(w.path)
         })?;
