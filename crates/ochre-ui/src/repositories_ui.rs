@@ -1281,15 +1281,21 @@ fn section_row(state: &AppState, kit: &Kit, section: &Section, index: usize) -> 
                 .max_w(110.0)
                 .min_w(0.0),
         )
-        .child(
-            text(line)
+        .child({
+            let branch = text(line)
                 .font(kit.ty.ui)
                 .color(kit.c.text_muted)
                 .truncate()
                 .grow(1.0)
                 .shrink()
-                .min_w(0.0),
-        )
+                .min_w(0.0);
+            // Keyed once the host has answered, so a headless script can wait for it.
+            if summary.is_some() {
+                branch.key(format!("repository-branch-{index}"))
+            } else {
+                branch
+            }
+        })
         .children(summary.filter(|s| s.is_repo).and_then(|s| s.pr).map(|n| {
             text(format!("#{n}"))
                 .font(kit.ty.small)

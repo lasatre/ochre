@@ -20,6 +20,10 @@ target="${OCHRE_TARGET:-}"
 if [ -z "$target" ]; then
   if [ -d /d/ochre-target/debug ]; then target=/d/ochre-target/debug; else target="$root/target/debug"; fi
 fi
+# project-add types a path from the run dir and the tree holds the caret's column, so the run
+# dir has a fixed name (and length) wherever there is room for it.
+own_run=${OCHRE_RUN_DIR:+}
+if [ -z "${OCHRE_RUN_DIR:-}" ] && [ -d /d/ochre-target ]; then OCHRE_RUN_DIR=/d/ochre-run; rm -rf "$OCHRE_RUN_DIR"; own_run=1; fi
 run="${OCHRE_RUN_DIR:-$(mktemp -d "${TEMP:-/tmp}/ochre-run-all.XXXXXX")}"
 mkdir -p "$run/bin" "$run/home" "$run/out" "$run/repo" "$here/baseline"
 cp "$target"/ochre.exe "$target"/ochre-fake-*.exe "$run/bin/" 2>/dev/null || cp "$target"/ochre "$target"/ochre-fake-* "$run/bin/"
@@ -234,6 +238,8 @@ run_script() {
   # OCHRE_ONLY=<regex> runs only the scripts whose name matches (for iterating on one).
   if [ -n "${OCHRE_ONLY:-}" ] && ! [[ "$name" =~ $OCHRE_ONLY ]]; then return; fi
   sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g; s/TASK_ITEM/${task_item:-none}/g; s/SUB_ITEM/${sub_item:-none}/g" "$script" > "$run/out/$name.json"
+  # Wait for the host's answers (git state) where the baseline shows them, not for the clock.
+  python3 -I "$here/seed/await_keys.py" "$run/out/$name.json" "$here/baseline/$tag.tree.json" "$mark"
   rm -f "$run/out/$tag.terms.raw.json"
   # Under OCHRE_PARITY=ws the window is a client of an `ochre serve` on the same home (S32).
   [ "${OCHRE_PARITY:-}" = ws ] && serve_start "$home"
@@ -391,5 +397,5 @@ for name in queue shelves sidebar-drag plan-ready prompt-suggestion question-att
     run_script "$here/$name.json" "$run/home8x" "$project8" "$thread8" "$mark"
   done
 done
-[ -z "${OCHRE_RUN_DIR:-}" ] && rm -rf "$run"
+{ [ -z "${OCHRE_RUN_DIR:-}" ] || [ -n "$own_run" ]; } && rm -rf "$run"
 exit $fail

@@ -1,0 +1,51 @@
+"""Makes a headless script wait for the host's answers instead of the virtual clock.
+
+usage: await_keys.py <script.json> <baseline tree> [mark]
+
+The window asks the host for git state and file lists in the background; under load they
+arrive after a fast virtual clock has moved on. When the recorded tree holds an element that
+only exists once an answer came (`git-quick`, the git actions of the details card), an event
+that waits for that element (`wait_s`: real seconds, clock stopped) goes in just before the
+mark the tree is taken at, or at the end of the script."""
+import json
+import os
+import sys
+
+# Elements that mount only once the host answered, by the element whose presence in the
+# recorded tree says the answer is part of it.
+KEYS = {
+    "git-quick": "git-quick",
+    "repository-branch-0": "repository-section-0",
+    # The diff panel's header comes with the branch the host reads.
+    "diff-head": "diff-head",
+    # The composer offers Send again once the turn it started is over.
+    "composer-send": "composer-send",
+    "actions-import-0": "actions-import-0",
+}
+
+script, base = sys.argv[1], sys.argv[2]
+mark = sys.argv[3] if len(sys.argv) > 3 else ""
+if not os.path.exists(base):
+    sys.exit(0)
+tree = open(base, encoding="utf-8").read()
+keys = [k for k, shown in KEYS.items() if f'"key": "{shown}"' in tree]
+if not keys:
+    sys.exit(0)
+data = json.load(open(script, encoding="utf-8"))
+events = data["events"]
+at = None
+for i, e in enumerate(events):
+    if e.get("type") == "mark" and e.get("name") == mark and mark:
+        at = i
+        break
+if at is None and events and events[-1].get("type") == "mark":
+    at = len(events) - 1
+if at is None:
+    # The end of a script is where its last event lies: a later event would run the clock on.
+    t = max((e["t"] for e in events), default=0.0)
+    at = len(events)
+else:
+    t = events[at]["t"] - 0.001
+waits = [{"t": t, "type": "mark", "name": "settled", "key": k, "wait_s": 30} for k in keys]
+events[at:at] = waits
+json.dump(data, open(script, "w", encoding="utf-8", newline="\n"))

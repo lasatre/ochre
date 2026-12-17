@@ -398,7 +398,16 @@ fn install_binary(home: &Path, source: &Source, agent: &RegistryAgent) -> Result
         .any(|ext| lower.ends_with(ext));
         if archive {
             // Every entry must stay inside the install folder.
-            let listing = run(std::process::Command::new(tar()).arg("-tf").arg(&download))?;
+            // A virus scanner can still hold the file it has just seen written: ask again.
+            let mut listed = run(std::process::Command::new(tar()).arg("-tf").arg(&download));
+            for _ in 0..8 {
+                if listed.is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                listed = run(std::process::Command::new(tar()).arg("-tf").arg(&download));
+            }
+            let listing = listed?;
             for entry in listing.lines() {
                 let e = entry.replace('\\', "/");
                 if e.starts_with('/') || e.contains(':') || e.split('/').any(|s| s == "..") {

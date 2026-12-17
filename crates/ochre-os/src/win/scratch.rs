@@ -21,8 +21,13 @@ unsafe extern "system" fn procedure(
     unsafe { DefWindowProcW(window, msg, wparam, lparam) }
 }
 
+/// Scratch windows sit at the same place on the real desktop and tests capture their pixels,
+/// so only one may exist at a time.
+static DESKTOP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub struct Scratch {
     pub id: isize,
+    _desktop: std::sync::MutexGuard<'static, ()>,
     thread: u32,
     join: Option<std::thread::JoinHandle<()>>,
 }
@@ -30,6 +35,7 @@ pub struct Scratch {
 impl Scratch {
     /// A 320x200 window titled `title` with a text label and a button.
     pub fn open(title: &str) -> Scratch {
+        let desktop = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
         let title = wide(title);
         let (tx, rx) = std::sync::mpsc::channel();
         let join = std::thread::spawn(move || {
@@ -100,6 +106,7 @@ impl Scratch {
         std::thread::sleep(std::time::Duration::from_millis(400));
         Scratch {
             id,
+            _desktop: desktop,
             thread,
             join: Some(join),
         }
