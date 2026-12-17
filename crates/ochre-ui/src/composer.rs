@@ -73,6 +73,8 @@ pub(crate) struct ComposerState {
     pub(crate) length_error: Option<usize>,
     /// T3's "Editing in the composer": the queued turn being edited and the draft it replaced.
     pub(crate) editing_queued: Option<(ochre_core::TurnId, String)>,
+    /// A `:skill-name` whose instructions the host is reading; Send waits for them.
+    pub(crate) reading_skill: bool,
 }
 
 /// Which composer a call is for: `None` is the main thread's.

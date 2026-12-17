@@ -110,7 +110,8 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit, docked: bool) -> El {
         .fill(kit.c.bg_deep)
         .border_sides(
             [if docked { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0],
-            kit.c.border_muted,
+            // T3 draws the drawer's top edge at 17% of the text color so it reads as a boundary.
+            kit.c.text_base.alpha(0.17),
         )
         .child(body)
         .children((!docked).then_some(resize_handle));
@@ -242,6 +243,19 @@ fn action_bar(state: &AppState, kit: &Kit, floating: bool) -> El {
                     state.request_close_terminal(&active, tx);
                 }
             },
+        ))
+        .children(divider())
+        // T3's "Hide Terminal": the drawer goes away and its terminals keep running.
+        .child(button(
+            "terminal-hide",
+            &icons::CLOSE,
+            match state.shortcut_label("terminal.toggle") {
+                Some(shortcut) => t!("Hide Terminal ({shortcut})", shortcut = shortcut),
+                None => t!("Hide Terminal"),
+            },
+            true,
+            false,
+            |state, tx| state.toggle_terminal(tx),
         ));
     if floating {
         bar = bar

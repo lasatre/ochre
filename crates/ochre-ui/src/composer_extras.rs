@@ -90,6 +90,67 @@ impl AppState {
         self.composer_changed();
     }
 
+    /// T3's `:skill-name`: the host reads the skill's file and its instructions replace the word
+    /// at `at` in the draft. A draft that changed meanwhile keeps its words and gets an error.
+    pub(crate) fn insert_skill_text(&mut self, name: String, at: usize) {
+        let Some(root) = self.workspace_root().map(|r| r.display().to_string()) else {
+            return;
+        };
+        let (pane, before) = (self.subject_pane(), self.cs().edit.text.clone());
+        self.cs_mut().reading_skill = true;
+        self.ask_then(
+            {
+                let client = self.client.clone();
+                async move {
+                    client
+                        .call::<ochre_wire::method::SkillTextMethod>(
+                            ochre_wire::host_files::SkillTextParams {
+                                project_root: Some(root),
+                                name,
+                            },
+                        )
+                        .await
+                        .ok()
+                        .and_then(|found| found.text)
+                }
+            },
+            move |state, text| {
+                state.as_pane(&pane, |state| {
+                    state.cs_mut().reading_skill = false;
+                    let untouched = state.cs().edit.text == before
+                        && state.cs().edit.focus == at
+                        && at <= before.len();
+                    if !untouched {
+                        return;
+                    }
+                    match text {
+                        None => state.toast(
+                            t!(
+                                "Couldn't insert skill instructions. Choose a complete, readable local skill file."
+                            ),
+                            None,
+                            true,
+                            ochre_wire::source_control::Cta::None,
+                        ),
+                        Some(text) => {
+                            if excess_characters(&format!("{}{text}\n{}", &before[..at], &before[at..])) > 0 {
+                                state.toast(
+                                    length_message(excess_characters(&format!("{text}\n{before}"))),
+                                    None,
+                                    true,
+                                    ochre_wire::source_control::Cta::None,
+                                );
+                                return;
+                            }
+                            state.cs_mut().edit.insert(&format!("{text}\n"));
+                            state.composer_changed();
+                        }
+                    }
+                });
+            },
+        );
+    }
+
     /// The composer's text is over the provider's limit: say so and keep it unsent.
     pub(crate) fn prompt_too_long(&mut self, prompt: &str) -> bool {
         let excess = excess_characters(prompt);

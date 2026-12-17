@@ -16,7 +16,7 @@ pub(crate) const ITEMS: [(&str, Msg, bool); 14] = [
     ("openIn", msg!("Open in editor"), true),
     ("scripts", msg!("Project scripts"), true),
     ("branch", msg!("Branch and pull request"), true),
-    ("gitActions", msg!("Git actions"), true),
+    ("gitActions", msg!("Git actions"), false),
     (
         "changes",
         msg!(

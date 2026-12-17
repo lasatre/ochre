@@ -615,6 +615,19 @@ fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let terminal = surface(&icons::TERMINAL, "terminal", t!("Terminal"), 'T', None);
     let files = surface(&icons::FOLDER, "files", t!("Files"), 'F', None);
     let diff = surface(&icons::DIFF, "diff", t!("Diff"), 'D', None);
+    // T3's Subagents surface: dimmed, with the reason, while the thread has none.
+    let has_subagents = state.has_subagents();
+    let subagents = surface(&icons::SUBAGENT, "subagents", t!("Subagents"), 'A', None);
+    let subagents = if has_thread && has_subagents {
+        subagents
+            .help(t!("Watch and open subagents running for this thread."))
+            .on_press(|state: &mut AppState| state.show_tab(crate::files::Tab::Subagents))
+    } else {
+        subagents
+            .focusable(false)
+            .opacity(0.4)
+            .help(t!("No subagents in this thread yet."))
+    };
     // T3 offers a side chat from the launcher too, and says why when it is not available.
     let reason = state.side_chat_reason();
     let side = surface(
@@ -651,6 +664,7 @@ fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
             .child(
                 diff.on_press_tx(|state: &mut AppState, tx: &mut Tx| state.toggle_diff_panel(tx)),
             )
+            .child(subagents)
             .child(side);
     } else {
         list = list
@@ -658,6 +672,7 @@ fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
             .child(terminal)
             .child(files)
             .child(diff)
+            .child(subagents)
             .child(side);
     }
     col()
@@ -687,6 +702,10 @@ fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 }
                 Key::Text(c) if c.eq_ignore_ascii_case("f") => {
                     state.open_files_tab();
+                    true
+                }
+                Key::Text(c) if c.eq_ignore_ascii_case("a") && state.has_subagents() => {
+                    state.show_tab(crate::files::Tab::Subagents);
                     true
                 }
                 Key::Text(c) if c.eq_ignore_ascii_case("s") => {
@@ -1097,6 +1116,8 @@ enum TimelineRow {
     Outcome {
         turn_id: TurnId,
         failed: Option<String>,
+        /// Why a stopped turn stopped (T3's `run_interrupt_result`).
+        reason: Option<String>,
     },
     /// A subagent's or side chat's thread opens with the thread it belongs to (T3's "Subagent
     /// of" and "Context from" dividers); `true` for a side chat.
@@ -1203,12 +1224,33 @@ impl TimelineRow {
                 reference,
                 app,
             } => crate::html_row::render(state, item_id, reference, app.as_ref(), kit),
-            Self::Outcome { failed: None, .. } => text(t!("Stopped"))
-                .font(kit.ty.small)
-                .color(kit.c.text_faint)
-                .px(4.0),
+            Self::Outcome {
+                failed: None,
+                reason,
+                ..
+            } => run_interrupted_row(reason.as_deref(), kit),
         }
     }
+}
+
+/// T3's "Run interrupted" line at the end of a stopped turn's work rows, with why.
+fn run_interrupted_row(reason: Option<&str>, kit: &Kit) -> El {
+    let label = match reason {
+        Some("Stopped by user") => Some(t!("Stopped by user")),
+        Some("Stopped by the provider") => Some(t!("Stopped by the provider")),
+        // Other reasons are an agent's own words and show as written.
+        Some(other) if !other.is_empty() => Some(other.to_owned()),
+        _ => None,
+    };
+    work_line(
+        glyph(&icons::CIRCLE_STOP, 16.0, kit.c.icon_muted),
+        match label {
+            Some(label) => format!("{} {label}", t!("Run interrupted")),
+            None => t!("Run interrupted"),
+        },
+        false,
+        kit,
+    )
 }
 
 enum TimelineEntry {
@@ -1243,6 +1285,29 @@ fn timeline(state: &AppState, kit: &Kit) -> El {
 
 /// A thread's timeline under `key`; `embedded` is a side chat's pane, with no details card
 /// beside it.
+/// T3's `CHAT_LIST_ANCHOR_OFFSET`: how far below the top the last message sits when a thread
+/// opens on it.
+pub(crate) const OPENING_ANCHOR_OFFSET: f32 = 16.0;
+
+/// The key of the row of `thread`'s last message from the user (not a turn Ochre resumed or a
+/// run a task or a watch started: those are rows of their own kind).
+pub(crate) fn last_user_row(thread: &ThreadView) -> Option<String> {
+    thread
+        .items
+        .iter()
+        .rev()
+        .find(|item| {
+            matches!(item.kind, ItemKind::UserMessage { .. })
+                && thread.turns.iter().any(|turn| {
+                    turn.id == item.turn_id
+                        && !turn.continuation
+                        && turn.notification.is_none()
+                        && turn.scheduled_task_id.is_none()
+                })
+        })
+        .map(|item| item.id.to_string())
+}
+
 /// T3 shows "Scroll to end" once the timeline stands this far above its end.
 const SCROLL_TO_END_MIN: f32 = 160.0;
 
@@ -1257,15 +1322,45 @@ pub(crate) fn timeline_in(
     let rows = timeline_rows(thread, state);
     if rows.is_empty() {
         let running = thread.summary.activity != ThreadActivity::Idle;
-        return col().w_full().grow(1.0).center().padding(24.0).child(
-            text(if running {
-                t!("Waiting for {provider}\u{2026}", provider = "Claude Code")
-            } else {
-                t!("No messages yet. Start the conversation below.")
-            })
-            .font(kit.ty.ui)
-            .color(kit.c.text_muted),
-        );
+        if running {
+            return col().w_full().grow(1.0).center().padding(24.0).child(
+                text(t!(
+                    "Waiting for {provider}\u{2026}",
+                    provider = "Claude Code"
+                ))
+                .font(kit.ty.ui)
+                .color(kit.c.text_muted),
+            );
+        }
+        // T3's `Empty`: an icon, a title and what to do.
+        return col()
+            .w_full()
+            .grow(1.0)
+            .center()
+            .padding(24.0)
+            .gap(12.0)
+            .child(
+                el().size(36.0, 36.0)
+                    .center()
+                    .radius(kit.radius.lg)
+                    .fill(kit.c.layer_02)
+                    .child(glyph(&icons::MESSAGE, 18.0, kit.c.icon_muted)),
+            )
+            .child(
+                col()
+                    .gap(2.0)
+                    .items_center()
+                    .child(
+                        text(t!("No messages yet"))
+                            .font(kit.ty.ui_medium)
+                            .color(kit.c.text_base),
+                    )
+                    .child(
+                        text(t!("Send a message to start the conversation."))
+                            .font(kit.ty.ui)
+                            .color(kit.c.text_muted),
+                    ),
+            );
     }
     // T3's minimap, beside the main timeline only.
     let minimap = (!embedded)
@@ -1685,11 +1780,16 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
             _ => false,
         });
         if let Some(index) = last {
+            let reason = thread.items.iter().find_map(|item| match &item.kind {
+                ItemKind::Interrupt { message } if item.turn_id == turn.id => Some(message.clone()),
+                _ => None,
+            });
             rows.insert(
                 index + 1,
                 TimelineRow::Outcome {
                     turn_id: turn.id.clone(),
                     failed,
+                    reason,
                 },
             );
         }
@@ -1918,14 +2018,91 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                     None => t!("Context compacted"),
                 })
             };
-            crate::commands::divider(
+            // T3 aligns the notice with the tool calls around it.
+            let (icon, color) = if failed.is_some() {
+                (&icons::ALERT, kit.c.danger.fg)
+            } else {
+                (&icons::MINIMIZE, kit.c.text_faint)
+            };
+            notice_line(
                 item.id.to_string(),
-                if failed.is_some() {
-                    &icons::ALERT
-                } else {
-                    &icons::MINIMIZE
-                },
+                glyph(
+                    icon,
+                    16.0,
+                    if failed.is_some() {
+                        kit.c.danger.icon
+                    } else {
+                        kit.c.icon_muted
+                    },
+                ),
                 label,
+                color,
+                kit,
+            )
+        }
+        ItemKind::ProviderRetry {
+            attempt,
+            max_attempts,
+            delay_ms,
+            status,
+            message,
+        } => {
+            use ochre_core::RetryStatus;
+            let progress = match max_attempts {
+                Some(max) => format!("{attempt}/{max}"),
+                None => attempt.to_string(),
+            };
+            let label = match status {
+                RetryStatus::Running => t!("Retrying provider ({progress})", progress = progress),
+                RetryStatus::Recovered => {
+                    t!(
+                        "Provider recovered ({progress} retries)",
+                        progress = progress
+                    )
+                }
+                RetryStatus::Failed => {
+                    t!(
+                        "Provider error after {progress} retries",
+                        progress = progress
+                    )
+                }
+                RetryStatus::Stopped => {
+                    t!("Provider retry stopped ({progress})", progress = progress)
+                }
+            };
+            let wait = match (status, delay_ms) {
+                (RetryStatus::Running, Some(ms)) if *ms > 0 && *ms < 1_000 => {
+                    format!(" {}", t!("Retrying in {delay}ms.", delay = ms.to_string()))
+                }
+                (RetryStatus::Running, Some(ms)) if *ms >= 1_000 => format!(
+                    " {}",
+                    t!(
+                        "Retrying in {delay}s.",
+                        delay = format!("{:.1}", *ms as f64 / 1000.0)
+                            .trim_end_matches(".0")
+                            .to_owned()
+                    )
+                ),
+                _ => String::new(),
+            };
+            let failed = *status == RetryStatus::Failed;
+            notice_line(
+                item.id.to_string(),
+                glyph(
+                    &icons::ALERT,
+                    16.0,
+                    if failed {
+                        kit.c.danger.icon
+                    } else {
+                        kit.c.icon_muted
+                    },
+                ),
+                format!("{label} \u{b7} {message}{wait}"),
+                if failed {
+                    kit.c.danger.fg
+                } else {
+                    kit.c.text_faint
+                },
                 kit,
             )
         }
@@ -2204,6 +2381,28 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
         }
     }
     group
+}
+
+/// A work-log line that is a notice, not a tool call: the lead icon and `label` in `color`,
+/// wrapping instead of cutting off.
+fn notice_line(key: String, lead: El, label: String, color: rune::Color, kit: &Kit) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .min_h(24.0)
+        .px(2.0)
+        .py(2.0)
+        .gap(6.0)
+        .child(el().size(24.0, 20.0).center().child(lead))
+        .child(
+            text(label)
+                .font(kit.ty.ui)
+                .color(color)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .wrap(),
+        )
 }
 
 /// T3's work-log line: a muted icon and a secondary-label text, 24px tall.
@@ -2782,6 +2981,20 @@ fn render_subagent(item: &Item, state: &AppState, kit: &Kit) -> El {
 /// The agent's questions, one step at a time (T3's `ComposerPendingUserInputPanel`): the
 /// header with "2/3", the question, its options (radio or checkbox, digit keys 1-9), an answer
 /// of one's own, and Previous / Next question / Submit answer.
+/// A question's header when it names a topic: providers with none send "Question" or
+/// "Question 2", which is not one.
+fn question_topic(header: &str) -> Option<&str> {
+    let topic = header.trim();
+    let generic = topic
+        .to_lowercase()
+        .strip_prefix("question")
+        .is_some_and(|rest| {
+            let rest = rest.trim();
+            rest.is_empty() || rest.chars().all(|c| c.is_ascii_digit())
+        });
+    (!topic.is_empty() && !generic).then_some(topic)
+}
+
 pub(crate) fn render_questions(
     request: &Request,
     questions: &[ochre_core::Question],
@@ -2828,29 +3041,36 @@ pub(crate) fn render_questions(
         })
         .child(glyph(&icons::MESSAGE, 15.0, kit.c.info.icon))
         .child(
-            text(if q.header.is_empty() {
-                t!("Question")
-            } else {
-                q.header.clone()
-            })
+            text(t!(
+                "Question",
+                context = "heading of a question the agent asks"
+            ))
             .font(kit.ty.ui_medium)
             .color(kit.c.text_base),
         );
-    if folded {
-        header = header
-            .child(text("\u{b7}").font(kit.ty.small).color(kit.c.text_faint))
-            .child(
-                text(q.question.clone())
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted)
-                    .truncate()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0),
-            );
+    // T3 names what this is and who asks; folded, the heading carries the question instead.
+    let line = if folded {
+        q.question.clone()
+    } else if let Some(topic) = question_topic(&q.header) {
+        topic.to_owned()
     } else {
-        header = header.child(el().grow(1.0));
-    }
+        match state.view().map(|t| t.summary.thread.provider) {
+            Some(kind) if kind != ochre_core::ProviderKind::Acp => t!(
+                "{provider} needs an answer",
+                provider = crate::provider_instance_ui::display_name(state, kind).as_str()
+            ),
+            _ => t!("The agent needs an answer"),
+        }
+    };
+    header = header.child(
+        text(line)
+            .font(kit.ty.small)
+            .color(kit.c.text_muted)
+            .truncate()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0),
+    );
     if count > 1 {
         header = header.child(
             text(format!("{}/{count}", step + 1))
@@ -3847,6 +4067,9 @@ fn composer_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bo
     {
         return true;
     }
+    if plain && scroll_timeline_key(state, &event.key, tx) {
+        return true;
+    }
     if plain && matches!(event.key, Key::Up | Key::Down) {
         return state.history_key(matches!(event.key, Key::Up));
     }
@@ -3872,6 +4095,28 @@ fn composer_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bo
     } else {
         false
     }
+}
+
+/// T3's composer keys that scroll the timeline: Page Up and Page Down from the first or last line,
+/// Home and End with the caret at the start or the end of the draft.
+fn scroll_timeline_key(state: &AppState, key: &Key, tx: &mut Tx) -> bool {
+    let (text, caret) = (&state.cs().edit.text, state.cs().edit.focus);
+    let timeline = match state.subject_pane() {
+        Some(id) => format!("side-timeline-{id}"),
+        None => "timeline".to_owned(),
+    };
+    match key {
+        Key::PageUp if crate::composer_memory::caret_on_edge(text, caret, true) => {
+            tx.scroll_page(timeline, -1);
+        }
+        Key::PageDown if crate::composer_memory::caret_on_edge(text, caret, false) => {
+            tx.scroll_page(timeline, 1);
+        }
+        Key::Home if caret == 0 => tx.scroll_to_y(timeline, 0.0),
+        Key::End if caret >= text.len() => tx.scroll_to_bottom(timeline),
+        _ => return false,
+    }
+    true
 }
 
 /// T3's stash badge: a bookmark, "Stash" and the count, right-aligned above the composer.
@@ -4795,7 +5040,15 @@ mod tests {
 
     fn keys_of(items: Vec<Item>, status: TurnStatus) -> Vec<String> {
         let state = crate::browser_ui::tests::state();
-        let view = ThreadView {
+        let view = view_of(items, status);
+        super::timeline_rows_with(&view, &state, true)
+            .iter()
+            .map(super::TimelineRow::key)
+            .collect()
+    }
+
+    fn view_of(items: Vec<Item>, status: TurnStatus) -> ThreadView {
+        ThreadView {
             summary: ThreadSummary {
                 thread: crate::side_chat_ui::tests::fixture("thread-a"),
                 activity: ochre_core::ThreadActivity::Idle,
@@ -4819,11 +5072,7 @@ mod tests {
             turns: vec![turn(status)],
             items,
             requests: Vec::new(),
-        };
-        super::timeline_rows_with(&view, &state, true)
-            .iter()
-            .map(super::TimelineRow::key)
-            .collect()
+        }
     }
 
     fn reply(id: &str, at: i64) -> Item {
@@ -4942,6 +5191,99 @@ mod tests {
             .position(|k| k.starts_with("group-c-bash"))
             .expect("a row");
         assert!(a < page && page < c, "{keys:?}");
+    }
+
+    fn said(id: &str, at: i64, text: &str) -> Item {
+        item(id, at, ItemKind::UserMessage { text: text.into() })
+    }
+
+    #[test]
+    fn a_thread_opens_on_its_last_message_from_the_user() {
+        let view = view_of(
+            vec![
+                said("first", 1, "one"),
+                reply("r1", 2),
+                said("second", 3, "two"),
+                reply("r2", 4),
+            ],
+            TurnStatus::Completed,
+        );
+        assert_eq!(super::last_user_row(&view).as_deref(), Some("second"));
+        assert_eq!(
+            super::last_user_row(&view_of(vec![], TurnStatus::Completed)),
+            None
+        );
+        // A turn Ochre resumed on its own is no message of the user's.
+        let mut resumed = view_of(vec![said("resumed", 1, "continue")], TurnStatus::Completed);
+        resumed.turns[0].continuation = true;
+        assert_eq!(super::last_user_row(&resumed), None);
+    }
+
+    #[test]
+    fn a_stopped_turn_ends_with_its_reason_in_a_run_interrupted_row() {
+        let state = crate::browser_ui::tests::state();
+        let view = view_of(
+            vec![
+                said("ask", 1, "go"),
+                bash("b", 2),
+                item(
+                    "why",
+                    3,
+                    ItemKind::Interrupt {
+                        message: "Stopped by user".into(),
+                    },
+                ),
+            ],
+            TurnStatus::Interrupted,
+        );
+        let rows = super::timeline_rows_with(&view, &state, true);
+        let reason = rows.iter().find_map(|row| match row {
+            super::TimelineRow::Outcome {
+                failed: None,
+                reason,
+                ..
+            } => Some(reason.clone()),
+            _ => None,
+        });
+        assert_eq!(reason, Some(Some("Stopped by user".to_owned())));
+    }
+
+    #[test]
+    fn a_provider_retry_is_one_row_among_the_work() {
+        let retry = |status| {
+            item(
+                "retry",
+                2,
+                ItemKind::ProviderRetry {
+                    attempt: 2,
+                    max_attempts: Some(5),
+                    delay_ms: Some(600),
+                    status,
+                    message: "Claude API server error.".into(),
+                },
+            )
+        };
+        let keys = keys_of(
+            vec![
+                said("ask", 1, "go"),
+                retry(ochre_core::RetryStatus::Running),
+            ],
+            TurnStatus::Running,
+        );
+        assert_eq!(keys.iter().filter(|k| *k == "retry").count(), 1, "{keys:?}");
+    }
+
+    #[test]
+    fn a_question_names_its_topic_unless_the_header_is_generic() {
+        assert_eq!(super::question_topic("Database"), Some("Database"));
+        assert_eq!(super::question_topic("  Auth method "), Some("Auth method"));
+        assert_eq!(super::question_topic("Question"), None);
+        assert_eq!(super::question_topic("question 2"), None);
+        assert_eq!(super::question_topic(""), None);
+        assert_eq!(
+            super::question_topic("Questions about tests"),
+            Some("Questions about tests")
+        );
     }
 
     use super::format_duration;

@@ -2135,6 +2135,25 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
             &[&["follow_up"]],
         ),
     );
+    let opening = section(
+        kit,
+        &t!("Opening threads"),
+        "",
+        vec![crate::settings_rows::switch_setting(
+            state,
+            kit,
+            None,
+            &t!("Open threads at your last message"),
+            &t!(
+                "Show your last message at the top with the reply below it, instead of jumping to the end."
+            ),
+            &t!("Open threads at your last message"),
+            &t!("Reset open threads at your last message to default"),
+            state.settings.open_threads_at_last_user_message,
+            false,
+            |s, v| s.open_threads_at_last_user_message = v,
+        )],
+    );
     let activity = section(
         kit,
         &t!("Activity"),
@@ -2194,6 +2213,7 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
         .gap(24.0)
         .child(composer)
         .child(follow_ups)
+        .child(opening)
         .child(activity)
         .child(screen_reader)
 }

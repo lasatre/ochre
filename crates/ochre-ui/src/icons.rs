@@ -598,6 +598,10 @@ icon!(
     r#"<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>"#
 );
 icon!(
+    CIRCLE_STOP,
+    r#"<circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1"/>"#
+);
+icon!(
     TICKET,
     r#"<path d="M3 9a2 2 0 0 0 0 6v3h18v-3a2 2 0 0 1 0-6V6H3Z"/><path d="M13 6v12"/>"#
 );

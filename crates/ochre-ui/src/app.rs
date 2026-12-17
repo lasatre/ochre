@@ -654,6 +654,9 @@ pub(crate) struct AppState {
     pub(crate) diff_panel: Option<DiffPanel>,
     /// The panel's last source per thread, for this session (T3 keeps it per thread).
     pub(crate) diff_sources: std::collections::HashMap<ThreadId, DiffSource>,
+    /// The scope picked last in the panel's menu (Changes, Uncommitted or Latest turn); threads
+    /// with no pick of their own open on it (T3's `defaultScope`).
+    pub(crate) diff_default: Option<DiffSource>,
     /// The toolbar's whitespace toggle; `None` follows the setting (T3's session store).
     pub(crate) diff_whitespace_override: Option<bool>,
     /// The toolbar's line wrapping; T3's `wordWrap` starts on.
@@ -1089,6 +1092,7 @@ impl AppState {
             diffs: BTreeMap::new(),
             diff_panel: None,
             diff_sources: std::collections::HashMap::new(),
+            diff_default: None,
             diff_whitespace_override: None,
             diff_wrap: settings.appearance.typography.word_wrap,
             terminal_open: false,
@@ -2592,7 +2596,19 @@ impl AppState {
                 self.open_thread_terminals();
             }
         }
-        tx.scroll_to_bottom_instant("timeline");
+        match self.opening_row() {
+            Some(key) => tx.scroll_key_to(key, crate::view::OPENING_ANCHOR_OFFSET),
+            None => tx.scroll_to_bottom_instant("timeline"),
+        }
+    }
+
+    /// T3's "Open threads at your last message": the row of the open thread's last message from
+    /// the user, which the thread opens on when the setting is on.
+    fn opening_row(&self) -> Option<String> {
+        if !self.settings.open_threads_at_last_user_message {
+            return None;
+        }
+        crate::view::last_user_row(self.thread.as_ref()?)
     }
 
     pub(crate) fn new_thread(&mut self, project_id: ProjectId) {
@@ -3125,6 +3141,12 @@ impl AppState {
         // T3's `showSkillsInSlashMenu`: off, skills only appear after `$`.
         let slash_skills = if token.starts_with('/') && !self.settings.show_skills_in_slash_menu {
             Vec::new()
+        } else if token.starts_with(':') {
+            // Only a skill with a file of its own on the host has text to insert.
+            skills
+                .into_iter()
+                .filter(|(name, _)| descriptions.is_some_and(|d| d.contains_key(name)))
+                .collect()
         } else {
             skills
         };
@@ -3186,6 +3208,7 @@ impl AppState {
         let Some((range, _)) = self.command_menu() else {
             return;
         };
+        let token_start = range.start;
         if pick == crate::commands::Pick::Disabled {
             return;
         }
@@ -3213,6 +3236,10 @@ impl AppState {
                 self.cs_mut().edit.set_selection(range.start, range.end);
                 self.cs_mut().edit.insert(s);
             }
+            crate::commands::Pick::SkillText(_) => {
+                self.cs_mut().edit.set_selection(range.start, range.end);
+                self.cs_mut().edit.insert("");
+            }
             _ => {
                 self.cs_mut().edit.set_selection(range.start, range.end);
                 self.cs_mut().edit.insert("");
@@ -3223,6 +3250,7 @@ impl AppState {
         match pick {
             crate::commands::Pick::Model => self.toggle_picker(),
             crate::commands::Pick::Clear => self.arm_fresh(),
+            crate::commands::Pick::SkillText(name) => self.insert_skill_text(name, token_start),
             crate::commands::Pick::Insert(_)
             | crate::commands::Pick::File(_)
             | crate::commands::Pick::Thread(..)
@@ -3372,6 +3400,22 @@ impl AppState {
         } else {
             paths
         };
+        // T3 in full access: a file over the limit goes in the message as its local path, which
+        // the agent can read, instead of failing.
+        let full_access = target.is_none()
+            && self.platform.host_is_local()
+            && self
+                .view()
+                .map_or(self.permission_mode, |t| t.summary.thread.permission_mode)
+                == ochre_core::PermissionMode::FullAccess;
+        let (oversized, paths): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| {
+            full_access
+                && self.platform.is_file(p)
+                && self.platform.file_len(p).unwrap_or(0) > crate::attachments::MAX_FILE_BYTES
+        });
+        if !oversized.is_empty() {
+            self.insert_folder_mentions(oversized);
+        }
         if paths.is_empty() {
             return;
         }
@@ -3583,6 +3627,16 @@ impl AppState {
     }
 
     pub(crate) fn send_composer_as(&mut self, opposite: bool) {
+        // T3 holds a send while a `:skill-name` is still being read into the draft.
+        if self.cs().reading_skill {
+            self.toast(
+                t!("Still inserting skill instructions into this message."),
+                Some(t!("Send again once they appear in the draft.")),
+                false,
+                ochre_wire::source_control::Cta::None,
+            );
+            return;
+        }
         // T3: Send while dictating finishes the dictation first, then sends.
         let pane = self.subject_pane();
         if self.voice_queue_submission(&pane) {
@@ -5357,6 +5411,7 @@ impl AppState {
                 }
             }
             PaletteAction::ShowLinkedItems => self.show_tab(crate::files::Tab::Linked),
+            PaletteAction::ShowSubagents => self.show_tab(crate::files::Tab::Subagents),
             PaletteAction::FindInThread => {
                 if self.thread.is_some() {
                     self.open_find(tx);

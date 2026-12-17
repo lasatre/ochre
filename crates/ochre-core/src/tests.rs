@@ -126,10 +126,7 @@ fn a_provider_retry_still_running_when_its_turn_ends_is_settled_by_how_it_ended(
                 _ => None,
             })
     };
-    for (stop, expected) in [
-        (true, RetryStatus::Stopped),
-        (false, RetryStatus::Failed),
-    ] {
+    for (stop, expected) in [(true, RetryStatus::Stopped), (false, RetryStatus::Failed)] {
         let (mut s, t) = setup();
         let (turn, _) = send(&mut s, &t);
         run(

@@ -220,13 +220,24 @@ impl AppState {
         tx: &mut Tx,
     ) {
         let git = in_git_folder(std::path::Path::new(repository.as_deref().unwrap_or(&cwd)));
-        let mut source = source
-            .or_else(|| self.diff_sources.get(&thread_id).cloned())
+        // A thread with no pick of its own opens on the scope picked last anywhere; the latest
+        // turn falls back to the branch while the thread has none.
+        let fallback = self
+            .diff_default
+            .clone()
+            .filter(|scope| {
+                !matches!(scope, DiffSource::LatestTurn)
+                    || self.latest_diff_turn(&thread_id).is_some()
+            })
+            .filter(|scope| git || matches!(scope, DiffSource::LatestTurn))
             .unwrap_or(if git {
                 DiffSource::Changes { base: None }
             } else {
                 DiffSource::LatestTurn
             });
+        let mut source = source
+            .or_else(|| self.diff_sources.get(&thread_id).cloned())
+            .unwrap_or(fallback);
         if !git
             && !matches!(
                 source,
@@ -298,6 +309,15 @@ impl AppState {
         panel.selected_file = None;
         let thread_id = panel.thread_id.clone();
         let base_changed = matches!(source, DiffSource::Changes { .. });
+        if matches!(
+            source,
+            DiffSource::Changes { .. } | DiffSource::Uncommitted | DiffSource::LatestTurn
+        ) {
+            self.diff_default = Some(match &source {
+                DiffSource::Changes { .. } => DiffSource::Changes { base: None },
+                other => other.clone(),
+            });
+        }
         if !matches!(source, DiffSource::ToolCall(_)) {
             self.diff_sources.insert(thread_id, source);
         }

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::terminal_links;
-use ochre_i18n::t;
+use ochre_i18n::{jsx, t};
 use ochre_wire::editors::{FILE_MANAGER, Position};
 use rune::{PopupItem, PopupMenu, Tx};
 
@@ -131,6 +131,35 @@ impl AppState {
         }
     }
 
+    /// T3's "Open diff" on a file link: the newest turn that changed the file, and the file's
+    /// place in that turn's diff. A turn whose diff is not read yet stops the search rather than
+    /// show an older one.
+    fn turn_changing(&self, target: &FileTarget) -> Option<(ochre_core::TurnId, usize)> {
+        let root = self.workspace_root()?;
+        let relative = target
+            .path
+            .strip_prefix(root)
+            .ok()?
+            .to_string_lossy()
+            .replace('\\', "/");
+        for turn in self
+            .thread
+            .as_ref()?
+            .turns
+            .iter()
+            .rev()
+            .filter(|turn| !turn.status.is_open() && turn.has_checkpoints())
+        {
+            let crate::app::DiffLoad::Loaded(files) = &self.turn_diff(&turn.id)?.load else {
+                return None;
+            };
+            if let Some(index) = files.iter().position(|file| file.path == relative) {
+                return Some((turn.id.clone(), index));
+            }
+        }
+        None
+    }
+
     fn open_file_in_editor(&mut self, editor: Option<&str>, target: &FileTarget) {
         let position = Position {
             line: target.line.and_then(|l| u32::try_from(l).ok()),
@@ -149,6 +178,10 @@ impl AppState {
     ) {
         let (_, preferred) = self.editor_choices();
         let mut menu = PopupMenu::new();
+        let changed_in = self.turn_changing(&target);
+        if changed_in.is_some() {
+            menu = menu.item(PopupItem::new("diff", jsx!("Open diff")));
+        }
         if let Some(editor) = preferred {
             menu = menu.item(PopupItem::new(
                 "open",
@@ -184,6 +217,11 @@ impl AppState {
             menu,
             press,
             move |state: &mut AppState, picked, tx: &mut Tx| match picked {
+                Some("diff") => {
+                    if let Some((turn, file)) = changed_in.clone() {
+                        state.open_diff(Some(crate::app::DiffSource::Turn(turn)), Some(file), tx);
+                    }
+                }
                 Some("open") => state.open_file_in_editor(None, &target),
                 Some("browser") => {
                     let url = format!(

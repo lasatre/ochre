@@ -1,5 +1,5 @@
-//! T3's composer command menu (`chat/ComposerCommandMenu.tsx`): `/` for commands and `$` for
-//! skills, typed at the start of a word. Plus the rows compaction and fresh sessions leave in
+//! T3's composer command menu (`chat/ComposerCommandMenu.tsx`): `/` for commands, `$` for
+//! skills and `:` for a skill's instructions as text, typed at the start of a word. Plus the rows compaction and fresh sessions leave in
 //! the timeline (`TimelineSystemDivider`).
 
 use std::collections::HashMap;
@@ -30,6 +30,8 @@ pub(crate) enum Pick {
     Thread(String, String),
     /// A `#` pull request: the link it sends and its chip's label.
     PullRequest(String, String),
+    /// A `:` skill: its instructions go into the draft as text.
+    SkillText(String),
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +67,14 @@ pub(crate) fn trigger(text: &str, caret: usize) -> Option<(std::ops::Range<usize
         }
         // `$5` is an amount, not a skill.
         '$' if !chars.next().is_some_and(|c| c.is_ascii_digit()) => {
+            Some((start..caret, word.to_owned()))
+        }
+        // T3's text expander: `:` alone or before a letter, digit, `_` or `-`, so `12:30` and
+        // `:)` are no skills.
+        ':' if chars
+            .next()
+            .is_none_or(|c| c.is_alphanumeric() || matches!(c, '_' | '-')) =>
+        {
             Some((start..caret, word.to_owned()))
         }
         _ => None,
@@ -110,7 +120,7 @@ fn describe(command: &str) -> String {
     }
 }
 
-/// The menu for `token` (`/…` or `$…`). `at_start` is the token beginning the message; `rest`
+/// The menu for `token` (`/…`, `$…` or `:…`). `at_start` is the token beginning the message; `rest`
 /// says whether anything else was typed (T3 offers `/compact` only alone).
 pub(crate) fn entries(
     token: &str,
@@ -136,6 +146,11 @@ pub(crate) fn entries(
     let mut all: Vec<Entry> = Vec::new();
     if kind == "$" {
         all.extend(skills.iter().map(skill));
+    } else if kind == ":" {
+        all.extend(skills.iter().map(|s| Entry {
+            pick: Pick::SkillText(s.0.clone()),
+            ..skill(s)
+        }));
     } else {
         all.push(Entry {
             name: "model".into(),
@@ -290,7 +305,11 @@ pub(crate) fn menu(
                         Some(_) => entry.name.clone(),
                         None => format!(
                             "{}{}",
-                            if entry.badge.is_some() { "$" } else { "/" },
+                            match (&entry.pick, entry.badge.is_some()) {
+                                (Pick::SkillText(_), _) => ":",
+                                (_, true) => "$",
+                                _ => "/",
+                            },
                             entry.name
                         ),
                     })
@@ -579,6 +598,17 @@ pub(crate) fn divider(key: String, icon: &'static rune::Icon, label: String, kit
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_colon_word_opens_the_skill_text_menu_but_times_and_smileys_do_not() {
+        let token = |text: &str| super::trigger(text, text.len()).map(|(_, t)| t);
+        assert_eq!(token("use :review").as_deref(), Some(":review"));
+        assert_eq!(token(":").as_deref(), Some(":"));
+        assert_eq!(token(":2fa").as_deref(), Some(":2fa"));
+        assert_eq!(token("at 12:30"), None);
+        assert_eq!(token("smile :)"), None);
+        assert_eq!(token("pause :..."), None);
+    }
+
     #[test]
     fn a_hash_word_opens_the_pull_request_menu() {
         let token = |text: &str| super::trigger(text, text.len()).map(|(_, t)| t);
