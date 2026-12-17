@@ -34,11 +34,17 @@ pub(crate) struct StreamingText {
 
 pub(crate) use crate::diff_sources::{DiffCache, DiffLoad, DiffPanel, DiffScope, DiffSource};
 
+/// A follow-up that runs on the window's thread with its event handle.
+pub(crate) type WithTx = Box<dyn FnOnce(&mut AppState, &mut Tx) + Send>;
+
 pub(crate) enum Incoming {
     /// Something voice input's background threads report.
     Voice(Box<crate::voice_ui::Message>),
     /// A settings page's background work finished: what it changes in the state.
     Settings(Box<dyn FnOnce(&mut AppState) + Send>),
+    /// Background work finished and what follows needs the window's event handle (opening a
+    /// link, focusing a field).
+    WithTx(WithTx),
     /// The SnapShot shortcut was pressed.
     SnapShotPressed,
     /// A capture finished.
@@ -657,6 +663,9 @@ pub(crate) struct AppState {
     pub(crate) settings: Settings,
     pub(crate) settings_edits: SettingsEdits,
     pub(crate) settings_error: Option<String>,
+    /// Settings writes the host has not answered yet: while one is out, the window's own copy
+    /// is the newer one.
+    pub(crate) settings_writes: usize,
     pub(crate) permission_select_open: bool,
     pub(crate) reveal_webhook_token: bool,
     pub(crate) endpoint: Option<EndpointInfo>,
@@ -729,7 +738,6 @@ pub(crate) struct AppState {
     /// `tools_list` answers, read once per render path; cleared when the settings, the catalog or
     /// a thread's own switches may have changed.
     pub(crate) tools_cache: crate::client_calls::ToolsCache,
-    pub(crate) roots_cache: crate::client_calls::RootsCache,
     pub(crate) repository_cache: crate::client_calls::RepositoryCache,
     pub(crate) antigravity_edits: [TextEdit; 3],
     pub(crate) antigravity_remove_confirm: bool,
@@ -1096,6 +1104,7 @@ impl AppState {
             },
             settings,
             settings_error: None,
+            settings_writes: 0,
             permission_select_open: false,
             reveal_webhook_token: false,
             endpoint: None,
@@ -1141,7 +1150,6 @@ impl AppState {
             auth_sign_out_confirm: None,
             antigravity_install: Default::default(),
             tools_cache: Default::default(),
-            roots_cache: Default::default(),
             repository_cache: Default::default(),
             antigravity_edits: Default::default(),
             antigravity_remove_confirm: false,
@@ -1227,6 +1235,9 @@ impl AppState {
 
     pub(crate) fn setup(&mut self, wake: Waker) {
         self.wake = wake.clone();
+        self.load_source_secrets();
+        self.workflows_refresh();
+        self.refresh_usage_requests(|_| {});
         self.sync_snap_shot_hook();
         let (preview, html) = (
             self.agent_browser_host(wake.clone()),
@@ -1398,7 +1409,6 @@ impl AppState {
                                 | ochre_core::Event::ThreadDeleted { .. }
                         )
                     }) {
-                        self.roots_cache.clear();
                         self.repository_cache.clear_projects();
                     }
                 }
@@ -1501,12 +1511,15 @@ impl AppState {
                     changed = true;
                 }
                 Incoming::Update(Update::ScheduledTasks) => {
-                    self.client.refresh_blocking();
-                    self.load_deliveries();
+                    let client = self.client.clone();
+                    self.ask_then(async move { client.refresh().await }, |state, ()| {
+                        state.load_deliveries();
+                    });
                     changed = true;
                 }
                 Incoming::Update(Update::Catalog) => {
-                    self.client.refresh_blocking();
+                    let client = self.client.clone();
+                    self.ask_then(async move { client.refresh().await }, |_, ()| {});
                     changed = true;
                 }
                 Incoming::Update(Update::Cleanup) => changed = true,
@@ -1557,6 +1570,9 @@ impl AppState {
                 Incoming::ClientChanged => {
                     changed = true;
                     self.access.read_at = f64::NEG_INFINITY;
+                    if self.scratch.id.is_none() {
+                        self.probe_scratch();
+                    }
                 }
                 Incoming::CleanupDone(report) => {
                     changed = true;
@@ -1576,6 +1592,10 @@ impl AppState {
                 }
                 Incoming::Settings(apply) => {
                     apply(self);
+                    changed = true;
+                }
+                Incoming::WithTx(apply) => {
+                    apply(self, tx);
                     changed = true;
                 }
                 Incoming::Done => changed = true,
@@ -1608,20 +1628,23 @@ impl AppState {
                     changed = true;
                 }
                 Incoming::Update(Update::Keybindings) => {
-                    self.client.refresh_blocking();
+                    let client = self.client.clone();
+                    self.ask_then(async move { client.refresh().await }, |_, ()| {});
                     changed = true
                 }
                 Incoming::Update(Update::UsageLimits | Update::Reach) => changed = true,
                 Incoming::Update(Update::Themes | Update::Settings) => {
-                    self.settings = self.read_settings();
-                    crate::theme::set_custom(&self.client.custom_themes());
+                    self.reread_settings(|state| {
+                        crate::theme::set_custom(&state.client.custom_themes());
+                    });
                     changed = true;
                 }
                 Incoming::Update(Update::Antigravity) => {
-                    self.antigravity_install = self.antigravity_state();
-                    if !self.antigravity_install.installing() {
-                        self.check_provider(ProviderKind::Antigravity, false);
-                    }
+                    self.load_antigravity_state(|state| {
+                        if !state.antigravity_install.installing() {
+                            state.check_provider(ProviderKind::Antigravity, false);
+                        }
+                    });
                     changed = true;
                 }
                 Incoming::Update(Update::AcpAuth(key)) => {
@@ -3531,7 +3554,7 @@ impl AppState {
             return;
         }
         // The project's own worktree commands run only as a person approved their exact text.
-        if self.thread.is_none() && self.ask_layout_approval() {
+        if self.thread.is_none() && self.ask_layout_approval(opposite) {
             return;
         }
         if self.send_multi(&typed) {
@@ -4401,6 +4424,23 @@ impl AppState {
 
     /// Folds the text fields into the saved settings and writes them at once.
     pub(crate) fn save_settings(&mut self) {
+        self.save_settings_then(|state, saved| match saved {
+            Ok(()) => state.settings_error = None,
+            Err(error) => {
+                state.settings_error = Some(error);
+                // A write the policy refused, or one that raced another, leaves the page
+                // showing what applies.
+                state.settings = state.client.settings();
+            }
+        });
+    }
+
+    /// [`Self::save_settings`], with `then` hearing how the write went: it also decides what a
+    /// refusal does to the page.
+    pub(crate) fn save_settings_then(
+        &mut self,
+        then: impl FnOnce(&mut AppState, Result<(), String>) + Send + 'static,
+    ) {
         let prefix = self.settings_edits.branch_prefix.text.trim().to_owned();
         let branch_instructions = self
             .settings_edits
@@ -4449,15 +4489,7 @@ impl AppState {
                 self.settings.providers.insert(*kind, p);
             }
         }
-        match self.update_settings_via_client() {
-            Ok(()) => self.settings_error = None,
-            Err(error) => {
-                self.settings_error = Some(error);
-                // A write the policy refused, or one that raced another, leaves the page
-                // showing what applies.
-                self.settings = self.read_settings();
-            }
-        }
+        self.write_settings(then);
         crate::theme::set_diff_scheme(self.settings.diffs.color_scheme);
         crate::diff_sources::set_files_collapsed(self.settings.diffs.files_collapsed);
         crate::shelf::set_working_shelf(self.settings.working_shelf);

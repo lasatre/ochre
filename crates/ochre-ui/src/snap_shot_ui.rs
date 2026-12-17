@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use ochre_i18n::{jsx, msg, t};
 use ochre_wire::snapshot::{Captured, Modifier, Skipped, Sound, Source};
-use rune::{Color, El, Tx, col, el, row, text};
+use rune::{Color, El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
 use crate::app::{AppState, Incoming};
@@ -112,26 +112,28 @@ impl AppState {
         if !file.ends_with(".png") {
             return None;
         }
-        self.snaps
-            .sources
-            .borrow_mut()
-            .entry(file.to_owned())
-            .or_insert_with(|| self.read_snap_source(file).map(Arc::new))
-            .clone()
-    }
-
-    fn read_snap_source(&self, file: &str) -> Option<Source> {
-        let asset = self
-            .client
-            .call_blocking::<ochre_wire::method::AssetGet>(
-                ochre_wire::workspace::AssetRef::Attachment {
-                    file: ochre_wire::snapshot::sidecar_name(file),
-                },
-            )
-            .ok()?;
-        let bytes =
-            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, asset.data).ok()?;
-        ochre_wire::snapshot::parse_source(&bytes)
+        let mut sources = self.snaps.sources.borrow_mut();
+        if let Some(known) = sources.get(file) {
+            return known.clone();
+        }
+        // Asked once: the strip appears when the host has answered.
+        sources.insert(file.to_owned(), None);
+        drop(sources);
+        let (client, file) = (self.client.clone(), file.to_owned());
+        self.ask_then(
+            {
+                let file = file.clone();
+                async move { read_snap_source(&client, &file).await }
+            },
+            move |state, source| {
+                state
+                    .snaps
+                    .sources
+                    .borrow_mut()
+                    .insert(file, source.map(Arc::new));
+            },
+        );
+        None
     }
 
     /// Starts or stops the keyboard watch to match the settings.
@@ -361,23 +363,32 @@ pub(crate) fn details_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>
     let copy = Button::new(t!("Copy snapshot"))
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Small)
-        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-            let image = state
-                .client
-                .call_blocking::<ochre_wire::method::AssetGet>(
-                    ochre_wire::workspace::AssetRef::Attachment { file: png.clone() },
-                )
-                .ok()
-                .and_then(|asset| {
-                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, asset.data)
+        .on_press(move |state: &mut AppState| {
+            let (client, file, text) = (state.client.clone(), png.clone(), copy_text.clone());
+            state.ask_with_tx(
+                async move {
+                    client
+                        .call::<ochre_wire::method::AssetGet>(
+                            ochre_wire::workspace::AssetRef::Attachment { file },
+                        )
+                        .await
                         .ok()
-                })
-                .and_then(rune::ClipboardImage::from_png);
-            let mut content = rune::ClipboardContent::new(copy_text.clone());
-            if let Some(image) = image {
-                content = content.with_image(image);
-            }
-            tx.copy_rich(content);
+                        .and_then(|asset| {
+                            base64::Engine::decode(
+                                &base64::engine::general_purpose::STANDARD,
+                                asset.data,
+                            )
+                            .ok()
+                        })
+                },
+                move |_, tx, bytes| {
+                    let mut content = rune::ClipboardContent::new(text);
+                    if let Some(image) = bytes.and_then(rune::ClipboardImage::from_png) {
+                        content = content.with_image(image);
+                    }
+                    tx.copy_rich(content);
+                },
+            );
         })
         .build(kit)
         .key(format!("snap-copy-{copy_file}"));
@@ -664,6 +675,19 @@ fn step_label(label: String, active: bool, kit: &Kit) -> El {
     })
 }
 
+/// The details a snapshot's sidecar file keeps beside its image, read from the host.
+async fn read_snap_source(client: &ochre_client::Client, file: &str) -> Option<Source> {
+    let asset = client
+        .call::<ochre_wire::method::AssetGet>(ochre_wire::workspace::AssetRef::Attachment {
+            file: ochre_wire::snapshot::sidecar_name(file),
+        })
+        .await
+        .ok()?;
+    let bytes =
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, asset.data).ok()?;
+    ochre_wire::snapshot::parse_source(&bytes)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests")]
 mod tests {
@@ -693,19 +717,39 @@ mod tests {
         let saved = save_capture(&state.client, captured).unwrap();
         assert_eq!((saved.name.as_str(), saved.size), ("window.png", 3));
         // The image is an ordinary attachment; its sidecar answers with the captured data.
-        assert_eq!(state.snap_source(&saved.file).as_deref(), Some(&source()));
+        let read = state
+            .rt
+            .block_on(read_snap_source(&state.client, &saved.file));
+        assert_eq!(read, Some(source()));
         let plain = state
-            .client
-            .call_blocking::<ochre_wire::method::AttachmentPutMethod>(
-                ochre_wire::workspace::AttachmentPut {
-                    name: "shot.png".into(),
-                    data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [9]),
-                    snap_shot: None,
-                },
+            .rt
+            .block_on(
+                state
+                    .client
+                    .call::<ochre_wire::method::AttachmentPutMethod>(
+                        ochre_wire::workspace::AttachmentPut {
+                            name: "shot.png".into(),
+                            data: base64::Engine::encode(
+                                &base64::engine::general_purpose::STANDARD,
+                                [9],
+                            ),
+                            snap_shot: None,
+                        },
+                    ),
             )
             .unwrap()
             .file;
-        assert!(state.snap_source(&plain).is_none());
-        assert!(state.snap_source("missing.png").is_none());
+        assert!(
+            state
+                .rt
+                .block_on(read_snap_source(&state.client, &plain))
+                .is_none()
+        );
+        assert!(
+            state
+                .rt
+                .block_on(read_snap_source(&state.client, "missing.png"))
+                .is_none()
+        );
     }
 }

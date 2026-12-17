@@ -364,7 +364,6 @@ pub(crate) struct CloudDialog {
 impl AppState {
     pub(crate) fn open_cloud_dialog(&mut self, provider: Provider) {
         let name = ochre_wire::voice::key_name(provider);
-        let saved = self.secret_present(&name);
         let (active, model) = match &self.settings.voice.destination {
             Destination::Cloud {
                 provider: current,
@@ -372,10 +371,11 @@ impl AppState {
             } if *current == provider => (true, model.clone().unwrap_or_default()),
             _ => (false, String::new()),
         };
+        // An active provider has a key; the host says for the others a moment after the dialog opens.
         self.voice.page.cloud = Some(CloudDialog {
             provider,
             active,
-            saved,
+            saved: active,
             key: TextEdit::default(),
             reveal: false,
             model,
@@ -383,6 +383,21 @@ impl AppState {
             remove: false,
             error: None,
         });
+        let client = self.client.clone();
+        self.ask_then(
+            async move { crate::client_calls::secret_present(&client, &name).await },
+            move |state, saved| {
+                if let Some(dialog) = state
+                    .voice
+                    .page
+                    .cloud
+                    .as_mut()
+                    .filter(|d| d.provider == provider)
+                {
+                    dialog.saved = saved;
+                }
+            },
+        );
         if provider == Provider::OpenRouter {
             self.voice_load_openrouter();
         }
@@ -401,32 +416,43 @@ impl AppState {
         let name = ochre_wire::voice::key_name(provider);
         let typed = dialog.key.text.trim().to_owned();
         let routed = provider == Provider::OpenRouter;
-        let result = if remove {
-            self.secret_remove(&name)
+        let op = if remove {
+            Some(crate::client_calls::SecretOp::Remove(name))
         } else if !typed.is_empty() {
-            self.secret_set(&name, &typed)
+            Some(crate::client_calls::SecretOp::Set(name, typed))
         } else {
-            Ok(())
+            None
         };
-        if let Err(error) = result {
-            self.voice.page.cloud = Some(CloudDialog {
-                error: Some(error.to_string()),
-                ..dialog
-            });
-            return;
-        }
-        if remove {
-            // Without a key the provider cannot be the destination.
-            if matches!(&self.settings.voice.destination, Destination::Cloud { provider: p, .. } if *p == provider)
-            {
-                self.voice_save(|v| v.destination = Destination::Off);
-            }
-            return;
-        }
-        let model = routed.then(|| dialog.model.clone());
-        self.voice_save(|v| {
-            v.destination = Destination::Cloud { provider, model };
-        });
+        let client = self.client.clone();
+        self.ask_then(
+            async move {
+                match op {
+                    Some(op) => crate::client_calls::secrets(&client, vec![op]).await,
+                    None => Ok(()),
+                }
+            },
+            move |state, result| {
+                if let Err(error) = result {
+                    state.voice.page.cloud = Some(CloudDialog {
+                        error: Some(error),
+                        ..dialog
+                    });
+                    return;
+                }
+                if remove {
+                    // Without a key the provider cannot be the destination.
+                    if matches!(&state.settings.voice.destination, Destination::Cloud { provider: p, .. } if *p == provider)
+                    {
+                        state.voice_save(|v| v.destination = Destination::Off);
+                    }
+                    return;
+                }
+                let model = routed.then(|| dialog.model.clone());
+                state.voice_save(|v| {
+                    v.destination = Destination::Cloud { provider, model };
+                });
+            },
+        );
     }
 }
 

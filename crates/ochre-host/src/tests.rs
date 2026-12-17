@@ -1032,7 +1032,7 @@ async fn a_client_watches_a_topic_reads_slices_and_may_block_on_the_local_link()
     drop(watch);
     assert_eq!(client.topic_arrivals("port-scanner"), 0);
     let stored = client
-        .call_blocking::<ochre_wire::method::DatabaseStorageMethod>(ochre_wire::Empty {})
+        .call_sync::<ochre_wire::method::DatabaseStorageMethod>(ochre_wire::Empty {})
         .unwrap();
     assert!(!stored.requested);
 }

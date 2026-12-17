@@ -84,7 +84,7 @@ impl Client {
     /// life). Blocks for the first read.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn preview_follow(&self) -> crate::TopicWatch {
-        if let Ok(view) = self.call_blocking::<method::PreviewTabsRead>(Default::default()) {
+        if let Ok(view) = self.call_bounded::<method::PreviewTabsRead>(Default::default()) {
             self.inner.preview.apply(view);
         }
         self.watch_topic(ochre_wire::preview::TOPIC)
@@ -128,7 +128,7 @@ impl Client {
         profile: Option<&str>,
     ) -> Result<PreviewTab, String> {
         let tab = self
-            .call_blocking::<method::PreviewOpen>(ochre_wire::preview::OpenParams {
+            .call_bounded::<method::PreviewOpen>(ochre_wire::preview::OpenParams {
                 thread: thread.clone(),
                 input: input.map(str::to_owned),
                 profile: profile.map(str::to_owned),
@@ -232,7 +232,7 @@ impl Client {
             .contains(project);
         if !known {
             let entries = self
-                .call_blocking::<method::BrowserHistoryRead>(ochre_wire::projects::ProjectParams {
+                .call_bounded::<method::BrowserHistoryRead>(ochre_wire::projects::ProjectParams {
                     project_id: project.clone(),
                 })
                 .unwrap_or_default();

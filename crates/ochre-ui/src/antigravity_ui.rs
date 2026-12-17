@@ -274,17 +274,22 @@ pub(crate) fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 impl AppState {
     /// The runtime's installation and the setting fields, read when Settings opens.
     pub(crate) fn refresh_antigravity(&mut self) {
-        self.antigravity_install = self.antigravity_state();
-        let key = self
-            .call_text::<ochre_wire::method::AntigravityApiKey>(Default::default())
-            .ok()
-            .and_then(|k| k.key);
+        self.load_antigravity_state(|_| {});
         let s = &self.settings.antigravity;
         self.antigravity_edits = [
-            crate::app::seeded_edit(key.as_deref()),
+            crate::app::seeded_edit(None),
             crate::app::seeded_edit(s.gcp_project.as_deref()),
             crate::app::seeded_edit(s.gcp_location.as_deref()),
         ];
+        // The key lives in the secret store: it fills in when the host answers.
+        self.call_then::<ochre_wire::method::AntigravityApiKey>(
+            Default::default(),
+            |state, key| {
+                if let Some(key) = key.ok().and_then(|k| k.key) {
+                    state.antigravity_edits[0] = crate::app::seeded_edit(Some(&key));
+                }
+            },
+        );
         // Google's current release, so setup can offer an update (at most hourly).
         let client = self.client.clone();
         self.spawn_message(async move {
@@ -296,27 +301,39 @@ impl AppState {
     }
 
     pub(crate) fn install_antigravity(&mut self) {
-        if let Err(e) =
-            self.call_engine::<ochre_wire::method::AntigravityInstallRun>(Default::default())
-        {
-            self.toast(
-                t!("Provider setup failed. Try again."),
-                Some(e),
-                true,
-                ochre_wire::source_control::Cta::None,
-            );
-        }
-        self.antigravity_install = self.antigravity_state();
+        self.engine_then::<ochre_wire::method::AntigravityInstallRun>(
+            Default::default(),
+            false,
+            |state, installed| {
+                if let Err(e) = installed {
+                    state.toast(
+                        t!("Provider setup failed. Try again."),
+                        Some(e),
+                        true,
+                        ochre_wire::source_control::Cta::None,
+                    );
+                }
+                state.load_antigravity_state(|_| {});
+            },
+        );
     }
 
-    /// The managed runtime's installation, read from the host.
-    pub(crate) fn antigravity_state(&self) -> ochre_wire::antigravity::InstallState {
-        self.call_text::<ochre_wire::method::AntigravityInstall>(Default::default())
-            .unwrap_or_default()
+    /// Reads the managed runtime's installation from the host, then runs `then` on it.
+    pub(crate) fn load_antigravity_state(&self, then: impl FnOnce(&mut AppState) + Send + 'static) {
+        self.call_then::<ochre_wire::method::AntigravityInstall>(
+            Default::default(),
+            |state, install| {
+                state.antigravity_install = install.unwrap_or_default();
+                then(state);
+            },
+        );
     }
 
     pub(crate) fn cancel_antigravity_install(&self) {
-        let _ = self.call_text::<ochre_wire::method::AntigravityInstallCancel>(Default::default());
+        self.call_then::<ochre_wire::method::AntigravityInstallCancel>(
+            Default::default(),
+            |_, _| {},
+        );
     }
 
     pub(crate) fn remove_antigravity(&mut self) {
@@ -342,16 +359,20 @@ impl AppState {
         match slot {
             0 => {
                 let key = Some(value.clone()).filter(|v| !v.is_empty());
-                if let Err(e) = self.call_engine::<ochre_wire::method::AntigravityApiKeySet>(
+                self.engine_then::<ochre_wire::method::AntigravityApiKeySet>(
                     ochre_wire::antigravity::ApiKey { key },
-                ) {
-                    self.toast(
-                        t!("Could not save the API key"),
-                        Some(e),
-                        true,
-                        ochre_wire::source_control::Cta::None,
-                    );
-                }
+                    false,
+                    |state, saved| {
+                        if let Err(e) = saved {
+                            state.toast(
+                                t!("Could not save the API key"),
+                                Some(e),
+                                true,
+                                ochre_wire::source_control::Cta::None,
+                            );
+                        }
+                    },
+                );
             }
             1 => self.settings.antigravity.gcp_project = Some(value).filter(|v| !v.is_empty()),
             _ => self.settings.antigravity.gcp_location = Some(value).filter(|v| !v.is_empty()),
@@ -365,19 +386,21 @@ impl AppState {
     /// The code from the Antigravity page, for the running Google sign-in.
     pub(crate) fn submit_auth_code(&mut self, target: &ochre_wire::auth::Target) {
         let code = self.auth_code_edit.text.clone();
-        let submitted =
-            self.call_engine::<ochre_wire::method::AuthSubmitCode>(ochre_wire::auth::SubmitCode {
+        self.engine_then::<ochre_wire::method::AuthSubmitCode>(
+            ochre_wire::auth::SubmitCode {
                 target: target.clone(),
                 code,
-            });
-        match submitted {
-            Ok(_) => self.auth_code_edit = TextEdit::default(),
-            Err(e) => self.toast(
-                t!("Provider sign-in failed. Try again."),
-                Some(e),
-                true,
-                ochre_wire::source_control::Cta::None,
-            ),
-        }
+            },
+            false,
+            |state, submitted| match submitted {
+                Ok(_) => state.auth_code_edit = TextEdit::default(),
+                Err(e) => state.toast(
+                    t!("Provider sign-in failed. Try again."),
+                    Some(e),
+                    true,
+                    ochre_wire::source_control::Cta::None,
+                ),
+            },
+        );
     }
 }

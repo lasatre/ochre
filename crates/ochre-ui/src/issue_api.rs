@@ -5,12 +5,12 @@ use ochre_client::{Client, ClientError};
 use ochre_core::{IssueLink, ProjectId, ThreadId};
 use ochre_wire::issues::connections::{Binding, ConnectInput, Connection, ConnectionList};
 use ochre_wire::issues::service::{
-    BindParams, CandidatesParams, CommentParams, CommentsParams, IdentityParams, IssueError,
-    LinkIssueParams, LinkTargetParams, LinkedThread, ListInput, ListResult, ReactParams, Ref,
-    Resolved, ScopeRef, StateParams, UnlinkIssueParams, UpdateParams,
+    BindParams, CandidatesParams, CommentParams, CommentsParams, IssueError, LinkIssueParams,
+    ListInput, ListResult, ReactParams, Ref, ScopeRef, StateParams, UnlinkIssueParams,
+    UpdateParams,
 };
 use ochre_wire::issues::{Candidates, CommentsPage, Detail, Update};
-use ochre_wire::{Empty, ThreadParams, method};
+use ochre_wire::{Empty, method};
 
 #[derive(Clone)]
 pub(crate) struct IssueApi {
@@ -208,33 +208,8 @@ impl crate::app::AppState {
         {
             return view.summary.thread.issues.clone();
         }
-        self.call_text::<method::ThreadIssuesRead>(ThreadParams {
-            thread_id: thread.clone(),
-        })
-        .map(|t| t.links)
-        .unwrap_or_default()
-    }
-
-    /// Where an issue link opens in the app, decided without asking a tracker.
-    pub(crate) fn issue_link_target(
-        &self,
-        url: &str,
-        preferred: Option<&ProjectId>,
-    ) -> Option<Resolved> {
-        self.call_text::<method::IssueLinkTarget>(LinkTargetParams {
-            url: url.to_owned(),
-            preferred: preferred.cloned(),
-        })
-        .ok()
-        .and_then(|t| t.resolved)
-    }
-
-    /// The threads an issue is linked to, most recently active first.
-    pub(crate) fn linked_issue_threads(&self, identity: &str) -> Vec<LinkedThread> {
-        self.call_text::<method::LinkedIssueThreads>(IdentityParams {
-            identity: identity.to_owned(),
-        })
-        .map(|t| t.threads)
-        .unwrap_or_default()
+        self.summary_of(thread)
+            .map(|s| s.thread.issues.clone())
+            .unwrap_or_default()
     }
 }

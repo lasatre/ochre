@@ -174,6 +174,8 @@ pub(crate) struct RepoUi {
     pub(crate) add: Option<AddFolder>,
     pub(crate) saving: bool,
     pub(crate) approval: Option<Approval>,
+    /// The host looked at the project's commands for the send being made again.
+    pub(crate) layout_checked: bool,
     // The thread details card.
     pub(crate) thread: Option<ThreadData>,
     pub(crate) thread_loading: bool,
@@ -540,23 +542,19 @@ impl AppState {
 
     /// Whether a worktree thread cannot start before a person looks at the project's own
     /// commands; opens the dialog that asks.
-    pub(crate) fn ask_layout_approval(&mut self) -> bool {
+    ///
+    /// The host is asked; this answers whether the send waits for it (true) or goes on at once.
+    /// The answer sends again, or opens the dialog.
+    pub(crate) fn ask_layout_approval(&mut self, opposite: bool) -> bool {
+        if std::mem::take(&mut self.repos.layout_checked) {
+            return false;
+        }
         let Some(project) = self.draft_project.clone() else {
             return false;
         };
         if self.is_scratch(&project) || !(self.draft_worktree || self.multi_models().is_some()) {
             return false;
         }
-        let Ok(commands) = self
-            .call_text::<ochre_wire::method::LayoutCommandsRead>(
-                ochre_wire::projects::ProjectParams {
-                    project_id: project.clone(),
-                },
-            )
-            .map(|found| found.commands)
-        else {
-            return false;
-        };
         if self
             .client
             .policy()
@@ -565,21 +563,35 @@ impl AppState {
         {
             return false;
         }
-        let pending: Vec<_> = commands.into_iter().filter(|c| !c.approved).collect();
-        if pending.is_empty() {
-            return false;
-        }
-        let project_name = self
-            .projects
-            .iter()
-            .find(|p| p.id == project)
-            .map(|p| p.name.clone())
-            .unwrap_or_default();
-        self.repos.approval = Some(Approval {
-            project,
-            project_name,
-            commands: pending,
-        });
+        self.call_then::<ochre_wire::method::LayoutCommandsRead>(
+            ochre_wire::projects::ProjectParams {
+                project_id: project.clone(),
+            },
+            move |state, found| {
+                let pending: Vec<_> = found
+                    .map(|found| found.commands)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|c| !c.approved)
+                    .collect();
+                if pending.is_empty() {
+                    state.repos.layout_checked = true;
+                    state.send_composer_as(opposite);
+                    return;
+                }
+                let project_name = state
+                    .projects
+                    .iter()
+                    .find(|p| p.id == project)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                state.repos.approval = Some(Approval {
+                    project,
+                    project_name,
+                    commands: pending,
+                });
+            },
+        );
         true
     }
 
@@ -592,20 +604,25 @@ impl AppState {
             .iter()
             .map(|c| (c.kind, Some(c.command.clone())))
             .collect();
-        match self.call_engine::<ochre_wire::method::LayoutApprove>(
+        self.engine_then::<ochre_wire::method::LayoutApprove>(
             ochre_wire::multi_repo::ApproveParams {
                 project_id: approval.project.clone(),
                 approvals,
             },
-        ) {
-            Ok(_) => self.send_composer_as(false),
-            Err(error) => self.toast(
-                t!("Could not approve the command"),
-                Some(error.to_string()),
-                true,
-                ochre_wire::source_control::Cta::None,
-            ),
-        }
+            false,
+            |state, approved| match approved {
+                Ok(_) => {
+                    state.repos.layout_checked = true;
+                    state.send_composer_as(false);
+                }
+                Err(error) => state.toast(
+                    t!("Could not approve the command"),
+                    Some(error),
+                    true,
+                    ochre_wire::source_control::Cta::None,
+                ),
+            },
+        );
     }
 
     pub(crate) fn set_layout_approval(&mut self, kind: LayoutKind, approve: bool) {
@@ -618,25 +635,28 @@ impl AppState {
             .iter()
             .find(|c| c.kind == kind)
             .map(|c| c.command.clone());
-        let result = self.call_engine::<ochre_wire::method::LayoutApprove>(
+        self.engine_then::<ochre_wire::method::LayoutApprove>(
             ochre_wire::multi_repo::ApproveParams {
                 project_id: project,
                 approvals: vec![(kind, approve.then_some(text).flatten())],
             },
+            false,
+            move |state, result| {
+                if let Err(error) = result {
+                    state.toast(
+                        if approve {
+                            t!("Could not approve the command")
+                        } else {
+                            t!("Could not revoke the approval")
+                        },
+                        Some(error),
+                        true,
+                        ochre_wire::source_control::Cta::None,
+                    );
+                }
+                state.repos.settings = None;
+            },
         );
-        if let Err(error) = result {
-            self.toast(
-                if approve {
-                    t!("Could not approve the command")
-                } else {
-                    t!("Could not revoke the approval")
-                },
-                Some(error.to_string()),
-                true,
-                ochre_wire::source_control::Cta::None,
-            );
-        }
-        self.repos.settings = None;
     }
 
     // ---- Settings: adding and removing folders ---------------------------------------------

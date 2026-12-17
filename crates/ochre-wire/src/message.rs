@@ -479,4 +479,8 @@ pub struct Slices {
     /// Claude Code's slash commands and skills, once known (`catalog_load` starts the probe).
     #[serde(default)]
     pub catalog: Option<crate::threads::Catalog>,
+    /// Whether threads without a project are allowed on this home (it runs git, so it is asked
+    /// once, here), and the project that holds them once it exists.
+    #[serde(default)]
+    pub scratch: crate::scratch::ScratchState,
 }

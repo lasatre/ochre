@@ -123,55 +123,48 @@ impl AppState {
         editor.busy = true;
         editor.error = None;
         let client = self.client.clone();
-        let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        let _task = self.rt.spawn(async move {
-            let checked = list_models(
-                &client,
-                kind,
-                &base_url,
-                id.clone(),
-                (!typed.is_empty()).then_some(typed.clone()),
-            )
-            .await;
-            let outcome: Box<dyn FnOnce(&mut AppState) + Send> =
-                Box::new(move |state| match checked {
-                    Ok(_) => {
-                        let generator = TextGenerator {
-                            id: id.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
-                            kind,
-                            name,
-                            base_url,
-                            enabled: true,
-                        };
-                        match state.call_engine::<ochre_wire::method::TextGeneratorSave>(
-                            ochre_wire::text_generators::SaveGenerator {
-                                generator,
-                                key: (!typed.is_empty()).then_some(typed),
-                            },
-                        ) {
-                            Ok(_) => {
-                                state.settings = state.read_settings();
-                                state.extra.generators.editor = None;
-                            }
-                            Err(error) => {
-                                if let Some(editor) = state.extra.generators.editor.as_mut() {
-                                    editor.busy = false;
-                                    editor.error = Some(error);
-                                }
-                            }
-                        }
+        self.ask_then(
+            async move {
+                list_models(
+                    &client,
+                    kind,
+                    &base_url,
+                    id.clone(),
+                    (!typed.is_empty()).then_some(typed.clone()),
+                )
+                .await?;
+                let generator = TextGenerator {
+                    id: id.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
+                    kind,
+                    name,
+                    base_url,
+                    enabled: true,
+                };
+                let saved = client
+                    .call::<ochre_wire::method::TextGeneratorSave>(
+                        ochre_wire::text_generators::SaveGenerator {
+                            generator,
+                            key: (!typed.is_empty()).then_some(typed),
+                        },
+                    )
+                    .await
+                    .map_err(|e| crate::client_calls::engine_text(&e));
+                client.refresh().await;
+                saved.map(|_| ())
+            },
+            |state, outcome| match outcome {
+                Ok(()) => {
+                    state.reread_settings(|_| {});
+                    state.extra.generators.editor = None;
+                }
+                Err(error) => {
+                    if let Some(editor) = state.extra.generators.editor.as_mut() {
+                        editor.busy = false;
+                        editor.error = Some(error);
                     }
-                    Err(error) => {
-                        if let Some(editor) = state.extra.generators.editor.as_mut() {
-                            editor.busy = false;
-                            editor.error = Some(error);
-                        }
-                    }
-                });
-            if sender.send(Incoming::Settings(outcome)).is_ok() {
-                wake();
-            }
-        });
+                }
+            },
+        );
     }
 
     /// Lists a generator's models for the text generation model picker.
@@ -585,14 +578,14 @@ fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .variant(ButtonVariant::Danger)
                 .on_press(move |state: &mut AppState| {
                     let id = state.extra.generators.removing.take().unwrap_or_default();
-                    if state
-                        .call_text::<ochre_wire::method::TextGeneratorRemove>(
-                            ochre_wire::IdParams { id },
-                        )
-                        .is_ok()
-                    {
-                        state.settings = state.read_settings();
-                    }
+                    state.call_then::<ochre_wire::method::TextGeneratorRemove>(
+                        ochre_wire::IdParams { id },
+                        |state, removed| {
+                            if removed.is_ok() {
+                                state.reread_settings(|_| {});
+                            }
+                        },
+                    );
                 })
                 .build(kit)
                 .key("generator-remove-confirm"),

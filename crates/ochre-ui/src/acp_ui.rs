@@ -589,8 +589,8 @@ impl AppState {
                     add.added.push(agent_id);
                     add.signing_in = Some(agent.id.clone());
                 }
-                self.discover_auth(&agent.id, true);
-                self.refresh_auth(&ochre_wire::auth::Target::Agent(agent.id).key());
+                let target = ochre_wire::auth::Target::Agent(agent.id);
+                self.read_auth(target.key(), target, Some(true));
             }
             Err(e) => {
                 if let Some(add) = self.acp_add.as_mut() {
@@ -621,26 +621,28 @@ impl AppState {
             command: add.local_command.text.clone(),
             args,
         };
-        match self.call_engine::<ochre_wire::method::AcpLocalAdd>(params) {
-            Ok(agent) => {
-                self.acp_add = None;
-                self.reload_acp_agents();
-                self.toast(
-                    t!("Provider instance added"),
-                    Some(t!(
-                        "ACP agent ''{name}'' was added.",
-                        name = agent.label.clone()
-                    )),
-                    false,
-                    ochre_wire::source_control::Cta::None,
-                );
-            }
-            Err(e) => {
-                if let Some(add) = self.acp_add.as_mut() {
-                    add.local_error = Some(e);
+        self.engine_then::<ochre_wire::method::AcpLocalAdd>(params, false, |state, added| {
+            match added {
+                Ok(agent) => {
+                    state.acp_add = None;
+                    state.reload_acp_agents();
+                    state.toast(
+                        t!("Provider instance added"),
+                        Some(t!(
+                            "ACP agent ''{name}'' was added.",
+                            name = agent.label.clone()
+                        )),
+                        false,
+                        ochre_wire::source_control::Cta::None,
+                    );
+                }
+                Err(e) => {
+                    if let Some(add) = state.acp_add.as_mut() {
+                        add.local_error = Some(e);
+                    }
                 }
             }
-        }
+        });
     }
 
     pub(crate) fn toggle_acp_agent(&mut self, id: &str) {
@@ -669,9 +671,12 @@ impl AppState {
 
     /// Takes the engine's list of added agents (it changed outside the settings page).
     pub(crate) fn reload_acp_agents(&mut self) {
-        self.settings.acp_agents = self.read_settings().acp_agents;
-        self.acp_edits = agent_edits(&self.settings.acp_agents);
-        self.check_acp_agents();
+        let client = self.client.clone();
+        self.ask_then(async move { client.refresh().await }, |state, ()| {
+            state.settings.acp_agents = state.client.settings().acp_agents;
+            state.acp_edits = agent_edits(&state.settings.acp_agents);
+            state.check_acp_agents();
+        });
     }
 
     /// Whether each added agent can launch (its install or command on disk).
@@ -682,14 +687,16 @@ impl AppState {
             .iter()
             .map(|a| a.id.clone())
             .collect();
-        self.acp_status = self
-            .call_text::<ochre_wire::method::AcpAgentsStatus>(
-                ochre_wire::acp_registry::StatusParams { ids },
-            )
-            .unwrap_or_default()
-            .into_iter()
-            .map(|s| (s.id, (s.ready, s.version, s.error)))
-            .collect();
+        self.call_then::<ochre_wire::method::AcpAgentsStatus>(
+            ochre_wire::acp_registry::StatusParams { ids },
+            |state, status| {
+                state.acp_status = status
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|s| (s.id, (s.ready, s.version, s.error)))
+                    .collect();
+            },
+        );
     }
 
     /// Folds the cards' text fields into the added agents.

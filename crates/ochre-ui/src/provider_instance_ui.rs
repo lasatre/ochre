@@ -112,6 +112,7 @@ impl AppState {
         let mut env = BTreeMap::new();
         let mut sensitive = BTreeMap::new();
         let mut keep: Vec<String> = Vec::new();
+        let mut ops: Vec<crate::client_calls::SecretOp> = Vec::new();
         for row in rows.iter_mut() {
             let name = row.name.text.trim().to_owned();
             if name.is_empty() {
@@ -135,12 +136,15 @@ impl AppState {
                 None => {
                     let secret = provider_env_secret(kind, &name);
                     if !value.is_empty() {
-                        let _ = crate::client_calls::secret_set(&client, &secret, &row.value.text);
+                        ops.push(crate::client_calls::SecretOp::Set(
+                            secret.clone(),
+                            row.value.text.clone(),
+                        ));
                         row.value.replace_text("");
                     } else if let Some(old) = row.saved.as_ref().filter(|old| **old != name) {
                         // A saved value follows its variable's new name.
                         let from = provider_env_secret(kind, old);
-                        crate::client_calls::secret_copy(&client, &from, &secret);
+                        ops.push(crate::client_calls::SecretOp::Copy(from, secret.clone()));
                     } else if row.saved.is_none() {
                         continue;
                     }
@@ -156,8 +160,16 @@ impl AppState {
             if matches!(p.sensitive_env.get(old), Some(SensitiveVar::Local))
                 && !keep.contains(&secret)
             {
-                let _ = crate::client_calls::secret_remove(&client, &secret);
+                ops.push(crate::client_calls::SecretOp::Remove(secret));
             }
+        }
+        if !ops.is_empty() {
+            self.ask_then(
+                async move {
+                    let _ = crate::client_calls::secrets(&client, ops).await;
+                },
+                |_, ()| {},
+            );
         }
         p.env = env;
         p.sensitive_env = sensitive;

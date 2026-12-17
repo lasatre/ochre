@@ -52,6 +52,9 @@ pub(crate) struct UsagePage {
     pub(crate) model: Option<(Provider, String)>,
     /// The consent question's switches.
     pub(crate) access: BTreeMap<Provider, bool>,
+    /// The agents asking to be read for usage, as the host last said (the page shows the
+    /// question instead of the numbers while there are any).
+    pub(crate) requests: Vec<(Provider, Vec<String>)>,
     pub(crate) limits_now: i64,
     pub(crate) prices: Option<PriceEditor>,
     pub(crate) reveal_email: bool,
@@ -2299,10 +2302,18 @@ impl AppState {
     }
 
     pub(crate) fn usage_access_requests(&self) -> Vec<(Provider, Vec<String>)> {
-        self.client
-            .call_blocking::<ochre_wire::method::UsageAccessRequests>(Default::default())
-            .map(|r| r.requests)
-            .unwrap_or_default()
+        self.usage_page.requests.clone()
+    }
+
+    /// Asks the host which agents want to be read, then runs `then`.
+    pub(crate) fn refresh_usage_requests(&self, then: impl FnOnce(&mut AppState) + Send + 'static) {
+        self.call_then::<ochre_wire::method::UsageAccessRequests>(
+            Default::default(),
+            |state, found| {
+                state.usage_page.requests = found.map(|r| r.requests).unwrap_or_default();
+                then(state);
+            },
+        );
     }
 
     pub(crate) fn open_usage(&mut self) {
@@ -2336,9 +2347,14 @@ impl AppState {
 
     /// Asks for the current window; the shown one stays (dimmed) until it answers.
     pub(crate) fn load_usage(&mut self) {
-        if !self.usage_access_requests().is_empty() {
-            return;
-        }
+        self.refresh_usage_requests(|state| {
+            if state.usage_page.requests.is_empty() {
+                state.load_usage_summary();
+            }
+        });
+    }
+
+    fn load_usage_summary(&mut self) {
         let now = chrono::Utc::now().timestamp_millis();
         let days = self.settings.usage_page.window_days;
         let window = if days <= 1 {
@@ -2442,18 +2458,15 @@ impl AppState {
                 )
             })
             .collect();
-        match self.answer_usage(answers) {
-            Ok(()) => {
-                self.settings = self.read_settings();
-                self.load_usage();
-            }
-            Err(e) => self.toast(
+        self.answer_usage(answers, |state, saved| match saved {
+            Ok(()) => state.reread_settings(|state| state.load_usage()),
+            Err(e) => state.toast(
                 t!("Could not save usage access"),
-                Some(e.to_string()),
+                Some(e),
                 true,
                 ochre_wire::source_control::Cta::None,
             ),
-        }
+        });
     }
 
     /// Ctrl+U, and `c` / `t` / `l` and Ctrl+Shift+1..4 while the page is open.
@@ -2632,13 +2645,15 @@ async fn refresh_limits(client: &ochre_client::Client, manual: bool) {
 }
 
 impl AppState {
-    pub(crate) fn answer_usage(&self, answers: Vec<(Provider, bool)>) -> Result<(), String> {
-        self.client
-            .call_blocking::<ochre_wire::method::UsageAccessAnswer>(ochre_wire::UsageAnswers {
-                answers,
-            })
-            .map(|_| ())
-            .map_err(|e| e.message())
+    pub(crate) fn answer_usage(
+        &self,
+        answers: Vec<(Provider, bool)>,
+        then: impl FnOnce(&mut AppState, Result<(), String>) + Send + 'static,
+    ) {
+        self.call_then::<ochre_wire::method::UsageAccessAnswer>(
+            ochre_wire::UsageAnswers { answers },
+            |state, saved| then(state, saved.map(|_| ())),
+        );
     }
 
     /// The models seen in usage, for the price editor's suggestions.

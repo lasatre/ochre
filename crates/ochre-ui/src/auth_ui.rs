@@ -459,15 +459,45 @@ impl AppState {
         let Some(target) = target_of_key(key) else {
             return;
         };
-        let s = self.auth_state(&target);
+        self.read_auth(key.to_owned(), target, None);
+    }
+
+    /// Reads one target's sign-in; an agent's methods are discovered first when asked.
+    pub(crate) fn read_auth(&mut self, key: String, target: Target, discover: Option<bool>) {
+        let client = self.client.clone();
+        let asked = target.clone();
+        self.ask_then(
+            async move {
+                if let (Some(refresh), Target::Agent(id)) = (discover, &asked) {
+                    let _ = client
+                        .call::<ochre_wire::method::AuthDiscover>(
+                            ochre_wire::auth::DiscoverParams {
+                                id: id.clone(),
+                                refresh,
+                            },
+                        )
+                        .await;
+                }
+                client
+                    .call::<ochre_wire::method::AuthStateMethod>(ochre_wire::auth::TargetParams {
+                        target: asked,
+                    })
+                    .await
+                    .unwrap_or_default()
+            },
+            move |state, s| state.apply_auth(&key, &target, s),
+        );
+    }
+
+    fn apply_auth(&mut self, key: &str, target: &Target, s: AuthState) {
         // A sign-in that ended changes the provider's status line too.
-        if let Target::Builtin(kind) = &target
+        if let Target::Builtin(kind) = target
             && !s.active()
             && self.auth_states.get(key).is_some_and(AuthState::active)
         {
             self.check_provider(*kind, false);
         }
-        let id = terminal_id(&target);
+        let id = terminal_id(target);
         if matches!(s.interaction, Interaction::Terminal) {
             // The host pushes the login terminal's screen once it is followed.
             if self.terminal_panes.screen(&id).is_none()
@@ -502,26 +532,30 @@ impl AppState {
             .map(|a| a.id.clone())
             .collect();
         for id in ids {
-            self.discover_auth(&id, false);
-            self.refresh_auth(&Target::Agent(id).key());
+            let target = Target::Agent(id);
+            self.read_auth(target.key(), target, Some(false));
         }
     }
 
     pub(crate) fn start_sign_in(&mut self, target: &Target) {
         let method = self.auth_method_picks.get(&target.key()).cloned();
-        let started =
-            self.call_engine::<ochre_wire::method::AuthStart>(ochre_wire::auth::StartParams {
+        self.engine_then::<ochre_wire::method::AuthStart>(
+            ochre_wire::auth::StartParams {
                 target: target.clone(),
                 method,
-            });
-        if let Err(e) = started {
-            self.toast(
-                t!("Provider sign-in failed. Try again."),
-                Some(e),
-                true,
-                ochre_wire::source_control::Cta::None,
-            );
-        }
+            },
+            false,
+            |state, started| {
+                if let Err(e) = started {
+                    state.toast(
+                        t!("Provider sign-in failed. Try again."),
+                        Some(e),
+                        true,
+                        ochre_wire::source_control::Cta::None,
+                    );
+                }
+            },
+        );
     }
 
     pub(crate) fn sign_out(&mut self, target: &Target) {

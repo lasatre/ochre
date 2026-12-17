@@ -242,13 +242,16 @@ impl AppState {
         let Some(project_id) = self.thread_project().map(|p| p.id.clone()) else {
             return;
         };
-        if let Ok(file) = self.call_text::<ochre_wire::method::ProjectFileRead>(
+        self.call_then::<ochre_wire::method::ProjectFileRead>(
             ochre_wire::projects::ProjectParams {
                 project_id: project_id.clone(),
             },
-        ) {
-            self.actions.files.insert(project_id, file);
-        }
+            move |state, file| {
+                if let Ok(file) = file {
+                    state.actions.files.insert(project_id, file);
+                }
+            },
+        );
     }
 
     /// The Run button's action: the last one run here, else the first that is not the setup

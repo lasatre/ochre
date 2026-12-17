@@ -575,6 +575,7 @@ mod tests {
     fn a_tab_runs_in_its_profiles_folder_and_incognito_keeps_no_history() {
         let mut state = crate::browser_ui::tests::state();
         let work = state.profile_add().expect("room");
+        state.rt.block_on(state.client.flush_settings());
         let thread = state.selected.clone().expect("thread");
         let open = |state: &mut AppState, profile: Option<&str>| {
             let tab = state
@@ -610,6 +611,8 @@ mod tests {
         let mut state = crate::browser_ui::tests::state();
         let work = state.profile_add().expect("room");
         state.profile_set_default(&work.id);
+        // The default is a setting; the host has it once the write is answered.
+        state.rt.block_on(state.client.flush_settings());
         let thread = state.selected.clone().expect("thread");
         let tab = state
             .client
@@ -624,6 +627,7 @@ mod tests {
     fn removing_a_profile_keeps_its_tabs_and_deletes_its_folder_after_them() {
         let mut state = crate::browser_ui::tests::state();
         let work = state.profile_add().expect("room");
+        state.rt.block_on(state.client.flush_settings());
         let thread = state.selected.clone().expect("thread");
         let tab = state
             .client

@@ -335,13 +335,19 @@ impl AppState {
         if ids.is_empty() {
             return;
         }
-        if let Err(e) = self.remove_themes(&ids) {
-            self.toast(
-                t!("Couldn\u{2019}t remove theme"),
-                Some(e),
-                true,
-                ochre_wire::source_control::Cta::None,
-            );
-        }
+        let client = self.client.clone();
+        self.ask_then(
+            async move { crate::client_calls::theme_calls::remove(&client, ids).await },
+            |state, result| {
+                if let Err(e) = result {
+                    state.toast(
+                        t!("Couldn\u{2019}t remove theme"),
+                        Some(e),
+                        true,
+                        ochre_wire::source_control::Cta::None,
+                    );
+                }
+            },
+        );
     }
 }

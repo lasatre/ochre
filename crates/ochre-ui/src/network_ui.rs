@@ -697,18 +697,19 @@ fn tunnel_draft(state: &mut AppState) -> &mut TunnelDialog {
 
 impl AppState {
     pub(crate) fn network_apply(&mut self, patch: Patch) {
-        self.access.network.error = self
-            .call_text::<ochre_wire::method::NetworkApply>(patch)
-            .err();
-        self.access.read_at = f64::NEG_INFINITY;
+        self.call_then::<ochre_wire::method::NetworkApply>(patch, |state, applied| {
+            state.access.network.error = applied.err();
+            state.access.read_at = f64::NEG_INFINITY;
+        });
     }
 
     fn network_toggle_list(&mut self) {
         self.access.network.expanded = !self.access.network.expanded;
         if self.access.network.expanded {
-            self.access.network.addresses = self
-                .call_text::<ochre_wire::method::NetworkAddresses>(ochre_wire::Empty {})
-                .unwrap_or_default();
+            self.call_then::<ochre_wire::method::NetworkAddresses>(
+                ochre_wire::Empty {},
+                |state, addresses| state.access.network.addresses = addresses.unwrap_or_default(),
+            );
         }
     }
 }

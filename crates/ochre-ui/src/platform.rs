@@ -139,7 +139,7 @@ impl crate::app::AppState {
     pub(crate) fn over_engine(ochre: ochre_engine::Ochre, rt: tokio::runtime::Handle) -> Self {
         let link = ochre_host::local::link(ochre.clone(), ochre_host::Scopes::owner(), &rt);
         let client = ochre_client::Client::over(link, &rt);
-        client.refresh_blocking();
+        rt.block_on(client.refresh());
         client.synced_blocking(Duration::from_secs(10));
         let platform = std::sync::Arc::new(NativePlatform::new(ochre.config().home.clone()));
         Self::new(client, platform, rt)

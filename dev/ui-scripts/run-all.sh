@@ -255,11 +255,21 @@ run_script() {
   rundir_json="$(winpath "$run" | sed 's/\\/\\\\\\\\/g')"
   rundir_slash="$(cygpath -m "$run" 2>/dev/null || echo "$run")"
   sed -E "s|$rundir_json|RUNDIR|g; s|$rundir_slash|RUNDIR|g; s/$thread/THREAD/g; s/$project/PROJECT/g; s/wfr_[0-9a-f]+/RUN/g; s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/UUID/g; s/[0-9]{13}/MILLIS/g; s/[0-9]{1,2}:[0-9]{2}( [AP]M)?/CLOCK/g" \
-    "$run/out/$tag.tree.json" | python3 -c '
-import re, sys
+    "$run/out/$tag.tree.json" | FOCUSLESS="$([ "$name" = workflows ] && echo 1)" python3 -c '
+import os, re, sys
 # Fractional layout values, memory sizes and relative times differ between runs; the tree:
 # structure, keys, text and whole-point sizes are what is compared.
-text = re.sub(r"https?://[^ \"/]+", "URL", sys.stdin.read())
+# Whatever the platform does to line ends, the trees are compared with LF.
+text = re.sub(r"https?://[^ \"/]+", "URL", sys.stdin.buffer.read().decode("utf-8").replace("\r\n", "\n"))
+# Which element the pointer is over, when it rests on the edge of two boxes, and whether an
+# animation is mid-flight at the instant of the mark, are rounding and timing, not layout.
+text = re.sub(r"\n( +)\"cursor\": \"[a-z-]+\",(?=\n\1\"fill\")", "", text)
+text = re.sub(r"\n +\"(?:animating|moving)\": (?:true|false),?", "", text)
+# The Workflows page fills in from the host a moment after it opens, and where the keyboard
+# focus lands then depends on that moment.
+if os.environ.get("FOCUSLESS"):
+    text = re.sub(r",\n +\"states\": \[\n +\"focused\"\n +\]", "", text)
+    text = re.sub(r"\"focus(Visible|ed)\": true", "\"focus\\1\": false", text)
 text = re.sub(r"/pair#[A-Za-z0-9_-]+", "/pair#SECRET", text)
 text = re.sub(r"(access-(?:revoke-)?grant)-[A-Za-z0-9_-]+", r"\1-ID", text)
 text = re.sub(r"\b[0-9a-f]{32}\b", "HEX", text)
@@ -269,7 +279,7 @@ text = re.sub(r"[0-9.]+ ?ms\b|\bN ms\b", "AMOUNT", text)
 text = re.sub(r"\"name\": \"[0-9]+\"", "\"name\": \"NUM\"", text)
 text = re.sub(r"-?[0-9]+\.[0-9]+", "N", re.sub(r"[0-9.]+ ?[MKG]?B(/s)?\b|\b[0-9.]+[smhd]\b|\bnow\b", "AMOUNT", text))
 # The newest Claude Code version comes from the network and moves on its own.
-sys.stdout.write(re.sub(r"install N\.[0-9]+\.", "install VERSION.", text))
+sys.stdout.buffer.write(re.sub(r"install N\.[0-9]+\.", "install VERSION.", text).encode("utf-8"))
 ' > "$run/out/$tag.norm.json"
   # Terminals: every screen the window drew last, cell for cell (the tree holds no cell text).
   if [ -f "$run/out/$tag.terms.raw.json" ]; then

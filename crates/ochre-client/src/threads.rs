@@ -415,7 +415,7 @@ impl Client {
         &self,
         project: Option<&ochre_core::ProjectId>,
     ) -> (ochre_core::ProviderKind, Option<String>, Option<String>) {
-        let asked = self.call_blocking::<method::NewThreadModelMethod>(
+        let asked = self.call_bounded::<method::NewThreadModelMethod>(
             ochre_wire::threads::NewThreadModelParams {
                 project: project.cloned(),
             },

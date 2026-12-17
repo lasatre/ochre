@@ -72,12 +72,38 @@ impl AppState {
 
     /// A link in the chat or a terminal. `force_system` is the Ctrl or ⌘ click.
     pub(crate) fn open_link(&mut self, url: &str, force_system: bool, tx: &mut Tx) {
+        if !force_system && self.settings.pull_request_links_open_in_app && !self.pr.projects_known
+        {
+            // The pull request check needs the repositories the host knows: ask once.
+            let (client, link) = (self.client.clone(), url.to_owned());
+            self.ask_with_tx(
+                async move {
+                    client
+                        .call::<ochre_wire::method::PrPageProjects>(ochre_wire::Empty {})
+                        .await
+                        .map(|p| p.projects)
+                        .unwrap_or_default()
+                },
+                move |state, tx, projects| {
+                    state.pr.projects = projects;
+                    state.pr.projects_known = true;
+                    state.open_link(&link, force_system, tx);
+                },
+            );
+            return;
+        }
         if !force_system && self.open_pull_request_link(url, tx) {
             return;
         }
-        if !force_system && self.open_issue_link(url, tx) {
+        if !force_system {
+            self.open_issue_link(url, force_system, tx);
             return;
         }
+        self.open_link_elsewhere(url, force_system, tx);
+    }
+
+    /// A link that is neither a pull request nor an issue the app opens itself.
+    pub(crate) fn open_link_elsewhere(&mut self, url: &str, force_system: bool, tx: &mut Tx) {
         if self.link_goes_to_app(url, force_system) {
             self.open_in_browser_tab(url.trim(), tx);
             return;

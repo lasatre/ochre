@@ -88,14 +88,24 @@ impl AppState {
                 return;
             }
         };
-        let project = match &repository {
-            Some(repository) => match cloned.or_else(|| self.project_for_repository(repository)) {
-                Some(project) => project,
-                None => {
-                    self.missing_repository(repository, url);
+        let project = match repository {
+            Some(repository) => {
+                if let Some(project) = cloned {
+                    self.place_link_prompt(project, prompt, None, provider, model);
                     return;
                 }
-            },
+                let url = url.to_owned();
+                self.project_for_repository_then(
+                    repository.clone(),
+                    move |state, found| match found {
+                        Some(project) => {
+                            state.place_link_prompt(project, prompt, None, provider, model)
+                        }
+                        None => state.missing_repository(&repository, &url),
+                    },
+                );
+                return;
+            }
             None => match self.link_project() {
                 Some(project) => project,
                 None => {
@@ -118,31 +128,66 @@ impl AppState {
         cloned: Option<ProjectId>,
         pull_request: PullRequest,
         prompt: Option<LinkedPrompt>,
-        tx: &mut Tx,
+        _tx: &mut Tx,
+    ) {
+        let repository = &pull_request.repository;
+        let name = format!("{}/{}", repository.owner, repository.name);
+        let (client, url) = (self.client.clone(), url.to_owned());
+        let params = ochre_wire::pr_watch::LinkedParams {
+            repository: name.clone(),
+            number: pull_request.number,
+        };
+        self.ask_with_tx(
+            async move {
+                client
+                    .call::<ochre_wire::method::ThreadLinkedToPullRequest>(params)
+                    .await
+                    .ok()
+                    .and_then(|found| found.thread_id)
+            },
+            move |state, tx, linked| match linked {
+                Some(thread) => {
+                    state.select_thread(thread, tx);
+                    if let Some(prompt) = prompt {
+                        state.warn_hidden_characters(prompt.hidden_characters);
+                        state.place_thread_prompt(prompt.text);
+                    }
+                }
+                None => state.offer_pull_request_checkout(&url, cloned, pull_request, prompt),
+            },
+        );
+    }
+
+    fn offer_pull_request_checkout(
+        &mut self,
+        url: &str,
+        cloned: Option<ProjectId>,
+        pull_request: PullRequest,
+        prompt: Option<LinkedPrompt>,
     ) {
         let repository = pull_request.repository.clone();
         let name = format!("{}/{}", repository.owner, repository.name);
-        if let Some(thread) = self
-            .call_text::<ochre_wire::method::ThreadLinkedToPullRequest>(
-                ochre_wire::pr_watch::LinkedParams {
-                    repository: name.clone(),
-                    number: pull_request.number,
-                },
-            )
-            .ok()
-            .and_then(|found| found.thread_id)
-        {
-            self.select_thread(thread, tx);
-            if let Some(prompt) = prompt {
-                self.warn_hidden_characters(prompt.hidden_characters);
-                self.place_thread_prompt(prompt.text);
-            }
-            return;
-        }
-        let Some(project) = cloned.or_else(|| self.project_for_repository(&repository)) else {
-            self.missing_repository(&repository, url);
+        let Some(project) = cloned else {
+            let url = url.to_owned();
+            self.project_for_repository_then(repository.clone(), move |state, found| match found {
+                Some(project) => {
+                    state.offer_checkout_in(project, &name, pull_request.number, prompt)
+                }
+                None => state.missing_repository(&repository, &url),
+            });
             return;
         };
+        self.offer_checkout_in(project, &name, pull_request.number, prompt);
+    }
+
+    /// The offer to check a pull request out, once the project that holds it is known.
+    fn offer_checkout_in(
+        &mut self,
+        project: ProjectId,
+        name: &str,
+        number: u64,
+        prompt: Option<LinkedPrompt>,
+    ) {
         // Checking out runs the project's setup action on the pull request's code, so a link
         // alone never starts it.
         if let Some(prompt) = &prompt {
@@ -151,7 +196,7 @@ impl AppState {
         self.toast_with(
             t!(
                 "Check out {pullRequest}?",
-                pullRequest = format!("{name}#{}", pull_request.number)
+                pullRequest = format!("{name}#{number}")
             ),
             Some(t!(
                 "This puts the pull request's code in a new worktree and runs your project's setup script on it."
@@ -161,12 +206,23 @@ impl AppState {
                 t!("Check out"),
                 ToastAction::CheckOutPullRequest {
                     project,
-                    repository: name.clone(),
-                    number: pull_request.number,
+                    repository: name.to_owned(),
+                    number,
                     prompt,
                 },
             )],
         );
+    }
+
+    /// The project whose primary remote is this repository, once the host says.
+    fn project_for_repository_then(
+        &self,
+        repository: Repository,
+        then: impl FnOnce(&mut AppState, Option<ProjectId>) + Send + 'static,
+    ) {
+        self.call_then::<ochre_wire::method::ProjectForRepository>(repository, |state, found| {
+            then(state, found.ok().and_then(|f| f.project_id));
+        });
     }
 
     /// The linked prompt in the composer of the thread that is open.

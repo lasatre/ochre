@@ -652,3 +652,194 @@ async fn an_owner_that_starts_late_is_found_by_the_backoff() {
     with_limit("first sync", client.synced()).await;
     assert!(client.connection().is_connected());
 }
+
+/// A project whose folder holds `a.txt`, and a thread in it.
+async fn project_with_file(ochre: &Ochre, folder: &std::path::Path) -> (ProjectId, ThreadId) {
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "hello").unwrap();
+    let project = ProjectId::new();
+    ochre
+        .dispatch(Command::CreateProject {
+            project_id: project.clone(),
+            name: "files".into(),
+            root: folder.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap();
+    let thread = make_thread(ochre, &project).await;
+    (project, thread)
+}
+
+#[tokio::test]
+async fn both_links_show_a_threads_messages_in_the_same_order() {
+    let mut seen = Vec::new();
+    for link in [Link::Local, Link::Ws] {
+        let (_home, ochre) = engine().await;
+        let project = make_project(&ochre, "order").await;
+        let thread = make_thread(&ochre, &project).await;
+        let (client, _proxy) = client(link, &ochre).await;
+        with_limit("first sync", client.synced()).await;
+        let _watch = client.watch(&thread);
+        with_limit("thread", client.thread_ready(&thread)).await;
+        for text in ["one", "two", "three"] {
+            with_limit("send", client.send_message(&thread, text))
+                .await
+                .unwrap();
+        }
+        until(&client, "the three messages", |c| {
+            c.thread(&thread).is_some_and(|t| {
+                t.items
+                    .iter()
+                    .filter(|i| matches!(i.kind, ochre_core::ItemKind::UserMessage { .. }))
+                    .count()
+                    == 3
+            })
+        })
+        .await;
+        let texts: Vec<String> = client
+            .thread(&thread)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                ochre_core::ItemKind::UserMessage { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        seen.push((link, texts));
+    }
+    assert_eq!(seen[0].1, ["one", "two", "three"], "{:?}", seen[0].0);
+    assert_eq!(
+        seen[0].1, seen[1].1,
+        "{:?} against {:?}",
+        seen[0].0, seen[1].0
+    );
+}
+
+#[tokio::test]
+async fn both_links_read_files_inside_a_workspace_and_refuse_outside_it() {
+    for link in [Link::Local, Link::Ws] {
+        let (home, ochre) = engine().await;
+        let (_project, thread) = project_with_file(&ochre, &home.path().join("work")).await;
+        let (client, _proxy) = client(link, &ochre).await;
+        with_limit("first sync", client.synced()).await;
+        let read = with_limit(
+            "read",
+            client.call_raw("file_read", json!({ "thread_id": thread, "path": "a.txt" })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(read["contents"], "hello", "{link:?}");
+        let list = with_limit(
+            "list",
+            client.call_raw("file_list", json!({ "thread_id": thread })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(list[0]["path"], "a.txt", "{link:?}");
+        let tree = with_limit(
+            "tree",
+            client.call_raw("workspace_tree", json!({ "thread": thread })),
+        )
+        .await
+        .unwrap();
+        assert!(tree.to_string().contains("a.txt"), "{link:?} {tree}");
+        let outside = with_limit(
+            "outside",
+            client.call_raw(
+                "file_read",
+                json!({ "thread_id": thread, "path": "../secret" }),
+            ),
+        )
+        .await;
+        assert!(outside.is_err(), "{link:?} {outside:?}");
+    }
+}
+
+#[tokio::test]
+async fn both_links_open_resize_and_close_a_terminal() {
+    for link in [Link::Local, Link::Ws] {
+        let (home, ochre) = engine().await;
+        let (_project, thread) = project_with_file(&ochre, &home.path().join("term")).await;
+        let (client, _proxy) = client(link, &ochre).await;
+        with_limit("first sync", client.synced()).await;
+        with_limit("open", client.terminal_open(&thread, "term-1", 60, 12))
+            .await
+            .unwrap();
+        let mut updates = client.listen();
+        with_limit("the first screen", async {
+            while client.terminal(&thread, "term-1").is_none() {
+                let _ = updates.recv().await;
+            }
+        })
+        .await;
+        let screen = client.terminal(&thread, "term-1").unwrap().screen;
+        assert_eq!((screen.cols, screen.rows), (60, 12), "{link:?}");
+        client.terminal_input(
+            &thread,
+            "term-1",
+            ochre_client::TerminalInput::Resize { cols: 90, rows: 20 },
+        );
+        with_limit("the resized screen", async {
+            while client
+                .terminal(&thread, "term-1")
+                .is_none_or(|t| t.screen.cols != 90)
+            {
+                let _ = updates.recv().await;
+            }
+        })
+        .await;
+        let ids = with_limit("ids", client.terminal_ids(&thread))
+            .await
+            .unwrap();
+        assert_eq!(ids, ["term-1"], "{link:?}");
+        with_limit("close", client.terminal_close(&thread, "term-1"))
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_links_keep_the_same_preview_tabs() {
+    for link in [Link::Local, Link::Ws] {
+        let (_home, ochre) = engine().await;
+        let (client, _proxy) = client(link, &ochre).await;
+        with_limit("first sync", client.synced()).await;
+        let thread = ThreadId::new();
+        let opened = {
+            let (client, thread) = (client.clone(), thread.clone());
+            tokio::task::spawn_blocking(move || {
+                client.preview_open(&thread, Some("localhost:3000/app"), None)
+            })
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(
+            opened.nav.url(),
+            Some("http://localhost:3000/app"),
+            "{link:?}"
+        );
+        assert_eq!(client.preview_tabs(&thread).len(), 1, "{link:?}");
+        let bad = {
+            let (client, thread) = (client.clone(), thread.clone());
+            tokio::task::spawn_blocking(move || {
+                client.preview_open(&thread, Some("ftp://no"), None)
+            })
+            .await
+            .unwrap()
+        };
+        assert!(bad.is_err(), "{link:?}");
+        // Another view of the host's tabs sees the one this client opened.
+        let view = with_limit("tabs", client.call::<method::PreviewTabsRead>(Empty {}))
+            .await
+            .unwrap();
+        assert_eq!(view.tabs.len(), 1, "{link:?}");
+        assert_eq!(view.revision, ochre.preview_revision(), "{link:?}");
+        client.preview_close(&thread, Some(&opened.tab_id));
+        until(&client, "the tab to close", |c| {
+            c.preview_tabs(&thread).is_empty()
+        })
+        .await;
+    }
+}

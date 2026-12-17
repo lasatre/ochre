@@ -161,10 +161,9 @@ impl AppState {
                         &d.summary.key,
                     )
                 });
-                let threads = linked
-                    .as_ref()
-                    .map(|i| self.linked_issue_threads(i))
-                    .unwrap_or_default();
+                if let Some(identity) = &linked {
+                    self.load_linked_threads(&key, identity);
+                }
                 let Some(view) = self.issue_view_mut(&key) else {
                     return;
                 };
@@ -174,7 +173,6 @@ impl AppState {
                         view.older_cursor = d.comments_cursor.clone();
                         view.detail = Some(d);
                         view.load = Load::Loaded;
-                        view.linked_threads = threads;
                     }
                     Err(e) => {
                         view.load = Load::Failed(issue_error(&e));
@@ -311,11 +309,23 @@ impl AppState {
         }) else {
             return;
         };
-        let threads = self.linked_issue_threads(&identity);
-        if let Some(view) = self.issue_view_mut(key) {
-            view.linked_threads = threads;
-        }
+        self.load_linked_threads(key, &identity);
         self.refresh_thread_after_link();
+    }
+
+    /// Asks which threads an issue is linked to, most recently active first.
+    fn load_linked_threads(&mut self, key: &str, identity: &str) {
+        let key = key.to_owned();
+        self.call_then::<ochre_wire::method::LinkedIssueThreads>(
+            ochre_wire::issues::service::IdentityParams {
+                identity: identity.to_owned(),
+            },
+            move |state, threads| {
+                if let Some(view) = state.issue_view_mut(&key) {
+                    view.linked_threads = threads.map(|t| t.threads).unwrap_or_default();
+                }
+            },
+        );
     }
 
     pub(crate) fn load_older_comments(&mut self, key: &str) {
@@ -599,23 +609,39 @@ impl AppState {
     /// An issue link opens in the app when a project here holds its repository or team (T3's
     /// `useOpenIssueLink`); Ctrl and middle clicks never come here. From a thread it is a tab of
     /// the right panel; elsewhere it is selected on the issues page.
-    pub(crate) fn open_issue_link(&mut self, url: &str, _tx: &mut Tx) -> bool {
+    pub(crate) fn open_issue_link(&mut self, url: &str, force_system: bool, _tx: &mut Tx) {
         let preferred = self
             .selected
             .as_ref()
             .and_then(|t| Some(self.summary_of(t)?.thread.project_id.clone()));
-        let Some(target) = self.issue_link_target(url, preferred.as_ref()) else {
-            return false;
+        let (client, link) = (self.client.clone(), url.to_owned());
+        let params = ochre_wire::issues::service::LinkTargetParams {
+            url: url.to_owned(),
+            preferred,
         };
-        let r = Ref {
-            project_id: target.project_id,
-            tracker: target.tracker,
-            host: Some(target.host),
-            scope: target.scope,
-            key: target.key,
-        };
-        self.open_issue_ref(r);
-        true
+        // The host decides; a link it does not know opens like any other.
+        self.ask_with_tx(
+            async move {
+                client
+                    .call::<ochre_wire::method::IssueLinkTarget>(params)
+                    .await
+                    .ok()
+                    .and_then(|t| t.resolved)
+            },
+            move |state, tx, target| match target {
+                Some(target) => {
+                    let r = Ref {
+                        project_id: target.project_id,
+                        tracker: target.tracker,
+                        host: Some(target.host),
+                        scope: target.scope,
+                        key: target.key,
+                    };
+                    state.open_issue_ref(r);
+                }
+                None => state.open_link_elsewhere(&link, force_system, tx),
+            },
+        );
     }
 
     pub(crate) fn open_issue_ref(&mut self, r: Ref) {

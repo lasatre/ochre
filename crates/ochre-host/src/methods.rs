@@ -182,7 +182,9 @@ mod handlers {
 
     pub async fn bootstrap(ctx: &Ctx, _: Empty) -> Result<Slices, WireError> {
         let policy = ctx.ochre.managed_policy();
+        let scratch = on_facade(ctx, scratch_of).await?;
         Ok(Slices {
+            scratch,
             cleanup_report: ctx.ochre.cleanup_report(),
             keybindings: (*ctx.ochre.keybindings()).clone(),
             custom_themes: (*ctx.ochre.custom_themes()).clone(),
@@ -953,6 +955,16 @@ mod handlers {
     }
 
     /// Runs a blocking facade read (disk, git) off the async workers.
+    fn scratch_of(o: Ochre) -> ochre_wire::scratch::ScratchState {
+        let available = o.scratch_root().is_some();
+        ochre_wire::scratch::ScratchState {
+            available,
+            project_id: available
+                .then(|| o.scratch_project().map(|p| p.id))
+                .flatten(),
+        }
+    }
+
     async fn on_facade<T: Send + 'static>(
         ctx: &Ctx,
         read: impl FnOnce(Ochre) -> T + Send + 'static,
@@ -1161,16 +1173,7 @@ mod handlers {
         ctx: &Ctx,
         _: Empty,
     ) -> Result<ochre_wire::scratch::ScratchState, WireError> {
-        on_facade(ctx, |o| {
-            let available = o.scratch_root().is_some();
-            ochre_wire::scratch::ScratchState {
-                available,
-                project_id: available
-                    .then(|| o.scratch_project().map(|p| p.id))
-                    .flatten(),
-            }
-        })
-        .await
+        on_facade(ctx, scratch_of).await
     }
 
     pub async fn scratch_ensure(

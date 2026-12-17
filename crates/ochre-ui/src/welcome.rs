@@ -685,22 +685,28 @@ impl AppState {
     }
 
     fn complete_onboarding(&mut self) {
-        self.try_complete_onboarding();
+        self.try_complete_onboarding(|_, _| {});
     }
 
-    /// Saves that setup is done; false (settings as they were) when the save failed.
-    pub(crate) fn try_complete_onboarding(&mut self) -> bool {
+    /// Saves that setup is done, then tells `then` whether it was (on a failed save the settings
+    /// are as the host has them).
+    pub(crate) fn try_complete_onboarding(
+        &mut self,
+        then: impl FnOnce(&mut AppState, bool) + Send + 'static,
+    ) {
         if self.settings.onboarding_completed_at.is_some() {
-            return true;
+            then(self, true);
+            return;
         }
         self.settings.onboarding_completed_at =
             Some(ochre_wire::thread_notify::iso(crate::view::now_millis()));
-        self.save_settings();
-        if self.settings_error.take().is_some() {
-            self.settings = self.read_settings();
-            return false;
-        }
-        true
+        self.save_settings_then(|state, saved| match saved {
+            Ok(()) => then(state, true),
+            Err(_) => {
+                state.settings = state.client.settings();
+                then(state, false);
+            }
+        });
     }
 
     pub(crate) fn welcome_toggle_more(&mut self) {
@@ -812,21 +818,23 @@ impl AppState {
                 agent.label.clone()
             }
         };
-        self.save_settings();
-        if let Some(error) = self.settings_error.take() {
-            self.toast(
-                t!("Could not turn on {agent}", agent = name),
-                Some(error),
-                true,
-                ochre_wire::source_control::Cta::None,
-            );
-            self.settings = self.read_settings();
-            return;
-        }
-        match target {
-            Target::Builtin(kind) => self.check_provider(*kind, true),
-            Target::Agent(_) => self.check_acp_agents(),
-        }
+        let target = target.clone();
+        self.save_settings_then(move |state, saved| {
+            if let Err(error) = saved {
+                state.toast(
+                    t!("Could not turn on {agent}", agent = name),
+                    Some(error),
+                    true,
+                    ochre_wire::source_control::Cta::None,
+                );
+                state.settings = state.client.settings();
+                return;
+            }
+            match &target {
+                Target::Builtin(kind) => state.check_provider(*kind, true),
+                Target::Agent(_) => state.check_acp_agents(),
+            }
+        });
     }
 }
 

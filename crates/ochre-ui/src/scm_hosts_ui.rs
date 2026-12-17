@@ -76,15 +76,18 @@ impl AppState {
         } else {
             self.extra.scm.token.text.trim().to_owned()
         };
-        self.extra.scm.message = self
-            .call_text::<ochre_wire::method::ScmSaveToken>(ochre_wire::scm_hosts::SaveToken {
+        self.extra.scm.token.replace_text("");
+        self.call_then::<ochre_wire::method::ScmSaveToken>(
+            ochre_wire::scm_hosts::SaveToken {
                 host: host.to_owned(),
                 token,
-            })
-            .err();
-        self.extra.scm.token.replace_text("");
-        self.extra.scm.scanning = false;
-        self.scan_scm_hosts();
+            },
+            |state, saved| {
+                state.extra.scm.message = saved.err();
+                state.extra.scm.scanning = false;
+                state.scan_scm_hosts();
+            },
+        );
     }
 }
 

@@ -184,14 +184,41 @@ impl AppState {
         };
         let cwd = self.thread_cwd(&thread_id).unwrap_or_default();
         // A thread whose own folder is no repository (a project folder holding repositories)
-        // reads its first repository; the picker changes it.
-        let repository = (!in_git_folder(std::path::Path::new(&cwd)))
-            .then(|| {
-                self.thread_repositories(&thread_id)
-                    .first()
-                    .map(|r| r.path.clone())
-            })
-            .flatten();
+        // reads its first repository; the picker changes it. The host lists them.
+        if in_git_folder(std::path::Path::new(&cwd)) {
+            self.open_diff_in(thread_id, cwd, None, source, selected_file, tx);
+            return;
+        }
+        let client = self.client.clone();
+        let asked = thread_id.clone();
+        self.ask_with_tx(
+            async move {
+                client
+                    .call::<ochre_wire::method::ThreadRepositories>(ochre_wire::ThreadParams {
+                        thread_id: asked,
+                    })
+                    .await
+                    .ok()
+                    .and_then(|found| found.folders.first().map(|r| r.path.clone()))
+            },
+            move |state, tx, repository| {
+                // The person went to another thread while the host answered.
+                if state.selected.as_ref() == Some(&thread_id) {
+                    state.open_diff_in(thread_id, cwd, repository, source, selected_file, tx);
+                }
+            },
+        );
+    }
+
+    fn open_diff_in(
+        &mut self,
+        thread_id: ThreadId,
+        cwd: String,
+        repository: Option<String>,
+        source: Option<DiffSource>,
+        selected_file: Option<usize>,
+        tx: &mut Tx,
+    ) {
         let git = in_git_folder(std::path::Path::new(repository.as_deref().unwrap_or(&cwd)));
         let mut source = source
             .or_else(|| self.diff_sources.get(&thread_id).cloned())

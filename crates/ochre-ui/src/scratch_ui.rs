@@ -46,22 +46,25 @@ pub(crate) fn dashed_message() -> &'static Icon {
 impl AppState {
     /// Asks whether this home allows threads without a project (once; runs git).
     pub(crate) fn probe_scratch(&mut self) {
-        let state = self
-            .call_text::<ochre_wire::method::ScratchStateRead>(ochre_wire::Empty {})
-            .unwrap_or_default();
+        let state = self.client.slices().scratch.clone();
         self.scratch.available = state.available;
         self.scratch.id = state.project_id;
     }
 
     /// Finds the project in the list; call after `projects` changes.
     pub(crate) fn sync_scratch_id(&mut self) {
-        self.scratch.id = if self.scratch.available {
-            self.call_text::<ochre_wire::method::ScratchStateRead>(ochre_wire::Empty {})
-                .ok()
-                .and_then(|state| state.project_id)
-        } else {
-            None
-        };
+        if !self.scratch.available {
+            self.scratch.id = None;
+            return;
+        }
+        self.call_then::<ochre_wire::method::ScratchStateRead>(
+            ochre_wire::Empty {},
+            |state, answer| {
+                if let Ok(answer) = answer {
+                    state.scratch.id = answer.project_id;
+                }
+            },
+        );
     }
 
     pub(crate) fn is_scratch(&self, id: &ProjectId) -> bool {
@@ -106,7 +109,7 @@ impl AppState {
             Ok(project_id) => {
                 self.scratch.available = true;
                 self.projects = self.read_projects();
-                self.sync_scratch_id();
+                self.scratch.id = Some(project_id.clone());
                 self.new_thread(project_id);
             }
             Err(error) => self.toast(

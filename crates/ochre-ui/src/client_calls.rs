@@ -5,33 +5,15 @@ use crate::app::AppState;
 use ochre_wire::Method;
 
 impl AppState {
-    /// A call that changes the themes: the slices are read again before it returns, so the next
-    /// read of the library sees the change.
-    pub(crate) fn call_then_refresh<M: Method>(
+    /// Runs `work` off the UI thread and hands its answer to `then` on it.
+    pub(crate) fn ask_then<T: Send + 'static>(
         &self,
-        params: M::Params,
-    ) -> Result<M::Result, String> {
-        let result = self
-            .client
-            .call_blocking::<M>(params)
-            .map_err(|e| e.message());
-        self.client.refresh_blocking();
-        result
-    }
-}
-
-impl AppState {
-    /// Asks the host off the UI thread and hands the answer to `then` on it, with the host's own
-    /// message as the error.
-    pub(crate) fn call_then<M: Method + 'static>(
-        &self,
-        params: M::Params,
-        then: impl FnOnce(&mut AppState, Result<M::Result, String>) + Send + 'static,
+        work: impl std::future::Future<Output = T> + Send + 'static,
+        then: impl FnOnce(&mut AppState, T) + Send + 'static,
     ) {
-        let client = self.client.clone();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
         let _call = self.rt.spawn(async move {
-            let answer = client.call::<M>(params).await.map_err(|e| e.message());
+            let answer = work.await;
             let apply: Box<dyn FnOnce(&mut AppState) + Send> =
                 Box::new(move |state| then(state, answer));
             if sender.send(crate::app::Incoming::Settings(apply)).is_ok() {
@@ -40,177 +22,190 @@ impl AppState {
         });
     }
 
-    /// A blocking call whose error is the host's own message.
-    pub(crate) fn call_text<M: Method>(&self, params: M::Params) -> Result<M::Result, String> {
-        self.client
-            .call_blocking::<M>(params)
-            .map_err(|e| e.message())
-    }
-
-    /// A blocking call whose error reads as the engine's own `Display` did: command errors
-    /// carry their kind in front.
-    pub(crate) fn call_engine<M: Method>(&self, params: M::Params) -> Result<M::Result, String> {
-        self.client
-            .call_blocking::<M>(params)
-            .map_err(|e| engine_text(&e))
-    }
-
-    pub(crate) fn auth_state(
+    /// [`Self::ask_then`] for a follow-up that needs the window's event handle.
+    pub(crate) fn ask_with_tx<T: Send + 'static>(
         &self,
-        target: &ochre_wire::auth::Target,
-    ) -> ochre_wire::auth::AuthState {
-        self.call_text::<ochre_wire::method::AuthStateMethod>(ochre_wire::auth::TargetParams {
-            target: target.clone(),
-        })
-        .unwrap_or_default()
-    }
-
-    pub(crate) fn discover_auth(&self, id: &str, refresh: bool) {
-        let _ =
-            self.call_text::<ochre_wire::method::AuthDiscover>(ochre_wire::auth::DiscoverParams {
-                id: id.to_owned(),
-                refresh,
-            });
-    }
-
-    pub(crate) fn cancel_sign_in(&self, target: &ochre_wire::auth::Target) {
-        let _ = self.call_text::<ochre_wire::method::AuthCancel>(ochre_wire::auth::TargetParams {
-            target: target.clone(),
+        work: impl std::future::Future<Output = T> + Send + 'static,
+        then: impl FnOnce(&mut AppState, &mut rune::Tx, T) + Send + 'static,
+    ) {
+        let (sender, wake) = (self.sender.clone(), self.wake.clone());
+        let _call = self.rt.spawn(async move {
+            let answer = work.await;
+            let apply: crate::app::WithTx = Box::new(move |state, tx| then(state, tx, answer));
+            if sender.send(crate::app::Incoming::WithTx(apply)).is_ok() {
+                wake();
+            }
         });
     }
 
+    /// Asks the host off the UI thread and hands the answer to `then` on it, with the host's own
+    /// message as the error.
+    pub(crate) fn call_then<M: Method + 'static>(
+        &self,
+        params: M::Params,
+        then: impl FnOnce(&mut AppState, Result<M::Result, String>) + Send + 'static,
+    ) {
+        let client = self.client.clone();
+        self.ask_then(
+            async move { client.call::<M>(params).await.map_err(|e| e.message()) },
+            then,
+        );
+    }
+
+    /// [`Self::call_then`] with the error as the engine's own `Display` wrote it (command errors
+    /// carry their kind in front); `refresh` reads the slices again before `then` runs, so what
+    /// the call changed is what `then` sees.
+    pub(crate) fn engine_then<M: Method + 'static>(
+        &self,
+        params: M::Params,
+        refresh: bool,
+        then: impl FnOnce(&mut AppState, Result<M::Result, String>) + Send + 'static,
+    ) {
+        let client = self.client.clone();
+        self.ask_then(
+            async move {
+                let answer = client.call::<M>(params).await.map_err(|e| engine_text(&e));
+                if refresh {
+                    client.refresh().await;
+                }
+                answer
+            },
+            then,
+        );
+    }
+
+    pub(crate) fn cancel_sign_in(&self, target: &ochre_wire::auth::Target) {
+        self.call_then::<ochre_wire::method::AuthCancel>(
+            ochre_wire::auth::TargetParams {
+                target: target.clone(),
+            },
+            |_, _| {},
+        );
+    }
+
     pub(crate) fn answer_sign_in_link(&self, target: &ochre_wire::auth::Target, accepted: bool) {
-        let _ =
-            self.call_text::<ochre_wire::method::AuthAnswerLink>(ochre_wire::auth::AnswerLink {
+        self.call_then::<ochre_wire::method::AuthAnswerLink>(
+            ochre_wire::auth::AnswerLink {
                 target: target.clone(),
                 accepted,
-            });
+            },
+            |_, _| {},
+        );
     }
 
-    pub(crate) fn install_theme(
-        &self,
-        theme: ochre_wire::themes::Theme,
-    ) -> Result<ochre_wire::themes::Theme, String> {
-        self.call_then_refresh::<ochre_wire::method::ThemeInstall>(theme)
-    }
-
-    pub(crate) fn update_theme(
-        &self,
-        theme: ochre_wire::themes::Theme,
-    ) -> Result<ochre_wire::themes::Theme, String> {
-        self.call_then_refresh::<ochre_wire::method::ThemeUpdate>(theme)
-    }
-
-    pub(crate) fn remove_themes(&self, ids: &[String]) -> Result<(), String> {
-        self.call_then_refresh::<ochre_wire::method::ThemesRemove>(ochre_wire::themes::ThemeIds {
-            ids: ids.to_vec(),
-        })
-        .map(|_| ())
-    }
-
-    pub(crate) fn use_theme(&self, id: &str) -> Result<ochre_wire::themes::Theme, String> {
-        self.call_then_refresh::<ochre_wire::method::ThemeUse>(ochre_wire::IdParams {
-            id: id.to_owned(),
-        })
-    }
-
+    /// Saves a keybinding and tells `then` how it went; the rules stay as they were until the
+    /// host answers.
     pub(crate) fn upsert_keybinding(
         &self,
         rule: &ochre_wire::keybindings::Rule,
         replace: Option<&ochre_wire::keybindings::Rule>,
-    ) -> Result<(), String> {
-        let saved = self
-            .client
-            .call_blocking::<ochre_wire::method::KeybindingUpsert>(
-                ochre_wire::keybindings::Upsert {
-                    rule: rule.clone(),
-                    replace: replace.cloned(),
-                },
-            )
-            .map_err(|e| e.message())?;
-        self.client.set_keybindings(saved);
-        Ok(())
+        then: impl FnOnce(&mut AppState, Result<(), String>) + Send + 'static,
+    ) {
+        self.call_then::<ochre_wire::method::KeybindingUpsert>(
+            ochre_wire::keybindings::Upsert {
+                rule: rule.clone(),
+                replace: replace.cloned(),
+            },
+            move |state, saved| {
+                let done = saved.map(|saved| state.client.set_keybindings(saved));
+                then(state, done);
+            },
+        );
     }
 
     pub(crate) fn remove_keybinding(
         &self,
         rule: &ochre_wire::keybindings::Rule,
-    ) -> Result<(), String> {
-        let saved = self
-            .client
-            .call_blocking::<ochre_wire::method::KeybindingRemove>(rule.clone())
-            .map_err(|e| e.message())?;
-        self.client.set_keybindings(saved);
-        Ok(())
+        then: impl FnOnce(&mut AppState, Result<(), String>) + Send + 'static,
+    ) {
+        self.call_then::<ochre_wire::method::KeybindingRemove>(
+            rule.clone(),
+            move |state, saved| {
+                let done = saved.map(|saved| state.client.set_keybindings(saved));
+                then(state, done);
+            },
+        );
     }
 }
 
 impl AppState {
-    /// The effective settings, read from the host again so a change just made is in it.
-    pub(crate) fn read_settings(&self) -> ochre_wire::settings::Settings {
-        self.clear_host_reads();
-        self.client.refresh_blocking();
-        self.client.settings()
+    /// Reads the slices again, then takes the effective settings they hold (what a change just
+    /// made is in them) and runs `then`.
+    pub(crate) fn reread_settings(&self, then: impl FnOnce(&mut AppState) + Send + 'static) {
+        let client = self.client.clone();
+        self.ask_then(async move { client.refresh().await }, move |state, ()| {
+            state.clear_host_reads();
+            if state.settings_writes == 0 {
+                state.settings = state.client.settings();
+            }
+            then(state);
+        });
     }
 
-    /// Saves `self.settings`; the error is what the page shows.
-    pub(crate) fn update_settings_via_client(&mut self) -> Result<(), String> {
-        self.client
-            .update_settings_blocking(self.settings.clone())
-            .map_err(|e| e.message())
-    }
-
-    pub(crate) fn secret_present(&self, name: &str) -> bool {
-        secret_present(&self.client, name)
-    }
-
-    pub(crate) fn secret_set(&self, name: &str, value: &str) -> Result<(), String> {
-        secret_set(&self.client, name, value)
-    }
-
-    pub(crate) fn secret_remove(&self, name: &str) -> Result<(), String> {
-        secret_remove(&self.client, name)
+    /// Writes `self.settings`, in order with the writes before it, and tells `then` how it went.
+    /// A refused write has read the host's settings again by then.
+    pub(crate) fn write_settings(
+        &mut self,
+        then: impl FnOnce(&mut AppState, Result<(), String>) + Send + 'static,
+    ) {
+        let write = self.client.update_settings(self.settings.clone());
+        self.settings_writes += 1;
+        self.ask_then(
+            async move { write.await.map_err(|e| e.message()) },
+            move |state, saved| {
+                state.settings_writes = state.settings_writes.saturating_sub(1);
+                then(state, saved);
+            },
+        );
     }
 }
 
-pub(crate) fn secret_present(client: &ochre_client::Client, name: &str) -> bool {
-    client
-        .call_blocking::<ochre_wire::method::SecretHas>(ochre_wire::SecretName {
-            name: name.to_owned(),
-        })
-        .is_ok_and(|p| p.present)
+/// One change to the host's secrets.
+pub(crate) enum SecretOp {
+    Set(String, String),
+    Remove(String),
+    /// Gives `to` the value `from` holds, when it holds one.
+    Copy(String, String),
 }
 
-pub(crate) fn secret_set(
+/// Runs the changes in order, each after the one before it; the first error is the answer, and
+/// a failed change does not stop the ones after it.
+pub(crate) async fn secrets(
     client: &ochre_client::Client,
-    name: &str,
-    value: &str,
+    ops: Vec<SecretOp>,
 ) -> Result<(), String> {
-    client
-        .call_blocking::<ochre_wire::method::SecretSetMethod>(ochre_wire::SecretSet {
-            name: name.to_owned(),
-            value: value.to_owned(),
-        })
-        .map(|_| ())
-        .map_err(|e| e.message())
+    let mut first = Ok(());
+    for op in ops {
+        let done = match op {
+            SecretOp::Set(name, value) => client
+                .call::<ochre_wire::method::SecretSetMethod>(ochre_wire::SecretSet { name, value })
+                .await
+                .map(|_| ()),
+            SecretOp::Remove(name) => client
+                .call::<ochre_wire::method::SecretRemove>(ochre_wire::SecretName { name })
+                .await
+                .map(|_| ()),
+            SecretOp::Copy(from, to) => client
+                .call::<ochre_wire::method::SecretCopyMethod>(ochre_wire::SecretCopy { from, to })
+                .await
+                .map(|_| ()),
+        };
+        if let Err(e) = done
+            && first.is_ok()
+        {
+            first = Err(e.message());
+        }
+    }
+    first
 }
 
-pub(crate) fn secret_remove(client: &ochre_client::Client, name: &str) -> Result<(), String> {
+/// Whether the host holds a secret called `name`.
+pub(crate) async fn secret_present(client: &ochre_client::Client, name: &str) -> bool {
     client
-        .call_blocking::<ochre_wire::method::SecretRemove>(ochre_wire::SecretName {
+        .call::<ochre_wire::method::SecretHas>(ochre_wire::SecretName {
             name: name.to_owned(),
         })
-        .map(|_| ())
-        .map_err(|e| e.message())
-}
-
-/// Gives `to` the value `from` holds; false when `from` holds none.
-pub(crate) fn secret_copy(client: &ochre_client::Client, from: &str, to: &str) -> bool {
-    client
-        .call_blocking::<ochre_wire::method::SecretCopyMethod>(ochre_wire::SecretCopy {
-            from: from.to_owned(),
-            to: to.to_owned(),
-        })
+        .await
         .is_ok_and(|p| p.present)
 }
 
@@ -234,7 +229,7 @@ pub(crate) fn save_attachment(
     bytes: &[u8],
 ) -> Result<String, String> {
     client
-        .call_blocking::<ochre_wire::method::AttachmentPutMethod>(
+        .call_sync::<ochre_wire::method::AttachmentPutMethod>(
             ochre_wire::workspace::AttachmentPut {
                 name: name.to_owned(),
                 data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
@@ -253,21 +248,11 @@ pub(crate) struct ToolsCache(
     std::sync::Mutex<
         std::collections::HashMap<ToolsKey, std::sync::Arc<ochre_wire::tools::ToolsList>>,
     >,
+    /// The lists the host is being asked for.
+    std::sync::Mutex<std::collections::HashSet<ToolsKey>>,
+    /// The lists a change may have made out of date: read again, the old one standing in.
+    std::sync::Mutex<std::collections::HashSet<ToolsKey>>,
 );
-
-type RootKey = (Option<ochre_core::ThreadId>, Option<ochre_core::ProjectId>);
-
-/// The folders the render path asked the host for, by thread and project.
-#[derive(Default)]
-pub(crate) struct RootsCache(
-    std::sync::Mutex<std::collections::HashMap<RootKey, Option<std::path::PathBuf>>>,
-);
-
-impl RootsCache {
-    pub(crate) fn clear(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    }
-}
 
 /// How long a thread's repositories read from the host stay good for the render path.
 const THREAD_REPOSITORIES_FRESH: std::time::Duration = std::time::Duration::from_secs(2);
@@ -289,22 +274,41 @@ pub(crate) struct RepositoryCache {
             Option<ochre_wire::prompt_link::Repository>,
         >,
     >,
+    /// What the host is being asked for: threads and projects.
+    asking_threads: std::sync::Mutex<std::collections::HashSet<ochre_core::ThreadId>>,
+    asking_projects: std::sync::Mutex<std::collections::HashSet<ochre_core::ProjectId>>,
+    /// Projects whose answer may be out of date: asked again, the old one standing in.
+    stale_projects: std::sync::Mutex<std::collections::HashSet<ochre_core::ProjectId>>,
 }
 
 impl RepositoryCache {
+    /// Marks what is held out of date: the threads' answers age out on their own, the
+    /// projects' are asked again.
     pub(crate) fn clear(&self) {
         self.threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clear();
+            .values_mut()
+            .for_each(|(at, _)| {
+                *at = std::time::Instant::now()
+                    .checked_sub(THREAD_REPOSITORIES_FRESH)
+                    .unwrap_or(*at)
+            });
         self.clear_projects();
     }
 
     pub(crate) fn clear_projects(&self) {
-        self.projects
+        let keys: Vec<ochre_core::ProjectId> = self
+            .projects
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clear();
+            .keys()
+            .cloned()
+            .collect();
+        self.stale_projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(keys);
     }
 }
 
@@ -313,7 +317,6 @@ impl AppState {
     /// change or a catalog change may have changed it.
     pub(crate) fn clear_host_reads(&self) {
         self.tools_cache.clear();
-        self.roots_cache.clear();
         self.repository_cache.clear();
     }
 
@@ -356,29 +359,49 @@ impl AppState {
         &self,
         thread: &ochre_core::ThreadId,
     ) -> std::sync::Arc<Vec<ochre_wire::multi_repo::ThreadFolder>> {
-        if let Some((at, found)) = self
+        let known = self
             .repository_cache
             .threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(thread)
+            .cloned();
+        if let Some((at, found)) = &known
             && at.elapsed() < THREAD_REPOSITORIES_FRESH
         {
             return found.clone();
         }
-        let found = std::sync::Arc::new(
-            self.call_text::<ochre_wire::method::ThreadRepositories>(ochre_wire::ThreadParams {
-                thread_id: thread.clone(),
-            })
-            .map(|found| found.folders)
-            .unwrap_or_default(),
-        );
-        self.repository_cache
-            .threads
+        // The last answer stands in while the host is asked again.
+        if self
+            .repository_cache
+            .asking_threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(thread.clone(), (std::time::Instant::now(), found.clone()));
-        found
+            .insert(thread.clone())
+        {
+            let id = thread.clone();
+            self.call_then::<ochre_wire::method::ThreadRepositories>(
+                ochre_wire::ThreadParams {
+                    thread_id: thread.clone(),
+                },
+                move |state, found| {
+                    let found = std::sync::Arc::new(found.map(|f| f.folders).unwrap_or_default());
+                    state
+                        .repository_cache
+                        .asking_threads
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&id);
+                    state
+                        .repository_cache
+                        .threads
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(id, (std::time::Instant::now(), found));
+                },
+            );
+        }
+        known.map(|(_, found)| found).unwrap_or_default()
     }
 
     /// The GitHub repository a project's primary remote points at.
@@ -386,70 +409,78 @@ impl AppState {
         &self,
         project: &ochre_core::ProjectId,
     ) -> Option<ochre_wire::prompt_link::Repository> {
-        if let Some(found) = self
+        let known = self
             .repository_cache
             .projects
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(project)
+            .cloned();
+        if let Some(found) = &known
+            && !self
+                .repository_cache
+                .stale_projects
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(project)
         {
             return found.clone();
         }
-        let found = self
-            .call_text::<ochre_wire::method::ProjectRepositoryRead>(
+        if self
+            .repository_cache
+            .asking_projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(project.clone())
+        {
+            let id = project.clone();
+            self.call_then::<ochre_wire::method::ProjectRepositoryRead>(
                 ochre_wire::projects::ProjectParams {
                     project_id: project.clone(),
                 },
-            )
-            .ok()
-            .and_then(|found| found.repository);
-        self.repository_cache
-            .projects
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(project.clone(), found.clone());
-        found
+                move |state, found| {
+                    let found = found.ok().and_then(|found| found.repository);
+                    state
+                        .repository_cache
+                        .asking_projects
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&id);
+                    state
+                        .repository_cache
+                        .stale_projects
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&id);
+                    state
+                        .repository_cache
+                        .projects
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(id, found);
+                },
+            );
+        }
+        known.flatten()
     }
 
-    /// The project whose primary remote is this GitHub repository.
-    pub(crate) fn project_for_repository(
-        &self,
-        repository: &ochre_wire::prompt_link::Repository,
-    ) -> Option<ochre_core::ProjectId> {
-        self.call_text::<ochre_wire::method::ProjectForRepository>(repository.clone())
-            .ok()
-            .and_then(|found| found.project_id)
-    }
-
-    /// The folder a thread works in (else a project's root), as the host names it.
+    /// The folder a thread works in (else a project's root), as the host names it: the host's
+    /// answer is the thread's worktree or its project's folder, which the window's lists hold.
     pub(crate) fn workspace_root_of(
         &self,
         thread: Option<&ochre_core::ThreadId>,
         project: Option<&ochre_core::ProjectId>,
     ) -> Option<std::path::PathBuf> {
-        let key = (thread.cloned(), project.cloned());
-        if let Some(found) = self
-            .roots_cache
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-        {
-            return found.clone();
+        match (thread, project) {
+            (Some(thread), _) => self.thread_cwd(thread),
+            (None, Some(project)) => self
+                .projects
+                .iter()
+                .find(|p| p.id == *project)
+                .map(|p| p.root.clone()),
+            (None, None) => None,
         }
-        let found =
-            self.call_text::<ochre_wire::method::WorkspaceRoot>(
-                ochre_wire::workspace::Root::thread(key.0.clone(), key.1.clone()),
-            )
-            .ok()
-            .and_then(|r| r.path)
-            .map(std::path::PathBuf::from);
-        self.roots_cache
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, found.clone());
-        found
+        .map(std::path::PathBuf::from)
     }
 
     /// The workspace the composer's subject works in: its thread, else its draft's project.
@@ -474,8 +505,19 @@ pub(crate) fn read_failure(e: &ochre_client::ClientError) -> String {
 }
 
 impl ToolsCache {
+    /// Marks every list out of date; each is read again the next time it is asked for.
     pub(crate) fn clear(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let keys: Vec<ToolsKey> = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        self.2
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(keys);
     }
 }
 
@@ -487,40 +529,131 @@ impl AppState {
         project_id: Option<&ochre_core::ProjectId>,
     ) -> std::sync::Arc<ochre_wire::tools::ToolsList> {
         let key = (thread_id.cloned(), project_id.cloned());
-        if let Some(list) = self
+        let known = self
             .tools_cache
             .0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
+            .cloned();
+        if let Some(list) = &known
+            && !self
+                .tools_cache
+                .2
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&key)
         {
             return list.clone();
         }
-        let list = self
-            .call_text::<ochre_wire::method::ToolsListMethod>(ochre_wire::tools::ToolsListParams {
-                thread_id: key.0.clone(),
-                project_id: key.1.clone(),
-            })
-            .map(ochre_wire::tools::ToolsListed::into_list)
-            .unwrap_or(ochre_wire::tools::ToolsList {
-                mcp_servers: vec![],
-                skills: vec![],
-            });
-        let list = std::sync::Arc::new(list);
-        self.tools_cache
-            .0
+        if self
+            .tools_cache
+            .1
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(key, list.clone());
-        list
+            .insert(key.clone())
+        {
+            let asked = key.clone();
+            self.call_then::<ochre_wire::method::ToolsListMethod>(
+                ochre_wire::tools::ToolsListParams {
+                    thread_id: key.0.clone(),
+                    project_id: key.1.clone(),
+                },
+                move |state, listed| {
+                    let list = listed
+                        .map(ochre_wire::tools::ToolsListed::into_list)
+                        .unwrap_or(ochre_wire::tools::ToolsList {
+                            mcp_servers: vec![],
+                            skills: vec![],
+                        });
+                    state
+                        .tools_cache
+                        .1
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&asked);
+                    state
+                        .tools_cache
+                        .2
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&asked);
+                    state
+                        .tools_cache
+                        .0
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(asked, std::sync::Arc::new(list));
+                },
+            );
+        }
+        known.unwrap_or_else(|| {
+            std::sync::Arc::new(ochre_wire::tools::ToolsList {
+                mcp_servers: vec![],
+                skills: vec![],
+            })
+        })
     }
 
     /// Saves an MCP server (or with no `server` removes it); the error is what the page shows.
-    pub(crate) fn save_mcp_server_via_client(
-        &self,
-        params: ochre_wire::tools::SaveServer,
+    pub(crate) fn save_mcp_server_via_client(&self, params: ochre_wire::tools::SaveServer) {
+        self.engine_then::<ochre_wire::method::McpServerSave>(params, false, |state, saved| {
+            state.after_tools_change(saved.map(|_| ()));
+        });
+    }
+}
+
+/// Theme changes for a future that runs several of them: the slices are read again after each,
+/// so the next read of the library sees the change.
+pub(crate) mod theme_calls {
+    use ochre_wire::themes::Theme;
+
+    pub(crate) async fn install(
+        client: &ochre_client::Client,
+        theme: Theme,
+    ) -> Result<Theme, String> {
+        let done = client
+            .call::<ochre_wire::method::ThemeInstall>(theme)
+            .await
+            .map_err(|e| e.message());
+        client.refresh().await;
+        done
+    }
+
+    pub(crate) async fn update(
+        client: &ochre_client::Client,
+        theme: Theme,
+    ) -> Result<Theme, String> {
+        let done = client
+            .call::<ochre_wire::method::ThemeUpdate>(theme)
+            .await
+            .map_err(|e| e.message());
+        client.refresh().await;
+        done
+    }
+
+    pub(crate) async fn remove(
+        client: &ochre_client::Client,
+        ids: Vec<String>,
     ) -> Result<(), String> {
-        self.call_engine::<ochre_wire::method::McpServerSave>(params)
+        let done = client
+            .call::<ochre_wire::method::ThemesRemove>(ochre_wire::themes::ThemeIds { ids })
+            .await
             .map(|_| ())
+            .map_err(|e| e.message());
+        client.refresh().await;
+        done
+    }
+
+    pub(crate) async fn activate(
+        client: &ochre_client::Client,
+        id: String,
+    ) -> Result<Theme, String> {
+        let done = client
+            .call::<ochre_wire::method::ThemeUse>(ochre_wire::IdParams { id })
+            .await
+            .map_err(|e| e.message());
+        client.refresh().await;
+        done
     }
 }

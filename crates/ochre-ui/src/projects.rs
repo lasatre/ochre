@@ -775,7 +775,7 @@ pub(crate) struct FaviconPicker {
     root: String,
     pub(crate) query: TextEdit,
     /// The image files the last query found, by query: the dialog paints from it.
-    found: std::sync::Mutex<Option<(String, Vec<String>)>>,
+    found: std::sync::Mutex<Option<(String, Option<Vec<String>>)>>,
 }
 
 fn is_image(path: &str) -> bool {
@@ -792,29 +792,42 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
     let query = f.query.text.trim().to_owned();
     let mut cached = f.found.lock().unwrap_or_else(|e| e.into_inner());
     if cached.as_ref().is_none_or(|(q, _)| *q != query) {
-        let found = state
-            .call_text::<ochre_wire::method::WorkspaceSearch>(ochre_wire::workspace::SearchParams {
-                root: ochre_wire::workspace::Root::project(f.project.clone()),
+        // Asked once per query; the dialog paints what it has until the host answers.
+        let previous = cached.take().and_then(|(_, images)| images);
+        *cached = Some((query.clone(), previous));
+        let project = f.project.clone();
+        state.call_then::<ochre_wire::method::WorkspaceSearch>(
+            ochre_wire::workspace::SearchParams {
+                root: ochre_wire::workspace::Root::project(project),
                 query: query.clone(),
                 kind: Some(ochre_wire::EntryKind::File),
                 limit: 2000,
-            })
-            .map(|s| s.entries)
-            .unwrap_or_default();
-        let images = found
-            .into_iter()
-            .map(|e| e.path)
-            .filter(|p| is_image(p))
-            .take(200)
-            .collect();
-        *cached = Some((query, images));
+            },
+            move |state, found| {
+                let images: Vec<String> = found
+                    .map(|s| s.entries)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|e| e.path)
+                    .filter(|p| is_image(p))
+                    .take(200)
+                    .collect();
+                if let Some(f) = state.favicon_picker.as_ref() {
+                    let mut cached = f.found.lock().unwrap_or_else(|e| e.into_inner());
+                    if cached.as_ref().is_some_and(|(q, _)| *q == query) {
+                        *cached = Some((query, Some(images)));
+                    }
+                }
+            },
+        );
     }
+    let loaded = cached.as_ref().is_some_and(|(_, images)| images.is_some());
     let images: Vec<&str> = cached
         .iter()
-        .flat_map(|(_, images)| images.iter().map(String::as_str))
+        .flat_map(|(_, images)| images.iter().flatten().map(String::as_str))
         .collect();
     let mut list = col().w_full().gap(2.0);
-    if images.is_empty() {
+    if images.is_empty() && loaded {
         list = list.child(
             el().w_full().padding(16.0).center().child(
                 text(if f.query.text.trim().is_empty() {

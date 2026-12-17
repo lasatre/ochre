@@ -454,11 +454,6 @@ impl AppState {
     fn start_app_view(&mut self, dialog: &mut McpAppDialog) -> Result<(), String> {
         let generation = dialog.generation;
         let attachment_id = dialog.row.app.attachment_id.clone();
-        let call = self
-            .call_text::<ochre_wire::method::McpAppCallRead>(ochre_wire::mcp_app::ItemParams {
-                item_id: dialog.row.item.clone(),
-            })?
-            .ok_or("this tool call has no app")?;
         let proxy_port = self.html_proxy_port()?;
         let spec = ochre_webview::ViewSpec {
             tab_id: "mcp-app-dialog".to_owned(),
@@ -500,14 +495,12 @@ impl AppState {
         });
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel::<()>();
-        let run = AppRun {
-            backend: Arc::new(HostBackend(self.client.clone())),
-            thread: dialog.row.thread.clone(),
-            item: dialog.row.item.clone(),
-            reference: dialog.row.app.clone(),
-            arguments: arguments_of(&call.input),
-            result: call.result,
-        };
+        let (backend, run_thread, run_item, reference) = (
+            Arc::new(HostBackend(self.client.clone())),
+            dialog.row.thread.clone(),
+            dialog.row.item.clone(),
+            dialog.row.app.clone(),
+        );
         let (client, thread, item) = (
             self.client.clone(),
             dialog.row.thread.clone(),
@@ -521,6 +514,13 @@ impl AppState {
         );
         self.rt_handle().spawn(async move {
             let opened = async {
+                let call = client
+                    .call::<ochre_wire::method::McpAppCallRead>(ochre_wire::mcp_app::ItemParams {
+                        item_id: item.clone(),
+                    })
+                    .await
+                    .map_err(|e| e.message())?
+                    .ok_or("this tool call has no app")?;
                 let html = client
                     .call::<ochre_wire::method::HtmlDocument>(ochre_wire::mcp_app::DocumentParams {
                         attachment_id,
@@ -548,11 +548,19 @@ impl AppState {
                     .ok()
                     .and_then(|info| info.tool);
                 let facts = Facts::read(&capturer, tool).await;
-                Ok::<_, String>((capturer, messages, facts))
+                Ok::<_, String>((capturer, messages, facts, call))
             }
             .await;
             match opened {
-                Ok((capturer, messages, facts)) => {
+                Ok((capturer, messages, facts, call)) => {
+                    let run = AppRun {
+                        backend,
+                        thread: run_thread,
+                        item: run_item,
+                        reference,
+                        arguments: arguments_of(&call.input),
+                        result: call.result,
+                    };
                     window.tell(AppEvent::Loaded(Ok(())));
                     let blocked = capturer.navigation_blocked();
                     let mut served = tokio::spawn(drive(

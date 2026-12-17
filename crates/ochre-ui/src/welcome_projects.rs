@@ -450,14 +450,18 @@ impl AppState {
     /// Called when Welcome opens: a stored selection or Settings' shortcut reads history at once.
     pub(crate) fn welcome_projects_open(&mut self, review: bool) {
         let stored = load_selection(self.platform.data_dir());
-        let t3_found = self
-            .call_text::<ochre_wire::method::T3DatabaseFound>(ochre_wire::Empty {})
-            .is_ok_and(|f| f.found);
         self.import_status = None;
+        self.call_then::<ochre_wire::method::T3DatabaseFound>(
+            ochre_wire::Empty {},
+            |state, found| {
+                if let Some(band) = state.band_mut() {
+                    band.t3_found = found.is_ok_and(|f| f.found);
+                }
+            },
+        );
         let Some(band) = self.band_mut() else {
             return;
         };
-        band.t3_found = t3_found;
         band.requested = stored.is_some() || review;
         band.reviewing = review;
         band.selection = stored;
@@ -524,16 +528,16 @@ impl AppState {
         {
             return;
         }
-        match self.answer_usage(vec![(Provider::Claude, true)]) {
-            Ok(()) => self.settings = self.read_settings(),
+        self.answer_usage(vec![(Provider::Claude, true)], |state, saved| match saved {
+            Ok(()) => state.reread_settings(|_| {}),
             // Discovery goes ahead either way; Usage asks again.
-            Err(error) => self.toast(
+            Err(error) => state.toast(
                 t!("Could not save usage access"),
-                Some(error.to_string()),
+                Some(error),
                 true,
                 ochre_wire::source_control::Cta::None,
             ),
-        }
+        });
     }
 
     // -- picking ------------------------------------------------------------------------------
@@ -715,49 +719,51 @@ impl AppState {
         warning: Option<String>,
         imported: usize,
     ) {
-        if !self.try_complete_onboarding() {
-            if let Some(band) = self.band_mut() {
-                band.importing = false;
+        self.try_complete_onboarding(move |state, saved| {
+            if !saved {
+                if let Some(band) = state.band_mut() {
+                    band.importing = false;
+                }
+                state.toast(
+                    t!("Could not finish setup"),
+                    Some(t!("Your settings could not be saved. Try again.")),
+                    true,
+                    ochre_wire::source_control::Cta::None,
+                );
+                return;
             }
-            self.toast(
-                t!("Could not finish setup"),
-                Some(t!("Your settings could not be saved. Try again.")),
-                true,
-                ochre_wire::source_control::Cta::None,
-            );
-            return;
-        }
-        let keep = self
-            .welcome
-            .as_deref()
-            .is_some_and(|p| p.projects.keep_choices);
-        self.welcome_end_terminal();
-        self.welcome = None;
-        if !keep {
-            let _ = std::fs::remove_file(selection_file(self.platform.data_dir()));
-        }
-        self.refresh();
-        if let Some(project) = landing {
-            self.new_thread(project);
-        }
-        if let Some(warning) = warning {
-            self.toast(
-                t!("Some history was not imported"),
-                Some(warning),
-                true,
-                ochre_wire::source_control::Cta::None,
-            );
-        } else if imported > 0 {
-            self.toast(
-                t!(
-                    "{count, plural, one {Imported {count} thread} other {Imported {count} threads}}",
-                    count = imported
-                ),
-                None,
-                false,
-                ochre_wire::source_control::Cta::None,
-            );
-        }
+            let keep = state
+                .welcome
+                .as_deref()
+                .is_some_and(|p| p.projects.keep_choices);
+            state.welcome_end_terminal();
+            state.welcome = None;
+            if !keep {
+                let _ = std::fs::remove_file(selection_file(state.platform.data_dir()));
+            }
+            state.refresh();
+            if let Some(project) = landing {
+                state.new_thread(project);
+            }
+            if let Some(warning) = warning {
+                state.toast(
+                    t!("Some history was not imported"),
+                    Some(warning),
+                    true,
+                    ochre_wire::source_control::Cta::None,
+                );
+            } else if imported > 0 {
+                state.toast(
+                    t!(
+                        "{count, plural, one {Imported {count} thread} other {Imported {count} threads}}",
+                        count = imported
+                    ),
+                    None,
+                    false,
+                    ochre_wire::source_control::Cta::None,
+                );
+            }
+        });
     }
 }
 

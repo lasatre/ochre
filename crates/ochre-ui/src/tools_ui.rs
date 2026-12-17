@@ -411,11 +411,10 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 impl AppState {
-    fn after_tools_change(&mut self, result: Result<(), String>) {
+    pub(crate) fn after_tools_change(&mut self, result: Result<(), String>) {
         match result {
             Ok(()) => {
-                self.settings = self.read_settings();
-                self.server_editor = None;
+                self.reread_settings(|state| state.server_editor = None);
             }
             Err(e) => {
                 if let Some(ed) = &mut self.server_editor {
@@ -435,14 +434,13 @@ impl AppState {
         let server = e.server();
         let old = e.editing.clone();
         let project = self.settings_project.clone();
-        let result = self.save_mcp_server_via_client(ochre_wire::tools::SaveServer {
+        self.save_mcp_server_via_client(ochre_wire::tools::SaveServer {
             project_id: project,
             previous: old,
             name,
             server: Some(server),
             typed_secrets: true,
         });
-        self.after_tools_change(result);
     }
 
     pub(crate) fn delete_mcp_server(&mut self) {
@@ -450,14 +448,13 @@ impl AppState {
             return;
         };
         let project = self.settings_project.clone();
-        let result = self.save_mcp_server_via_client(ochre_wire::tools::SaveServer {
+        self.save_mcp_server_via_client(ochre_wire::tools::SaveServer {
             project_id: project,
             previous: None,
             name,
             server: None,
             typed_secrets: false,
         });
-        self.after_tools_change(result);
     }
 
     /// The server switch: the settings' own server, or with a project its entry for it.
@@ -481,14 +478,13 @@ impl AppState {
             server = ServerEditor::new(Some(name), Some(&s.transport)).server();
             server["enabled"] = json!(on);
         }
-        let result = self.save_mcp_server_via_client(ochre_wire::tools::SaveServer {
+        self.save_mcp_server_via_client(ochre_wire::tools::SaveServer {
             project_id: project,
             previous: None,
             name: name.to_owned(),
             server: Some(server),
             typed_secrets: true,
         });
-        self.after_tools_change(result);
     }
 
     /// A skill switch: the settings' `disabled_skills`, or with a project its own switch.

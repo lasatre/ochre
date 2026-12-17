@@ -40,7 +40,7 @@ impl SourceHostsUi {
         Self {
             token: Default::default(),
             email: crate::app::seeded_edit(Some(&email)),
-            saved: FIELDS.map(|f| crate::client_calls::secret_present(client, f)),
+            saved: [false; 4],
             reveal: BTreeSet::new(),
         }
     }
@@ -52,22 +52,46 @@ impl AppState {
         if value.is_empty() {
             return;
         }
-        match self.secret_set(FIELDS[i], &value) {
-            Ok(()) => {
-                self.source_hosts.token[i] = TextEdit::default();
-                self.source_hosts.saved[i] = true;
-                self.settings_error = None;
-            }
-            Err(e) => self.settings_error = Some(e),
-        }
+        let client = self.client.clone();
+        let op = crate::client_calls::SecretOp::Set(FIELDS[i].to_owned(), value);
+        self.ask_then(
+            async move { crate::client_calls::secrets(&client, vec![op]).await },
+            move |state, saved| match saved {
+                Ok(()) => {
+                    state.source_hosts.token[i] = TextEdit::default();
+                    state.source_hosts.saved[i] = true;
+                    state.settings_error = None;
+                }
+                Err(e) => state.settings_error = Some(e),
+            },
+        );
+    }
+
+    /// Asks the host which tokens it holds.
+    pub(crate) fn load_source_secrets(&mut self) {
+        let client = self.client.clone();
+        self.ask_then(
+            async move {
+                let mut saved = [false; 4];
+                for (i, field) in FIELDS.iter().enumerate() {
+                    saved[i] = crate::client_calls::secret_present(&client, field).await;
+                }
+                saved
+            },
+            |state, saved| state.source_hosts.saved = saved,
+        );
     }
 
     fn forget_source_secret(&mut self, i: usize) {
-        if let Err(e) = self.secret_remove(FIELDS[i]) {
-            self.settings_error = Some(e);
-        } else {
-            self.source_hosts.saved[i] = false;
-        }
+        let client = self.client.clone();
+        let op = crate::client_calls::SecretOp::Remove(FIELDS[i].to_owned());
+        self.ask_then(
+            async move { crate::client_calls::secrets(&client, vec![op]).await },
+            move |state, removed| match removed {
+                Ok(()) => state.source_hosts.saved[i] = false,
+                Err(e) => state.settings_error = Some(e),
+            },
+        );
     }
 
     /// The Atlassian email is a setting of its own (T3's `email` of the Bitbucket host).

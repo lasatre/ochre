@@ -217,9 +217,11 @@ impl AppState {
 
     pub(crate) fn save_issue_prefs(&mut self) {
         self.settings.issues.list = self.settings.issues.list.normalized();
-        if let Err(error) = self.update_settings_via_client() {
-            self.settings_error = Some(error);
-        }
+        self.write_settings(|state, saved| {
+            if let Err(error) = saved {
+                state.settings_error = Some(error);
+            }
+        });
     }
 
     /// Opens the page with the controls it was left with (T3's `readIssueListPreferences`).

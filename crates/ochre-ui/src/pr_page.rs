@@ -235,9 +235,11 @@ impl AppState {
     /// Writes the list's controls (and views) to the settings file.
     pub(crate) fn save_pr_prefs(&mut self) {
         self.settings.pull_requests.list = self.settings.pull_requests.list.normalized();
-        if let Err(error) = self.update_settings_via_client() {
-            self.settings_error = Some(error);
-        }
+        self.write_settings(|state, saved| {
+            if let Err(error) = saved {
+                state.settings_error = Some(error);
+            }
+        });
     }
 
     /// Opens the page with the controls it was left with (T3's `readPullRequestListPreferences`).
@@ -1381,13 +1383,6 @@ impl AppState {
 
 impl AppState {
     fn pr_repository_projects(&mut self) -> Vec<pr_page::RepositoryProject> {
-        if !self.pr.projects_known {
-            self.pr.projects = self
-                .call_text::<ochre_wire::method::PrPageProjects>(ochre_wire::Empty {})
-                .map(|p| p.projects)
-                .unwrap_or_default();
-            self.pr.projects_known = true;
-        }
         self.pr
             .projects
             .iter()

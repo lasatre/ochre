@@ -77,13 +77,14 @@ impl WorkflowsPage {
 }
 
 impl AppState {
+    /// The page opens at once with the runs it last read: they are kept up to date while
+    /// workflows are on (at start-up and on the host's updates), so it shows no empty frame.
     pub(crate) fn open_workflows(&mut self) {
         self.settings_open = false;
         self.usage_page.open = false;
         self.close_pr_page();
         self.close_issues_page();
         self.workflows.open = true;
-        self.workflows_refresh();
     }
 
     pub(crate) fn open_workflow_run(&mut self, run: &str) {
@@ -98,45 +99,61 @@ impl AppState {
 
     /// Reads the engine again: the runs, the questions and the run on show.
     pub(crate) fn workflows_refresh(&mut self) {
-        if !self.workflows.open {
+        if !self.workflows.open && !self.settings.workflows_enabled {
             return;
         }
         let params = ViewParams {
             show_skipped: self.workflows.show_skipped,
             selected: self.workflows.selected.clone(),
         };
-        let Ok(WorkflowsView {
-            available,
-            enabled,
-            runs,
-            questions,
-            view,
-        }) = self.call_text::<method::WorkflowsViewMethod>(params)
-        else {
-            return;
-        };
-        let files = self
-            .workflows
-            .defs
-            .is_some()
-            .then(|| self.definition_files());
-        let p = &mut *self.workflows;
-        p.available = available;
-        if !available {
-            return;
-        }
-        p.enabled = enabled;
-        p.runs = runs;
-        p.questions = questions;
-        p.view = view.map(Box::new);
-        if let (Some(d), Some(files)) = (p.defs.as_mut(), files) {
-            d.files = files;
-        }
-    }
-
-    fn definition_files(&self) -> Vec<DefinitionFile> {
-        self.call_text::<method::WorkflowDefinitions>(Default::default())
-            .unwrap_or_default()
+        let selected = params.selected.clone();
+        let with_files = self.workflows.defs.is_some();
+        let client = self.client.clone();
+        self.ask_then(
+            async move {
+                let view = client
+                    .call::<method::WorkflowsViewMethod>(params)
+                    .await
+                    .ok()?;
+                let files = if with_files && view.available {
+                    client
+                        .call::<method::WorkflowDefinitions>(Default::default())
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
+                Some((view, files))
+            },
+            move |state, answer| {
+                let Some((view, files)) = answer else {
+                    return;
+                };
+                // A newer pick has its own read on the way.
+                if state.workflows.selected != selected {
+                    return;
+                }
+                let WorkflowsView {
+                    available,
+                    enabled,
+                    runs,
+                    questions,
+                    view,
+                } = view;
+                let p = &mut *state.workflows;
+                p.available = available;
+                if !available {
+                    return;
+                }
+                p.enabled = enabled;
+                p.runs = runs;
+                p.questions = questions;
+                p.view = view.map(Box::new);
+                if let (Some(d), Some(files)) = (p.defs.as_mut(), files) {
+                    d.files = files;
+                }
+            },
+        );
     }
 
     fn workflow_select(&mut self, run: Option<String>) {
@@ -147,14 +164,17 @@ impl AppState {
         self.workflows_refresh();
     }
 
-    fn workflow_action(&mut self, f: impl FnOnce(&AppState) -> Result<(), String>) {
+    /// Asks the engine to change a run, then reads the page again.
+    fn workflow_action<M: ochre_wire::Method + 'static>(&mut self, params: M::Params) {
         if !self.workflows.available {
             return;
         }
-        self.workflows.error = f(self).err();
-        self.workflows.choice = None;
-        self.workflows.reason = TextEdit::default();
-        self.workflows_refresh();
+        self.call_then::<M>(params, |state, done| {
+            state.workflows.error = done.err();
+            state.workflows.choice = None;
+            state.workflows.reason = TextEdit::default();
+            state.workflows_refresh();
+        });
     }
 
     fn workflow_answer(
@@ -164,23 +184,19 @@ impl AppState {
         choice: String,
         reason: Option<String>,
     ) {
-        self.workflow_action(move |c| {
-            let mut value = json!({ "choice": choice });
-            if let Some(r) = reason {
-                value["reason"] = json!(r);
-            }
-            c.call_text::<method::WorkflowSignal>(Signal { run, wait, value })
-                .map(|_| ())
-        });
+        let mut value = json!({ "choice": choice });
+        if let Some(r) = reason {
+            value["reason"] = json!(r);
+        }
+        self.workflow_action::<method::WorkflowSignal>(Signal { run, wait, value });
     }
 
     fn open_definitions(&mut self) {
         if !self.workflows.available {
             return;
         }
-        let files = self.definition_files();
         self.workflows.defs = Some(Box::new(Definitions {
-            files,
+            files: Vec::new(),
             current: None,
             text: TextEdit::default(),
             name: TextEdit::default(),
@@ -188,6 +204,11 @@ impl AppState {
             dirty: false,
             message: None,
         }));
+        self.call_then::<method::WorkflowDefinitions>(Default::default(), |state, files| {
+            if let Some(d) = state.workflows.defs.as_mut() {
+                d.files = files.unwrap_or_default();
+            }
+        });
     }
 
     fn definitions_pick(&mut self, file: Option<&str>) {
@@ -230,28 +251,36 @@ impl AppState {
             d.current.clone().unwrap_or_default()
         };
         let source = d.text.text.clone();
-        let saved = self.call_text::<method::WorkflowDefinitionSave>(SaveDefinition {
-            file: file.clone(),
-            source,
-        });
-        let Some(d) = self.workflows.defs.as_mut() else {
-            return;
-        };
-        match saved {
-            Ok(_) => {
-                d.message = Some((true, t!("Saved and running")));
-                d.dirty = false;
-                d.creating = false;
-                d.current = Some(file);
-            }
-            Err(e) => d.message = Some((false, e)),
-        }
-        self.workflows
-            .defs
-            .as_mut()
-            .expect("the editor is open")
-            .files = self.definition_files();
-        self.workflows_refresh();
+        let named = file.clone();
+        self.call_then::<method::WorkflowDefinitionSave>(
+            SaveDefinition {
+                file: file.clone(),
+                source,
+            },
+            move |state, saved| {
+                let Some(d) = state.workflows.defs.as_mut() else {
+                    return;
+                };
+                match saved {
+                    Ok(_) => {
+                        d.message = Some((true, t!("Saved and running")));
+                        d.dirty = false;
+                        d.creating = false;
+                        d.current = Some(named);
+                    }
+                    Err(e) => d.message = Some((false, e)),
+                }
+                state.call_then::<method::WorkflowDefinitions>(
+                    Default::default(),
+                    |state, files| {
+                        if let Some(d) = state.workflows.defs.as_mut() {
+                            d.files = files.unwrap_or_default();
+                        }
+                    },
+                );
+                state.workflows_refresh();
+            },
+        );
     }
 
     fn definitions_delete(&mut self) {
@@ -264,23 +293,30 @@ impl AppState {
         let Some(file) = d.current.clone() else {
             return;
         };
-        let deleted = self.call_text::<method::WorkflowDefinitionDelete>(DeleteDefinition { file });
-        let Some(d) = self.workflows.defs.as_mut() else {
-            return;
-        };
-        match deleted {
-            Ok(_) => {
-                d.current = None;
-                d.text = TextEdit::default();
-                d.message = None;
-            }
-            Err(e) => d.message = Some((false, e)),
-        }
-        self.workflows
-            .defs
-            .as_mut()
-            .expect("the editor is open")
-            .files = self.definition_files();
+        self.call_then::<method::WorkflowDefinitionDelete>(
+            DeleteDefinition { file },
+            |state, deleted| {
+                let Some(d) = state.workflows.defs.as_mut() else {
+                    return;
+                };
+                match deleted {
+                    Ok(_) => {
+                        d.current = None;
+                        d.text = TextEdit::default();
+                        d.message = None;
+                    }
+                    Err(e) => d.message = Some((false, e)),
+                }
+                state.call_then::<method::WorkflowDefinitions>(
+                    Default::default(),
+                    |state, files| {
+                        if let Some(d) = state.workflows.defs.as_mut() {
+                            d.files = files.unwrap_or_default();
+                        }
+                    },
+                );
+            },
+        );
     }
 }
 
@@ -624,10 +660,7 @@ fn feed(state: &AppState, view: &RunView, kit: &Kit) -> El {
                 .control_size(ControlSize::Small)
                 .on_press(move |state: &mut AppState| {
                     let id = resume_id.clone();
-                    state.workflow_action(move |c| {
-                        c.call_text::<method::WorkflowResume>(IdParams { id })
-                            .map(|_| ())
-                    });
+                    state.workflow_action::<method::WorkflowResume>(IdParams { id });
                 })
                 .build(kit)
                 .key("workflow-resume"),
@@ -641,10 +674,7 @@ fn feed(state: &AppState, view: &RunView, kit: &Kit) -> El {
                 .variant(ButtonVariant::Outline)
                 .on_press(move |state: &mut AppState| {
                     let id = cancel_id.clone();
-                    state.workflow_action(move |c| {
-                        c.call_text::<method::WorkflowCancel>(IdParams { id })
-                            .map(|_| ())
-                    });
+                    state.workflow_action::<method::WorkflowCancel>(IdParams { id });
                 })
                 .build(kit)
                 .key("workflow-cancel"),
@@ -946,10 +976,7 @@ fn question_card(state: &AppState, q: &Question, kit: &Kit) -> El {
             .variant(ButtonVariant::Ghost)
             .on_press(move |state: &mut AppState| {
                 let (r, w) = (run.clone(), wait.clone());
-                state.workflow_action(move |c| {
-                    c.call_text::<method::WorkflowWithdraw>(Withdraw { run: r, wait: w })
-                        .map(|_| ())
-                });
+                state.workflow_action::<method::WorkflowWithdraw>(Withdraw { run: r, wait: w });
             })
             .build(kit)
             .key("workflow-withdraw"),

@@ -14,6 +14,7 @@ use serde_json::json;
 use ochre_wire::source_control::Cta;
 
 use crate::app::AppState;
+use crate::client_calls::theme_calls;
 use crate::icons;
 use crate::theme;
 use crate::view::glyph;
@@ -131,6 +132,13 @@ const GROUPS: [(Msg, &[Field]); 5] = [
 ];
 
 /// T3 writes one sentence per appearance, so each language words the whole sentence.
+/// One change the editor asks of the host when it saves.
+enum ThemeStep {
+    Install(themes::Theme),
+    Update(themes::Theme),
+    Remove(String),
+}
+
 fn already_has_palette(label: &str, mode: Mode) -> String {
     match mode {
         Mode::Light => t!(
@@ -463,7 +471,9 @@ impl AppState {
             }
             f
         };
-        let result = if let Some(target) = merge {
+        // What to ask of the host: one or two theme changes, the second removing what the first
+        // replaced.
+        let plan: Result<(Vec<ThemeStep>, themes::Theme), String> = if let Some(target) = merge {
             // T3's "Add light palette" / "Merge into": the draft becomes the target's other half.
             if modes.len() != 1 || target.modes().len() != 1 {
                 let msg = if target.modes().len() == 2 {
@@ -480,14 +490,11 @@ impl AppState {
             } else {
                 let mut f = themes::to_file(&target);
                 f["variants"] = json!({ modes[0].as_str(): colors[index(modes[0])] });
-                themes::parse_file(&f)
-                    .and_then(|t| self.update_theme(t))
-                    .and_then(|t| {
-                        if let Some(old) = &editing {
-                            self.remove_themes(std::slice::from_ref(old))?;
-                        }
-                        Ok(t)
-                    })
+                themes::parse_file(&f).map(|t| {
+                    let mut steps = vec![ThemeStep::Update(t.clone())];
+                    steps.extend(editing.clone().map(ThemeStep::Remove));
+                    (steps, t)
+                })
             }
         } else {
             let base = modes[0];
@@ -500,35 +507,60 @@ impl AppState {
                     } else {
                         None
                     };
-                    themes::parse_file(&file(base, id, extra)).and_then(|t| {
+                    themes::parse_file(&file(base, id, extra)).map(|t| {
                         if &t.id == old {
-                            self.update_theme(t)
+                            (vec![ThemeStep::Update(t.clone())], t)
                         } else {
-                            let t = self.install_theme(t)?;
-                            self.remove_themes(std::slice::from_ref(old))?;
-                            Ok(t)
+                            (
+                                vec![
+                                    ThemeStep::Install(t.clone()),
+                                    ThemeStep::Remove(old.clone()),
+                                ],
+                                t,
+                            )
                         }
                     })
                 }
-                None => {
-                    themes::parse_file(&file(base, None, None)).and_then(|t| self.install_theme(t))
-                }
+                None => themes::parse_file(&file(base, None, None))
+                    .map(|t| (vec![ThemeStep::Install(t.clone())], t)),
             }
         };
-        match result {
-            Ok(t) => {
-                self.close_theme_editor();
-                if let Err(e) = self.use_theme(&t.id) {
-                    self.toast(
-                        t!("Theme saved, but it could not be made active. Try again."),
-                        Some(e),
-                        true,
-                        Cta::None,
-                    );
-                }
+        let (steps, theme) = match plan {
+            Ok(plan) => plan,
+            Err(e) => {
+                self.set_draft_error(&e);
+                return;
             }
-            Err(e) => self.set_draft_error(&e),
-        }
+        };
+        let client = self.client.clone();
+        self.ask_then(
+            async move {
+                let mut saved = theme;
+                for step in steps {
+                    match step {
+                        ThemeStep::Install(t) => saved = theme_calls::install(&client, t).await?,
+                        ThemeStep::Update(t) => saved = theme_calls::update(&client, t).await?,
+                        ThemeStep::Remove(id) => theme_calls::remove(&client, vec![id]).await?,
+                    }
+                }
+                let used = theme_calls::activate(&client, saved.id.clone()).await.err();
+                Ok::<_, String>(used)
+            },
+            |state, result| match result {
+                Ok(used) => {
+                    state.close_theme_editor();
+                    if let Some(e) = used {
+                        state.toast(
+                            t!("Theme saved, but it could not be made active. Try again."),
+                            Some(e),
+                            true,
+                            Cta::None,
+                        );
+                    }
+                }
+                Err(e) => state.set_draft_error(&e),
+            },
+        );
     }
 
     fn set_draft_error(&mut self, e: &str) {
@@ -566,9 +598,15 @@ impl AppState {
 
     fn remove_theme_confirmed(&mut self, id: String) {
         self.theme_remove = None;
-        if let Err(e) = self.remove_themes(&[id]) {
-            self.toast(t!("Couldn\u{2019}t remove theme"), Some(e), true, Cta::None);
-        }
+        let client = self.client.clone();
+        self.ask_then(
+            async move { theme_calls::remove(&client, vec![id]).await },
+            |state, result| {
+                if let Err(e) = result {
+                    state.toast(t!("Couldn\u{2019}t remove theme"), Some(e), true, Cta::None);
+                }
+            },
+        );
     }
 
     /// Imports theme files' text: `(file name, text)` for picked files, or pasted JSON.
@@ -619,29 +657,37 @@ impl AppState {
     }
 
     fn finish_import(&mut self, added: Vec<themes::Theme>, updated: Vec<themes::Theme>) {
-        let mut done_added = Vec::new();
-        let mut done_updated = Vec::new();
-        let mut errors = Vec::new();
-        for t in added {
-            match self.install_theme(t) {
-                Ok(t) => done_added.push(t),
-                Err(e) => errors.push(e),
-            }
-        }
-        for t in updated {
-            match self.update_theme(t) {
-                Ok(t) => done_updated.push(t),
-                Err(e) => errors.push(e),
-            }
-        }
-        if !errors.is_empty() {
-            let dialog = self.theme_import.get_or_insert_default();
-            dialog.clashes.clear();
-            dialog.error = Some(errors.join("; "));
-            return;
-        }
-        self.theme_import = None;
-        self.announce_import(done_added, done_updated);
+        let client = self.client.clone();
+        self.ask_then(
+            async move {
+                let mut done_added = Vec::new();
+                let mut done_updated = Vec::new();
+                let mut errors = Vec::new();
+                for t in added {
+                    match theme_calls::install(&client, t).await {
+                        Ok(t) => done_added.push(t),
+                        Err(e) => errors.push(e),
+                    }
+                }
+                for t in updated {
+                    match theme_calls::update(&client, t).await {
+                        Ok(t) => done_updated.push(t),
+                        Err(e) => errors.push(e),
+                    }
+                }
+                (done_added, done_updated, errors)
+            },
+            |state, (done_added, done_updated, errors)| {
+                if !errors.is_empty() {
+                    let dialog = state.theme_import.get_or_insert_default();
+                    dialog.clashes.clear();
+                    dialog.error = Some(errors.join("; "));
+                    return;
+                }
+                state.theme_import = None;
+                state.announce_import(done_added, done_updated);
+            },
+        );
     }
 
     /// Says what an import did, and makes a single theme the one in use (T3's `onImportedMany`).
@@ -659,22 +705,26 @@ impl AppState {
             };
             let id = only.id.clone();
             let modes = only.modes();
-            match self.use_theme(&id) {
-                Ok(_) => {
-                    let said = match modes[..] {
-                        [Mode::Light] => t!("It\u{2019}s now your light theme."),
-                        [Mode::Dark] => t!("It\u{2019}s now your dark theme."),
-                        _ => t!("It\u{2019}s now active."),
-                    };
-                    self.toast(title, Some(said), false, Cta::None);
-                }
-                Err(_) => self.toast(
-                    t!("Theme added, but it could not be selected. Try again."),
-                    None,
-                    true,
-                    Cta::None,
-                ),
-            }
+            let client = self.client.clone();
+            self.ask_then(
+                async move { theme_calls::activate(&client, id).await },
+                move |state, result| match result {
+                    Ok(_) => {
+                        let said = match modes[..] {
+                            [Mode::Light] => t!("It\u{2019}s now your light theme."),
+                            [Mode::Dark] => t!("It\u{2019}s now your dark theme."),
+                            _ => t!("It\u{2019}s now active."),
+                        };
+                        state.toast(title, Some(said), false, Cta::None);
+                    }
+                    Err(_) => state.toast(
+                        t!("Theme added, but it could not be selected. Try again."),
+                        None,
+                        true,
+                        Cta::None,
+                    ),
+                },
+            );
             return;
         }
         let labels = all

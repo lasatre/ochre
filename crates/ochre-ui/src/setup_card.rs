@@ -5,7 +5,6 @@
 //! Work locally and Cancel while the launch can still be taken back. A running stage shows a
 //! still mark: no spinner or shimmer, as nothing here repaints continuously.
 
-use ochre_core::ProjectId;
 use ochre_i18n::{jsx, t};
 use ochre_wire::worktree_setup::{
     SetupParams, SetupPhase, SetupStageId, SetupStatus, WorktreeSetup,
@@ -97,30 +96,30 @@ impl AppState {
     /// Cancel on the card: the launch stops at its next stage boundary and its worktree goes.
     pub(crate) fn cancel_worktree_setup(&mut self) {
         if let Some(project) = self.draft_project.clone() {
-            self.cancel_setup_of(project);
+            self.call_then::<ochre_wire::method::WorktreeSetupCancel>(
+                ochre_wire::projects::ProjectParams {
+                    project_id: project,
+                },
+                |_, _| {},
+            );
         }
     }
 
     /// Work locally: the same, then the message is sent again in the project's own folder.
     pub(crate) fn work_locally(&mut self) {
-        if self.ochre_cancel_for_local() {
-            self.launch_locally_after_cancel = true;
-        }
-    }
-
-    fn ochre_cancel_for_local(&mut self) -> bool {
-        self.draft_project
-            .clone()
-            .is_some_and(|project| self.cancel_setup_of(project))
-    }
-
-    fn cancel_setup_of(&self, project: ProjectId) -> bool {
-        self.call_text::<ochre_wire::method::WorktreeSetupCancel>(
+        let Some(project) = self.draft_project.clone() else {
+            return;
+        };
+        self.call_then::<ochre_wire::method::WorktreeSetupCancel>(
             ochre_wire::projects::ProjectParams {
                 project_id: project,
             },
-        )
-        .is_ok_and(|answer| answer.cancelled)
+            |state, answer| {
+                if answer.is_ok_and(|answer| answer.cancelled) {
+                    state.launch_locally_after_cancel = true;
+                }
+            },
+        );
     }
 }
 

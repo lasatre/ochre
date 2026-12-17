@@ -146,7 +146,7 @@ impl AppState {
             Ok((project_id, prompt)) => {
                 self.scratch.available = true;
                 self.projects = self.read_projects();
-                self.sync_scratch_id();
+                self.scratch.id = Some(project_id.clone());
                 self.new_thread(project_id);
                 crate::commands::restore(&mut self.cs_mut().edit, &prompt);
                 self.composer_changed();

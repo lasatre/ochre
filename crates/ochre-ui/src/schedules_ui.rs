@@ -175,7 +175,7 @@ impl ScheduleEditor {
                 .find(|p| p.archived_at.is_none())
                 .map(|p| p.id.clone())
         });
-        let settings = state.read_settings();
+        let settings = state.client.settings();
         let next_hour = local(now_ms() + 3_600_000)
             .map(|t| t.format("%Y-%m-%d %H:00").to_string())
             .unwrap_or_default();
@@ -286,9 +286,6 @@ impl ScheduleEditor {
                     e.prefix = edit(&s.prefix);
                     e.hex = s.encoding == SignatureEncoding::Hex;
                 }
-                e.has_secret = state
-                    .call_text::<method::ScheduledWebhookHasSecret>(IdParams { id: t.id.clone() })
-                    .is_ok_and(|p| p.present);
                 e.filters = c
                     .filters
                     .iter()
@@ -1754,26 +1751,27 @@ pub(crate) fn automation_row(
 
 impl AppState {
     pub(crate) fn toggle_schedule(&mut self, id: &str, on: bool) {
-        let result = self.call_engine::<method::ScheduledTaskEnable>(EnableParams {
+        let params = EnableParams {
             id: id.to_owned(),
             enabled: on,
+        };
+        self.engine_then::<method::ScheduledTaskEnable>(params, true, |state, result| {
+            if let Err(e) = result {
+                state.toast(
+                    t!("Could not update scheduled task"),
+                    Some(e),
+                    true,
+                    ochre_wire::source_control::Cta::None,
+                );
+            }
         });
-        self.client.refresh_blocking();
-        if let Err(e) = result {
-            self.toast(
-                t!("Could not update scheduled task"),
-                Some(e),
-                true,
-                ochre_wire::source_control::Cta::None,
-            );
-        }
     }
 
     pub(crate) fn schedule_menu_pick(&mut self, id: &str, picked: Option<&str>) {
         match picked {
             Some("edit") => {
                 if let Some(t) = self.client.scheduled_task(id) {
-                    self.schedule_editor = Some(ScheduleEditor::from_task(self, &t));
+                    self.open_schedule_editor(&t);
                 }
             }
             Some("deliveries") => {
@@ -1803,21 +1801,26 @@ impl AppState {
     pub(crate) fn confirm_schedule(&mut self, what: &str, id: &str) {
         self.schedule_confirm = None;
         let id = IdParams { id: id.to_owned() };
-        let result = if what == "rotate" {
-            self.call_engine::<method::ScheduledWebhookRotate>(id)
-                .map(|_| ())
-        } else {
-            self.call_engine::<method::ScheduledTaskDelete>(id)
-                .map(|_| ())
-        };
-        self.client.refresh_blocking();
-        if let Err(e) = result {
-            self.toast(
+        let failed = |state: &mut AppState, error: String| {
+            state.toast(
                 t!("Could not update scheduled task"),
-                Some(e),
+                Some(error),
                 true,
                 ochre_wire::source_control::Cta::None,
             );
+        };
+        if what == "rotate" {
+            self.engine_then::<method::ScheduledWebhookRotate>(id, true, move |state, result| {
+                if let Err(e) = result {
+                    failed(state, e);
+                }
+            });
+        } else {
+            self.engine_then::<method::ScheduledTaskDelete>(id, true, move |state, result| {
+                if let Err(e) = result {
+                    failed(state, e);
+                }
+            });
         }
     }
 
@@ -1825,19 +1828,27 @@ impl AppState {
         let Some(e) = &self.schedule_editor else {
             return;
         };
-        let result = e.input().and_then(|input| {
-            let saved = self.call_engine::<method::ScheduledTaskUpsert>(input);
-            self.client.refresh_blocking();
-            saved
-        });
-        match result {
-            Ok(_) => self.schedule_editor = None,
+        let input = match e.input() {
+            Ok(input) => input,
             Err(error) => {
                 if let Some(e) = &mut self.schedule_editor {
                     e.error = Some(error);
                 }
+                return;
             }
-        }
+        };
+        self.engine_then::<method::ScheduledTaskUpsert>(
+            input,
+            true,
+            |state, result| match result {
+                Ok(_) => state.schedule_editor = None,
+                Err(error) => {
+                    if let Some(e) = &mut state.schedule_editor {
+                        e.error = Some(error);
+                    }
+                }
+            },
+        );
     }
 
     /// "Open automation": the task's editor on the Scheduled tasks page.
@@ -1850,22 +1861,51 @@ impl AppState {
             self.settings_page = i;
         }
         if let Some(t) = self.client.scheduled_task(task) {
-            self.schedule_editor = Some(ScheduleEditor::from_task(self, &t));
+            self.open_schedule_editor(&t);
+        }
+    }
+
+    /// Opens a task's editor; a webhook task's secret is shown as saved once the host says so.
+    fn open_schedule_editor(&mut self, task: &ochre_wire::scheduled::ScheduledTask) {
+        self.schedule_editor = Some(ScheduleEditor::from_task(self, task));
+        if matches!(task.schedule, Schedule::Webhook(_)) {
+            let id = task.id.clone();
+            self.engine_then::<method::ScheduledWebhookHasSecret>(
+                IdParams { id: id.clone() },
+                false,
+                move |state, has| {
+                    if let Some(e) = state
+                        .schedule_editor
+                        .as_mut()
+                        .filter(|e| e.id.as_deref() == Some(id.as_str()))
+                    {
+                        e.has_secret = has.is_ok_and(|p| p.present);
+                    }
+                },
+            );
         }
     }
 
     /// Reads the open task's webhook deliveries again.
     pub(crate) fn load_deliveries(&mut self) {
-        self.schedule_delivery_log = self
-            .schedule_deliveries
-            .as_ref()
-            .and_then(|(task, _)| {
-                self.call_engine::<method::ScheduledWebhookDeliveries>(IdParams {
-                    id: task.clone(),
-                })
-                .ok()
-            })
-            .unwrap_or_default();
+        let Some((task, _)) = self.schedule_deliveries.as_ref() else {
+            self.schedule_delivery_log = Default::default();
+            return;
+        };
+        let task = task.clone();
+        self.engine_then::<method::ScheduledWebhookDeliveries>(
+            IdParams { id: task.clone() },
+            false,
+            move |state, log| {
+                let still_open = state
+                    .schedule_deliveries
+                    .as_ref()
+                    .is_some_and(|(open, _)| *open == task);
+                if still_open {
+                    state.schedule_delivery_log = log.unwrap_or_default();
+                }
+            },
+        );
     }
 }
 

@@ -452,16 +452,16 @@ impl AppState {
                 .find(|r| r.command == rule.command)
                 .and_then(|r| r.when);
         }
-        match self.upsert_keybinding(&rule, original.as_ref()) {
+        self.upsert_keybinding(&rule, original.as_ref(), move |state, saved| match saved {
             Ok(()) => {
                 if adding {
-                    self.keybindings_page.add = None;
+                    state.keybindings_page.add = None;
                 } else {
-                    self.keybindings_page.edit = None;
+                    state.keybindings_page.edit = None;
                 }
             }
-            Err(e) => self.toast(t!("Unable to save keybinding"), Some(e), true, Cta::None),
-        }
+            Err(e) => state.toast(t!("Unable to save keybinding"), Some(e), true, Cta::None),
+        });
     }
 
     fn kb_menu(&mut self, rule: Rule, picked: Option<&str>) {
@@ -472,28 +472,33 @@ impl AppState {
             }
             return;
         }
-        let result = match picked {
-            Some("reset") => keybindings::defaults()
-                .into_iter()
-                .find(|d| d.command == rule.command)
-                .map(|d| self.upsert_keybinding(&d, Some(&rule))),
+        let failed = |state: &mut AppState, saved: Result<(), String>| {
+            if let Err(e) = saved {
+                state.toast(t!("Unable to save keybinding"), Some(e), true, Cta::None);
+            }
+        };
+        match picked {
+            Some("reset") => {
+                if let Some(d) = keybindings::defaults()
+                    .into_iter()
+                    .find(|d| d.command == rule.command)
+                {
+                    self.upsert_keybinding(&d, Some(&rule), failed);
+                }
+            }
             Some("unassign") => {
                 let off = Rule {
                     when: Some("false".into()),
                     ..rule.clone()
                 };
-                Some(self.upsert_keybinding(&off, Some(&rule)))
+                self.upsert_keybinding(&off, Some(&rule), failed);
             }
-            Some("remove") => {
-                if let Err(e) = self.remove_keybinding(&rule) {
-                    self.toast(t!("Unable to remove keybinding"), Some(e), true, Cta::None);
+            Some("remove") => self.remove_keybinding(&rule, |state, removed| {
+                if let Err(e) = removed {
+                    state.toast(t!("Unable to remove keybinding"), Some(e), true, Cta::None);
                 }
-                None
-            }
-            _ => None,
-        };
-        if let Some(Err(e)) = result {
-            self.toast(t!("Unable to save keybinding"), Some(e), true, Cta::None);
+            }),
+            _ => {}
         }
     }
 

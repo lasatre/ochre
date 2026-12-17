@@ -67,6 +67,8 @@ pub(crate) struct Inner {
     probing: Mutex<std::collections::HashSet<(ochre_core::ProviderKind, Option<String>)>>,
     /// Whether this client asked the host to probe for the catalog since the slices were read.
     catalog_asked: AtomicBool,
+    /// Settings waiting to be written, in the order they were asked for.
+    settings_writes: mpsc::UnboundedSender<SettingsWrite>,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) preview: crate::preview::Mirror,
     pub(crate) terminals: crate::terminals::Terminals,
@@ -75,6 +77,12 @@ pub(crate) struct Inner {
         expect(dead_code, reason = "no timers in the browser build")
     )]
     timeout: Option<Duration>,
+}
+
+enum SettingsWrite {
+    Write(Box<Settings>, oneshot::Sender<Result<(), ClientError>>),
+    /// Answers once every write before it has.
+    Flush(oneshot::Sender<()>),
 }
 
 /// What the host sends on the topics this client watches: how many holders each has, and the
@@ -125,7 +133,9 @@ impl Client {
         runtime: &tokio::runtime::Handle,
         timeout: Option<Duration>,
     ) -> Self {
+        let (settings_writes, mut writes) = mpsc::unbounded_channel::<SettingsWrite>();
         let inner = Arc::new(Inner {
+            settings_writes,
             outgoing: link.outgoing,
             next_id: AtomicU64::new(1),
             pending: Mutex::default(),
@@ -178,6 +188,23 @@ impl Client {
                     .unwrap_or_else(|e| e.into_inner())
                     .clear();
                 inner.hello.send_replace(None);
+            }
+        });
+        // One write at a time, in the order they were asked for: each carries the revision the
+        // one before it left.
+        let writer = Arc::downgrade(&inner);
+        runtime.spawn(async move {
+            while let Some(write) = writes.recv().await {
+                match write {
+                    SettingsWrite::Write(settings, reply) => {
+                        let Some(inner) = writer.upgrade() else { break };
+                        let done = Self { inner }.write_settings(*settings).await;
+                        let _ = reply.send(done);
+                    }
+                    SettingsWrite::Flush(reply) => {
+                        let _ = reply.send(());
+                    }
+                }
             }
         });
         let client = Self { inner };
@@ -520,20 +547,63 @@ impl Client {
         self.slices().host.clone()
     }
 
-    /// Saves settings and keeps what the host stored, so the next read sees it.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn update_settings_blocking(&self, settings: Settings) -> Result<(), ClientError> {
-        let saved = self.call_blocking::<ochre_wire::method::SettingsUpdateMethod>(
-            ochre_wire::SettingsUpdate {
+    /// Saves settings and keeps what the host stored, so the next read sees it. Writes happen in
+    /// the order they were asked for, whichever task awaits them; a refused one reads the host's
+    /// settings again before it answers.
+    pub fn update_settings(
+        &self,
+        settings: Settings,
+    ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send + 'static {
+        let (reply, answer) = oneshot::channel();
+        let queued = self
+            .inner
+            .settings_writes
+            .send(SettingsWrite::Write(Box::new(settings), reply))
+            .is_ok();
+        async move {
+            if !queued {
+                return Err(ClientError::Closed);
+            }
+            answer.await.unwrap_or(Err(ClientError::Closed))
+        }
+    }
+
+    /// Resolves once every settings write asked for before this call has been answered, so a call
+    /// that depends on a setting can follow it.
+    pub fn flush_settings(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let (reply, answer) = oneshot::channel();
+        let queued = self
+            .inner
+            .settings_writes
+            .send(SettingsWrite::Flush(reply))
+            .is_ok();
+        async move {
+            if queued {
+                let _ = answer.await;
+            }
+        }
+    }
+
+    async fn write_settings(&self, settings: Settings) -> Result<(), ClientError> {
+        let saved = self
+            .call::<ochre_wire::method::SettingsUpdateMethod>(ochre_wire::SettingsUpdate {
                 settings,
                 revision: Some(self.settings_revision()),
-            },
-        )?;
-        let mut slices = (*self.slices()).clone();
-        slices.settings = Some(saved.settings);
-        slices.settings_revision = saved.revision;
-        self.keep(slices);
-        Ok(())
+            })
+            .await;
+        match saved {
+            Ok(saved) => {
+                let mut slices = (*self.slices()).clone();
+                slices.settings = Some(saved.settings);
+                slices.settings_revision = saved.revision;
+                self.keep(slices);
+                Ok(())
+            }
+            Err(e) => {
+                self.refresh_slices().await;
+                Err(e)
+            }
+        }
     }
 
     /// Reads the slices again, so what a change just did is what the next read sees.
@@ -541,6 +611,7 @@ impl Client {
         self.refresh_slices().await;
     }
 
+    /// Reads the slices again and waits; for start-up and tests, off the window's thread.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn refresh_blocking(&self) {
         let (client, runtime) = (self.clone(), self.inner.runtime.clone());
@@ -597,11 +668,14 @@ impl Client {
             .clone()
     }
 
-    /// [`Self::call`] for the window's own thread, where a call site has not been turned into a
-    /// spawn plus an incoming message yet (`AppState::call_then`). Scaffolding: the ratchet
-    /// counts it. See [`Self::call_sync`] for its bounds.
+    /// [`Self::call_sync`] for the few client methods that answer their caller at once (a tab's
+    /// name, the model a draft starts with); they are the only blocking reads left on the
+    /// window's thread, and say so in their docs.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn call_blocking<M: Method>(&self, params: M::Params) -> Result<M::Result, ClientError> {
+    pub(crate) fn call_bounded<M: Method>(
+        &self,
+        params: M::Params,
+    ) -> Result<M::Result, ClientError> {
         self.call_sync::<M>(params)
     }
 

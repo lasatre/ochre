@@ -621,91 +621,104 @@ impl AppState {
             .filter_map(|(scope, on)| on.then_some(scope))
             .collect();
         let label = Some(dialog.label.text.clone()).filter(|l| !l.trim().is_empty());
-        let made = self.call_text::<ochre_wire::method::AccessCreateGrant>(
-            ochre_wire::CreateGrantParams { label, scopes },
-        );
-        match made {
-            Ok(grant) => {
-                let view = self
-                    .call_text::<ochre_wire::method::NetworkViewRead>(ochre_wire::Empty {})
-                    .unwrap_or_default();
-                let default = view.default_route().map(|r| r.id.clone());
-                let options: Vec<Choice> = view
-                    .routes
-                    .iter()
-                    .filter(|r| r.shareable)
-                    .map(|r| Choice {
-                        label: crate::network_ui::route_label(r.kind),
-                        detail: format!(
-                            "{} · {}",
-                            r.url
-                                .trim_start_matches("http://")
-                                .trim_start_matches("https://")
-                                .trim_end_matches('/'),
-                            crate::network_ui::route_hint(r)
-                        ),
-                        base: r.url.clone(),
+        let client = self.client.clone();
+        self.ask_then(
+            async move {
+                let grant = client
+                    .call::<ochre_wire::method::AccessCreateGrant>(ochre_wire::CreateGrantParams {
+                        label,
+                        scopes,
                     })
+                    .await
+                    .map_err(|e| e.message())?;
+                let view = client
+                    .call::<ochre_wire::method::NetworkViewRead>(ochre_wire::Empty {})
+                    .await
+                    .unwrap_or_default();
+                Ok::<_, String>((grant, view))
+            },
+            |state, made| match made {
+                Ok((grant, view)) => state.access_link_created(grant, view),
+                Err(e) => state.access.error = Some(e),
+            },
+        );
+    }
+
+    fn access_link_created(&mut self, grant: CreatedGrant, view: ochre_wire::reach::View) {
+        let default = view.default_route().map(|r| r.id.clone());
+        let options: Vec<Choice> = view
+            .routes
+            .iter()
+            .filter(|r| r.shareable)
+            .map(|r| Choice {
+                label: crate::network_ui::route_label(r.kind),
+                detail: format!(
+                    "{} \u{b7} {}",
+                    r.url
+                        .trim_start_matches("http://")
+                        .trim_start_matches("https://")
+                        .trim_end_matches('/'),
+                    crate::network_ui::route_hint(r)
+                ),
+                base: r.url.clone(),
+            })
+            .collect();
+        let selected = view
+            .routes
+            .iter()
+            .filter(|r| r.shareable)
+            .position(|r| Some(&r.id) == default.as_ref())
+            .unwrap_or(0);
+        // With nothing shareable the link still works on this machine (the browser pane
+        // of another app, a test); the dialog says so rather than hiding it.
+        let (base, options) = match options.get(selected) {
+            Some(c) => (c.base.clone(), options),
+            None => (
+                base_url(self).unwrap_or_else(|| "http://127.0.0.1".into()),
+                Vec::new(),
+            ),
+        };
+        let mut created = Created {
+            url: pairing_url(&base, &grant.secret),
+            grant,
+            qr: Vec::new(),
+            width: 0,
+            options,
+            selected,
+        };
+        match qrcode::QrCode::new(created.url.as_bytes()) {
+            Ok(code) => {
+                created.width = code.width();
+                created.qr = code
+                    .to_colors()
+                    .into_iter()
+                    .map(|c| c == qrcode::Color::Dark)
                     .collect();
-                let selected = view
-                    .routes
-                    .iter()
-                    .filter(|r| r.shareable)
-                    .position(|r| Some(&r.id) == default.as_ref())
-                    .unwrap_or(0);
-                // With nothing shareable the link still works on this machine (the browser pane
-                // of another app, a test); the dialog says so rather than hiding it.
-                let (base, options) = match options.get(selected) {
-                    Some(c) => (c.base.clone(), options),
-                    None => (
-                        base_url(self).unwrap_or_else(|| "http://127.0.0.1".into()),
-                        Vec::new(),
-                    ),
-                };
-                let mut created = Created {
-                    url: pairing_url(&base, &grant.secret),
-                    grant,
-                    qr: Vec::new(),
-                    width: 0,
-                    options,
-                    selected,
-                };
-                match qrcode::QrCode::new(created.url.as_bytes()) {
-                    Ok(code) => {
-                        created.width = code.width();
-                        created.qr = code
-                            .to_colors()
-                            .into_iter()
-                            .map(|c| c == qrcode::Color::Dark)
-                            .collect();
-                        self.access.created = Some(Box::new(created));
-                    }
-                    Err(e) => self.access.error = Some(e.to_string()),
-                }
+                self.access.created = Some(Box::new(created));
             }
             Err(e) => self.access.error = Some(e.to_string()),
         }
     }
 
     fn access_revoke_session(&mut self, id: &str) {
-        let revoked =
-            self.call_text::<ochre_wire::method::AccessRevokeSession>(ochre_wire::IdParams {
-                id: id.to_owned(),
-            });
-        self.access_revoked(revoked.map(|_| ()));
+        self.call_then::<ochre_wire::method::AccessRevokeSession>(
+            ochre_wire::IdParams { id: id.to_owned() },
+            |state, revoked| state.access_revoked(revoked.map(|_| ())),
+        );
     }
 
     fn access_revoke_grant(&mut self, id: &str) {
-        let revoked =
-            self.call_text::<ochre_wire::method::AccessRevokeGrant>(ochre_wire::IdParams {
-                id: id.to_owned(),
-            });
-        self.access_revoked(revoked.map(|_| ()));
+        self.call_then::<ochre_wire::method::AccessRevokeGrant>(
+            ochre_wire::IdParams { id: id.to_owned() },
+            |state, revoked| state.access_revoked(revoked.map(|_| ())),
+        );
     }
 
     fn access_revoke_others(&mut self) {
-        let _ = self.call_text::<ochre_wire::method::AccessRevokeOthers>(ochre_wire::Empty {});
-        self.access.read_at = f64::NEG_INFINITY;
+        self.call_then::<ochre_wire::method::AccessRevokeOthers>(
+            ochre_wire::Empty {},
+            |state, _| state.access.read_at = f64::NEG_INFINITY,
+        );
     }
 
     fn access_revoked(&mut self, result: Result<(), String>) {
@@ -725,16 +738,23 @@ impl AppState {
         }
         if self.clock - self.access.read_at >= 1.0 {
             self.access.read_at = self.clock;
-            let list = self
-                .call_text::<ochre_wire::method::AccessListMethod>(ochre_wire::Empty {})
-                .unwrap_or_default();
-            let net = self
-                .call_text::<ochre_wire::method::NetworkViewRead>(ochre_wire::Empty {})
-                .unwrap_or_default();
-            let changed = list != self.access.data.list || net != self.access.data.net;
-            self.access.data = AccessData { list, net };
+            let client = self.client.clone();
+            self.ask_then(
+                async move {
+                    let list = client
+                        .call::<ochre_wire::method::AccessListMethod>(ochre_wire::Empty {})
+                        .await
+                        .unwrap_or_default();
+                    let net = client
+                        .call::<ochre_wire::method::NetworkViewRead>(ochre_wire::Empty {})
+                        .await
+                        .unwrap_or_default();
+                    AccessData { list, net }
+                },
+                |state, data| state.access.data = data,
+            );
             tx.wake_at(self.clock + 1.0);
-            return changed;
+            return false;
         }
         tx.wake_at(self.access.read_at + 1.0);
         false
