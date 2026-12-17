@@ -653,6 +653,70 @@ async fn an_owner_that_starts_late_is_found_by_the_backoff() {
     assert!(client.connection().is_connected());
 }
 
+#[tokio::test]
+async fn a_window_whose_owner_is_gone_takes_the_home_over_and_carries_on() {
+    let (_home, ochre) = engine().await;
+    let project = make_project(&ochre, "one").await;
+    let thread = make_thread(&ochre, &project).await;
+    let proxy = Proxy::start(serve(&ochre).await).await;
+    let endpoint = proxy.endpoint();
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // The owner this process becomes is the same engine here: a home keeps its state across owners.
+    let takeover: ws::Takeover = {
+        let (asked, ochre) = (asked.clone(), ochre.clone());
+        Arc::new(move || {
+            let (asked, ochre) = (asked.clone(), ochre.clone());
+            Box::pin(async move {
+                // The first two asks find the lock held.
+                if asked.fetch_add(1, Ordering::SeqCst) < 2 {
+                    return None;
+                }
+                let handle = tokio::runtime::Handle::current();
+                let serve: ws::Serve = Box::new(move |end| {
+                    crate::local::serve_end(ochre, Scopes::owner(), end, &handle);
+                });
+                Some(serve)
+            })
+        })
+    };
+    let client = ws::connect_or_own(
+        move || Some(endpoint.clone()),
+        &tokio::runtime::Handle::current(),
+        Options {
+            takeover_after: Duration::ZERO,
+            ..quick()
+        },
+        Some(takeover),
+    );
+    with_limit("first sync", client.synced()).await;
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        0,
+        "nothing to take over while the owner is up"
+    );
+    proxy.up.store(false, Ordering::SeqCst);
+    proxy.cut();
+    state_is(&client, "offline", |s| {
+        matches!(s, ConnectionState::Reconnecting { .. })
+    })
+    .await;
+    state_is(&client, "back", ConnectionState::is_connected).await;
+    assert!(
+        asked.load(Ordering::SeqCst) >= 3,
+        "it kept asking while the lock was held"
+    );
+    // The replica is the one it had, and the new session keeps it current.
+    assert_eq!(title(&client, &thread).as_deref(), Some("first"));
+    rename(&ochre, &thread, "after").await;
+    until(&client, "a rename on the new owner", |c| {
+        title(c, &thread).as_deref() == Some("after")
+    })
+    .await;
+    with_limit("ping", client.call::<method::Ping>(Empty {}))
+        .await
+        .unwrap();
+}
+
 /// A project whose folder holds `a.txt`, and a thread in it.
 async fn project_with_file(ochre: &Ochre, folder: &std::path::Path) -> (ProjectId, ThreadId) {
     std::fs::create_dir_all(folder).unwrap();

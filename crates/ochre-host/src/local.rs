@@ -16,10 +16,17 @@ const TERMINAL_TICK: Duration = Duration::from_millis(50);
 /// ends when the link is dropped.
 pub fn link(ochre: Ochre, scopes: Scopes, runtime: &tokio::runtime::Handle) -> Link {
     let (link, end) = Link::pair();
+    serve_end(ochre, scopes, end, runtime);
+    link
+}
+
+/// Starts a session on a link whose client end exists already: a window that was attached to
+/// another owner and became the owner itself carries on over the same [`ochre_client::Client`].
+/// The session's `Hello` is a second one for that client, which then resumes from its replica.
+pub fn serve_end(ochre: Ochre, scopes: Scopes, end: LinkEnd, runtime: &tokio::runtime::Handle) {
     // Subscribed before the task runs, so nothing committed after this returns is missed.
     let updates = ochre.subscribe();
     runtime.spawn(serve(ochre, scopes, end, updates));
-    link
 }
 
 async fn serve(

@@ -167,6 +167,12 @@ pub async fn connect() -> anyhow::Result<Endpoint> {
             &format!("Start-Process -WindowStyle Hidden -FilePath cmd.exe -ArgumentList '{line}'"),
         ])
         .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        // PowerShell keeps its start-up cache under %LOCALAPPDATA%; a caller that left it unset
+        // or relative would get a `Microsoft\Windows\...` folder in whatever folder it runs in.
+        if std::env::var_os("LOCALAPPDATA").is_none_or(|v| !std::path::Path::new(&v).is_absolute())
+        {
+            cmd.env("LOCALAPPDATA", std::env::temp_dir());
+        }
         cmd.stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         cmd

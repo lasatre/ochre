@@ -51,6 +51,8 @@ pub struct Options {
     /// A ping goes out this often; a socket that has said nothing for `dead_after` is dropped.
     pub ping_every: Duration,
     pub dead_after: Duration,
+    /// How long the link must have been down before a [`Takeover`] is asked.
+    pub takeover_after: Duration,
 }
 
 impl Default for Options {
@@ -63,17 +65,42 @@ impl Default for Options {
             open_timeout: Duration::from_secs(10),
             ping_every: Duration::from_secs(10),
             dead_after: Duration::from_secs(30),
+            takeover_after: Duration::from_secs(3),
         }
     }
 }
 
 type Source = Arc<dyn Fn() -> Option<Endpoint> + Send + Sync>;
 
+/// What takes over a link whose owner is gone: it carries the link's end on in this process.
+pub type Serve = Box<dyn FnOnce(LinkEnd) + Send>;
+
+/// Asked after a failed attempt once the link has been down for [`Options::takeover_after`]:
+/// `Some` when this process has become the owner (it holds the home now) and `Serve` runs the
+/// session over the same link, `None` while another owner holds the home or this process may not
+/// own. The client sees a second `Hello` and resumes, so the window never notices a swap.
+pub type Takeover = Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Serve>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// A client on the owner of `home`; `endpoint.json` is read again at every attempt, so an owner
 /// that restarts on another port is found.
 pub fn connect_home(home: &Path, runtime: &tokio::runtime::Handle, options: Options) -> Client {
+    connect_home_or_own(home, runtime, options, None)
+}
+
+/// [`connect_home`] that also takes the home over when its owner goes away and `takeover`
+/// can become the owner.
+pub fn connect_home_or_own(
+    home: &Path,
+    runtime: &tokio::runtime::Handle,
+    options: Options,
+    takeover: Option<Takeover>,
+) -> Client {
     let home = home.to_path_buf();
-    connect(move || Endpoint::read(&home), runtime, options)
+    connect_or_own(move || Endpoint::read(&home), runtime, options, takeover)
 }
 
 /// A client on whatever `endpoint` names now. Returns at once; [`Client::connection`] says how
@@ -83,9 +110,19 @@ pub fn connect(
     runtime: &tokio::runtime::Handle,
     options: Options,
 ) -> Client {
+    connect_or_own(endpoint, runtime, options, None)
+}
+
+/// [`connect`] that also takes the owner's place when `takeover` can (see [`Takeover`]).
+pub fn connect_or_own(
+    endpoint: impl Fn() -> Option<Endpoint> + Send + Sync + 'static,
+    runtime: &tokio::runtime::Handle,
+    options: Options,
+    takeover: Option<Takeover>,
+) -> Client {
     let (link, end) = Link::pair_at(ConnectionState::Connecting);
     let client = Client::over_with(link, runtime, Some(options.request_timeout));
-    runtime.spawn(supervise(Arc::new(endpoint), end, options));
+    runtime.spawn(supervise(Arc::new(endpoint), end, options, takeover));
     client
 }
 
@@ -141,22 +178,36 @@ impl Ends<'_> {
     }
 }
 
-async fn supervise(source: Source, mut end: LinkEnd, options: Options) {
+async fn supervise(source: Source, mut end: LinkEnd, options: Options, takeover: Option<Takeover>) {
+    if let Some(serve) = keep_connected(&source, &mut end, &options, takeover).await {
+        serve(end);
+    }
+}
+
+/// Keeps the link up until the client is gone (`None`) or this process took the home over and
+/// the link goes on in it (`Some`).
+async fn keep_connected(
+    source: &Source,
+    end: &mut LinkEnd,
+    options: &Options,
+    takeover: Option<Takeover>,
+) -> Option<Serve> {
     let mut ends = Ends {
-        end: &mut end,
+        end,
         held: Vec::new(),
     };
     let mut failures = 0u32;
     let mut ever = false;
+    let mut down_since: Option<Instant> = None;
     loop {
-        let opening = open(&source, &options);
+        let opening = open(source, options);
         tokio::pin!(opening);
         let opened = loop {
             tokio::select! {
                 opened = &mut opening => break opened,
                 message = ends.end.incoming.recv() => match message {
-                    Some(message) => { if !ends.offline(message).await { return; } }
-                    None => return,
+                    Some(message) => { if !ends.offline(message).await { return None; } }
+                    None => return None,
                 },
             }
         };
@@ -164,24 +215,23 @@ async fn supervise(source: Source, mut end: LinkEnd, options: Options) {
             Ok((socket, hello)) => {
                 ends.end.connection.send_replace(ConnectionState::Connected);
                 if ends.end.outgoing.send(hello).await.is_err() {
-                    return;
+                    return None;
                 }
+                down_since = None;
                 let up = Instant::now();
-                let Some(reason) = pump(socket, &mut ends, &options).await else {
-                    return;
-                };
+                let reason = pump(socket, &mut ends, options).await?;
                 ever = true;
                 if up.elapsed() >= options.stable_after {
                     failures = 0;
                 }
                 failures += 1;
                 reconnecting(&ends, failures, reason);
-                Some(backoff(&options, failures))
+                Some(backoff(options, failures))
             }
             Err(Failure::Transient(error)) => {
                 failures += 1;
                 reconnecting(&ends, failures, error);
-                Some(backoff(&options, failures))
+                Some(backoff(options, failures))
             }
             Err(Failure::Refused(why)) => {
                 tracing::warn!(%why, "the host refused this client");
@@ -201,8 +251,21 @@ async fn supervise(source: Source, mut end: LinkEnd, options: Options) {
                 None
             }
         };
-        if !ends.give_up_held().await || !idle(&mut ends, wait).await {
-            return;
+        if !ends.give_up_held().await {
+            return None;
+        }
+        if wait.is_some() {
+            let since = *down_since.get_or_insert_with(Instant::now);
+            if let Some(takeover) = &takeover
+                && since.elapsed() >= options.takeover_after
+                && let Some(serve) = takeover().await
+            {
+                ends.end.connection.send_replace(ConnectionState::Connected);
+                return Some(serve);
+            }
+        }
+        if !idle(&mut ends, wait).await {
+            return None;
         }
         if wait.is_none() {
             // Told to try again after a refusal: start the backoff over.

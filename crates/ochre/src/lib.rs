@@ -103,26 +103,33 @@ pub fn desktop(
         link = Some(ui_args[at + 1].clone());
         ui_args.drain(at..=at + 1);
     }
-    // `OCHRE_UI_LINK`: `local` always starts the owner in this process; `ws` needs an owner that
-    // already runs; anything else (`auto`, unset) attaches to a running owner and otherwise
-    // becomes the owner and uses the in-process link (ADR-033).
+    // `OCHRE_UI_LINK`: `local` always starts the owner in this process and uses the in-process
+    // link; `ws` always uses the WebSocket, starting the owner here when none runs ("always
+    // remote": it never takes a lost owner's place); anything else (`auto`, unset) attaches to a
+    // running owner and otherwise becomes the owner and uses the in-process link, and when the
+    // owner it attached to goes away takes the home over and carries on in-process (ADR-033).
     let mode = std::env::var("OCHRE_UI_LINK")
         .unwrap_or_default()
         .to_ascii_lowercase();
     if mode != "local" {
-        let wait = if mode == "ws" {
-            Duration::from_secs(5)
-        } else {
-            Duration::ZERO
-        };
-        if rt.block_on(running_owner(wait))?.is_some() {
-            return attach(rt, ui_args, link);
+        if rt.block_on(running_owner(Duration::ZERO))?.is_some() {
+            return attach(rt, ui_args, link, mode != "ws");
         }
         if mode == "ws" {
-            anyhow::bail!(
-                "OCHRE_UI_LINK=ws needs a running Ochre for {}; start one with `ochre serve`",
-                ochre_engine::paths::home().display()
-            );
+            return match rt.block_on(owner::become_owner(0)) {
+                Ok((ochre, lock)) => {
+                    if let Some(link) = &link {
+                        ochre.queue_prompt_link(link);
+                    }
+                    keep_owner(ochre, lock);
+                    attach(rt, ui_args, None, false)
+                }
+                // Another process took the home just now: attach to it.
+                Err(error) => match rt.block_on(running_owner(Duration::from_secs(5)))? {
+                    Some(_) => attach(rt, ui_args, link, false),
+                    None => Err(error),
+                },
+            };
         }
     }
     let (ochre, _lock) = match rt.block_on(owner::become_owner(0)) {
@@ -131,7 +138,7 @@ pub fn desktop(
         // window starting): give it a moment, then attach to it.
         Err(error) if mode != "local" => {
             match rt.block_on(running_owner(Duration::from_secs(5)))? {
-                Some(_) => return attach(rt, ui_args, link),
+                Some(_) => return attach(rt, ui_args, link, true),
                 None => return Err(error),
             }
         }
@@ -189,6 +196,39 @@ async fn running_owner(wait: Duration) -> anyhow::Result<Option<ochre_mcp::Endpo
     }
 }
 
+/// The owner this process holds when it started or took over the home for a window that talks to
+/// it over the WebSocket or after the link switched; held until the process ends.
+#[cfg(feature = "ui")]
+fn keep_owner(ochre: ochre_engine::Ochre, lock: std::fs::File) {
+    static OWNED: std::sync::Mutex<Vec<(ochre_engine::Ochre, std::fs::File)>> =
+        std::sync::Mutex::new(Vec::new());
+    OWNED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((ochre, lock));
+}
+
+/// What a window attached to another owner asks when that link has been down a while: take the
+/// home over when its lock is free, and carry the same client on over the in-process link. The
+/// background service restarts its own owner, so a home it manages is left to it.
+#[cfg(feature = "ui")]
+fn takeover_hook(handle: tokio::runtime::Handle) -> ochre_client::ws::Takeover {
+    std::sync::Arc::new(move || {
+        let handle = handle.clone();
+        Box::pin(async move {
+            if service::launcher_running(&ochre_engine::paths::home()) {
+                return None;
+            }
+            let (ochre, lock) = owner::become_owner(0).await.ok()?;
+            keep_owner(ochre.clone(), lock);
+            let serve: ochre_client::ws::Serve = Box::new(move |end| {
+                ochre_host::local::serve_end(ochre, ochre_host::Scopes::owner(), end, &handle);
+            });
+            Some(serve)
+        })
+    })
+}
+
 /// The window as a client of the owner that already runs, over its WebSocket. It opens even when
 /// the link is down: the window then says so and offers to reconnect.
 #[cfg(feature = "ui")]
@@ -196,6 +236,7 @@ fn attach(
     rt: &tokio::runtime::Runtime,
     ui_args: Vec<String>,
     link: Option<String>,
+    may_own: bool,
 ) -> anyhow::Result<ExitCode> {
     let home = ochre_engine::paths::home();
     let handle = rt.handle().clone();
@@ -203,7 +244,9 @@ fn attach(
         rt.block_on(forward_link(&link))
             .map_err(anyhow::Error::msg)?;
     }
-    let client = ochre_client::ws::connect_home(&home, &handle, Default::default());
+    let takeover = may_own.then(|| takeover_hook(handle.clone()));
+    let client =
+        ochre_client::ws::connect_home_or_own(&home, &handle, Default::default(), takeover);
     ochre_client::trace::mark("link");
     // The first frame reads key rules and themes, and shows the lists, so they are in before the
     // window exists; a host that does not answer shows its state instead.

@@ -38,7 +38,18 @@ fn words(state: &ConnectionState) -> Option<(String, bool)> {
 }
 
 pub(crate) fn band(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
-    let Some((message, can_retry)) = words(&state.client.connection()) else {
+    let shown = words(&state.client.connection());
+    if ochre_client::trace::enabled() {
+        static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if SHOWN.swap(shown.is_some(), std::sync::atomic::Ordering::Relaxed) != shown.is_some() {
+            ochre_client::trace::mark(if shown.is_some() {
+                "band shown"
+            } else {
+                "band hidden"
+            });
+        }
+    }
+    let Some((message, can_retry)) = shown else {
         return;
     };
     let waiting = !can_retry;
