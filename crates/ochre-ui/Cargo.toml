@@ -11,11 +11,11 @@ base64.workspace = true
 ochre-client.workspace = true
 ochre-core.workspace = true
 ochre-i18n.workspace = true
-ochre-page.workspace = true
 ochre-wire.workspace = true
 qrcode = { version = "0.14", default-features = false }
 ochre-webview.workspace = true
-rune.workspace = true
+# The browser build cannot have rune's native file dialog (the workspace entry turns it on).
+rune = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f" }
 rune-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -24,12 +24,17 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 fontique = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico", "bmp"] }
 resvg = { version = "0.45", default-features = false }
-tokio.workspace = true
+# Channels and a single-threaded runtime are all the browser build has; the desktop's full tokio is below.
+tokio = { version = "1", default-features = false, features = ["sync", "rt", "macros", "time"] }
 # Plain text of a message for the timeline minimap's preview card (already built for rune-kit).
 pulldown-cmark = { version = "0.13", default-features = false }
 # Native only (ADR-033): the machine's keyboard, toasts, microphone and speakers, behind
 # `Platform`. The browser build has none of them.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The web view side of the reverse channel needs sockets (ochre-page); 7.4 gives the browser its own.
+ochre-page.workspace = true
+rune = { workspace = true }
+tokio = { workspace = true }
 ochre-os = { path = "../ochre-os" }
 ochre-voice = { path = "../ochre-voice" }
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
