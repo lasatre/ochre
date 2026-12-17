@@ -69,33 +69,6 @@ pub(crate) fn main_parent() -> Option<ochre_webview::ParentWindow> {
     Some(parent)
 }
 
-/// `OCHRE_FAKE_WEBVIEW=ok|refused|download`: how the headless stand-in answers a load, so the
-/// tab's states can be snapped without a browser.
-#[cfg(any(test, debug_assertions))]
-fn fake_responder() -> Option<ochre_webview::fake::Responder> {
-    let mode = std::env::var("OCHRE_FAKE_WEBVIEW").ok()?;
-    Some(Rc::new(move |url: &str| {
-        let url = url.to_owned();
-        let mut events = vec![ViewEvent::Navigating(url.clone())];
-        match mode.as_str() {
-            "refused" => events.push(ViewEvent::Failed {
-                url,
-                description: "ERR_CONNECTION_REFUSED".to_owned(),
-            }),
-            "download" => events.push(ViewEvent::Download {
-                url,
-                file_name: "report.pdf".to_owned(),
-                saved_to: r"C:\Users\someone\Downloads\report.pdf".to_owned(),
-            }),
-            _ => {
-                events.push(ViewEvent::Title("Fake page".to_owned()));
-                events.push(ViewEvent::Loaded(url));
-            }
-        }
-        events
-    }))
-}
-
 /// What decides whether a tab's page is on screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Airspace {
@@ -441,28 +414,9 @@ impl AppState {
     }
 
     fn make_factory(&mut self) -> Option<Box<dyn ViewFactory>> {
-        #[cfg(windows)]
-        if WINDOW.with(|w| w.borrow().is_some()) {
-            let parent: ochre_webview::wry_view::ParentWindow = Rc::new(|lend| {
-                WINDOW.with(|slot| {
-                    if let Some(window) = slot.borrow().as_ref() {
-                        let _ = window.with_raw_handle(lend);
-                    }
-                });
-            });
-            ochre_wire::browser_profile::prepare(&self.platform.data_dir().join("browser"));
-            return Some(Box::new(ochre_webview::wry_view::WryFactory::new(parent)));
-        }
-        // Headless runs have no window: a stand-in that remembers what it is asked.
-        #[cfg(any(test, debug_assertions))]
-        {
-            let fake = Rc::new(ochre_webview::fake::FakeFactory::default());
-            *fake.responder.borrow_mut() = fake_responder();
-            self.browser.fake = Some(fake.clone());
-            return Some(Box::new(fake));
-        }
-        #[allow(unreachable_code)]
-        None
+        let views = self.platform.view_factory(main_parent())?;
+        self.browser.fake = views.fake;
+        Some(views.factory)
     }
 
     fn page_sink(&self, tab: &str) -> (EventSink, Arc<dyn Fn() + Send + Sync>) {

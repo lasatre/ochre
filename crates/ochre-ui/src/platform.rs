@@ -39,6 +39,12 @@ pub struct VoiceFake {
 /// A background job of the window (no result: it sends a message back to the UI).
 pub type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
 
+/// A way to make web views, and, in headless runs, the stand-in a test reads back.
+pub struct Views {
+    pub factory: Box<dyn ochre_webview::ViewFactory>,
+    pub fake: Option<std::rc::Rc<ochre_webview::fake::FakeFactory>>,
+}
+
 /// A running keyboard watch; dropping it stops it.
 pub type KeyWatch = Box<dyn Any>;
 
@@ -88,6 +94,10 @@ pub trait Platform: Send + Sync {
 
     /// The speakers, when there are any.
     fn audio_output(&self) -> Option<Box<dyn AudioOutput>>;
+
+    /// Web views inside the app window `parent` (none while there is no window; headless debug
+    /// runs get a stand-in). `None` where this machine has no web views.
+    fn view_factory(&self, parent: Option<ochre_webview::ParentWindow>) -> Option<Views>;
 
     /// Where files private to this client live (drafts, layouts, remembered choices).
     fn data_dir(&self) -> &Path;
@@ -178,6 +188,10 @@ impl Platform for StubPlatform {
     }
 
     fn audio_output(&self) -> Option<Box<dyn AudioOutput>> {
+        None
+    }
+
+    fn view_factory(&self, _: Option<ochre_webview::ParentWindow>) -> Option<Views> {
         None
     }
 

@@ -5,6 +5,7 @@
 mod audio;
 mod notify;
 mod path;
+mod views;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,7 +15,7 @@ use ochre_wire::snapshot::{Captured, Skipped};
 use tokio::runtime::Handle;
 
 use crate::notify_ui::{Activation, SystemToast};
-use crate::platform::{AudioOutput, Cue, KeyWatch, Platform, Task, VoiceFake};
+use crate::platform::{AudioOutput, Cue, KeyWatch, Platform, Task, Views, VoiceFake};
 
 /// The desktop window: its data folder is the host's own, because the owner runs in-process.
 pub struct NativePlatform {
@@ -100,6 +101,10 @@ impl Platform for NativePlatform {
 
     fn audio_output(&self) -> Option<Box<dyn AudioOutput>> {
         audio::open()
+    }
+
+    fn view_factory(&self, parent: Option<ochre_webview::ParentWindow>) -> Option<Views> {
+        views::open(&self.data_dir, parent)
     }
 
     fn voice_fake(&self) -> Option<VoiceFake> {
