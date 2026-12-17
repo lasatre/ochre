@@ -9,6 +9,7 @@ mod host_files;
 mod link;
 mod preview;
 mod spawner;
+pub mod supervisor;
 mod terminals;
 mod threads;
 pub mod trace;

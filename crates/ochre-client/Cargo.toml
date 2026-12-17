@@ -12,18 +12,18 @@ ochre-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 tokio = { version = "1", default-features = false, features = ["sync", "rt", "macros"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", default-features = false, features = ["sync", "rt", "time"] }
 # The WebSocket link (native only; the browser build has its own).
 futures-util = { version = "0.3", optional = true }
-tracing = { workspace = true, optional = true }
 tokio-tungstenite = { version = "0.28", optional = true }
 ureq = { version = "3", default-features = false, optional = true }
 
 [features]
-ws = ["dep:futures-util", "dep:tokio-tungstenite", "dep:ureq", "dep:tracing", "tokio/net", "tokio/time"]
+ws = ["dep:futures-util", "dep:tokio-tungstenite", "dep:ureq", "tokio/net", "tokio/time"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "time", "test-util"] }
