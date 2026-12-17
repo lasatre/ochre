@@ -2167,6 +2167,27 @@ mod handlers {
         .map_err(|e| WireError::new("internal", e.to_string()))
     }
 
+    pub async fn skill_text(
+        _: &Ctx,
+        p: ochre_wire::host_files::SkillTextParams,
+    ) -> Result<ochre_wire::host_files::SkillText, WireError> {
+        tokio::task::spawn_blocking(move || {
+            let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+                .map(std::path::PathBuf::from)
+                .or_else(|| host_home().map(|h| h.join(".claude")));
+            let roots = [
+                config.map(|c| c.join("skills")),
+                p.project_root
+                    .map(|r| std::path::PathBuf::from(r).join(".claude").join("skills")),
+            ];
+            ochre_wire::host_files::SkillText {
+                text: read_skill_text(roots.into_iter().flatten(), &p.name),
+            }
+        })
+        .await
+        .map_err(|e| WireError::new("internal", e.to_string()))
+    }
+
     pub async fn attachment_put(
         ctx: &Ctx,
         p: ochre_wire::workspace::AttachmentPut,
@@ -3410,6 +3431,30 @@ pub(crate) fn read_skills(
         }
     }
     ochre_wire::host_files::Skills { descriptions }
+}
+
+/// The instructions of the skill folder `name` in the first of `roots` that has it; a name that
+/// is not a plain folder name finds nothing.
+pub(crate) fn read_skill_text(
+    roots: impl IntoIterator<Item = std::path::PathBuf>,
+    name: &str,
+) -> Option<String> {
+    let plain = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !name.starts_with('.');
+    if !plain {
+        return None;
+    }
+    roots.into_iter().find_map(|root| {
+        let file = root.join(name).join("SKILL.md");
+        let len = usize::try_from(std::fs::metadata(&file).ok()?.len()).ok()?;
+        if len > ochre_wire::host_files::SKILL_TEXT_MAX_BYTES {
+            return None;
+        }
+        ochre_wire::host_files::skill_instructions(&std::fs::read_to_string(file).ok()?)
+    })
 }
 
 /// The host's home folder.

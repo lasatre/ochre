@@ -37,6 +37,7 @@
   "confirm_thread_archive": false,
   "confirm_thread_unpin": false,
   "confirm_quit": "hold",
+  "open_threads_at_last_user_message": false,
   "composer_rich_text": true,
   "show_skills_in_slash_menu": true,
   "screen_reader_announcements": "status",

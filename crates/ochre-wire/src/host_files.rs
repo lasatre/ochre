@@ -78,6 +78,40 @@ pub struct Skills {
     pub descriptions: BTreeMap<String, String>,
 }
 
+/// `skill_text`: what a local skill tells the agent, for the composer's `:skill-name`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillTextParams {
+    /// The project's folder, whose `.claude/skills` adds to the user's.
+    #[serde(default)]
+    pub project_root: Option<String>,
+    /// The skill's folder name.
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillText {
+    /// The instructions without the front matter; `None` for a skill that is missing, unreadable,
+    /// too large to take whole or empty.
+    pub text: Option<String>,
+}
+
+/// The largest `SKILL.md` a draft takes whole (T3 refuses a truncated read).
+pub const SKILL_TEXT_MAX_BYTES: usize = 256 * 1024;
+
+/// A `SKILL.md` without its leading front matter, trimmed; `None` when nothing is left.
+#[must_use]
+pub fn skill_instructions(text: &str) -> Option<String> {
+    let body = match text.strip_prefix("---") {
+        Some(rest) => match rest.find("\n---") {
+            Some(end) => rest[end + 4..].trim_start_matches(['-', ' ', '\t']),
+            None => text,
+        },
+        None => text,
+    };
+    let body = body.trim();
+    (!body.is_empty()).then(|| body.to_owned())
+}
+
 /// The text of a `SKILL.md` front-matter key.
 #[must_use]
 pub fn front_matter(text: &str, key: &str) -> Option<String> {
@@ -87,4 +121,25 @@ pub fn front_matter(text: &str, key: &str) -> Option<String> {
         let (k, v) = line.split_once(':')?;
         (k.trim() == key).then(|| v.trim().trim_matches(['"', '\'']).to_owned())
     })
+}
+
+#[cfg(test)]
+mod skill_text_tests {
+    use super::skill_instructions;
+
+    #[test]
+    fn instructions_leave_out_the_front_matter() {
+        assert_eq!(
+            skill_instructions(
+                "---\nname: review\ndescription: Reviews\n---\n\n# Review\nRead it.\n"
+            ),
+            Some("# Review\nRead it.".to_owned())
+        );
+        assert_eq!(
+            skill_instructions("no front matter\n"),
+            Some("no front matter".to_owned())
+        );
+        assert_eq!(skill_instructions("---\nname: x\n---\n  \n"), None);
+        assert_eq!(skill_instructions("   "), None);
+    }
 }

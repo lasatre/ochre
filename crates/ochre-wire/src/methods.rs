@@ -249,6 +249,7 @@ macro_rules! method_table {
             folder_list: FolderListMethod($crate::host_files::FolderListParams) -> $crate::host_files::FolderList, Files;
             link_probe: LinkProbeMethod($crate::host_files::LinkProbeParams) -> $crate::host_files::LinkProbed, Files;
             skill_descriptions: SkillDescriptionsMethod($crate::host_files::SkillsParams) -> $crate::host_files::Skills, Read;
+            skill_text: SkillTextMethod($crate::host_files::SkillTextParams) -> $crate::host_files::SkillText, Read;
             attachment_put: AttachmentPutMethod(AttachmentPut) -> AttachmentSaved, Operate;
             voice_cloud_ready: VoiceCloudReady($crate::voice::CloudReady) -> Empty, Operate;
             voice_transcribe: VoiceTranscribe($crate::voice::Transcribe) -> $crate::voice::Transcribed, Operate;

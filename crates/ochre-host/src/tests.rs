@@ -3701,6 +3701,39 @@ async fn a_remote_window_lists_folders_stats_assets_and_probes_links_on_the_host
     assert!(scope_of_is("link_probe", Scope::Files));
     assert!(scope_of_is("open_asset_on_host", Scope::Admin));
     assert!(scope_of_is("skill_descriptions", Scope::Read));
+    assert!(scope_of_is("skill_text", Scope::Read));
+}
+
+#[test]
+fn a_skills_text_is_its_instructions_from_the_first_root_that_has_it() {
+    let home = tempfile::tempdir().unwrap();
+    let write = |root: &str, name: &str, text: &str| {
+        let dir = home.path().join(root).join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), text).unwrap();
+    };
+    write(
+        "user",
+        "review",
+        "---\ndescription: Reviews\n---\nRead the diff.",
+    );
+    write("project", "review", "---\n---\nThe project's.");
+    write(
+        "project",
+        "deploy",
+        "---\ndescription: Ships\n---\nShip it.\n",
+    );
+    let roots = || [home.path().join("user"), home.path().join("project")];
+    let read = |name: &str| crate::methods::read_skill_text(roots(), name);
+    assert_eq!(read("review").as_deref(), Some("Read the diff."));
+    assert_eq!(read("deploy").as_deref(), Some("Ship it."));
+    assert_eq!(read("missing"), None);
+    assert_eq!(
+        read("../user/review"),
+        None,
+        "a name is a folder name, not a path"
+    );
+    assert_eq!(read(".hidden"), None);
 }
 
 #[test]

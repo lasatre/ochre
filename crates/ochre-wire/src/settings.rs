@@ -63,6 +63,9 @@ pub struct Settings {
     pub confirm_thread_unpin: bool,
     /// T3's `confirmQuit`.
     pub confirm_quit: ConfirmQuit,
+    /// T3's `openThreadsAtLastUserMessage`: a thread opens with its last message at the top and
+    /// the reply below it, instead of at its end.
+    pub open_threads_at_last_user_message: bool,
     /// T3's `composerRichTextEnabled`.
     pub composer_rich_text: bool,
     /// T3's `showSkillsInSlashMenu`.
@@ -1279,6 +1282,7 @@ impl Default for Settings {
             add_project_base_directory: String::new(),
             ghq_clone_layout: false,
             continue_threads_after_restart: true,
+            open_threads_at_last_user_message: false,
             confirm_thread_archive: false,
             confirm_thread_unpin: false,
             confirm_quit: ConfirmQuit::Hold,

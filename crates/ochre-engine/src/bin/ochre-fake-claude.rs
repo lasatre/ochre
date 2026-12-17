@@ -572,6 +572,34 @@ impl Fake {
         } else if prompt.trim() == "quiet" {
             // A check that found nothing to say: the turn ends with no reply.
             self.result(None);
+        } else if let Some(spec) = prompt.trim().strip_prefix("retry:") {
+            // `retry:<attempts>[:fail|:hang]`: Claude Code's `api_retry` events, then a reply,
+            // a failed turn or a turn that waits to be interrupted.
+            let (count, then) = spec.split_once(':').unwrap_or((spec, ""));
+            for attempt in 1..=count.parse::<u32>().unwrap_or(1) {
+                emit(&json!({
+                    "type": "system", "subtype": "api_retry", "attempt": attempt,
+                    "max_retries": 5, "retry_delay_ms": 600 * attempt, "error_status": 503,
+                    "error": "server_error",
+                }));
+            }
+            match then {
+                "fail" => self.result(Some("boom")),
+                "hang" => {
+                    while let Some(Ok(line)) = self.lines.next() {
+                        let v: Value = serde_json::from_str(&line).unwrap_or_default();
+                        if v["type"] == "control_request" && v["request"]["subtype"] == "interrupt"
+                        {
+                            break;
+                        }
+                    }
+                    self.result(Some("interrupted"));
+                }
+                _ => {
+                    self.text("recovered");
+                    self.result(None);
+                }
+            }
         } else if prompt.trim() == "fail" {
             self.result(Some("boom"));
         } else if prompt.trim() == "hang" {
