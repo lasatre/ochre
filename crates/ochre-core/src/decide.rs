@@ -2326,6 +2326,28 @@ fn finish(state: &State, turn: &Turn, status: TurnStatus, now: Millis, d: &mut D
             }
             d.events.push(Event::ItemUpserted { item });
         }
+        // T3: a provider retry still running when its turn ends failed it, or was stopped.
+        if let ItemKind::ProviderRetry {
+            attempt,
+            max_attempts,
+            delay_ms,
+            status: RetryStatus::Running,
+            message,
+        } = &item.kind
+        {
+            let mut item = item.clone();
+            item.kind = ItemKind::ProviderRetry {
+                attempt: *attempt,
+                max_attempts: *max_attempts,
+                delay_ms: *delay_ms,
+                status: match &status {
+                    TurnStatus::Interrupted => RetryStatus::Stopped,
+                    _ => RetryStatus::Failed,
+                },
+                message: message.clone(),
+            };
+            d.events.push(Event::ItemUpserted { item });
+        }
         // T3: a compaction still running when its turn ends failed, or stopped if interrupted.
         if let ItemKind::Compaction {
             before,

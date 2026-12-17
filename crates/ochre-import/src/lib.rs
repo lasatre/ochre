@@ -772,6 +772,7 @@ fn item_kind_name(kind: &ItemKind) -> &'static str {
         ItemKind::Error { .. } => "error",
         ItemKind::ProposedPlan { .. } => "proposed-plan",
         ItemKind::Compaction { .. } => "compaction",
+        ItemKind::ProviderRetry { .. } => "provider-retry",
         ItemKind::NewSession => "new-session",
         ItemKind::Notice { .. } => "notice",
         ItemKind::Interrupt { .. } => "interrupt",

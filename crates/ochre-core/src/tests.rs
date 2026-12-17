@@ -116,6 +116,69 @@ fn interrupt_before_start_never_starts() {
     assert_eq!(s.turns[&turn].status, TurnStatus::Interrupted);
 }
 
+#[test]
+fn a_provider_retry_still_running_when_its_turn_ends_is_settled_by_how_it_ended() {
+    let retry_of = |s: &State, turn: &TurnId| {
+        s.items
+            .values()
+            .find_map(|i| match (&i.kind, &i.turn_id == turn) {
+                (ItemKind::ProviderRetry { status, .. }, true) => Some(*status),
+                _ => None,
+            })
+    };
+    for (stop, expected) in [
+        (true, RetryStatus::Stopped),
+        (false, RetryStatus::Failed),
+    ] {
+        let (mut s, t) = setup();
+        let (turn, _) = send(&mut s, &t);
+        run(
+            &mut s,
+            Command::MarkTurnStarted {
+                turn_id: turn.clone(),
+            },
+        );
+        run(
+            &mut s,
+            Command::RecordItem {
+                item: Item {
+                    id: ItemId::new(),
+                    thread_id: t.clone(),
+                    turn_id: turn.clone(),
+                    kind: ItemKind::ProviderRetry {
+                        attempt: 2,
+                        max_attempts: Some(5),
+                        delay_ms: Some(600),
+                        status: RetryStatus::Running,
+                        message: "Claude API server error.".into(),
+                    },
+                    created_at: 1,
+                },
+            },
+        );
+        assert_eq!(retry_of(&s, &turn), Some(RetryStatus::Running));
+        if stop {
+            run(
+                &mut s,
+                Command::Interrupt {
+                    thread_id: t.clone(),
+                },
+            );
+        } else {
+            run(
+                &mut s,
+                Command::FinishTurn {
+                    turn_id: turn.clone(),
+                    status: TurnStatus::Failed {
+                        message: "The provider kept failing.".into(),
+                    },
+                },
+            );
+        }
+        assert_eq!(retry_of(&s, &turn), Some(expected));
+    }
+}
+
 /// A thread with a running turn and three messages queued behind it.
 fn queued_three() -> (State, ThreadId, TurnId, [TurnId; 3]) {
     let (mut s, t) = setup();

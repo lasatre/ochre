@@ -165,6 +165,8 @@ pub struct Translator {
     limit: Option<(Option<Millis>, String)>,
     /// The compaction row of the compaction in progress.
     compaction: Option<ItemId>,
+    /// The row of the provider retry in progress, with what it last said.
+    retry: Option<(ItemId, ItemKind)>,
     /// Skills from the session's `init`, for `$skill` rewriting.
     pub skills: Vec<String>,
     /// The turn's `Agent` calls by tool use id, with their input (description, prompt).
@@ -390,6 +392,7 @@ impl Translator {
             context: 0,
             limit: None,
             compaction: None,
+            retry: None,
             skills: Vec::new(),
             agent_calls: HashMap::new(),
             subagents: Default::default(),
@@ -530,6 +533,7 @@ impl Translator {
         self.turn = Some(turn_id);
         self.text_item = None;
         self.cursor = None;
+        self.retry = None;
     }
 
     /// T3's `awaitBackgroundTasks`: waits on (or stops waiting on) tasks the session reported
@@ -792,6 +796,28 @@ impl Translator {
                     ));
                 }
             }
+            // T3's "Retrying provider (2/5)": every attempt updates one row, and the reply that
+            // follows settles it.
+            "system" if v["subtype"] == "api_retry" => {
+                let attempt = v["attempt"].as_u64().unwrap_or(1).max(1) as u32;
+                let kind = ItemKind::ProviderRetry {
+                    attempt,
+                    max_attempts: v["max_retries"].as_u64().map(|n| n.max(1) as u32),
+                    delay_ms: v["retry_delay_ms"].as_u64(),
+                    status: RetryStatus::Running,
+                    message: format!(
+                        "Claude API {}.",
+                        v["error"].as_str().unwrap_or("error").replace('_', " ")
+                    ),
+                };
+                let id = self
+                    .retry
+                    .as_ref()
+                    .map(|(id, _)| id.clone())
+                    .unwrap_or_default();
+                self.retry = Some((id.clone(), kind.clone()));
+                out.push(self.item(&turn_id, id, kind, now));
+            }
             // T3's compaction row: "Compacting context", then "Context compacted 968K → 21.9K".
             "system" if v["subtype"] == "status" && v["status"] == "compacting" => {
                 let id = self.compaction.get_or_insert_with(ItemId::new).clone();
@@ -900,6 +926,32 @@ impl Translator {
             "assistant" if v["parent_tool_use_id"].is_null() && !is_goal_acknowledgement(&v) => {
                 if let Some(uuid) = v["uuid"].as_str() {
                     self.cursor = Some(uuid.to_owned());
+                }
+                // A real reply means the retried request went through.
+                if v["message"]["model"] != "<synthetic>"
+                    && let Some((
+                        id,
+                        ItemKind::ProviderRetry {
+                            attempt,
+                            max_attempts,
+                            delay_ms,
+                            message,
+                            ..
+                        },
+                    )) = self.retry.take()
+                {
+                    out.push(self.item(
+                        &turn_id,
+                        id,
+                        ItemKind::ProviderRetry {
+                            attempt,
+                            max_attempts,
+                            delay_ms,
+                            status: RetryStatus::Recovered,
+                            message,
+                        },
+                        now,
+                    ));
                 }
                 for block in v["message"]["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str().unwrap_or_default() {
@@ -2350,6 +2402,56 @@ mod tests {
                 ..
             })) if why == "Not enough messages"
         )));
+    }
+
+    #[test]
+    fn a_provider_retry_is_one_row_that_the_next_reply_settles() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        let retry = |acts: &[Action]| {
+            acts.iter().find_map(|a| match a {
+                Action::Out(SessionOutput::Item(Item {
+                    id,
+                    kind:
+                        ItemKind::ProviderRetry {
+                            attempt,
+                            max_attempts,
+                            status,
+                            message,
+                            ..
+                        },
+                    ..
+                })) => Some((
+                    id.clone(),
+                    *attempt,
+                    *max_attempts,
+                    *status,
+                    message.clone(),
+                )),
+                _ => None,
+            })
+        };
+        let first = retry(&tr.on_line(
+            r#"{"type":"system","subtype":"api_retry","attempt":1,"max_retries":5,"retry_delay_ms":600,"error_status":503,"error":"server_error"}"#,
+            1,
+        ))
+        .expect("a retry row");
+        assert_eq!(
+            (first.1, first.2, first.3, first.4.as_str()),
+            (1, Some(5), RetryStatus::Running, "Claude API server error.")
+        );
+        let second = retry(&tr.on_line(
+            r#"{"type":"system","subtype":"api_retry","attempt":2,"max_retries":5,"retry_delay_ms":1200,"error_status":503,"error":"server_error"}"#,
+            2,
+        ))
+        .expect("the same row again");
+        assert_eq!((second.0.clone(), second.1), (first.0.clone(), 2));
+        let done = retry(&tr.on_line(
+            r#"{"type":"assistant","uuid":"a","parent_tool_use_id":null,"message":{"role":"assistant","model":"claude-x","content":[{"type":"text","text":"hi"}]}}"#,
+            3,
+        ))
+        .expect("the row settles");
+        assert_eq!((done.0, done.3), (first.0, RetryStatus::Recovered));
     }
 
     #[test]

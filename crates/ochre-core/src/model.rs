@@ -1001,6 +1001,18 @@ pub enum ItemKind {
         #[serde(default)]
         stopped: bool,
     },
+    /// The provider is retrying a failed request (T3's superseded-attempt row): one row per
+    /// turn that its attempts update and the turn's end settles.
+    ProviderRetry {
+        attempt: u32,
+        #[serde(default)]
+        max_attempts: Option<u32>,
+        #[serde(default)]
+        delay_ms: Option<u64>,
+        status: RetryStatus,
+        /// What the provider said failed, such as "Claude API server error.".
+        message: String,
+    },
     /// The thread started a fresh provider session here (T3's "New session" divider).
     NewSession,
     /// A system notice in the turn, e.g. T3's "Native fork failed".
@@ -1035,6 +1047,19 @@ pub enum ItemKind {
         fields: Vec<SecretField>,
         status: SecretStatus,
     },
+}
+
+/// Where a provider retry stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RetryStatus {
+    Running,
+    /// A later request went through.
+    Recovered,
+    /// The retries ran out and the turn failed.
+    Failed,
+    /// The turn was stopped while retrying.
+    Stopped,
 }
 
 /// One value of a several-value secret card.
