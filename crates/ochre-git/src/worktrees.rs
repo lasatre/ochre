@@ -888,6 +888,24 @@ pub fn list_refs(cwd: &Path) -> Result<Vec<GitRef>, WorktreeError> {
             worktree_path,
         });
     }
+    // A detached worktree that is rebasing or bisecting a branch still holds it (T3 #58009).
+    for info in list_worktrees(cwd).unwrap_or_default() {
+        if !info.detached || info.prunable || info.bare {
+            continue;
+        }
+        if here.as_ref().is_some_and(|h| same_dir(h, &info.path)) {
+            continue;
+        }
+        let Some(held) = operation_branch(&info.path) else {
+            continue;
+        };
+        if let Some(r) = refs
+            .iter_mut()
+            .find(|r| !r.remote && r.name == held && r.worktree_path.is_none())
+        {
+            r.worktree_path = Some(info.path.to_string_lossy().into_owned());
+        }
+    }
     // T3's `dedupeRemoteBranchesWithLocalMatches`: `origin/x` hides behind a local `x`.
     let locals: std::collections::HashSet<String> = refs
         .iter()
@@ -902,6 +920,31 @@ pub fn list_refs(cwd: &Path) -> Result<Vec<GitRef>, WorktreeError> {
     });
     refs.sort_by_key(|r| (!r.current, !r.default));
     Ok(refs)
+}
+
+/// The branch a detached worktree is rebasing or bisecting, read from its git directory.
+fn operation_branch(worktree: &Path) -> Option<String> {
+    let read = |file: &Path| {
+        std::fs::read_to_string(file)
+            .map(|c| c.trim().to_owned())
+            .unwrap_or_default()
+    };
+    let dot_git = worktree.join(".git");
+    let pointer = read(&dot_git);
+    let git_dir = match pointer.strip_prefix("gitdir: ") {
+        Some(dir) => worktree.join(dir),
+        None => dot_git,
+    };
+    for state in ["rebase-merge", "rebase-apply"] {
+        if git_dir.join(state).is_dir() {
+            let head_name = read(&git_dir.join(state).join("head-name"));
+            if let Some(branch) = head_name.strip_prefix("refs/heads/") {
+                return Some(branch.to_owned());
+            }
+        }
+    }
+    let start = read(&git_dir.join("BISECT_START"));
+    (!start.is_empty()).then_some(start)
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {

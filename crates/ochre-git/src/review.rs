@@ -103,6 +103,7 @@ pub fn review_commits(cwd: &Path, base: Option<&str>) -> Result<ReviewCommits, C
             "-z",
             "--no-notes",
             "--no-show-signature",
+            "--encoding=UTF-8",
             "--format=%H%x00%s%x00%cI",
             &max,
             &range,

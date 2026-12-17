@@ -918,3 +918,45 @@ fn a_repository_without_submodules_needs_none() {
         ochre_git::SubmoduleOutcome::NotNeeded
     );
 }
+
+#[test]
+fn a_branch_being_bisected_in_a_detached_worktree_stays_held() {
+    let (_dir, ws) = repo();
+    for n in 1..=4 {
+        write_file(&ws, "f.txt", &format!("{n}\n"));
+        commit_all(&ws);
+    }
+    let holder = _dir.path().join("holder");
+    run_git(
+        &ws,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat",
+            holder.to_str().unwrap(),
+        ],
+    );
+    run_git(&holder, &["bisect", "start"]);
+    run_git(&holder, &["bisect", "bad"]);
+    run_git(&holder, &["bisect", "good", "HEAD~3"]);
+    assert!(
+        !Command::new("git")
+            .current_dir(&holder)
+            .args(["symbolic-ref", "-q", "HEAD"])
+            .status()
+            .unwrap()
+            .success(),
+        "the bisect detaches HEAD"
+    );
+
+    let refs = list_refs(&ws).expect("list refs");
+    let feat = refs.iter().find(|r| r.name == "feat").expect("feat listed");
+    assert!(
+        feat.worktree_path
+            .as_deref()
+            .is_some_and(|p| same_path(Path::new(p), &holder)),
+        "{feat:?}"
+    );
+}

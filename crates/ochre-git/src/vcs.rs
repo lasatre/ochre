@@ -397,7 +397,11 @@ pub fn commit(
     if staged.code == 0 && operation_in_progress(cwd)? != Some("merge") {
         return Ok(CommitOutcome::NothingToCommit);
     }
-    let mut args: Vec<String> = vec!["commit".into(), "-m".into(), subject.into()];
+    // Git labels the UTF-8 bytes passed to -m with i18n.commitEncoding without converting them.
+    let mut args: Vec<String> = ["-c", "i18n.commitEncoding=UTF-8", "commit", "-m"]
+        .map(String::from)
+        .into();
+    args.push(subject.into());
     if !body.trim().is_empty() {
         args.push("-m".into());
         args.push(body.into());
@@ -406,9 +410,9 @@ pub fn commit(
         args.extend(["--only", "--pathspec-from-file=-", "--pathspec-file-nul"].map(String::from));
         literal_pathspecs(f)
     });
-    let out = run_traced(cwd, &args, stdin, on_event)?;
-    if out.0 != 0 {
-        let detail = out.1.trim();
+    let out = run_traced(cwd, &args, &[], stdin, on_event)?;
+    if out.code != 0 {
+        let detail = out.output.trim();
         return Err(VcsError(if detail.is_empty() {
             "git commit failed".to_owned()
         } else {
@@ -419,14 +423,76 @@ pub fn commit(
     Ok(CommitOutcome::Created { sha })
 }
 
+/// What a traced git run produced.
+struct Traced {
+    code: i32,
+    output: String,
+    /// Set when a pre-push hook run by the command itself exited non-zero (T3 #56389).
+    pre_push_failure: Option<String>,
+}
+
+/// Tracks the hooks of one traced command from git's trace2 records, telling a hook the command
+/// started from one started by a Git that a hook (or a `git` wrapper) ran (T3 #56389, #56643).
+#[derive(Default)]
+struct HookWatch {
+    seen_sids: Vec<String>,
+    /// (session, child id) to (hook name, sid, nested) for hooks still running.
+    running: HashMap<(String, i64), (String, String, bool)>,
+    pre_push_failure: Option<String>,
+}
+
+impl HookWatch {
+    fn is_nested(&self, sid: &str) -> bool {
+        self.seen_sids.iter().any(|seen| {
+            sid.strip_prefix(seen.as_str())
+                .is_some_and(|r| r.starts_with('/'))
+        }) || self.running.values().any(|(_, other, _)| other != sid)
+    }
+
+    fn start(&mut self, record: &serde_json::Value, name: &str) {
+        let sid = record["sid"].as_str().unwrap_or_default().to_owned();
+        let nested = self.is_nested(&sid);
+        let child = record["child_id"].as_i64().unwrap_or(-1);
+        self.running
+            .insert((sid.clone(), child), (name.to_owned(), sid, nested));
+    }
+
+    fn see(&mut self, record: &serde_json::Value) {
+        if let Some(sid) = record["sid"].as_str()
+            && !self.seen_sids.iter().any(|s| s == sid)
+        {
+            self.seen_sids.push(sid.to_owned());
+        }
+    }
+
+    /// Ends a hook; returns its name when the record closes a hook child.
+    fn finish(&mut self, record: &serde_json::Value) -> Option<String> {
+        let sid = record["sid"].as_str().unwrap_or_default().to_owned();
+        let child = record["child_id"].as_i64().unwrap_or(-1);
+        let (name, _, nested) = self.running.remove(&(sid, child))?;
+        let code = record["code"].as_i64();
+        if name == "pre-push" && !nested && code != Some(0) {
+            let status = code.map_or_else(
+                || "failed".to_owned(),
+                |c| format!("exited with status {c}"),
+            );
+            self.pre_push_failure = Some(format!(
+                "The pre-push hook {status}. Push this branch from a terminal to see its output."
+            ));
+        }
+        Some(name)
+    }
+}
+
 /// Runs git with `GIT_TRACE2_EVENT` pointed at a file it tails for hook starts and ends, and
-/// passes each output line on while a hook runs. Returns the exit code and all output.
+/// passes each output line on while a hook runs.
 fn run_traced(
     cwd: &Path,
     args: &[String],
+    env: &[(&'static str, OsString)],
     stdin: Option<Vec<u8>>,
     on_event: &mut dyn FnMut(CommitEvent),
-) -> Result<(i32, String)> {
+) -> Result<Traced> {
     let trace = std::env::temp_dir().join(format!(
         "ochre-git-trace2-{}-{}.json",
         std::process::id(),
@@ -439,6 +505,9 @@ fn run_traced(
     command.args(args);
     for name in STRIPPED_ENV {
         command.env_remove(name);
+    }
+    for (name, value) in env {
+        command.env(name, value);
     }
     command
         .env("GIT_TRACE2_EVENT", &trace)
@@ -489,6 +558,7 @@ fn run_traced(
     let mut all = String::new();
     let mut seen = 0u64;
     let mut hooks: Vec<String> = Vec::new();
+    let mut watch = HookWatch::default();
     let mut tail = |hooks: &mut Vec<String>, on_event: &mut dyn FnMut(CommitEvent)| {
         let Ok(mut file) = std::fs::File::open(&trace) else {
             return;
@@ -504,6 +574,10 @@ fn run_traced(
             let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
                 continue;
             };
+            watch.see(&v);
+            if v["event"].as_str() == Some("child_exit") {
+                watch.finish(&v);
+            }
             let Some(name) = v["hook_name"]
                 .as_str()
                 .map(str::trim)
@@ -513,6 +587,7 @@ fn run_traced(
             };
             match v["event"].as_str() {
                 Some("child_start") => {
+                    watch.start(&v, name);
                     hooks.push(name.to_owned());
                     on_event(CommitEvent::HookStarted(name.to_owned()));
                 }
@@ -544,7 +619,11 @@ fn run_traced(
     let status = child.wait().map_err(|e| VcsError(e.to_string()))?;
     tail(&mut hooks, on_event);
     let _ = std::fs::remove_file(&trace);
-    Ok((status.code().unwrap_or(-1), all))
+    Ok(Traced {
+        code: status.code().unwrap_or(-1),
+        output: all,
+        pre_push_failure: watch.pre_push_failure,
+    })
 }
 
 /// A push's outcome (T3's `push` result).
@@ -605,15 +684,18 @@ pub fn push(cwd: &Path) -> Result<PushOutcome> {
         _ => branch.clone(),
     };
     let refspec = format!("HEAD:refs/heads/{target}");
-    let out = git(
+    let args = ["push", "--", remote.as_str(), refspec.as_str()].map(String::from);
+    let out = run_traced(
         cwd,
-        &os_args(&["push", "--", &remote, &refspec]),
+        &args,
         &[("GIT_TERMINAL_PROMPT", OsString::from("0"))],
         None,
-        true,
+        &mut |_| {},
     )?;
     if out.code != 0 {
-        let detail = out.stderr_text();
+        let detail = out
+            .pre_push_failure
+            .unwrap_or_else(|| out.output.trim().to_owned());
         return Err(VcsError(format!("Could not push {branch}: {detail}")));
     }
     let set_upstream = !has_upstream;
@@ -681,6 +763,7 @@ pub fn recent_subjects(cwd: &Path) -> Vec<String> {
             "20",
             "--no-merges",
             "--no-show-signature",
+            "--encoding=UTF-8",
             "--pretty=format:%s",
         ],
     )
@@ -1048,6 +1131,7 @@ pub fn pr_context(cwd: &Path, base: &str) -> Result<(String, String, String)> {
             "--no-color",
             "--no-decorate",
             "--no-show-signature",
+            "--encoding=UTF-8",
             &range,
         ],
     )?
