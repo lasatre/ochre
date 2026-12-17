@@ -2,9 +2,9 @@
 //! kind and the process's resident memory, printed on stderr. Nothing happens when the variable
 //! is unset except one flag read per message.
 
+use ochre_core::time::Instant;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
 
 use ochre_wire::ServerMessage;
 

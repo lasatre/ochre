@@ -2,7 +2,8 @@
 //! the quit shortcut's confirmation. Pages that need more state keep it in their own module's
 //! struct under [`Extra`].
 
-use std::time::{Duration, Instant};
+use ochre_core::time::Instant;
+use std::time::Duration;
 
 use ochre_core::ThreadId;
 use ochre_i18n::{jsx, t};

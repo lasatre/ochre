@@ -39,6 +39,10 @@ ochre-os = { path = "../ochre-os" }
 ochre-voice = { path = "../ochre-voice" }
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
 
+# `Local` needs the page's clock and zone; without this it panics in a browser (ADR-031).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "wasmbind"] }
+
 [lints]
 workspace = true
 

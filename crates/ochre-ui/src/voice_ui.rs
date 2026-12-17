@@ -3,8 +3,8 @@
 //! the shortcut and its Hold mode, Send while recording, where the transcript lands, and the
 //! settings the Voice page and the setup dialog change. The recording itself is `ochre-voice`.
 
+use ochre_core::time::Instant;
 use std::sync::Arc;
-use std::time::Instant;
 
 use ochre_i18n::{msg, t};
 use ochre_voice::capture::{Microphones, list_microphones};

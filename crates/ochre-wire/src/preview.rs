@@ -1265,9 +1265,7 @@ pub struct PreviewRegistry {
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+    ochre_core::time::now_millis()
 }
 
 fn to_base36(mut n: u64) -> String {

@@ -42,9 +42,7 @@ fn edit(text: &str) -> TextEdit {
 }
 
 fn now_ms() -> Millis {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as Millis)
+    ochre_core::time::now_millis()
 }
 
 fn local(at: Millis) -> Option<chrono::DateTime<chrono::Local>> {

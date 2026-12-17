@@ -258,7 +258,7 @@ pub(crate) struct ToolsCache(
 const THREAD_REPOSITORIES_FRESH: std::time::Duration = std::time::Duration::from_secs(2);
 
 type ThreadRepositories = (
-    std::time::Instant,
+    ochre_core::time::Instant,
     std::sync::Arc<Vec<ochre_wire::multi_repo::ThreadFolder>>,
 );
 
@@ -290,7 +290,7 @@ impl RepositoryCache {
             .unwrap_or_else(|e| e.into_inner())
             .values_mut()
             .for_each(|(at, _)| {
-                *at = std::time::Instant::now()
+                *at = ochre_core::time::Instant::now()
                     .checked_sub(THREAD_REPOSITORIES_FRESH)
                     .unwrap_or(*at)
             });
@@ -397,7 +397,7 @@ impl AppState {
                         .threads
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(id, (std::time::Instant::now(), found));
+                        .insert(id, (ochre_core::time::Instant::now(), found));
                 },
             );
         }

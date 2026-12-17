@@ -9,6 +9,7 @@ pub mod merge;
 mod model;
 pub mod side_chat;
 mod state;
+pub mod time;
 
 pub use decide::{CONTINUE_PROMPT, decide, recovery, same_path};
 pub use event::{Command, CommandError, Decision, Effect, Event, HandoffDeliveryRecord};

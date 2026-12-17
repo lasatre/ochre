@@ -29,7 +29,7 @@ pub(crate) struct StreamingText {
     pub(crate) text: String,
     /// When the last piece arrived, and whether the idle flush of T3's paragraph streaming
     /// has been drawn.
-    pub(crate) at: std::time::Instant,
+    pub(crate) at: ochre_core::time::Instant,
     pub(crate) flushed: bool,
 }
 
@@ -1481,11 +1481,11 @@ impl AppState {
                         .or_insert_with(|| StreamingText {
                             thread_id,
                             text: String::new(),
-                            at: std::time::Instant::now(),
+                            at: ochre_core::time::Instant::now(),
                             flushed: false,
                         });
                     entry.text.push_str(&text);
-                    entry.at = std::time::Instant::now();
+                    entry.at = ochre_core::time::Instant::now();
                     entry.flushed = false;
                 }
                 Incoming::Update(Update::OutputDelta {
@@ -1501,11 +1501,11 @@ impl AppState {
                         .or_insert_with(|| StreamingText {
                             thread_id,
                             text: String::new(),
-                            at: std::time::Instant::now(),
+                            at: ochre_core::time::Instant::now(),
                             flushed: false,
                         });
                     entry.text.push_str(&text);
-                    entry.at = std::time::Instant::now();
+                    entry.at = ochre_core::time::Instant::now();
                     entry.flushed = false;
                     // A noisy command keeps its tail: the row shows no more than a screenful.
                     if entry.text.len() > LIVE_OUTPUT_CAP {
@@ -6108,9 +6108,7 @@ impl AppState {
 }
 
 pub(crate) fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
+    ochre_core::time::now_millis()
 }
 
 #[cfg(test)]

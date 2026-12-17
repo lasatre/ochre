@@ -3,8 +3,9 @@
 //! the messages the agent wrote before its last one, and each step; and a window title that
 //! leads with the thread's status.
 
+use ochre_core::time::Instant;
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ochre_core::{ItemId, ItemKind, ThreadActivity, ThreadId, TurnStatus};
 use ochre_i18n::t;

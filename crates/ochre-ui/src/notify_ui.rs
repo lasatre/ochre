@@ -3,8 +3,8 @@
 //! taskbar badge counting the system toasts not yet seen. The decisions live in
 //! `ochre_engine::thread_notify`; this is what shows them.
 
+use ochre_core::time::Instant;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::time::Instant;
 
 use ochre_core::{Event, ThreadId};
 use ochre_i18n::{jsx, msg, t};

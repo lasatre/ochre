@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use ochre_core::{
     Item, ItemId, ItemKind, Millis, Project, Request, RequestDecision, RequestKind, ThreadActivity,
@@ -4184,11 +4183,7 @@ pub(crate) fn non_empty_title(summary: &ThreadSummary) -> String {
 }
 
 pub(crate) fn now_millis() -> Millis {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
-        .unwrap_or(0)
+    ochre_core::time::now_millis()
 }
 
 pub(crate) fn compact_elapsed(millis: Millis) -> String {

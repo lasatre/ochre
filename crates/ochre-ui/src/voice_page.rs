@@ -3,10 +3,11 @@
 //! list with its test), Advanced, Dictionary and Cleanup. The setup dialog and the cloud key
 //! dialog are in `voice_dialogs`.
 
+use ochre_core::time::Instant;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::platform::Platform;
 use ochre_i18n::{jsx, msg, t};
