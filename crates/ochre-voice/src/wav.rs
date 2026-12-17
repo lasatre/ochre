@@ -1,7 +1,7 @@
 //! The audio file the cloud providers get: 16 kHz mono signed 16-bit WAV (T3's `wave` in
 //! `CloudSpeech.ts`), and a reader for the same format.
 
-use crate::{MAX_SAMPLES, SAMPLE_RATE};
+use crate::SAMPLE_RATE;
 
 /// Audio that cannot be transcribed (T3's `SpeechInvalidAudioError`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -10,12 +10,12 @@ pub struct InvalidAudio {
     pub message: String,
 }
 
-/// T3's `decodeSpeechPcm` checks, on samples already decoded: some audio, at most five minutes,
+/// T3's `decodeSpeechPcm` checks, on samples already decoded: some audio, any length,
 /// every sample a finite number in [-1, 1].
 pub fn validate(samples: &[f32]) -> Result<(), InvalidAudio> {
-    if samples.is_empty() || samples.len() > MAX_SAMPLES {
+    if samples.is_empty() {
         return Err(InvalidAudio {
-            message: "audio must contain at most five minutes of 16 kHz mono Float32 PCM".into(),
+            message: "audio must be 16 kHz mono Float32 PCM".into(),
         });
     }
     if samples
@@ -153,7 +153,6 @@ mod tests {
         assert!(validate(&[]).is_err());
         assert!(validate(&[0.0, f32::NAN]).is_err());
         assert!(validate(&[0.0, 1.5]).is_err());
-        assert!(validate(&vec![0.0; MAX_SAMPLES + 1]).is_err());
-        assert!(validate(&vec![0.1; MAX_SAMPLES]).is_ok());
+        assert!(validate(&vec![0.1; SAMPLE_RATE as usize * 6 * 60]).is_ok());
     }
 }

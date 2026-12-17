@@ -28,9 +28,3 @@ pub mod whisper;
 
 /// The sample rate every transcriber takes (T3's `SPEECH_SAMPLE_RATE`).
 pub const SAMPLE_RATE: u32 = 16_000;
-
-/// T3's `MAX_SPEECH_DURATION_SECONDS`: a recording stops at five minutes.
-pub const MAX_RECORDING_SECONDS: u32 = 5 * 60;
-
-/// The most samples one recording can hold.
-pub const MAX_SAMPLES: usize = SAMPLE_RATE as usize * MAX_RECORDING_SECONDS as usize;

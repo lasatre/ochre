@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Sender, channel};
 
 use super::*;
+use crate::SAMPLE_RATE;
 
 enum Script {
     /// Sends these events as soon as the stream opens, then idles until stopped.
@@ -291,16 +292,24 @@ fn an_unplugged_microphone_ends_the_recording_with_an_error() {
 }
 
 #[test]
-fn a_recording_stops_itself_at_five_minutes() {
-    let (source, _, _) = FakeSource::new(Script::Events(vec![speech(MAX_SAMPLES), speech(50_000)]));
+fn a_long_recording_is_not_cut_off() {
+    let long = SAMPLE_RATE as usize * 6 * 60;
+    let (source, _, _) = FakeSource::new(Script::Events(vec![
+        speech(long),
+        speech(50_000),
+        AudioEvent::Level(0.1),
+    ]));
     let backend = FakeBackend::saying("long");
     let seen = backend.transcribed.clone();
     let run = begin(source, backend, |_| {});
+    // The level comes after every sample, so the stop lands after all of them.
+    run.until(|e| matches!(e, Event::Level(_)));
+    run.handle.stop();
     match run.finish().last() {
         Some(Event::Done { text, .. }) => assert_eq!(text, "long"),
         other => panic!("expected the transcript, got {other:?}"),
     }
-    assert_eq!(seen.lock().expect("log").as_slice(), [MAX_SAMPLES]);
+    assert_eq!(seen.lock().expect("log").as_slice(), [long + 50_000]);
 }
 
 #[test]
@@ -591,4 +600,128 @@ fn auto_only_spaces_around_latin_text() {
     );
     let latin = snap("a", "ab", 2, 2);
     assert_eq!(landed(commit(&latin, &latin, "cd", "auto")).0, "ab cd");
+}
+
+#[test]
+fn word_spacing_follows_the_script_and_the_recorded_language() {
+    // T3's table of cases: (text, caret in characters, spoken, locale, result).
+    let cases = [
+        ("Hello", 5, "world", "auto", "Hello world"),
+        ("Привет", 6, "мир", "auto", "Привет мир"),
+        ("Γεια", 4, "σου", "auto", "Γεια σου"),
+        ("שלום", 4, "עולם", "auto", "שלום עולם"),
+        ("코드를", 3, "검토해 주세요", "auto", "코드를 검토해 주세요"),
+        ("আগে", 3, "কোড দেখো", "auto", "আগে কোড দেখো"),
+        ("पहले", 4, "कोड देखो", "auto", "पहले कोड देखो"),
+        ("मैं ठीक हूँ।", 12, "आप कैसे हैं", "auto", "मैं ठीक हूँ। आप कैसे हैं"),
+        ("مرحبا", 5, "كيف حالك", "auto", "مرحبا كيف حالك"),
+        ("كيف حالك؟", 9, "أنا بخير", "auto", "كيف حالك؟ أنا بخير"),
+        ("你好", 2, "世界", "auto", "你好世界"),
+        (
+            "코드를",
+            3,
+            "검토해 주세요",
+            "ko_KR",
+            "코드를 검토해 주세요",
+        ),
+        ("мир", 0, "Привет", "auto", "Привет мир"),
+        ("σου", 0, "Γεια", "auto", "Γεια σου"),
+        ("עולם", 0, "שלום", "auto", "שלום עולם"),
+        ("רב־", 3, "לשוני", "auto", "רב־לשוני"),
+        ("לשוני", 0, "רב־", "auto", "רב־לשוני"),
+        ("검토해 주세요", 0, "코드를", "auto", "코드를 검토해 주세요"),
+        ("Änderungen", 0, "Weitere", "de_DE", "Weitere Änderungen"),
+        ("কোডটা", 0, "আগে", "auto", "আগে কোডটা"),
+        ("कोड देखो", 0, "पहले", "auto", "पहले कोड देखो"),
+        ("श्लोक॥", 6, "अगला", "hi-IN", "श्लोक॥ अगला"),
+        ("كيف حالك", 0, "مرحبا", "auto", "مرحبا كيف حالك"),
+        (
+            "ٹھیک ہے۔",
+            8,
+            "آپ کیسے ہیں",
+            "ur-PK",
+            "ٹھیک ہے۔ آپ کیسے ہیں",
+        ),
+        ("ٹھیک ۔", 5, "تھا", "auto", "ٹھیک تھا۔"),
+        ("ٹھیک ہے", 7, "۔", "auto", "ٹھیک ہے۔"),
+        ("آپ کیسے ہیں", 0, "ٹھیک ہے۔", "auto", "ٹھیک ہے۔ آپ کیسے ہیں"),
+        ("50٪", 3, "من الملفات", "auto", "50٪ من الملفات"),
+        (
+            "He said \u{201C}hi\u{201D}",
+            12,
+            "then",
+            "en-US",
+            "He said \u{201C}hi\u{201D} then",
+        ),
+        (
+            "He said \u{201C}hi\u{201D}",
+            12,
+            ".",
+            "en-US",
+            "He said \u{201C}hi\u{201D}.",
+        ),
+        ("Han sa: \u{201D}", 9, "hej", "sv-SE", "Han sa: \u{201D}hej"),
+        ("Wait\u{2026}", 5, "then", "auto", "Wait\u{2026} then"),
+        (
+            "\u{201C}hi\u{201D}",
+            0,
+            "then",
+            "auto",
+            "then \u{201C}hi\u{201D}",
+        ),
+        (
+            "\u{AB}bonjour\u{BB}",
+            9,
+            "puis",
+            "fr-FR",
+            "\u{AB}bonjour\u{BB} puis",
+        ),
+        (
+            "\u{AB}bonjour\u{BB}",
+            0,
+            "puis",
+            "auto",
+            "puis \u{AB}bonjour\u{BB}",
+        ),
+        (
+            "Il dit \u{AB}",
+            8,
+            "bonjour",
+            "fr-FR",
+            "Il dit \u{AB} bonjour",
+        ),
+        (
+            "Han sagde \u{BB}",
+            11,
+            "hej",
+            "da-DK",
+            "Han sagde \u{BB}hej",
+        ),
+        (
+            "\u{201E}Hallo \u{201C}",
+            7,
+            "Welt",
+            "de-DE",
+            "\u{201E}Hallo Welt\u{201C}",
+        ),
+        (
+            "修正キャッシュ",
+            7,
+            "テストも",
+            "ja-JP",
+            "修正キャッシュテストも",
+        ),
+    ];
+    for (text, caret, spoken, locale, expected) in cases {
+        let at = text
+            .char_indices()
+            .nth(caret)
+            .map_or(text.len(), |(i, _)| i);
+        let draft = snap("a", text, at, at);
+        assert_eq!(
+            landed(commit(&draft, &draft, spoken, locale)).0,
+            expected,
+            "{text:?} + {spoken:?} ({locale})"
+        );
+    }
 }

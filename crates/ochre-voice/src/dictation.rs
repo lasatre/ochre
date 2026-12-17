@@ -2,17 +2,18 @@
 //! `packages/client-runtime/src/voice-input/controller.ts`).
 //!
 //! A [`Session`] runs on its own thread: it prepares the transcriber, records until told to stop
-//! (or five minutes pass, or the microphone goes away), transcribes, optionally cleans the text
+//! (or the microphone goes away; T3 dropped its five-minute cap), transcribes, optionally cleans the text
 //! up, and reports each step as an [`Event`]. The audio comes from an [`AudioSource`] and the
 //! words from a [`Backend`], so tests drive it with fakes and never open a microphone. Where the
 //! transcript lands in the draft is [`resolve_commit`], plain text work on the owner's side.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use fancy_regex::Regex;
 use std::time::{Duration, Instant};
 
-use crate::MAX_SAMPLES;
 use crate::options::TranscriptionOptions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,11 +439,6 @@ fn record(start: &mut Start, control: &Control) -> Recorded {
         match receiver.recv_timeout(Duration::from_millis(30)) {
             Ok(AudioEvent::Samples(chunk)) => {
                 samples.extend(chunk);
-                // T3 stops at its limit and transcribes what it has.
-                if samples.len() >= MAX_SAMPLES {
-                    samples.truncate(MAX_SAMPLES);
-                    break Recorded::Samples(Vec::new());
-                }
             }
             Ok(AudioEvent::Level(level)) => (start.emit)(Event::Level(level)),
             Ok(AudioEvent::Failed(error)) => {
@@ -500,7 +496,6 @@ fn record(start: &mut Start, control: &Control) -> Recorded {
     match outcome {
         Recorded::Samples(_) => {
             samples.extend(tail);
-            samples.truncate(MAX_SAMPLES);
             Recorded::Samples(samples)
         }
         other => other,
@@ -535,6 +530,47 @@ pub enum Commit {
     /// The transcript was empty.
     Empty,
 }
+
+/// Scripts whose words are separated by spaces; automatic language spaces only these.
+const WORD_SCRIPTS: &str = r"\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Hebrew}\p{Script=Hangul}\p{Script=Bengali}\p{Script=Devanagari}\p{Script=Arabic}";
+const SENTENCE_MARKS: &str = r".!?,:;)\]}'\u{22}।॥؟،؛۔";
+
+/// T3's boundary tests of `resolveTranscriptCommit`.
+struct Edges {
+    mark: Regex,
+    left_auto: Regex,
+    left_plain: Regex,
+    right_auto: Regex,
+    right_plain: Regex,
+    closes: Regex,
+    closes_fr: Regex,
+    opens: Regex,
+    opens_fr: Regex,
+    first_word: Regex,
+    last_word: Regex,
+    punct_first: Regex,
+}
+
+static EDGES: LazyLock<Edges> = LazyLock::new(|| {
+    let re = |p: String| Regex::new(&p).expect("a fixed pattern");
+    let w = WORD_SCRIPTS;
+    let m = SENTENCE_MARKS;
+    Edges {
+        mark: re(r"^\p{M}$".into()),
+        // (?![\p{M}\p{Pd}]) keeps a Hebrew maqaf, a dash, joined to the next word.
+        left_auto: re(format!(r"(?:(?![\p{{M}}\p{{Pd}}])[{w}0-9]\p{{M}}*|[{m}])$")),
+        left_plain: re(format!(r"(?:\p{{L}}|\p{{M}}|\p{{N}}|[{m}])$")),
+        right_auto: re(format!(r"^(?:[(\[{{'\u{{22}}]|(?!\p{{P}})[{w}0-9])")),
+        right_plain: re(r"^[\p{L}\p{M}\p{N}(\[{'\u{22}]".into()),
+        closes: re(r"[^\s\p{Ps}\p{Pi}](?:[\u{201C}\u{201D}«»‹›…]|[\u{A0}\u{202F}][»›])$".into()),
+        closes_fr: re(r"(?:[^\s\p{Ps}\p{Pi}](?:[\u{201C}\u{201D}»›…]|\p{Zs}[»›])|[«‹])$".into()),
+        opens: re(r"^(?:[\u{201C}\u{201D}«»‹›„]|[«‹][\u{A0}\u{202F}])[\p{L}\p{N}]".into()),
+        opens_fr: re(r"^(?:[\u{201C}\u{201D}«»‹›„]|[«‹]\p{Zs})[\p{L}\p{N}]".into()),
+        first_word: re(format!(r"^(?!\p{{P}})[{w}\p{{N}}]")),
+        last_word: re(format!(r"(?![\p{{M}}\p{{Pd}}])[{w}\p{{N}}]\p{{M}}*$")),
+        punct_first: re(r"^\p{P}".into()),
+    }
+});
 
 const SPACELESS: [&str; 8] = ["ja", "zh", "cmn", "yue", "th", "lo", "km", "my"];
 
@@ -587,14 +623,6 @@ fn map_position(before: &str, text: &str, position: usize, suffix_first: bool) -
     text.len() - suffix
 }
 
-fn is_edge_letter(c: char, auto: bool) -> bool {
-    if auto {
-        c.is_ascii_alphanumeric() || ".!?,:;)]}'\"".contains(c)
-    } else {
-        c.is_alphanumeric() || ".!?,:;)]}'\"".contains(c)
-    }
-}
-
 /// T3's `resolveTranscriptCommit`: where the transcript goes in the draft as it is now. An edit
 /// made while recording (a citation, a paste) is never replaced.
 pub fn resolve_commit(
@@ -634,32 +662,55 @@ pub fn resolve_commit(
     let mut insertion = replacement.to_owned();
     if start == end && !SPACELESS.contains(&language.as_str()) {
         let auto = language == "auto";
-        let left: String = text[..start]
-            .chars()
-            .rev()
-            .take(2)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        let right: String = text[start..].chars().take(2).collect();
-        let left_edge = left.chars().last().is_some_and(|c| is_edge_letter(c, auto));
-        let right_edge = right.chars().next().is_some_and(|c| {
-            if auto {
-                c.is_ascii_alphanumeric() || "([{'\"".contains(c)
+        let edges = &*EDGES;
+        // Bengali and Devanagari vowel signs are marks, so a caret just after one sits on its base.
+        let chars: Vec<char> = text[..start].chars().collect();
+        let mut left_base = chars.len();
+        while left_base > 0
+            && edges
+                .mark
+                .is_match(&chars[left_base - 1].to_string())
+                .unwrap_or(false)
+        {
+            left_base -= 1;
+        }
+        let left: String = chars[left_base.saturating_sub(3)..].iter().collect();
+        let right: String = text[start..].chars().take(3).collect();
+        let hit = |re: &fancy_regex::Regex, s: &str| re.is_match(s).unwrap_or(false);
+        let left_edge = if auto {
+            hit(&edges.left_auto, &left)
+        } else {
+            hit(&edges.left_plain, &left)
+        };
+        let right_edge = if auto {
+            hit(&edges.right_auto, &right)
+        } else {
+            hit(&edges.right_plain, &right)
+        };
+        // Curly quotes and guillemets point either way across languages, so a mark closes when it
+        // hugs the text before it and opens when it hugs the text after. French spaces them.
+        let french = language == "fr";
+        let closes = hit(
+            if french {
+                &edges.closes_fr
             } else {
-                c.is_alphanumeric() || "([{'\"".contains(c)
-            }
-        });
-        let latin_or_digit =
-            |c: char| c.is_ascii_alphanumeric() || (c.is_alphabetic() && c.is_ascii());
-        let first_is_latin = replacement.chars().next().is_some_and(latin_or_digit);
-        let last_is_latin = replacement.chars().last().is_some_and(latin_or_digit);
-        let left_needs = (!auto || first_is_latin)
-            && left_edge
+                &edges.closes
+            },
+            &left,
+        );
+        let opens = hit(
+            if french {
+                &edges.opens_fr
+            } else {
+                &edges.opens
+            },
+            &right,
+        );
+        let left_needs = (!auto || hit(&edges.first_word, replacement))
+            && (left_edge || (closes && !hit(&edges.punct_first, replacement)))
             && right.chars().next().is_none_or(char::is_whitespace);
-        let right_needs = (!auto || last_is_latin)
-            && right_edge
+        let right_needs = (!auto || hit(&edges.last_word, replacement))
+            && (right_edge || opens)
             && left.chars().last().is_none_or(char::is_whitespace);
         insertion = format!(
             "{}{replacement}{}",
