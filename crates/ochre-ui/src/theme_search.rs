@@ -234,7 +234,7 @@ impl AppState {
 fn fetch_icon(client: ochre_client::Client, url: String, pixels: Pixels) {
     std::thread::spawn(move || {
         let icon = client
-            .call_blocking::<ochre_wire::method::ThemeIcon>(ochre_wire::IdParams { id: url })
+            .call_sync::<ochre_wire::method::ThemeIcon>(ochre_wire::IdParams { id: url })
             .ok()
             .and_then(|icon| icon.bytes);
         if let Some(bytes) = icon

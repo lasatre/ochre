@@ -15,6 +15,9 @@ use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 /// Updates kept for a listener that reads slowly; one that falls further behind is lagged and
 /// should read everything again.
 const FEED: usize = 1024;
+/// The longest a blocking call waits for its answer.
+#[cfg(not(target_arch = "wasm32"))]
+const BLOCKING_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ClientError {
@@ -594,15 +597,39 @@ impl Client {
             .clone()
     }
 
-    /// [`Self::call`] for code that cannot await, run on a helper thread so it works inside and
-    /// outside a runtime. Scaffolding on the in-process link: a call site that needs it has not
-    /// been turned into a spawn plus an incoming message yet.
+    /// [`Self::call`] for the window's own thread, where a call site has not been turned into a
+    /// spawn plus an incoming message yet (`AppState::call_then`). Scaffolding: the ratchet
+    /// counts it. See [`Self::call_sync`] for its bounds.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn call_blocking<M: Method>(&self, params: M::Params) -> Result<M::Result, ClientError> {
+        self.call_sync::<M>(params)
+    }
+
+    /// [`Self::call`] for a thread that is not the window's and has no runtime of its own (the
+    /// voice backends' worker threads, thumbnail decoders), run on a helper thread so it works
+    /// inside and outside a runtime.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn call_sync<M: Method>(&self, params: M::Params) -> Result<M::Result, ClientError> {
+        // A window must not hang on a host that is gone: fail at once while the link is down and
+        // give up on a slow answer.
+        if matches!(
+            self.connection(),
+            ConnectionState::Reconnecting { .. }
+                | ConnectionState::Refused(_)
+                | ConnectionState::Incompatible { .. }
+        ) {
+            return Err(ClientError::Closed);
+        }
         let (client, runtime) = (self.clone(), self.inner.runtime.clone());
         std::thread::scope(|scope| {
             scope
-                .spawn(move || runtime.block_on(client.call::<M>(params)))
+                .spawn(move || {
+                    runtime.block_on(async {
+                        tokio::time::timeout(BLOCKING_LIMIT, client.call::<M>(params))
+                            .await
+                            .unwrap_or(Err(ClientError::Timeout))
+                    })
+                })
                 .join()
                 .unwrap_or(Err(ClientError::Closed))
         })

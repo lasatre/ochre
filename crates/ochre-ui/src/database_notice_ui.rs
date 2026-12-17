@@ -25,10 +25,9 @@ fn format_gib(bytes: u64) -> String {
 impl AppState {
     /// Reads the database's page counts and the repair markers (Settings opens, or one changes).
     pub(crate) fn refresh_database_storage(&mut self) {
-        self.database_notice.storage = self
-            .client
-            .call_blocking::<method::DatabaseStorageMethod>(Default::default())
-            .ok();
+        self.call_then::<method::DatabaseStorageMethod>(Default::default(), |state, answer| {
+            state.database_notice.storage = answer.ok();
+        });
     }
 
     pub(crate) fn request_reclaim(&mut self) {
@@ -36,10 +35,14 @@ impl AppState {
         let Some(storage) = self.database_notice.storage.clone() else {
             return;
         };
-        match self
-            .client
-            .call_blocking::<method::DatabaseReclaimRequest>(Default::default())
-        {
+        self.call_then::<method::DatabaseReclaimRequest>(
+            Default::default(),
+            move |state, answer| state.reclaim_requested(&storage, answer.map(|_| ())),
+        );
+    }
+
+    fn reclaim_requested(&mut self, storage: &DatabaseStorage, answer: Result<(), String>) {
+        match answer {
             Ok(_) => self.toast(
                 t!(
                     "Reclaiming {amount}",
@@ -93,10 +96,9 @@ pub(crate) fn section_if_recommended(
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Small)
             .on_press(|state: &mut AppState| {
-                let _ = state
-                    .client
-                    .call_blocking::<method::DatabaseReclaimCancel>(Default::default());
-                state.refresh_database_storage();
+                state.call_then::<method::DatabaseReclaimCancel>(Default::default(), |state, _| {
+                    state.refresh_database_storage()
+                });
             })
             .build(kit)
             .key("settings-reclaim-cancel")
@@ -118,10 +120,10 @@ pub(crate) fn section_if_recommended(
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
                     .on_press(|state: &mut AppState| {
-                        let _ = state
-                            .client
-                            .call_blocking::<method::DatabaseNoticeDismiss>(Default::default());
-                        state.refresh_database_storage();
+                        state.call_then::<method::DatabaseNoticeDismiss>(
+                            Default::default(),
+                            |state, _| state.refresh_database_storage(),
+                        );
                     })
                     .build(kit)
                     .key("settings-reclaim-dismiss"),

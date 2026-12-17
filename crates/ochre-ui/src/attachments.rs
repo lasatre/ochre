@@ -93,7 +93,7 @@ pub(crate) struct Thumbnails {
 fn load(client: &ochre_client::Client, asset: &AssetRef, edge: u32) -> Option<image::RgbaImage> {
     use base64::Engine as _;
     let got = client
-        .call_blocking::<ochre_wire::method::AssetGet>(asset.clone())
+        .call_sync::<ochre_wire::method::AssetGet>(asset.clone())
         .ok()?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(got.data)

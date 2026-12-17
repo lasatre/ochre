@@ -510,7 +510,7 @@ impl AppState {
         Some(Arc::new(move |transcript, _skip| {
             let prompt = cleanup::prompt(&instructions, transcript, &context, &cue);
             let cleaned = client
-                .call_blocking::<ochre_wire::method::CleanTranscript>(
+                .call_sync::<ochre_wire::method::CleanTranscript>(
                     ochre_wire::voice::CleanTranscript { prompt },
                 )
                 .map_err(|e| e.message())?
@@ -1094,7 +1094,7 @@ impl Backend for HostCloud {
 
     fn prepare(&self, _: &std::sync::atomic::AtomicBool) -> Result<(), dictation::Failure> {
         self.client
-            .call_blocking::<ochre_wire::method::VoiceCloudReady>(ochre_wire::voice::CloudReady {
+            .call_sync::<ochre_wire::method::VoiceCloudReady>(ochre_wire::voice::CloudReady {
                 provider: self.provider,
                 model: self.model.clone(),
             })
@@ -1113,7 +1113,7 @@ impl Backend for HostCloud {
             ochre_voice::wav::encode(samples),
         );
         self.client
-            .call_blocking::<ochre_wire::method::VoiceTranscribe>(ochre_wire::voice::Transcribe {
+            .call_sync::<ochre_wire::method::VoiceTranscribe>(ochre_wire::voice::Transcribe {
                 provider: self.provider,
                 model: self.model.clone(),
                 audio,

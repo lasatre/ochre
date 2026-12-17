@@ -124,14 +124,15 @@ impl AppState {
         editor.error = None;
         let client = self.client.clone();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        std::thread::spawn(move || {
+        let _task = self.rt.spawn(async move {
             let checked = list_models(
                 &client,
                 kind,
                 &base_url,
                 id.clone(),
                 (!typed.is_empty()).then_some(typed.clone()),
-            );
+            )
+            .await;
             let outcome: Box<dyn FnOnce(&mut AppState) + Send> =
                 Box::new(move |state| match checked {
                     Ok(_) => {
@@ -187,14 +188,15 @@ impl AppState {
         let client = self.client.clone();
         let id = id.to_owned();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        std::thread::spawn(move || {
+        let _task = self.rt.spawn(async move {
             let listed = list_models(
                 &client,
                 generator.kind,
                 &generator.base_url,
                 Some(id.clone()),
                 None,
-            );
+            )
+            .await;
             let apply: Box<dyn FnOnce(&mut AppState) + Send> = Box::new(move |state| {
                 if let Ok(models) = listed {
                     state.extra.generators.cache.insert(id, models);
@@ -215,8 +217,8 @@ impl AppState {
         let (kind, base_url) = (generator.kind, generator.base_url.clone());
         let (client, id) = (self.client.clone(), generator.id.clone());
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        std::thread::spawn(move || {
-            let listed = list_models(&client, kind, &base_url, Some(id), None);
+        let _task = self.rt.spawn(async move {
+            let listed = list_models(&client, kind, &base_url, Some(id), None).await;
             let apply: Box<dyn FnOnce(&mut AppState) + Send> = Box::new(move |state| {
                 if let Some(listing) = state.extra.generators.listing.as_mut() {
                     listing.result = Some(listed);
@@ -230,7 +232,7 @@ impl AppState {
 }
 
 /// The model ids a service lists; the host fetches them with the typed key, else the saved one.
-fn list_models(
+async fn list_models(
     client: &ochre_client::Client,
     kind: GeneratorKind,
     base_url: &str,
@@ -238,14 +240,13 @@ fn list_models(
     key: Option<String>,
 ) -> Result<Vec<String>, String> {
     client
-        .call_blocking::<ochre_wire::method::TextGeneratorModels>(
-            ochre_wire::text_generators::ListModels {
-                kind,
-                base_url: base_url.to_owned(),
-                id,
-                key,
-            },
-        )
+        .call::<ochre_wire::method::TextGeneratorModels>(ochre_wire::text_generators::ListModels {
+            kind,
+            base_url: base_url.to_owned(),
+            id,
+            key,
+        })
+        .await
         .map(|ids| ids.models)
         .map_err(|e| e.message())
 }

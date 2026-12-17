@@ -460,6 +460,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             .browser
             .track(&mut overlays, from, "crate::palette::overlay", true);
     }
+    crate::connection_ui::band(state, &kit, &mut overlays);
     // A web view is a native window above this surface: it steps aside for what overlaps it.
     state.browser_sync_visibility();
     state.html_dialog_sync_visibility();
@@ -872,6 +873,20 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
 
     let body = if state.thread.is_some() {
         timeline(state, kit)
+    } else if state.selected.is_some() {
+        // The thread's history is on its way (a host that is not in this process takes a moment).
+        col()
+            .key("thread-loading")
+            .w_full()
+            .grow(1.0)
+            .center()
+            .gap(8.0)
+            .child(Spinner::new().size(16.0).color(kit.c.icon_muted).build(kit))
+            .child(
+                text(t!("Loading messages..."))
+                    .font(kit.ty.ui)
+                    .color(kit.c.text_muted),
+            )
     } else if state.draft_project.is_some() {
         crate::scratch_ui::draft_hero(state, kit, draft_project)
     } else {

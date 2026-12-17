@@ -93,7 +93,7 @@ pub fn read_endpoint() -> Option<Endpoint> {
 
 /// Refuses an owner whose `OCHRE_*_BIN` overrides differ from this process's: commands from a
 /// shell that points Claude at a fake must never run turns on an owner using the real CLI.
-fn refuse_other_binaries(endpoint: &Endpoint, mine: &Config) -> anyhow::Result<()> {
+pub fn refuse_other_binaries(endpoint: &Endpoint, mine: &Config) -> anyhow::Result<()> {
     let show = |p: &Option<std::path::PathBuf>| {
         p.as_ref()
             .map_or_else(|| "unset".to_owned(), |p| p.display().to_string())

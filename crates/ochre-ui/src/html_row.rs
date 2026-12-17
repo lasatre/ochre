@@ -188,7 +188,7 @@ impl HtmlRows {
             std::thread::spawn(move || {
                 use base64::Engine as _;
                 let asset = ochre_wire::workspace::AssetRef::Attachment { file };
-                let Ok(got) = client.call_blocking::<ochre_wire::method::AssetGet>(asset) else {
+                let Ok(got) = client.call_sync::<ochre_wire::method::AssetGet>(asset) else {
                     return;
                 };
                 let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(got.data) else {

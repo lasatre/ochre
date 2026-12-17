@@ -26,6 +26,7 @@ pub fn exit_code_for(error: &anyhow::Error) -> u8 {
 }
 
 use std::process::ExitCode;
+use std::time::Duration;
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -99,12 +100,40 @@ pub fn desktop(
         link = Some(ui_args[at + 1].clone());
         ui_args.drain(at..=at + 1);
     }
-    // `OCHRE_UI_LINK=ws` attaches to an owner that already runs, over its WebSocket; anything
-    // else (`local`, `auto`, unset) starts the owner here and uses the in-process link.
-    if std::env::var("OCHRE_UI_LINK").is_ok_and(|v| v.eq_ignore_ascii_case("ws")) {
-        return attach(rt, ui_args, link);
+    // `OCHRE_UI_LINK`: `local` always starts the owner in this process; `ws` needs an owner that
+    // already runs; anything else (`auto`, unset) attaches to a running owner and otherwise
+    // becomes the owner and uses the in-process link (ADR-033).
+    let mode = std::env::var("OCHRE_UI_LINK")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if mode != "local" {
+        let wait = if mode == "ws" {
+            Duration::from_secs(5)
+        } else {
+            Duration::ZERO
+        };
+        if rt.block_on(running_owner(wait))?.is_some() {
+            return attach(rt, ui_args, link);
+        }
+        if mode == "ws" {
+            anyhow::bail!(
+                "OCHRE_UI_LINK=ws needs a running Ochre for {}; start one with `ochre serve`",
+                ochre_engine::paths::home().display()
+            );
+        }
     }
-    let (ochre, _lock) = rt.block_on(owner::become_owner(0))?;
+    let (ochre, _lock) = match rt.block_on(owner::become_owner(0)) {
+        Ok(owned) => owned,
+        // Another process took the home between the look above and now (a service or a second
+        // window starting): give it a moment, then attach to it.
+        Err(error) if mode != "local" => {
+            match rt.block_on(running_owner(Duration::from_secs(5)))? {
+                Some(_) => return attach(rt, ui_args, link),
+                None => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
     if let Some(link) = link {
         ochre.queue_prompt_link(&link);
     }
@@ -115,13 +144,33 @@ pub fn desktop(
     // The first frame reads key rules and themes, and shows the lists, so they are in before the
     // window exists.
     client.refresh_blocking();
-    client.synced_blocking(std::time::Duration::from_secs(10));
+    client.synced_blocking(Duration::from_secs(10));
     let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(ochre.config().home.clone()));
     ochre_ui::run(client, platform, handle, ui_args)?;
     Ok(ExitCode::SUCCESS)
 }
 
-/// The window as a client of the owner that already runs (`OCHRE_UI_LINK=ws`).
+/// The owner of this home when one answers (waiting up to `wait` for one that is starting).
+/// An owner started with other `OCHRE_*_BIN` overrides is refused, as the CLI does.
+#[cfg(feature = "ui")]
+async fn running_owner(wait: Duration) -> anyhow::Result<Option<ochre_mcp::Endpoint>> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if let Some(endpoint) = owner::read_endpoint()
+            && owner::alive(&endpoint).await
+        {
+            owner::refuse_other_binaries(&endpoint, &ochre_engine::Config::from_env())?;
+            return Ok(Some(endpoint));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The window as a client of the owner that already runs, over its WebSocket. It opens even when
+/// the link is down: the window then says so and offers to reconnect.
 #[cfg(feature = "ui")]
 fn attach(
     rt: &tokio::runtime::Runtime,
@@ -130,33 +179,17 @@ fn attach(
 ) -> anyhow::Result<ExitCode> {
     let home = ochre_engine::paths::home();
     let handle = rt.handle().clone();
-    let running = owner::read_endpoint();
-    if !rt.block_on(async {
-        match &running {
-            Some(endpoint) => owner::alive(endpoint).await,
-            None => false,
-        }
-    }) {
-        anyhow::bail!(
-            "OCHRE_UI_LINK=ws needs a running Ochre for {}; start one with `ochre serve`",
-            home.display()
-        );
-    }
     if let Some(link) = link {
         rt.block_on(forward_link(&link))
             .map_err(anyhow::Error::msg)?;
     }
     let client = ochre_client::ws::connect_home(&home, &handle, Default::default());
-    // Waits for the connection like the in-process link's first frame does; a host that does
-    // not answer shows its state instead of an empty window.
-    client.synced_blocking(std::time::Duration::from_secs(10));
-    if !client.connection().is_connected() {
-        anyhow::bail!(
-            "could not connect to the running Ochre: {:?}",
-            client.connection()
-        );
+    // The first frame reads key rules and themes, and shows the lists, so they are in before the
+    // window exists; a host that does not answer shows its state instead.
+    client.synced_blocking(Duration::from_secs(10));
+    if client.connection().is_connected() {
+        client.refresh_blocking();
     }
-    client.refresh_blocking();
     let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(home));
     ochre_ui::run(client, platform, handle, ui_args)?;
     Ok(ExitCode::SUCCESS)

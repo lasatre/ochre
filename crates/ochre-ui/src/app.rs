@@ -873,7 +873,8 @@ pub(crate) fn incoming(update: ochre_client::ClientUpdate) -> Option<Incoming> {
         ochre_client::ClientUpdate::Resync => Incoming::Resync,
         // The replica caught up after a reconnect: read the lists again. The badge is 7.4.
         ochre_client::ClientUpdate::Connection(state) if state.is_connected() => Incoming::Resync,
-        ochre_client::ClientUpdate::Connection(_) => return None,
+        // The window says so while the link is down (`connection_ui`).
+        ochre_client::ClientUpdate::Connection(_) => Incoming::ClientChanged,
         // Terminals, host jobs and topics have their own listeners.
         ochre_client::ClientUpdate::Terminal { .. }
         | ochre_client::ClientUpdate::TerminalFailed(_)
@@ -904,6 +905,8 @@ impl AppState {
         let (thread_watch, thread) = match &selected {
             Some(id) => {
                 let watch = client.watch(id);
+                // Start-up, before the first frame exists: the window opens on its thread, as it opens
+                // on its lists. A host that is slow shows the loading row instead.
                 client.thread_ready_blocking(id, std::time::Duration::from_secs(2));
                 (Some(watch), client.thread(id))
             }
@@ -4185,15 +4188,15 @@ impl AppState {
     }
 
     fn refresh_endpoint(&mut self) {
-        self.endpoint = self
-            .client
-            .call_blocking::<ochre_wire::method::EndpointInfoMethod>(Default::default())
-            .ok()
-            .flatten()
-            .map(|e| EndpointInfo {
-                url: e.url,
-                token: e.token,
-            });
+        self.call_then::<ochre_wire::method::EndpointInfoMethod>(
+            Default::default(),
+            |state, answer| {
+                state.endpoint = answer.ok().flatten().map(|e| EndpointInfo {
+                    url: e.url,
+                    token: e.token,
+                });
+            },
+        );
     }
 
     fn webhook_from_edits(&self) -> Option<Webhook> {

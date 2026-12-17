@@ -1,14 +1,4 @@
 # file<TAB>facade calls<TAB>ochre_engine paths
-app.rs	1	0
-attachments.rs	1	0
 client_calls.rs	10	0
-database_notice_ui.rs	4	0
-diagnostics_ui.rs	1	0
-html_row.rs	1	0
-process_monitor_ui.rs	1	0
-snap_shot_ui.rs	4	0
-text_generators_ui.rs	1	0
-theme_search.rs	1	0
-thread_source.rs	1	0
+snap_shot_ui.rs	3	0
 usage_page.rs	2	0
-voice_ui.rs	3	0

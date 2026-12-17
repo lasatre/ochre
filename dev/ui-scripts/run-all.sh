@@ -5,6 +5,7 @@
 #
 #   dev/ui-scripts/run-all.sh --record   write dev/ui-scripts/baseline/<script>.tree.json
 #   dev/ui-scripts/run-all.sh --check    run again and diff (the default)
+#   OCHRE_PARITY=ws dev/ui-scripts/run-all.sh --check   the same, the window attached to `ochre serve`
 #
 # Environment: OCHRE_TARGET (default D:/ochre-target/debug when it exists, else target/debug)
 # holds ochre.exe and the ochre-fake-* binaries; OCHRE_RUN_DIR is where the scratch home and
@@ -64,6 +65,14 @@ stop_owner() {
   fi
 }
 stop_owner "$run/home"
+# Starts the owner a ws-linked window attaches to, and waits until it answers.
+serve_start() {
+  local home="$1" tries=0
+  rm -f "$home/endpoint.json"
+  OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" serve >/dev/null 2>&1 &
+  while [ ! -f "$home/endpoint.json" ] && [ $tries -lt 100 ]; do sleep 0.2; tries=$((tries + 1)); done
+  sleep 0.5
+}
 
 # A second home for the pages that need scheduled tasks and workflow runs: Workflows on, one
 # definition, one run that asks a question, and three tasks with fixed ids, times and token.
@@ -226,8 +235,11 @@ run_script() {
   if [ -n "${OCHRE_ONLY:-}" ] && ! [[ "$name" =~ $OCHRE_ONLY ]]; then return; fi
   sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g; s/TASK_ITEM/${task_item:-none}/g; s/SUB_ITEM/${sub_item:-none}/g" "$script" > "$run/out/$name.json"
   rm -f "$run/out/$tag.terms.raw.json"
-  OCHRE_UI_TERMINAL_DUMP="$(winpath "$run/out/$tag.terms.raw.json")" OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
+  # Under OCHRE_PARITY=ws the window is a client of an `ochre serve` on the same home (S32).
+  [ "${OCHRE_PARITY:-}" = ws ] && serve_start "$home"
+  OCHRE_UI_LINK="${OCHRE_PARITY:-local}" OCHRE_UI_TERMINAL_DUMP="$(winpath "$run/out/$tag.terms.raw.json")" OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
     ${mark:+--at mark:$mark} --size 1280x800 >/dev/null 2>"$run/out/$tag.err"
+  [ "${OCHRE_PARITY:-}" = ws ] && stop_owner "$home"
   if [ ! -f "$run/out/$tag.tree.json" ]; then
     echo "SKIP  $tag ($(tail -1 "$run/out/$tag.err"))"
     return

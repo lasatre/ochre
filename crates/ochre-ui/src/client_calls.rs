@@ -21,6 +21,25 @@ impl AppState {
 }
 
 impl AppState {
+    /// Asks the host off the UI thread and hands the answer to `then` on it, with the host's own
+    /// message as the error.
+    pub(crate) fn call_then<M: Method + 'static>(
+        &self,
+        params: M::Params,
+        then: impl FnOnce(&mut AppState, Result<M::Result, String>) + Send + 'static,
+    ) {
+        let client = self.client.clone();
+        let (sender, wake) = (self.sender.clone(), self.wake.clone());
+        let _call = self.rt.spawn(async move {
+            let answer = client.call::<M>(params).await.map_err(|e| e.message());
+            let apply: Box<dyn FnOnce(&mut AppState) + Send> =
+                Box::new(move |state| then(state, answer));
+            if sender.send(crate::app::Incoming::Settings(apply)).is_ok() {
+                wake();
+            }
+        });
+    }
+
     /// A blocking call whose error is the host's own message.
     pub(crate) fn call_text<M: Method>(&self, params: M::Params) -> Result<M::Result, String> {
         self.client

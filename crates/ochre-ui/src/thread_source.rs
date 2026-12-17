@@ -7,11 +7,6 @@ use crate::app::AppState;
 use ochre_client::ThreadWatch;
 use ochre_core::{Project, ThreadId};
 use ochre_wire::{ThreadSummary, ThreadView};
-use std::time::Duration;
-
-/// How long opening a thread waits for its history on the in-process link, where it is a hop
-/// away; past that the thread shows as loading until the snapshot lands.
-const OPEN_WAIT: Duration = Duration::from_secs(2);
 
 /// What the live-session answer was asked for: the thread, whether it runs, and how many
 /// approvals and child threads it has.
@@ -48,15 +43,13 @@ impl AppState {
         self.client.summary(id).is_some()
     }
 
-    /// Follows the thread's stream and waits (briefly) for its history; `None` when the thread
-    /// is gone.
+    /// Follows the thread's stream; `None` when the thread is gone. Its history arrives a moment
+    /// later (the timeline shows a loading row until it does).
     pub(crate) fn watch_thread(&self, id: &ThreadId) -> Option<ThreadWatch> {
         if !self.thread_exists(id) {
             return None;
         }
-        let watch = self.client.watch(id);
-        self.client.thread_ready_blocking(id, OPEN_WAIT);
-        Some(watch)
+        Some(self.client.watch(id))
     }
 
     /// Makes the open thread's watch follow `selected`: the old one is dropped (and the host
@@ -91,15 +84,19 @@ impl AppState {
         if self.live_session.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let live = self
-            .client
-            .call_blocking::<ochre_wire::method::ThreadHasLiveSession>(ochre_wire::ThreadParams {
-                thread_id: id,
-            })
-            .map(|flag| flag.value)
-            // A host that cannot say is taken to run it: no "provider is not running" notice.
-            .unwrap_or(true);
-        self.live_session = Some((key, live));
+        // Taken to run until the host says otherwise: no "provider is not running" notice meanwhile
+        // (or when it cannot say).
+        self.live_session = Some((key.clone(), true));
+        self.call_then::<ochre_wire::method::ThreadHasLiveSession>(
+            ochre_wire::ThreadParams { thread_id: id },
+            move |state, answer| {
+                if let (Ok(flag), Some((held, live))) = (answer, state.live_session.as_mut())
+                    && *held == key
+                {
+                    *live = flag.value;
+                }
+            },
+        );
     }
 
     /// The thread's session is being let go: its card and menu change before the host answers.
@@ -200,6 +197,11 @@ mod tests {
 
         state.selected = Some(a.clone());
         state.refresh();
+        // The history arrives a moment after the watch starts.
+        state
+            .client
+            .thread_ready_blocking(&a, std::time::Duration::from_secs(5));
+        state.refresh();
         assert_eq!(state.client.watched(), 1);
         assert_eq!(
             state.thread.as_ref().map(|t| &t.summary.thread.id),
@@ -208,6 +210,10 @@ mod tests {
 
         // Switching hands the stream over: the first thread's items are dropped.
         state.selected = Some(b.clone());
+        state.refresh();
+        state
+            .client
+            .thread_ready_blocking(&b, std::time::Duration::from_secs(5));
         state.refresh();
         assert_eq!(state.client.watched(), 1);
         assert_eq!(

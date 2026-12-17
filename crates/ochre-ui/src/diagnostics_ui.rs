@@ -436,11 +436,8 @@ fn trace_section(state: &AppState, kit: &Kit, now: i64) -> El {
             &t!("Open logs folder"),
             false,
             |state, tx| {
-                let dir = state
-                    .client
-                    .call_blocking::<method::LogsDir>(Default::default())
-                    .map(|dir| std::path::PathBuf::from(dir.path))
-                    .unwrap_or_default();
+                // The host's logs folder (`<home>/logs`), read from the slices it sent.
+                let dir = std::path::PathBuf::from(state.client.host_info().home).join("logs");
                 state.diagnostics.open_error = tx
                     .open_path(dir)
                     .err()

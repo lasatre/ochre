@@ -73,7 +73,7 @@ pub(crate) struct Saved {
 fn save_capture(client: &ochre_client::Client, captured: Captured) -> Result<Saved, Skipped> {
     let size = captured.png.len() as u64;
     let saved = client
-        .call_blocking::<ochre_wire::method::AttachmentPutMethod>(
+        .call_sync::<ochre_wire::method::AttachmentPutMethod>(
             ochre_wire::workspace::AttachmentPut {
                 name: captured.name.clone(),
                 data: base64::Engine::encode(

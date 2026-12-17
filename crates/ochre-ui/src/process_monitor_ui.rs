@@ -113,7 +113,7 @@ impl AppState {
             changed = true;
         }
         if panel.snapshot.is_some() && clock - panel.history_at >= HISTORY_REFRESH_SECONDS {
-            panel.read_history(&client, clock);
+            self.read_process_history(clock);
             changed = true;
         }
         crate::app::wake_every(clock, &mut self.diagnostics.processes.next_check, 0.5, tx);
@@ -215,24 +215,21 @@ impl AppState {
     }
 
     fn set_history_window(&mut self, index: usize) {
-        let client = self.client.clone();
-        let clock = self.clock;
-        let panel = &mut self.diagnostics.processes;
-        panel.window = index;
-        panel.read_history(&client, clock);
+        self.diagnostics.processes.window = index;
+        self.read_process_history(self.clock);
     }
-}
 
-impl ProcessPanel {
-    fn read_history(&mut self, client: &ochre_client::Client, clock: f64) {
-        let (_, window_ms, bucket_ms) = WINDOWS[self.window];
-        self.history = client
-            .call_blocking::<method::ProcessHistory>(monitor_data::HistoryParams {
+    /// Asks the host for the chart's history; it lands when the answer does.
+    fn read_process_history(&mut self, clock: f64) {
+        let (_, window_ms, bucket_ms) = WINDOWS[self.diagnostics.processes.window];
+        self.diagnostics.processes.history_at = clock;
+        self.call_then::<method::ProcessHistory>(
+            monitor_data::HistoryParams {
                 window_ms,
                 bucket_ms,
-            })
-            .ok();
-        self.history_at = clock;
+            },
+            |state, answer| state.diagnostics.processes.history = answer.ok(),
+        );
     }
 }
 

@@ -37,6 +37,7 @@ mod commands;
 mod composer;
 mod composer_extras;
 mod composer_memory;
+mod connection_ui;
 mod database_notice_ui;
 mod details_blocks;
 mod details_items;
