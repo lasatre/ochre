@@ -78,7 +78,8 @@ mod md;
 mod md_marks;
 mod message_actions;
 mod model_picker;
-mod native_notify;
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
 mod network_ui;
 mod notify_ui;
 mod open_in;
@@ -172,10 +173,11 @@ mod workspace_sync;
 
 use anyhow::anyhow;
 use rune::AppSpec;
-use tokio::runtime::Handle;
 
 use app::AppState;
-pub use platform::{Cue, NativePlatform, Platform, VoiceFake};
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::NativePlatform;
+pub use platform::{Cue, Platform, StubPlatform, VoiceFake};
 
 fn overridden_init() -> AppState {
     unreachable!("App::init supplies the engine and runtime")
@@ -184,8 +186,8 @@ fn overridden_init() -> AppState {
 /// Opens Ochre's main window and blocks the calling (UI) thread until it closes.
 ///
 /// `client` is the window's link to the host (in-process or remote) and `platform` what it needs
-/// from this machine. The supplied runtime must outlive the window. Commands and the engine subscription run on its
-/// worker threads; Rune's waker and poll hook transfer their results back to this thread.
+/// from this machine, which also runs its background jobs (a runtime that must outlive the
+/// window); Rune's waker and poll hook transfer their results back to this thread.
 ///
 /// `args` go to rune. In debug builds that includes its headless tooling (`--snap out.png`,
 /// `--tree tree.json`, `--script events.json`, ...), which renders and drives the app on a
@@ -193,7 +195,6 @@ fn overridden_init() -> AppState {
 pub fn run(
     client: ochre_client::Client,
     platform: std::sync::Arc<dyn Platform>,
-    rt: Handle,
     args: Vec<String>,
 ) -> anyhow::Result<()> {
     rune::set_app_id("codes.ochre.desktop");
@@ -218,7 +219,7 @@ pub fn run(
         .on_window(browser_ui::register_window)
         .on_close(|state, tx| state.browser_popouts_close_all(tx))
         .init(move || {
-            let mut state = AppState::new(client, platform, rt);
+            let mut state = AppState::new(client, platform);
             state.first_run_gate();
             ochre_client::trace::mark("state-ready");
             state

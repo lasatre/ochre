@@ -512,7 +512,7 @@ impl AppState {
             ochre_wire::mcp_app::csp::COLOR_SCHEME_KEY,
             theme.appearance()
         );
-        self.rt_handle().spawn(async move {
+        self.spawn(async move {
             let opened = async {
                 let call = client
                     .call::<ochre_wire::method::McpAppCallRead>(ochre_wire::mcp_app::ItemParams {
@@ -748,7 +748,7 @@ impl AppState {
             AppEvent::SendMessage(text, reply) => {
                 let thread_id = dialog.row.thread.clone();
                 let client = self.client.clone();
-                self.rt_handle().spawn(async move {
+                self.spawn(async move {
                     let sent = client
                         .call::<ochre_wire::method::Send>(ochre_wire::SendParams {
                             thread_id,

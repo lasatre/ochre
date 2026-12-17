@@ -54,6 +54,8 @@ pub(crate) struct Extra {
     /// The keybindings problems already warned about, so each shows once.
     pub(crate) keybindings_warned: String,
     pub(crate) cli_path: crate::cli_path::CliPath,
+    /// The editors installed on the host, as it last answered.
+    pub(crate) editors: ochre_wire::editors::Available,
     /// The variant each theme collection's card shows for light and for dark.
     pub(crate) theme_variants: std::collections::HashMap<String, (Option<String>, Option<String>)>,
     /// The themes ticked in the remove-from-collection dialog.
@@ -82,7 +84,7 @@ impl AppState {
         let now = Instant::now();
         let quit = &mut self.extra.quit;
         // Auto-repeat while the key is still down is not another press.
-        if quit.held_since.is_some() && ochre_os::keys::key_down(VK_Q) == Some(true) {
+        if quit.held_since.is_some() && self.platform.key_down(VK_Q) == Some(true) {
             return true;
         }
         let double = quit
@@ -114,7 +116,7 @@ impl AppState {
         let now = Instant::now();
         let mut changed = false;
         if let Some(since) = quit.held_since {
-            if ochre_os::keys::key_down(VK_Q) == Some(false) {
+            if self.platform.key_down(VK_Q) == Some(false) {
                 quit.held_since = None;
                 quit.hint = None;
                 changed = true;

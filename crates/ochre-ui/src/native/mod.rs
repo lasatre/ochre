@@ -1,0 +1,118 @@
+//! This machine, for a window that runs on it: the sounds and toasts, the keyboard, the PATH,
+//! the speakers, the microphone's fake and the pieces of Windows that SnapShots need. Nothing
+//! here compiles for the browser build; `Platform` is what the rest of the window sees.
+
+mod audio;
+mod notify;
+mod path;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use ochre_wire::background::Host;
+use ochre_wire::snapshot::{Captured, Skipped};
+use tokio::runtime::Handle;
+
+use crate::notify_ui::{Activation, SystemToast};
+use crate::platform::{AudioOutput, Cue, KeyWatch, Platform, Task, VoiceFake};
+
+/// The desktop window: its data folder is the host's own, because the owner runs in-process.
+pub struct NativePlatform {
+    data_dir: PathBuf,
+    rt: Handle,
+}
+
+impl NativePlatform {
+    /// `rt` runs the window's background jobs; it must outlive the window.
+    pub fn new(data_dir: PathBuf, rt: Handle) -> Self {
+        Self { data_dir, rt }
+    }
+}
+
+impl Platform for NativePlatform {
+    fn spawn(&self, task: Task) {
+        drop(self.rt.spawn(task));
+    }
+
+    fn spawn_blocking(&self, work: Box<dyn FnOnce() + Send>) {
+        drop(self.rt.spawn_blocking(work));
+    }
+
+    fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    fn host_is_local(&self) -> bool {
+        true
+    }
+
+    fn power(&self) -> Host {
+        ochre_os::host_power::read()
+    }
+
+    fn notify_sound(&self, cue: Cue) {
+        notify::play(cue);
+    }
+
+    fn toast(&self, toast: SystemToast, activate: Activation) {
+        notify::toast(toast, activate);
+    }
+
+    fn capture_foreground(
+        &self,
+        include_accessibility: bool,
+        flash: bool,
+    ) -> Result<Captured, Skipped> {
+        let result = ochre_os::snapshot::capture_foreground(include_accessibility);
+        if flash && let Ok(captured) = &result {
+            ochre_os::flash(captured.bounds);
+        }
+        result
+    }
+
+    fn focus_own_window(&self) {
+        ochre_os::focus_own_window();
+    }
+
+    fn virtual_key(&self, name: &str) -> Option<u32> {
+        ochre_os::keys::virtual_key(name)
+    }
+
+    fn key_down(&self, vk: u32) -> Option<bool> {
+        ochre_os::keys::key_down(vk)
+    }
+
+    fn watch_modifier_pair(
+        &self,
+        pair: (u32, u32),
+        on_press: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<KeyWatch, String> {
+        ochre_os::watch_modifier_pair(pair, on_press).map(|watch| Box::new(watch) as KeyWatch)
+    }
+
+    fn path_offer(&self) -> Option<PathBuf> {
+        path::offer()
+    }
+
+    fn add_to_path(&self, dir: &Path) -> Result<(), String> {
+        path::add(dir)
+    }
+
+    fn audio_output(&self) -> Option<Box<dyn AudioOutput>> {
+        audio::open()
+    }
+
+    fn voice_fake(&self) -> Option<VoiceFake> {
+        std::env::var_os("OCHRE_VOICE_FAKE")?;
+        Some(VoiceFake {
+            text: std::env::var("OCHRE_VOICE_FAKE_TEXT")
+                .unwrap_or_else(|_| "hello from the fake microphone".into()),
+            delay: Duration::from_millis(
+                std::env::var("OCHRE_VOICE_FAKE_DELAY_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0),
+            ),
+        })
+    }
+}

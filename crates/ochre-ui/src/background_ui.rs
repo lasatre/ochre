@@ -90,7 +90,7 @@ impl AppState {
             let sender = self.sender.clone();
             let wake = self.wake.clone();
             let platform = self.platform.clone();
-            let _read = self.rt.spawn_blocking(move || {
+            self.spawn_blocking(move || {
                 let host = platform.power();
                 if sender.send(Incoming::HostPower(host)).is_ok() {
                     wake();
@@ -174,7 +174,7 @@ impl AppState {
         }
         self.bg.checking = true;
         let (client, sender, wake) = (self.client.clone(), self.sender.clone(), self.wake.clone());
-        let _check = self.rt.spawn(async move {
+        self.spawn(async move {
             for kind in [
                 ProviderKind::ClaudeCode,
                 ProviderKind::Codex,
@@ -243,7 +243,7 @@ impl AppState {
         let total = kinds.len();
         self.bg.updating.extend(kinds.iter().copied());
         let (client, sender, wake) = (self.client.clone(), self.sender.clone(), self.wake.clone());
-        let _update = self.rt.spawn(async move {
+        self.spawn(async move {
             let mut results = Vec::new();
             for kind in kinds {
                 let result = client

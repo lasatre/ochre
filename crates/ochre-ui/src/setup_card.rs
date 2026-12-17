@@ -49,7 +49,7 @@ impl AppState {
         if ask && let Some(params) = subject {
             let (client, sender, wake) =
                 (self.client.clone(), self.sender.clone(), self.wake.clone());
-            let _operation = self.rt.spawn(async move {
+            self.spawn(async move {
                 let found = client
                     .call::<ochre_wire::method::WorktreeSetupRead>(params.clone())
                     .await

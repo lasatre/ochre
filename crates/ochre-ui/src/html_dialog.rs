@@ -399,7 +399,7 @@ impl AppState {
         let (stop, stopped) = oneshot::channel::<()>();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
         let served = link.clone();
-        self.rt_handle().spawn(async move {
+        self.spawn(async move {
             let opened = async {
                 let html = client
                     .call::<ochre_wire::method::HtmlDocument>(ochre_wire::mcp_app::DocumentParams {
@@ -612,7 +612,7 @@ impl AppState {
             return;
         };
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        self.rt_handle().spawn(async move {
+        self.spawn(async move {
             if user_is_active(&link).await {
                 let event = Incoming::HtmlDialog { generation, event };
                 if sender.send(event).is_ok() {

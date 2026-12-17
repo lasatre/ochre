@@ -148,7 +148,6 @@ mod tests {
     /// A command through the window's own client, so the replica holds its effect on return.
     fn run(state: &AppState, command: Command) {
         state
-            .rt
             .block_on(
                 state
                     .client

@@ -7,10 +7,10 @@ use crate::notify_ui::SystemToast;
 use crate::platform::Cue;
 use ochre_wire::snapshot::Sound;
 
-const COMPLETION_SOUND: &[u8] = include_bytes!("../assets/sounds/notification-completion.mp3");
-const INPUT_SOUND: &[u8] = include_bytes!("../assets/sounds/notification-input.mp3");
-const WHOOSH_SOUND: &[u8] = include_bytes!("../assets/sounds/snap-shot-whoosh.mp3");
-const CLICK_SOUND: &[u8] = include_bytes!("../assets/sounds/snap-shot-click.mp3");
+const COMPLETION_SOUND: &[u8] = include_bytes!("../../assets/sounds/notification-completion.mp3");
+const INPUT_SOUND: &[u8] = include_bytes!("../../assets/sounds/notification-input.mp3");
+const WHOOSH_SOUND: &[u8] = include_bytes!("../../assets/sounds/snap-shot-whoosh.mp3");
+const CLICK_SOUND: &[u8] = include_bytes!("../../assets/sounds/snap-shot-click.mp3");
 
 pub(crate) fn play(cue: Cue) {
     sound::play(cue);

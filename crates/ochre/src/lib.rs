@@ -158,8 +158,11 @@ pub fn desktop(
     ochre_client::trace::mark("refreshed");
     client.synced_blocking(Duration::from_secs(10));
     ochre_client::trace::mark("synced");
-    let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(ochre.config().home.clone()));
-    ochre_ui::run(client, platform, handle, ui_args)?;
+    let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(
+        ochre.config().home.clone(),
+        handle,
+    ));
+    ochre_ui::run(client, platform, ui_args)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -256,8 +259,8 @@ fn attach(
         client.refresh_blocking();
     }
     ochre_client::trace::mark("refreshed");
-    let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(home));
-    ochre_ui::run(client, platform, handle, ui_args)?;
+    let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(home, handle));
+    ochre_ui::run(client, platform, ui_args)?;
     Ok(ExitCode::SUCCESS)
 }
 

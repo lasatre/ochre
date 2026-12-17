@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::terminal_links;
 use ochre_i18n::t;
-use ochre_os::editors::FILE_MANAGER;
-use ochre_wire::editors::Position;
+use ochre_wire::editors::{FILE_MANAGER, Position};
 use rune::{PopupItem, PopupMenu, Tx};
 
 use crate::app::AppState;
@@ -134,7 +133,7 @@ impl AppState {
         }
     }
 
-    fn open_file_in_editor(&mut self, editor: Option<&'static str>, target: &FileTarget) {
+    fn open_file_in_editor(&mut self, editor: Option<&str>, target: &FileTarget) {
         let position = Position {
             line: target.line.and_then(|l| u32::try_from(l).ok()),
             column: target.column.and_then(|c| u32::try_from(c).ok()),
@@ -154,7 +153,10 @@ impl AppState {
         if let Some(editor) = preferred {
             menu = menu.item(PopupItem::new(
                 "open",
-                t!("Open in {editor}", editor = crate::open_in::label(editor)),
+                t!(
+                    "Open in {editor}",
+                    editor = crate::open_in::label(self, &editor)
+                ),
             ));
         }
         if browser_previewable(&target.path) && self.browser_thread().is_some() {

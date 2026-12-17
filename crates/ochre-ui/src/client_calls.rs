@@ -12,7 +12,7 @@ impl AppState {
         then: impl FnOnce(&mut AppState, T) + Send + 'static,
     ) {
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        let _call = self.rt.spawn(async move {
+        self.spawn(async move {
             let answer = work.await;
             let apply: Box<dyn FnOnce(&mut AppState) + Send> =
                 Box::new(move |state| then(state, answer));
@@ -29,7 +29,7 @@ impl AppState {
         then: impl FnOnce(&mut AppState, &mut rune::Tx, T) + Send + 'static,
     ) {
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        let _call = self.rt.spawn(async move {
+        self.spawn(async move {
             let answer = work.await;
             let apply: crate::app::WithTx = Box::new(move |state, tx| then(state, tx, answer));
             if sender.send(crate::app::Incoming::WithTx(apply)).is_ok() {

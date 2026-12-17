@@ -343,7 +343,7 @@ impl AppState {
     /// Ends a setup shell on the host and forgets its history.
     fn close_setup_terminal(&self, id: &str) {
         let (client, id) = (self.client.clone(), id.to_owned());
-        self.rt.spawn(async move {
+        self.spawn(async move {
             let thread_id = ochre_core::ThreadId::from(ochre_wire::SETUP_THREAD_ID);
             let _ = client.terminal_close(&thread_id, &id).await;
         });

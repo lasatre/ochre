@@ -895,11 +895,11 @@ impl AppState {
             .last_key
             .borrow()
             .as_deref()
-            .and_then(ochre_os::keys::virtual_key);
+            .and_then(|name| self.platform.virtual_key(name));
         // Auto-repeat while the chord is still down is not another press.
         if let Some(press) = &self.voice.press
             && press.key.is_some()
-            && press.key.and_then(ochre_os::keys::key_down) == Some(true)
+            && press.key.and_then(|vk| self.platform.key_down(vk)) == Some(true)
         {
             return true;
         }
@@ -970,7 +970,7 @@ impl AppState {
             }
         }
         if let Some(press) = &self.voice.press {
-            let down = press.key.and_then(ochre_os::keys::key_down);
+            let down = press.key.and_then(|vk| self.platform.key_down(vk));
             if down != Some(true) {
                 let press = self.voice.press.take();
                 if let Some(press) = press {

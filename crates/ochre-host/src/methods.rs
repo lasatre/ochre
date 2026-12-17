@@ -1169,6 +1169,29 @@ mod handlers {
         })
     }
 
+    pub async fn editors_available(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<ochre_wire::editors::Available, WireError> {
+        on_facade(ctx, |o| {
+            let (ids, _) = o.editors();
+            let editors = ids
+                .into_iter()
+                .filter_map(ochre_engine::editors::find)
+                .map(|e| ochre_wire::editors::EditorInfo {
+                    id: e.id.to_owned(),
+                    label: if e.id == ochre_engine::editors::FILE_MANAGER {
+                        ochre_engine::editors::file_manager_name().to_owned()
+                    } else {
+                        e.label.to_owned()
+                    },
+                })
+                .collect();
+            ochre_wire::editors::Available { editors }
+        })
+        .await
+    }
+
     pub async fn scratch_state(
         ctx: &Ctx,
         _: Empty,

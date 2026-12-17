@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::platform::Platform;
 use ochre_i18n::{jsx, msg, t};
 use ochre_voice::capture::Microphones;
 use ochre_voice::cloud::Provider;
@@ -616,7 +617,8 @@ impl AppState {
         };
         let player = Arc::new(new_player(false));
         test.player = Some(player.clone());
-        std::thread::spawn(move || play(&samples, &player));
+        let platform = self.platform.clone();
+        std::thread::spawn(move || play(&*platform, &samples, &player));
     }
 
     /// T3's playback position slider: the audio jumps when the drag ends. Seeking a finished
@@ -639,7 +641,8 @@ impl AppState {
         let player = Arc::new(new_player(true));
         player.seek_to(to, true);
         test.player = Some(player.clone());
-        std::thread::spawn(move || play(&samples, &player));
+        let platform = self.platform.clone();
+        std::thread::spawn(move || play(&*platform, &samples, &player));
     }
 
     // ---- the page's ticks ----
@@ -677,24 +680,14 @@ fn new_player(paused: bool) -> Player {
 }
 
 /// Plays 16 kHz mono samples until they end or `player.stop` is set.
-fn play(samples: &[f32], player: &Player) {
-    let Ok(device) = rodio::DeviceSinkBuilder::open_default_sink() else {
+fn play(platform: &dyn Platform, samples: &[f32], player: &Player) {
+    let Some(output) = platform.audio_output() else {
         player.done.store(true, Ordering::SeqCst);
         return;
     };
     let rate = ochre_voice::SAMPLE_RATE;
     let start = |from: usize, paused: bool| {
-        let source = rodio::buffer::SamplesBuffer::new(
-            std::num::NonZero::<u16>::MIN,
-            std::num::NonZero::<u32>::new(rate).unwrap_or(std::num::NonZero::<u32>::MIN),
-            samples[from.min(samples.len())..].to_vec(),
-        );
-        let sink = rodio::Player::connect_new(device.mixer());
-        if paused {
-            sink.pause();
-        }
-        sink.append(source);
-        sink
+        output.start(samples[from.min(samples.len())..].to_vec(), rate, paused)
     };
     let at = |ms: u64| (ms as u128 * u128::from(rate) / 1000) as usize;
     let first = match player.seek.swap(NO_SEEK, Ordering::SeqCst) {
@@ -703,7 +696,7 @@ fn play(samples: &[f32], player: &Player) {
     };
     let mut was_paused = player.paused.load(Ordering::SeqCst);
     let mut sink = start(first, was_paused);
-    while !sink.empty() && !player.stop.load(Ordering::SeqCst) {
+    while !sink.finished() && !player.stop.load(Ordering::SeqCst) {
         let seek = player.seek.swap(NO_SEEK, Ordering::SeqCst);
         if seek != NO_SEEK {
             sink.stop();
@@ -715,7 +708,7 @@ fn play(samples: &[f32], player: &Player) {
             if paused {
                 sink.pause();
             } else {
-                sink.play();
+                sink.resume();
             }
             was_paused = paused;
         }

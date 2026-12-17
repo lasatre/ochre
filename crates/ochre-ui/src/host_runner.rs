@@ -30,7 +30,7 @@ impl HostRunner {
         client: Client,
         preview: Arc<dyn PreviewHost>,
         html: Arc<dyn HtmlHost>,
-        rt: &tokio::runtime::Handle,
+        platform: &dyn crate::platform::Platform,
     ) {
         let runner = Arc::new(Self {
             client,
@@ -40,7 +40,7 @@ impl HostRunner {
         });
         // Listening starts before the claim, so no job can come in unheard.
         let mut updates = runner.client.listen();
-        rt.spawn(async move {
+        platform.spawn(Box::pin(async move {
             for role in [Role::Preview, Role::Html] {
                 if let Err(error) = runner.client.host_claim(role).await {
                     eprintln!("the window could not claim {role:?}: {}", error.message());
@@ -67,7 +67,7 @@ impl HostRunner {
                     Err(RecvError::Closed) => break,
                 }
             }
-        });
+        }));
     }
 
     fn keep(&self, key: &str, link: Arc<dyn PageLink>) {

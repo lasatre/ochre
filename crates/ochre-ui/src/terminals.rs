@@ -438,7 +438,7 @@ impl AppState {
         };
         let (client, id) = (self.client.clone(), terminal_id.to_owned());
         client.terminal_forget(&thread_id, terminal_id);
-        self.rt.spawn(async move {
+        self.spawn(async move {
             let _ = client.terminal_close(&thread_id, &id).await;
         });
         self.terminal_panes.drop_screen(terminal_id);
@@ -539,7 +539,7 @@ impl AppState {
         // The host lists the thread's terminals and from then on tells this window of every
         // one that starts; each one's first screen arrives as an update and joins the layout.
         let client = self.client.clone();
-        self.rt.spawn(async move {
+        self.spawn(async move {
             let _ = client.terminal_ids(&thread_id).await;
         });
     }

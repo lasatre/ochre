@@ -12,7 +12,7 @@ use crate::agent_sessions::{
 use crate::antigravity::{ApiKey, InstallState, ReleaseCheck};
 use crate::auth::{AnswerLink, AuthState, DiscoverParams, StartParams, SubmitCode, TargetParams};
 use crate::cleanup::CleanupReport;
-use crate::editors::{OpenParams, Opened};
+use crate::editors::{Available, OpenParams, Opened};
 use crate::git::{
     CommitsParams, DiffParams, Diffs, PullOutcome, RefSelection, Refs, RefsParams, ReviewCommits,
     ReviewDiff, ReviewParams, SwitchParams,
@@ -274,6 +274,7 @@ macro_rules! method_table {
             worktree_setup_cancel: WorktreeSetupCancel(ProjectIdParams) -> Cancelled, Operate;
             worktree_remove: WorktreeRemove(RemoveWorktree) -> Empty, Operate;
             editor_open: EditorOpen(OpenParams) -> Opened, Admin;
+            editors_available: EditorsAvailable(Empty) -> Available, Read;
             scratch_state: ScratchStateRead(Empty) -> ScratchState, Read;
             scratch_ensure: ScratchEnsure(Empty) -> ProjectCreated, Operate;
             project_from_thread: ProjectFromThread(ThreadParams) -> ProjectCreated, Operate;

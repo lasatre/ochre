@@ -181,7 +181,7 @@ impl AppState {
         let client = self.client.clone();
         let id = id.to_owned();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        let _task = self.rt.spawn(async move {
+        self.spawn(async move {
             let listed = list_models(
                 &client,
                 generator.kind,
@@ -210,7 +210,7 @@ impl AppState {
         let (kind, base_url) = (generator.kind, generator.base_url.clone());
         let (client, id) = (self.client.clone(), generator.id.clone());
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        let _task = self.rt.spawn(async move {
+        self.spawn(async move {
             let listed = list_models(&client, kind, &base_url, Some(id), None).await;
             let apply: Box<dyn FnOnce(&mut AppState) + Send> = Box::new(move |state| {
                 if let Some(listing) = state.extra.generators.listing.as_mut() {

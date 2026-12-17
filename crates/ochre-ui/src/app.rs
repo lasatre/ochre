@@ -17,6 +17,7 @@ use ochre_wire::terminal_keys::{Key, Modifiers, encode_key};
 use ochre_wire::threads::LaunchThread;
 use ochre_wire::{ThreadSummary, ThreadView, Update};
 use rune::{Key as RuneKey, KeyEvent, TextEdit, Tx, Waker};
+#[cfg(test)]
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -540,7 +541,9 @@ pub(crate) struct AppState {
     /// Message search answers for the sidebar and the palette.
     pub(crate) finds: Box<crate::thread_find::Finds>,
     pub(crate) family: Box<crate::relationships_ui::Family>,
-    pub(crate) rt: Handle,
+    /// The runtime of the test engine, to wait on what the window started.
+    #[cfg(test)]
+    pub(crate) rt: Option<Handle>,
     /// This window's link to the engine (ADR-033); areas move onto it step by step.
     pub(crate) client: ochre_client::Client,
     pub(crate) platform: std::sync::Arc<dyn crate::platform::Platform>,
@@ -895,7 +898,6 @@ impl AppState {
     pub(crate) fn new(
         client: ochre_client::Client,
         platform: std::sync::Arc<dyn crate::platform::Platform>,
-        rt: Handle,
     ) -> Self {
         let (sender, receiver) = channel();
         let follow = client.preview_follow();
@@ -991,7 +993,8 @@ impl AppState {
             selection: Box::default(),
             finds: Box::default(),
             family: Box::default(),
-            rt,
+            #[cfg(test)]
+            rt: None,
             client,
             platform,
             sender,
@@ -1213,7 +1216,9 @@ impl AppState {
         };
         state.sync_snooze_edits();
         state.sync_instances();
+        state.extra.cli_path = crate::cli_path::CliPath::new(state.platform.path_offer());
         state.refresh_endpoint();
+        state.refresh_editors();
         state.probe_scratch();
         if let Some(model) = state
             .thread
@@ -1243,12 +1248,12 @@ impl AppState {
             self.agent_browser_host(wake.clone()),
             self.html_capture_host(wake.clone()),
         );
-        crate::host_runner::HostRunner::start(self.client.clone(), preview, html, &self.rt);
+        crate::host_runner::HostRunner::start(self.client.clone(), preview, html, &*self.platform);
         self.warn_settings_recovered();
         // A slice the client keeps (settings, reports) was read again: paint what it holds now.
         let mut slices = self.client.listen();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        let _slices = self.rt.spawn(async move {
+        self.spawn(async move {
             loop {
                 match slices.recv().await {
                     Ok(
@@ -2833,7 +2838,7 @@ impl AppState {
         let client = self.client.clone();
         let sender = self.sender.clone();
         let wake = self.wake.clone();
-        let _operation = self.rt.spawn(async move {
+        self.spawn(async move {
             let result = make(client)
                 .await
                 .map(|created| created.project_id)
@@ -2863,7 +2868,7 @@ impl AppState {
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         self.error = None;
-        let _operation = self.rt.spawn(async move {
+        self.spawn(async move {
             let result = client
                 .call::<ochre_wire::method::ProjectCreate>(ochre_wire::projects::CreateParams {
                     name,
@@ -3451,7 +3456,7 @@ impl AppState {
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let pane = self.subject_pane();
-        let _save = self.rt.spawn_blocking(move || {
+        self.spawn_blocking(move || {
             if sender
                 .send(Incoming::Attached(pane, target, work()))
                 .is_ok()
@@ -3681,7 +3686,7 @@ impl AppState {
                     ..Default::default()
                 })
         };
-        let _operation = self.rt.spawn(async move {
+        self.spawn(async move {
             let result = client
                 .launch_thread(
                     LaunchThread {
@@ -3803,7 +3808,7 @@ impl AppState {
         let client = self.client.clone();
         let sender = self.sender.clone();
         let wake = self.wake.clone();
-        let _operation = self.rt.spawn(async move {
+        self.spawn(async move {
             let result = client
                 .rollback_report(&thread_id, &turn_id, restore_files)
                 .await
@@ -4173,7 +4178,7 @@ impl AppState {
     /// One provider's status, fetched off the UI thread.
     pub(crate) fn check_provider(&mut self, kind: ProviderKind, refresh: bool) {
         let (client, sender, wake) = (self.client.clone(), self.sender.clone(), self.wake.clone());
-        let _operation = self.rt.spawn(async move {
+        self.spawn(async move {
             let Ok(status) = client
                 .call::<ochre_wire::method::ProviderStatusMethod>(
                     ochre_wire::providers::StatusParams { kind, refresh },
@@ -5404,15 +5409,30 @@ impl AppState {
                 .is_some_and(|panel| panel.view.key(event, tx))
     }
 
-    /// Runs `operation` off the UI thread and delivers its message to `poll`.
-    pub(crate) fn rt_handle(&self) -> &Handle {
-        &self.rt
+    /// Runs a job off the UI thread.
+    pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.platform.spawn(Box::pin(task));
     }
 
+    /// Runs blocking work off the UI thread.
+    pub(crate) fn spawn_blocking(&self, work: impl FnOnce() + Send + 'static) {
+        self.platform.spawn_blocking(Box::new(work));
+    }
+
+    /// Waits for `future` on the test engine's runtime.
+    #[cfg(test)]
+    pub(crate) fn block_on<T>(&self, future: impl Future<Output = T>) -> T {
+        self.rt
+            .as_ref()
+            .expect("a window over a test engine")
+            .block_on(future)
+    }
+
+    /// Runs `operation` off the UI thread and delivers its message to `poll`.
     pub(crate) fn spawn_message(&self, operation: impl Future<Output = Incoming> + Send + 'static) {
         let sender = self.sender.clone();
         let wake = self.wake.clone();
-        let _operation = self.rt.spawn(async move {
+        self.spawn(async move {
             if sender.send(operation.await).is_ok() {
                 wake();
             }
@@ -5519,7 +5539,7 @@ impl AppState {
         let wake = self.wake.clone();
         // A side chat's failures show in its own pane.
         let pane = self.subject_pane();
-        let _operation = self.rt.spawn(async move {
+        self.spawn(async move {
             if let Err(error) = operation.await {
                 let message = match pane {
                     Some(id) => Incoming::SideChatFailed { id, error },
@@ -5804,7 +5824,7 @@ impl AppState {
         let client = self.client.clone();
         let sender = self.sender.clone();
         let wake = self.wake.clone();
-        let _operation = self.rt.spawn(async move {
+        self.spawn(async move {
             let line = match client
                 .call::<ochre_wire::method::T3Import>(ochre_wire::Empty {})
                 .await

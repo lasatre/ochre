@@ -95,7 +95,7 @@ fn save_capture(client: &ochre_client::Client, captured: Captured) -> Result<Sav
 #[derive(Default)]
 pub(crate) struct SnapShots {
     /// The keyboard watch, and the modifier it watches.
-    hook: Option<(Modifier, ochre_os::KeyWatch)>,
+    hook: Option<(Modifier, crate::platform::KeyWatch)>,
     /// Captured-window data by attachment file, read once from its sidecar.
     sources: std::cell::RefCell<std::collections::HashMap<String, Option<Arc<Source>>>>,
     /// The attachment whose accessibility data is open.
@@ -146,11 +146,14 @@ impl AppState {
         self.snaps.hook = None;
         let Some(modifier) = want else { return };
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        match ochre_os::watch_modifier_pair(modifier.keys(), move || {
-            if sender.send(Incoming::SnapShotPressed).is_ok() {
-                wake();
-            }
-        }) {
+        match self.platform.watch_modifier_pair(
+            modifier.keys(),
+            Box::new(move || {
+                if sender.send(Incoming::SnapShotPressed).is_ok() {
+                    wake();
+                }
+            }),
+        ) {
             Ok(watch) => self.snaps.hook = Some((modifier, watch)),
             Err(error) => self.error = Some(error),
         }
@@ -169,7 +172,7 @@ impl AppState {
         }
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
         let (platform, client) = (self.platform.clone(), self.client.clone());
-        let _capture = self.rt.spawn_blocking(move || {
+        self.spawn_blocking(move || {
             let result = platform
                 .capture_foreground(s.include_accessibility, s.flash)
                 .and_then(|captured| save_capture(&client, captured));
@@ -717,12 +720,9 @@ mod tests {
         let saved = save_capture(&state.client, captured).unwrap();
         assert_eq!((saved.name.as_str(), saved.size), ("window.png", 3));
         // The image is an ordinary attachment; its sidecar answers with the captured data.
-        let read = state
-            .rt
-            .block_on(read_snap_source(&state.client, &saved.file));
+        let read = state.block_on(read_snap_source(&state.client, &saved.file));
         assert_eq!(read, Some(source()));
         let plain = state
-            .rt
             .block_on(
                 state
                     .client
@@ -741,13 +741,11 @@ mod tests {
             .file;
         assert!(
             state
-                .rt
                 .block_on(read_snap_source(&state.client, &plain))
                 .is_none()
         );
         assert!(
             state
-                .rt
                 .block_on(read_snap_source(&state.client, "missing.png"))
                 .is_none()
         );

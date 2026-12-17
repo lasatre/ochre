@@ -27,7 +27,9 @@ resvg = { version = "0.45", default-features = false }
 tokio.workspace = true
 # Plain text of a message for the timeline minimap's preview card (already built for rune-kit).
 pulldown-cmark = { version = "0.13", default-features = false }
-# The two thread notification sounds (T3's mp3s) play through the default output device.
+# Native only (ADR-033): the machine's keyboard, toasts, microphone and speakers, behind
+# `Platform`. The browser build has none of them.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ochre-os = { path = "../ochre-os" }
 ochre-voice = { path = "../ochre-voice" }
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }

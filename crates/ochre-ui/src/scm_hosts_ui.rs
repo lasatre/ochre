@@ -31,7 +31,7 @@ impl AppState {
         self.extra.scm.scanning = true;
         let client = self.client.clone();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        let _scan = self.rt.spawn(async move {
+        self.spawn(async move {
             let hosts = client
                 .call::<ochre_wire::method::ScmHostsRead>(ochre_wire::Empty {})
                 .await
@@ -50,7 +50,7 @@ impl AppState {
     fn use_scm_account(&mut self, host: String, login: String) {
         let client = self.client.clone();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        let _switch = self.rt.spawn(async move {
+        self.spawn(async move {
             let switched = client
                 .call::<ochre_wire::method::ScmUseAccount>(ochre_wire::scm_hosts::UseAccount {
                     host,
