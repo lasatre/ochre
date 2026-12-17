@@ -115,8 +115,23 @@ pub fn resolve_locale(
     resolve_locale_selection(language, system_locales, supported, fallback).catalog_locale
 }
 
+static PAGE_LOCALES: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// Sets the languages `system_locales` reports instead of the operating system's: a browser page
+/// has no OS lookup (`sys-locale` finds nothing on wasm32) and passes `navigator.languages`.
+pub fn set_system_locales(locales: Vec<String>) {
+    if let Ok(mut slot) = PAGE_LOCALES.write() {
+        *slot = locales;
+    }
+}
+
 /// The operating system's preferred UI languages, most preferred first.
 pub fn system_locales() -> Vec<String> {
+    if let Ok(page) = PAGE_LOCALES.read()
+        && !page.is_empty()
+    {
+        return page.clone();
+    }
     sys_locale::get_locales().collect()
 }
 
@@ -127,6 +142,13 @@ mod tests {
     fn pick(language: &str, system: &[&str]) -> String {
         let system: Vec<String> = system.iter().map(|s| (*s).to_owned()).collect();
         resolve_locale(language, &system, &SUPPORTED_LOCALES, DEFAULT_LOCALE)
+    }
+
+    #[test]
+    fn a_page_can_replace_the_system_languages() {
+        set_system_locales(vec!["sv-SE".to_owned()]);
+        assert_eq!(system_locales(), ["sv-SE"]);
+        set_system_locales(Vec::new());
     }
 
     #[test]

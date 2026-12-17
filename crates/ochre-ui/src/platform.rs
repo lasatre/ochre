@@ -246,7 +246,14 @@ type Spawn = Box<dyn Fn(Task)>;
 pub struct StubPlatform {
     data_dir: PathBuf,
     spawner: Spawn,
+    capabilities: Capabilities,
+    env: Option<EnvLookup>,
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+type EnvLookup = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+type EnvLookup = Box<dyn Fn(&str) -> Option<String>>;
 
 impl StubPlatform {
     /// `spawner` runs the jobs (a runtime's `spawn`, or the browser's `spawn_local`).
@@ -257,7 +264,24 @@ impl StubPlatform {
         Self {
             data_dir,
             spawner: Box::new(spawner),
+            capabilities: Capabilities::DESKTOP,
+            env: None,
         }
+    }
+
+    /// What this surface says it can do (the browser page passes [`Capabilities::BROWSER`]).
+    pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
+        self.capabilities = capabilities;
+        self
+    }
+
+    /// Where [`Platform::env`] looks (a page's URL flags).
+    pub fn with_env(
+        mut self,
+        env: impl Fn(&str) -> Option<String> + MaybeSend + MaybeSync + 'static,
+    ) -> Self {
+        self.env = Some(Box::new(env));
+        self
     }
 }
 
@@ -269,6 +293,10 @@ fn no_files() -> std::io::Error {
 }
 
 impl Platform for StubPlatform {
+    fn capabilities(&self) -> Capabilities {
+        self.capabilities
+    }
+
     fn spawn(&self, task: Task) {
         (self.spawner)(task);
     }
@@ -301,8 +329,8 @@ impl Platform for StubPlatform {
         Err("the PATH cannot be changed here".to_owned())
     }
 
-    fn env(&self, _: &str) -> Option<String> {
-        None
+    fn env(&self, name: &str) -> Option<String> {
+        self.env.as_ref().and_then(|env| env(name))
     }
 
     fn home_dir(&self) -> Option<PathBuf> {
@@ -436,6 +464,16 @@ mod tests {
         assert!(desktop.web_views && desktop.dictation && desktop.local_files);
         assert!(!browser.web_views && !browser.dictation && !browser.local_files);
         assert!(browser.terminal_keys_row && !desktop.terminal_keys_row);
+    }
+
+    #[test]
+    fn a_stub_platform_can_say_what_a_page_can_do_and_read_its_flags() {
+        let platform = StubPlatform::new(PathBuf::from("page"), |_| {})
+            .with_capabilities(Capabilities::BROWSER)
+            .with_env(|name| (name == "debug").then(|| "1".to_owned()));
+        assert_eq!(platform.capabilities(), Capabilities::BROWSER);
+        assert_eq!(platform.env("debug").as_deref(), Some("1"));
+        assert_eq!(platform.env("lang"), None);
     }
 
     #[test]

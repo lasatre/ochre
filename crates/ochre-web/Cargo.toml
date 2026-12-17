@@ -1,0 +1,28 @@
+[package]
+name = "ochre-web"
+description = "The browser client: ochre-ui on a canvas, over the host's WebSocket (ADR-031, 7.4)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+ochre-client.workspace = true
+ochre-core.workspace = true
+ochre-i18n.workspace = true
+ochre-ui = { path = "../ochre-ui" }
+ochre-wire.workspace = true
+tokio = { version = "1", default-features = false, features = ["sync"] }
+# Not the workspace entry (native file dialogs), plus WebGL2 for browsers without WebGPU (D5).
+rune = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f", features = ["webgl"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Location", "Navigator", "UrlSearchParams"] }
+
+[lints]
+workspace = true

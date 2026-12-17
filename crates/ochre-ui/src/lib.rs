@@ -191,21 +191,11 @@ fn overridden_init() -> AppState {
     unreachable!("App::init supplies the engine and runtime")
 }
 
-/// Opens Ochre's main window and blocks the calling (UI) thread until it closes.
-///
-/// `client` is the window's link to the host (in-process or remote) and `platform` what it needs
-/// from this machine, which also runs its background jobs (a runtime that must outlive the
-/// window); Rune's waker and poll hook transfer their results back to this thread.
-///
-/// `args` go to rune. In debug builds that includes its headless tooling (`--snap out.png`,
-/// `--tree tree.json`, `--script events.json`, ...), which renders and drives the app on a
-/// virtual clock without a window.
-pub fn run(
+/// The app of one window: what both [`run`] and a browser page start.
+fn app(
     client: ochre_client::Client,
     platform: std::sync::Arc<dyn Platform>,
-    args: Vec<String>,
-) -> anyhow::Result<()> {
-    rune::set_app_id("codes.ochre.desktop");
+) -> rune::App<AppState> {
     let spec = AppSpec {
         setup: Some(AppState::setup),
         poll: Some(AppState::poll),
@@ -232,7 +222,36 @@ pub fn run(
             ochre_client::trace::mark("state-ready");
             state
         })
+}
+
+/// Opens Ochre's main window and blocks the calling (UI) thread until it closes.
+///
+/// `client` is the window's link to the host (in-process or remote) and `platform` what it needs
+/// from this machine, which also runs its background jobs (a runtime that must outlive the
+/// window); Rune's waker and poll hook transfer their results back to this thread.
+///
+/// `args` go to rune. In debug builds that includes its headless tooling (`--snap out.png`,
+/// `--tree tree.json`, `--script events.json`, ...), which renders and drives the app on a
+/// virtual clock without a window.
+pub fn run(
+    client: ochre_client::Client,
+    platform: std::sync::Arc<dyn Platform>,
+    args: Vec<String>,
+) -> anyhow::Result<()> {
+    rune::set_app_id("codes.ochre.desktop");
+    app(client, platform)
         .args(args)
+        .try_run()
+        .map_err(|error| anyhow!(error))
+}
+
+/// Starts the app on the page's canvas (the browser build's entry; it returns once the first
+/// frame is scheduled, the page's event loop does the rest).
+pub fn run_in_page(
+    client: ochre_client::Client,
+    platform: std::sync::Arc<dyn Platform>,
+) -> anyhow::Result<()> {
+    app(client, platform)
         .try_run()
         .map_err(|error| anyhow!(error))
 }
