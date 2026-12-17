@@ -2184,3 +2184,27 @@ Engine, provider, MCP and CLI half of the T3 changes after the surveys. UI strin
 - Not ported: T3's `markdown-clipboard.ts` (copying a selection of the rendered page as Markdown, and a table's Copy as Markdown, CSV or HTML with
   nested-list quotes, super and subscripts). It serializes browser DOM selections; Ochre's Markdown is drawn by `rune-kit`, which owns selection
   and copy, and has no table copy menu. A message's copy button copies its Markdown source. Adding the table menu needs a rune-kit change.
+## T3 delta U1: keybindings and navigation (branch `t3delta/u1`, T3 `origin/main` of 2026-12-18)
+
+Ported: the new commands and default keys in `ochre-wire` `keybindings.rs`: `thread.previousTurn`/`nextTurn` (no default key; the minimap's
+turn buttons, `timeline_minimap::step_turn`), `thread.toggleRead` (no key; unread thread is visited, else marked unread, and a thread marked
+unread while open stays unread until it runs again or another opens: `bg.held_unread`), `chat.citeSelection` (no key; the Cite button from the
+keyboard, the comment editor opens mid-timeline because the button's point is only known while it draws), `composer.sendAndNextThread`
+(Mod+Enter in a sent thread's composer: sends, opens the next unsettled, unsnoozed thread in sidebar order without wrapping, else a new thread;
+with Enter-alone-does-not-send and an empty prompt it steers the first queued message), `thread.recent.next`/`previous` (Ctrl+Tab and
+Ctrl+Shift+Tab: `recent_threads.rs`, visits of this window first then topped up by recent use to 10, list after 200 ms of holding Ctrl, Tab moves,
+release or Enter opens, Esc, focus loss or a missed Ctrl release closes; root `on_key_preview` so a focused field never takes the keys).
+Default key changes: Escape stops the running turn (`thread.stop`, T3's `when`; the composer handles it itself because a rune text field takes
+Escape to drop focus; palette, picker, details popover and find bar keep Escape first) and the Stop button reads "Stopping" and is inert until the
+run ends or 10 s pass, with the tooltip "Interrupt (Esc)"; Ctrl+Enter steers the first queued message; Ctrl+Shift+comma/period lower/raise effort;
+Usage month/quarter are Mod+Shift+3/4 off macOS and Mod+Alt+3/4 on it. Older `keybindings.json` files get the changed defaults once through T3's
+late-default migration (`ochre-engine` `keybindings.rs`, ids in `<home>/keybindings-migrations`). Settings labels for the new commands.
+Palette and menus: "Turn on/off boring sidebar" row (no Labs gate in Ochre), Escape steps back out of a palette submenu, the thread menu shows its
+keys for the open thread (Settle, Pin, Regenerate title), "Copy link" is top level and the submenu is "Copy other" (Thread ID, Branch, Path),
+a "Copy thread" palette row beside a PR/surface copy row, and `thread.copyReference` copies the active right-panel tab's browser URL, file path or
+folder path first (palette row titled to match).
+Not ported: a PR, issue or diff tab's address for `thread.copyReference` (falls back to the thread's PR or thread); keybinding rows in the palette's
+settings search (Ochre's index has no per-command rows); T3's thread pop-out command (Electron windows); the macOS-only parts (Cmd+Shift+3/4 move
+is wired but untestable here). The i18n catalogs of T3 moved to an AST array format the generator cannot read, so the new keys' T3 translations were
+copied by hand from `origin/main` into the `.ochre.json` files (machine-translated flag stays on); porting the generator to the new format is open.
+Scripts: `recent-threads.json` and `stop-key.json` (eighth home).
