@@ -2089,3 +2089,40 @@ Skipped, with reasons:
 - Item 34 reset credits and pooled accounts: Codex/ChatGPT, deferred. Items 24, 29, 30: updater and star prompt are T3 services; the
   eyedropper was already recorded; per-theme custom CSS cannot apply to a native renderer. Items 13, 23, 40, 41: not applicable.
 - Verified present, no change: item 12 was missing (done above); item 35 (per-agent usage access lines, `Provider::reads`); item 32.
+
+## T3 delta E1 and E4 (branch `t3delta/e1-e4`: git and worktree robustness, auto-settle, usage engine)
+
+Ported (T3 PR numbers in code comments):
+- Pre-push hook (#56389, #56643): `vcs::push` runs through `run_traced`; `HookWatch` follows trace2 `child_start` / `child_exit` per
+  (session, child id) and calls a hook nested when its session descends from a seen one or another session's hook is running. A
+  non-zero top-level `pre-push` makes the error "The pre-push hook exited with status N. Push this branch from a terminal to see its
+  output." (T3's `push_hook_failed` reason is not a separate field: Ochre's push errors are plain text).
+- UTF-8 subjects (#56146): `--encoding=UTF-8` on the log reads (recent subjects, PR context, review commits) and
+  `-c i18n.commitEncoding=UTF-8` on commit.
+- A branch held by a detached worktree that is rebasing or bisecting it (#58009): `list_refs` gives it that worktree's path
+  (`operation_branch`: `rebase-merge/head-name`, `rebase-apply/head-name`, `BISECT_START`). The current checkout stays `None` as before.
+- Cleanup (#54284, #58037, #54304): a paused merge, rebase or bisect (`operation_in_progress`: rebase-merge, rebase-apply, MERGE_HEAD,
+  MERGE_AUTOSTASH, BISECT_LOG) keeps the worktree as "Repository or branch changed", also for task-folder checkouts; an unborn branch
+  ref is kept as "Branch ref is missing" (was a Failed entry); `remove_for_cleanup` no longer runs `git clean` first: it checks that
+  tracked files are unchanged, then `worktree remove --force`, so a refusal keeps untracked and ignored files; a folder still on disk
+  after a successful remove is reported as failed.
+- Threads sharing a worktree through a symlink (#53454): cleanup and "Delete the worktree too?" group threads by the real path
+  (`worktree_key`; network paths stay as written).
+- Pulls (#52950): one lock per checkout (`vcs::pull_if`); the automatic pull re-reads the local status once it holds the lock and
+  stops if the branch moved, the checkout is dirty or it is no longer behind.
+- Auto-settle (#58669): a snoozed thread is now a candidate for PR-driven settlement (merged or closed after the snooze began and
+  after the work); snooze still defers inactivity settlement. The decision is the pure `settle::settles`, with unit tests.
+- Usage (#55115, #55141, #57725, #53822): Claude `output_tokens_details.thinking_tokens` fills `reasoning` (capped at output), also for
+  advisor iterations; a Grok cost below zero is no longer a reported cost; Claude window labels are the bare display name ("Opus"), OpenCode
+  Go windows read "Go session / weekly / monthly"; `duration` never shows "0m" while time is left. The scan cache is version 2: a version 1
+  cache keeps its history (deleted transcripts included) and re-reads only Claude and Grok files.
+
+Not ported, with reasons:
+- Branch cut from a non-default base shows the base's PR (#58090): Ochre looks a branch's PR up by its own name (`lookup_pr`, `head_ref == branch`), never by its upstream, so the bug cannot occur.
+- `T3CODE_GIT_PRESERVE_ASKPASS` (#24105): Ochre's background fetch (`fetch_upstream`) does not clear `GIT_ASKPASS` (only triage does), so the user's helper already applies.
+- Turns may start during pushes (#54543): Ochre has no workspace leases; a push never blocks a turn start.
+- Gitlinks (#54312) and dangling junctions (#56611): Ochre never forces removal of a worktree that has submodules (git refuses, files stay) and removes with git itself, not T3's Electron worker.
+- Merged task folders with the pull request in a tracked repository (#57513): Ochre's task-folder cleanup applies the time rules only; the merge and unchanged rules are not ported for task folders at all (an older gap).
+- Auto-settle ownership (docs `thread-sidebar.md`: opened, checked out or hand-linked PRs, and their stack): Ochre settles on the thread's own worktree-branch PR only, which is the opened-or-checked-out case; links carry no source field, so manual links and stack layers do not settle a thread.
+- Usage: per-account quota and "reset credits banked" (#54605) was reverted upstream (#55810) and is not in T3 now; Antigravity grouping (#49811) and the Antigravity and OpenCode v2 wording: Ochre has no Antigravity or OpenCode v2 limit readers.
+- Deferred UI (ochre-ui, other sessions): the Thinking / "Other output" token segments in `usage_page.rs` (the data is in `Totals.reasoning`), collapsible limits in thread details and the "fill bars from used" setting (#55118, #54608).
