@@ -10,15 +10,17 @@ pub struct Resampler {
     position: usize,
     phase: f64,
     ratio: f64,
+    previous: f32,
 }
 
 impl Resampler {
-    /// `None` when the microphone's rate is below 16 kHz (T3 refuses it too).
+    /// `None` for a rate of zero. A slower microphone, such as a Bluetooth headset on its 8 kHz
+    /// call profile, is interpolated up instead of refused (T3 #52677).
     pub fn new(rate: u32) -> Option<Self> {
-        if rate < SAMPLE_RATE {
+        if rate == 0 {
             return None;
         }
-        let taps = if rate == SAMPLE_RATE { 1 } else { 63 };
+        let taps = if rate <= SAMPLE_RATE { 1 } else { 63 };
         let middle = (taps as f64 - 1.0) / 2.0;
         let cutoff = 7_200.0 / f64::from(rate);
         let mut coefficients = vec![0.0; taps];
@@ -44,13 +46,28 @@ impl Resampler {
             history: vec![0.0; taps],
             coefficients,
             position: 0,
-            phase: 0.0,
+            // The first interpolated sample lands on the first input sample.
+            phase: if rate < SAMPLE_RATE { 1.0 } else { 0.0 },
             ratio: f64::from(rate) / f64::from(SAMPLE_RATE),
+            previous: 0.0,
         })
     }
 
     pub fn push(&mut self, samples: &[f32]) -> Vec<f32> {
         let mut out = Vec::with_capacity((samples.len() as f64 / self.ratio) as usize + 1);
+        if self.ratio < 1.0 {
+            for &sample in samples {
+                while self.phase <= 1.0 {
+                    let value = f64::from(self.previous)
+                        + (f64::from(sample) - f64::from(self.previous)) * self.phase;
+                    out.push(value.clamp(-1.0, 1.0) as f32);
+                    self.phase += self.ratio;
+                }
+                self.phase -= 1.0;
+                self.previous = sample;
+            }
+            return out;
+        }
         let len = self.history.len();
         for &sample in samples {
             self.history[self.position] = sample;
@@ -143,9 +160,12 @@ mod tests {
     }
 
     #[test]
-    fn too_slow_a_microphone_is_refused() {
-        assert!(Resampler::new(8_000).is_none());
-        assert!(Resampler::new(16_000).is_some());
+    fn a_slow_microphone_is_interpolated_up() {
+        let mut resampler = Resampler::new(8_000).unwrap();
+        let out = resampler.push(&[0.0, 1.0, 0.0, -1.0]);
+        // The first output is the first input; each later gap is split in two.
+        assert_eq!(out, vec![0.0, 0.5, 1.0, 0.5, 0.0, -0.5, -1.0]);
+        assert!(Resampler::new(0).is_none());
     }
 
     #[test]

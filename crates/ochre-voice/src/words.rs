@@ -128,9 +128,17 @@ pub fn resolve_vocabulary(
     (words, out)
 }
 
-/// The terms a recognizer is told to expect: hints first, so they survive the 100-term cap.
+/// The terms a recognizer is told to expect: hints first, so they survive the 100-term cap, and a
+/// repeated hint takes no second place (T3's `speechRecognitionWords`).
 pub fn recognition_words(hints: &[String], terms: &[String]) -> Vec<String> {
-    hints.iter().chain(terms).take(100).cloned().collect()
+    let mut seen = HashSet::new();
+    hints
+        .iter()
+        .chain(terms)
+        .filter(|word| seen.insert(word.as_str()))
+        .take(100)
+        .cloned()
+        .collect()
 }
 
 fn match_key(value: &str) -> String {
@@ -350,15 +358,27 @@ impl Corrector {
         let aliases = (!spellings.is_empty())
             .then(|| {
                 let word = word_character();
-                let alternatives: Vec<String> = spellings
-                    .iter()
-                    .map(|(s, _)| fancy_regex::escape(s).into_owned())
-                    .collect();
+                // A straight and a curly apostrophe match each other (T3's `escapeSpelling`).
+                let mut alternatives: Vec<String> = Vec::new();
+                for (s, _) in &spellings {
+                    let branch = fancy_regex::escape(s)
+                        .chars()
+                        .map(|c| match c {
+                            '\'' | '\u{2019}' => "['\u{2019}]".to_owned(),
+                            other => other.to_string(),
+                        })
+                        .collect::<String>();
+                    if !alternatives.contains(&branch) {
+                        alternatives.push(branch);
+                    }
+                }
                 let pattern = format!("(?i)(?<!{word})(?:{})(?!{word})", alternatives.join("|"));
-                let lookup = spellings
-                    .iter()
-                    .map(|(s, t)| (s.to_lowercase(), (*t).to_owned()))
-                    .collect();
+                let mut lookup = std::collections::HashMap::new();
+                for (s, t) in &spellings {
+                    lookup
+                        .entry(fold_apostrophes(&s.to_lowercase()))
+                        .or_insert_with(|| (*t).to_owned());
+                }
                 Regex::new(&pattern).ok().map(|re| (re, lookup))
             })
             .flatten();
@@ -434,7 +454,7 @@ impl Corrector {
         let mut cursor = 0;
         for found in pattern.find_iter(text).flatten() {
             output.push_str(&self.apply_fuzzy(&text[cursor..found.start()]));
-            match lookup.get(&found.as_str().to_lowercase()) {
+            match lookup.get(&fold_apostrophes(&found.as_str().to_lowercase())) {
                 Some(term) => output.push_str(term),
                 None => output.push_str(found.as_str()),
             }
@@ -443,6 +463,10 @@ impl Corrector {
         output.push_str(&self.apply_fuzzy(&text[cursor..]));
         output
     }
+}
+
+fn fold_apostrophes(text: &str) -> String {
+    text.replace('\u{2019}', "'")
 }
 
 fn is_mark(c: char) -> bool {
@@ -470,6 +494,26 @@ mod tests {
     fn fuzzy(words: &[&str], text: &str) -> String {
         let words: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
         Corrector::new(&words, &[]).correct(text)
+    }
+
+    #[test]
+    fn aliases_match_straight_and_curly_apostrophes() {
+        let dictionary = [entry("Dockerfile", &["docker's file"])];
+        assert_eq!(
+            Corrector::new(&[], &dictionary).correct("edit the docker\u{2019}s file now"),
+            "edit the Dockerfile now"
+        );
+        assert_eq!(
+            Corrector::new(&[], &dictionary).correct("edit the docker's file now"),
+            "edit the Dockerfile now"
+        );
+    }
+
+    #[test]
+    fn a_repeated_hint_takes_one_place_in_the_recognition_words() {
+        let hints = vec!["Ochre".to_owned(), "Ochre".to_owned()];
+        let terms = vec!["Ochre".to_owned(), "Rune".to_owned()];
+        assert_eq!(recognition_words(&hints, &terms), vec!["Ochre", "Rune"]);
     }
 
     #[test]

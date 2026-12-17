@@ -139,7 +139,7 @@ fn open(device: Option<&str>, events: Sender<AudioEvent>) -> Result<cpal::Stream
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
     let resampler = Resampler::new(rate).ok_or(SourceError {
-        message: "Microphone sample rate must be at least 16 kHz.".into(),
+        message: "Invalid microphone sample rate.".into(),
         code: ErrorCode::StartFailed,
     })?;
     let mut pipeline = Pipeline {

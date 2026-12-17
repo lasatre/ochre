@@ -39,10 +39,10 @@ pub fn remove_filler_words(
                 .collect::<Vec<_>>()
                 .join(r"\s+")
         });
-    let edge = r"(?![\p{L}\p{N}_])";
+    let edge = r"(?![\p{L}\p{M}\p{N}_])";
     let cue_branch = cue.map(|c| format!("({c}){edge}|")).unwrap_or_default();
     let pattern = format!(
-        r"(?i)(?<![\p{{L}}\p{{N}}_])(?:{cue_branch}(?:{}){edge}[,.]?)",
+        r"(?i)(?<![\p{{L}}\p{{M}}\p{{N}}_])(?:{cue_branch}(?:{}){edge}[,.]?)",
         words.join("|")
     );
     let Ok(filler) = Regex::new(&pattern) else {
@@ -111,6 +111,15 @@ mod tests {
         assert_eq!(
             remove_filler_words("So, um, I think uh we should go.", Some("en"), None),
             "So, I think we should go."
+        );
+    }
+
+    #[test]
+    fn a_name_in_decomposed_accents_is_not_a_filler() {
+        // "Ah" followed by a combining accent is the start of a name, not a hesitation.
+        assert_eq!(
+            remove_filler_words("ask Ah\u{0301}mad now", Some("en"), None),
+            "ask Ah\u{0301}mad now"
         );
     }
 
