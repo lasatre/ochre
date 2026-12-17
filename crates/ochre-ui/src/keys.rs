@@ -83,18 +83,23 @@ pub(crate) fn command_for(
 }
 
 /// The commands the composer runs itself, with the composer's own keys.
-pub(crate) const COMPOSER_COMMANDS: [&str; 5] = [
+pub(crate) const COMPOSER_COMMANDS: [&str; 6] = [
     "thread.editQueuedMessage",
     "thread.steerQueuedMessage",
     "composer.sendAlternate",
     "composer.sendBackground",
     "composer.sendAndNewThread",
+    "composer.sendAndNextThread",
 ];
 
 impl AppState {
     /// T3's shortcut context: the `when` keys true right now.
     pub(crate) fn key_context(&self, tx: &Tx) -> impl Fn(&str) -> bool + use<> {
-        let focused = tx.focused().map(str::to_owned).unwrap_or_default();
+        self.key_context_for(tx.focused().map(str::to_owned).unwrap_or_default())
+    }
+
+    /// The context with `focused` as the focused element's key.
+    fn key_context_for(&self, focused: String) -> impl Fn(&str) -> bool + use<> {
         let terminal = focused.ends_with("terminal-input");
         let composer = focused.ends_with("composer");
         let editable =
@@ -147,9 +152,27 @@ impl AppState {
         command
     }
 
+    /// The command bound to this press from the composer's own key handler, where the composer
+    /// has focus whatever key its field reports.
+    pub(crate) fn bound_command_in_composer(&self, event: &KeyEvent, _tx: &Tx) -> Option<String> {
+        let kb = self.client.keybindings();
+        let ctx = self.key_context_for(self.ckey("composer"));
+        command_for(&kb.rules, event, &ctx)
+    }
+
     /// The label of a command's shortcut in force (T3's `shortcutLabelForCommand`): the last
     /// rule that applies outside the terminal, else any rule not turned off.
     pub(crate) fn shortcut_label(&self, command: &str) -> Option<String> {
+        self.shortcut_of(command).map(|s| s.label())
+    }
+
+    /// The shortcut of a command as a menu item hint (T3's thread menu shows its keys for the
+    /// open thread).
+    pub(crate) fn shortcut_hint(&self, command: &str) -> Option<rune::Shortcut> {
+        self.shortcut_of(command)?.encode().parse().ok()
+    }
+
+    fn shortcut_of(&self, command: &str) -> Option<ochre_wire::keybindings::Shortcut> {
         let kb = self.client.keybindings();
         let mine =
             |r: &&Resolved| r.rule.command == command && r.rule.when.as_deref() != Some("false");
@@ -166,7 +189,6 @@ impl AppState {
                         .send_shortcut
                         .requires_modifier(&self.cs().edit.text),
                 )
-                .label()
             })
     }
 
@@ -275,6 +297,7 @@ impl AppState {
             }
             "composer.sendAlternate" => self.send_composer_as(true),
             "composer.sendBackground" | "composer.sendAndNewThread" => self.send_and_new_thread(tx),
+            "composer.sendAndNextThread" => self.send_and_next_thread(tx),
             "chat.new" => self.start_new_thread(tx),
             "chat.newWithoutProject" => {
                 if !self.scratch.available {
@@ -355,10 +378,25 @@ impl AppState {
                 }
             }
             "thread.stop" => {
-                if !self.is_running() {
+                // Escape belongs to an open palette, picker, popover or find bar first.
+                if !self.is_running()
+                    || self.is_stopping()
+                    || self.palette_open
+                    || self.cs().picker.open
+                    || self.details_popover
+                    || self.find.is_some()
+                {
                     return false;
                 }
                 self.interrupt();
+            }
+            "thread.previousTurn" | "thread.nextTurn" => {
+                return self.step_turn(command == "thread.nextTurn", tx);
+            }
+            "thread.toggleRead" => return self.toggle_selected_read(),
+            "chat.citeSelection" => return self.cite_selection_key(tx),
+            "thread.recent.next" | "thread.recent.previous" => {
+                return self.recent_tab(command == "thread.recent.previous", tx);
             }
             "thread.regenerateTitle" => {
                 let Some(id) = self.selected.clone() else {

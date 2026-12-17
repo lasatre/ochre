@@ -609,6 +609,10 @@ pub(crate) struct AppState {
     pub(crate) folder_show_all: std::collections::BTreeSet<String>,
     /// The timeline minimap's pointer, focus and what is on screen.
     pub(crate) minimap: Box<crate::timeline_minimap::Live>,
+    /// The thread a Stop was asked for and when: its button reads "Stopping" until the run ends.
+    pub(crate) stop_requested: Option<(ThreadId, f64)>,
+    /// Ctrl+Tab's recent threads: the ones opened, and the list while Ctrl is held.
+    pub(crate) recent: Box<crate::recent_threads::Recent>,
     /// Laid-out sidebar rows in window points, by key, for drops.
     pub(crate) row_rects: std::collections::HashMap<String, [f32; 4]>,
     /// What each sidebar row shown means to a drop, in order.
@@ -840,6 +844,15 @@ pub(crate) fn wake_every(clock: f64, next: &mut f64, secs: f64, tx: &mut Tx) {
     tx.wake_at(*next);
 }
 
+/// What `thread.copyReference` copies from the active right-panel tab.
+pub(crate) struct SurfaceReference {
+    pub(crate) value: String,
+    /// The palette row's title and the toast's.
+    pub(crate) palette: String,
+    pub(crate) copied: String,
+    pub(crate) keywords: &'static str,
+}
+
 /// What the window does with one of the client's updates.
 pub(crate) fn incoming(update: ochre_client::ClientUpdate) -> Option<Incoming> {
     Some(match update {
@@ -1049,6 +1062,8 @@ impl AppState {
             hovered_row: None,
             folder_show_all: std::collections::BTreeSet::new(),
             minimap: Box::default(),
+            stop_requested: None,
+            recent: Box::default(),
             row_rects: std::collections::HashMap::new(),
             sidebar_hits: std::cell::RefCell::new(Vec::new()),
             find_cache: std::cell::RefCell::new(None),
@@ -1387,6 +1402,7 @@ impl AppState {
             tx.wake_at(at);
         }
         self.keybindings_warning_tick();
+        changed |= self.recent_tick();
         changed |= self.setting_scroll_tick(tx);
         let before = self.toasts.len();
         if let Some(at) = self.toast_tick() {
@@ -1950,6 +1966,7 @@ impl AppState {
                             refresh = true;
                         }
                         Ok(thread_id) => {
+                            self.recent.record(&thread_id);
                             self.selected = Some(thread_id);
                             self.draft_project = None;
                             self.error = None;
@@ -2523,6 +2540,7 @@ impl AppState {
         self.workflows.open = false;
         self.keep_multi();
         self.notify_thread_opened(&thread_id);
+        self.recent.record(&thread_id);
         self.selected = Some(thread_id);
         self.main_composer.multi = None;
         self.load_draft();
@@ -3783,6 +3801,7 @@ impl AppState {
         let Some(thread_id) = self.subject_id() else {
             return;
         };
+        self.stop_requested = Some((thread_id.clone(), self.clock));
         let client = self.client.clone();
         self.spawn_unit(async move {
             client
@@ -5207,6 +5226,10 @@ impl AppState {
         }
         match event.key {
             RuneKey::Enter => self.palette_execute(tx),
+            // T3 (#58562): Escape steps back out of a submenu before it closes the palette.
+            RuneKey::Escape if !self.palette_view.is_empty() && self.browse.is_none() => {
+                self.palette_back(tx)
+            }
             RuneKey::Escape => self.close_palette(tx),
             RuneKey::Up => self.palette_move(false, tx),
             RuneKey::Down => self.palette_move(true, tx),
@@ -5344,6 +5367,17 @@ impl AppState {
                 self.copy_thread_reference(tx);
                 self.close_palette(tx);
             }
+            PaletteAction::CopyThreadLink => {
+                if let Some(id) = self.selected.clone() {
+                    self.copy_thread_link(id, tx);
+                }
+                self.close_palette(tx);
+            }
+            PaletteAction::ToggleBoringSidebar => {
+                self.settings.boring_sidebar = !self.settings.boring_sidebar;
+                self.save_settings();
+                self.close_palette(tx);
+            }
             PaletteAction::FocusNext | PaletteAction::FocusPrevious => {
                 self.close_palette(tx);
                 self.cycle_focus(action == PaletteAction::FocusPrevious, tx);
@@ -5384,6 +5418,10 @@ impl AppState {
 
     pub(crate) fn handle_global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         self.note_input();
+        self.recent.ctrl = event.mods.ctrl;
+        if self.recent_key(event, tx) {
+            return true;
+        }
         // T3: Esc discards a dictation, and Send while one runs waits for its transcript.
         if self.voice_key(event, tx) {
             return true;
@@ -5633,6 +5671,13 @@ impl AppState {
         });
     }
 
+    /// T3's pending Stop: asked for, and the run has not ended (it times out after 10 s).
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stop_requested.as_ref().is_some_and(|(id, at)| {
+            self.subject_id().as_ref() == Some(id) && self.clock - at < 10.0 && self.is_running()
+        })
+    }
+
     pub(crate) fn is_running(&self) -> bool {
         self.view()
             .is_some_and(|thread| thread.summary.activity != ThreadActivity::Idle)
@@ -5763,6 +5808,51 @@ impl AppState {
         }
     }
 
+    /// T3's `composer.sendAndNextThread`: send, then open the thread after this one in the
+    /// sidebar (settled and snoozed ones are passed over, the list does not wrap), or start a
+    /// new thread at its end. While Enter alone does not send, the same chord with an empty
+    /// prompt sends the first queued message instead.
+    pub(crate) fn send_and_next_thread(&mut self, tx: &mut Tx) {
+        let requires = self
+            .settings
+            .send_shortcut
+            .requires_modifier(&self.cs().edit.text);
+        if requires && self.cs().edit.text.trim().is_empty() && !self.queued().is_empty() {
+            self.steer_next_queued();
+            return;
+        }
+        if !self.can_send() {
+            return;
+        }
+        if self.subject.get_mut().is_some() || self.selected.is_none() {
+            self.send_and_new_thread(tx);
+            return;
+        }
+        // Snapshot the target first: starting a turn can move this thread in the list.
+        let now = now_millis();
+        let order = self.sidebar_thread_order();
+        let next = self
+            .selected
+            .as_ref()
+            .and_then(|s| order.iter().position(|t| t == s))
+            .and_then(|at| {
+                order.iter().skip(at + 1).find(|id| {
+                    self.summary_of(id).is_some_and(|s| {
+                        !matches!(
+                            crate::shelf::place(s, now),
+                            crate::shelf::Place::Settled | crate::shelf::Place::Snoozed
+                        )
+                    })
+                })
+            })
+            .cloned();
+        self.send_composer_as(false);
+        match next {
+            Some(id) => self.select_thread(id, tx),
+            None => self.start_new_thread(tx),
+        }
+    }
+
     /// The threads in sidebar order (T3's thread.previous / thread.next and Ctrl+1..9).
     pub(crate) fn sidebar_thread_order(&self) -> Vec<ThreadId> {
         crate::sidebar::thread_order(self)
@@ -5789,6 +5879,10 @@ impl AppState {
 
     /// T3's thread.copyReference: the thread's pull request link, else the thread itself.
     pub(crate) fn copy_thread_reference(&mut self, tx: &mut Tx) {
+        // T3 (#52141): an open right-panel surface with its own address comes first.
+        if self.copy_surface_reference(tx) {
+            return;
+        }
         let Some(thread) = &self.thread else {
             return;
         };
@@ -5814,6 +5908,57 @@ impl AppState {
                 );
             }
         }
+    }
+
+    /// What the active right-panel tab gives `thread.copyReference`: its browser URL, file path
+    /// or folder path, with the palette row's title and the toast's. `None` when it has none.
+    pub(crate) fn surface_reference(&self) -> Option<SurfaceReference> {
+        use crate::files::Tab;
+        if !self.right_panel_open() {
+            return None;
+        }
+        let root = self.workspace_root();
+        Some(match self.active_tab()? {
+            Tab::Browser(id) => SurfaceReference {
+                value: self
+                    .browser
+                    .tab(id)
+                    .and_then(|tab| tab.nav.url())
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())?
+                    .to_owned(),
+                palette: t!("Copy browser URL"),
+                copied: t!("Browser URL copied"),
+                keywords: "copy browser preview url link reference",
+            },
+            Tab::File(path) => SurfaceReference {
+                value: root?.join(path).display().to_string(),
+                palette: t!("Copy file path"),
+                copied: t!("File path copied"),
+                keywords: "copy file path link reference",
+            },
+            Tab::Files => SurfaceReference {
+                value: root?.display().to_string(),
+                palette: t!("Copy folder path"),
+                copied: t!("Folder path copied"),
+                keywords: "copy folder directory path files reference",
+            },
+            _ => return None,
+        })
+    }
+
+    fn copy_surface_reference(&mut self, tx: &mut Tx) -> bool {
+        let Some(found) = self.surface_reference() else {
+            return false;
+        };
+        tx.copy(found.value.clone());
+        self.toast(
+            found.copied,
+            Some(found.value),
+            false,
+            ochre_wire::source_control::Cta::None,
+        );
+        true
     }
 
     /// T3's pullRequest.copyNumber.

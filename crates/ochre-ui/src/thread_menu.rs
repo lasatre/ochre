@@ -24,8 +24,32 @@ impl AppState {
             .is_some_and(|s| s.has_completed_turn)
     }
 
+    /// T3's `thread.toggleRead`: the open thread's unread dot goes out or comes back. `false`
+    /// when it has nothing to toggle (the key then goes on).
+    pub(crate) fn toggle_selected_read(&mut self) -> bool {
+        let Some(id) = self.selected.clone() else {
+            return false;
+        };
+        if self.summary_of(&id).is_some_and(|s| s.unread) {
+            self.bg.held_unread = None;
+            self.visit_thread_now(id);
+            return true;
+        }
+        if self
+            .summary_of(&id)
+            .is_some_and(|s| s.activity == ochre_core::ThreadActivity::Idle && s.has_completed_turn)
+        {
+            self.mark_thread_unread(id);
+            return true;
+        }
+        false
+    }
+
     /// T3's `thread.mark-unread`.
     pub(crate) fn mark_thread_unread(&mut self, thread: ThreadId) {
+        if self.selected.as_ref() == Some(&thread) {
+            self.bg.held_unread = Some(thread.clone());
+        }
         let client = self.client.clone();
         self.spawn_unit(async move {
             client

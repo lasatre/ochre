@@ -316,7 +316,7 @@ for script in "$here"/*.json; do
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|stream-turn|new-thread|project-add|project-remove) continue ;; esac
+  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -401,7 +401,7 @@ for name in task-rows subagent-rows family-approval; do
 done
 # The sidebar shelves and the composer run against the eighth home, each mark from a fresh copy
 # (they pin, settle, send and attach). Prompt suggestions are on for the one script that shows them.
-for name in queue shelves sidebar-drag plan-ready prompt-suggestion question-attachments attachments thread-switch stream-turn new-thread project-add project-remove; do
+for name in queue shelves sidebar-drag plan-ready prompt-suggestion question-attachments attachments thread-switch recent-threads stop-key stream-turn new-thread project-add project-remove; do
   for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
     rm -rf "$run/home8x"; cp -r "$home8" "$run/home8x"
     [ "$name" = queue ] && printf '{"follow_up":"queue"}' > "$run/home8x/settings.json"

@@ -69,6 +69,10 @@ pub(crate) enum PaletteAction {
     FindInBrowser,
     /// T3's "Copy PR link" / "Copy thread".
     CopyThreadReference,
+    /// T3's "Copy thread": the thread's link, beside a row that copies something else.
+    CopyThreadLink,
+    /// T3's "Turn on boring sidebar" / "Turn off boring sidebar".
+    ToggleBoringSidebar,
     /// T3's "Focus Next Workspace Area" / "Focus Previous Workspace Area".
     FocusNext,
     FocusPrevious,
@@ -306,6 +310,21 @@ fn actions(state: &AppState) -> Vec<Row> {
     );
     list.push(
         row_of(
+            if state.settings.boring_sidebar {
+                t!("Turn off boring sidebar")
+            } else {
+                t!("Turn on boring sidebar")
+            },
+            Glyph::Icon(&icons::FOLDER),
+            Target::Action(PaletteAction::ToggleBoringSidebar),
+        )
+        .keywords(format!(
+            "toggle boring sidebar group by project project folders {}",
+            t!("Boring sidebar (group by project)")
+        )),
+    );
+    list.push(
+        row_of(
             t!("Change appearance"),
             Glyph::Icon(&icons::PALETTE),
             Target::Open(View::Appearance),
@@ -449,13 +468,15 @@ fn actions(state: &AppState) -> Vec<Row> {
         }
         {
             let pr = state.git.status.as_ref().and_then(|s| s.pr.as_ref());
-            let (title, detail, keywords) = match pr {
-                Some(pr) => (
+            let surface = state.surface_reference();
+            let (title, detail, keywords) = match (&surface, pr) {
+                (Some(found), _) => (found.palette.clone(), found.value.clone(), found.keywords),
+                (None, Some(pr)) => (
                     t!("Copy PR link"),
                     pr.url.clone(),
                     "copy pull request link reference",
                 ),
-                None => (
+                (None, None) => (
                     t!("Copy thread"),
                     format!(
                         "{} (thread {})",
@@ -474,6 +495,18 @@ fn actions(state: &AppState) -> Vec<Row> {
                 .keywords(keywords)
                 .bound(state, "thread.copyReference"),
             );
+            // T3 (#54976): the thread's own link stays findable when that row copies something else.
+            if surface.is_some() || pr.is_some() {
+                list.push(
+                    row_of(
+                        t!("Copy thread"),
+                        Glyph::Icon(&icons::LINK),
+                        Target::Action(PaletteAction::CopyThreadLink),
+                    )
+                    .detail(non_empty_title(&thread.summary))
+                    .keywords("copy thread thread id link reference"),
+                );
+            }
         }
         list.push(
             row_of(

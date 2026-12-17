@@ -109,6 +109,7 @@ mod provider_banner;
 mod provider_instance_ui;
 mod provider_models_ui;
 mod provider_switch;
+mod recent_threads;
 mod relationships_ui;
 mod repositories_ui;
 mod resize;
@@ -207,10 +208,16 @@ fn app(
     };
     let app = rune::App::new(spec)
         .on_focus(|state, focused, _| {
+            if !focused {
+                state.recent_cancel();
+            }
             state.window_focus_changed(focused);
             state.notify_focus_changed(focused);
         })
-        .on_modifiers(|state, mods, _| {
+        .on_modifiers(|state, mods, tx| {
+            if state.recent.is_open() && !mods.ctrl {
+                state.recent_commit(tx);
+            }
             let speed = mods.shift && !mods.cmd && !mods.ctrl && !mods.alt && !mods.logo;
             if state.pr.speed_mode != speed {
                 state.pr.speed_mode = speed;

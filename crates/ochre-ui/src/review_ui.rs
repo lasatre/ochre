@@ -226,6 +226,24 @@ impl AppState {
         };
     }
 
+    /// T3's `chat.citeSelection`: the Cite button's action from the keyboard, while a finished
+    /// selection offers it and no text field has focus. The comment editor opens in the middle
+    /// of the timeline, as the button's own point is only known while it draws.
+    pub(crate) fn cite_selection_key(&mut self, tx: &mut Tx) -> bool {
+        let typing = tx.focused().is_some_and(|key| {
+            key.ends_with("composer") || key.ends_with("input") || key.ends_with("search")
+        });
+        if typing || !matches!(self.cite_source, Some((_, false))) {
+            return false;
+        }
+        let at = self
+            .row_rects
+            .get("timeline")
+            .map_or((200.0, 200.0), |r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0));
+        self.cite_selection(at, tx);
+        true
+    }
+
     /// "Cite": the selected text goes into the composer as T3's assistant quote.
     fn cite_selection(&mut self, at: (f32, f32), tx: &mut Tx) {
         let (Some((message_id, false)), Some(thread)) = (self.cite_source.take(), &self.thread)

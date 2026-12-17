@@ -8,7 +8,7 @@ use ochre_core::{
 use ochre_i18n::{jsx, t};
 use ochre_wire::ChildStatus;
 use ochre_wire::{ThreadSummary, ThreadView};
-use rune::{Color, Cx, El, GrowthSpec, Icon, Key, ScrollSpec, Tx, col, el, row, text};
+use rune::{Color, Cx, El, GrowthSpec, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Markdown, Menu, MenuItem, ScrollBar as _,
     Spinner, TextArea, TextInput,
@@ -63,6 +63,11 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         .fill(kit.c.bg_base)
         // A press in Ochre's own window takes the keyboard back from a web view.
         .on_any_press(|state: &mut AppState, _button, _press, _tx| state.browser_focus_parent())
+        // The recent threads list takes every key before the focused field does, as T3's does.
+        .on_key_preview(|state: &mut AppState, event: &KeyEvent, tx: &mut Tx| {
+            state.recent.ctrl = event.mods.ctrl;
+            state.recent_preview(event, tx)
+        })
         .on_paste(|state: &mut AppState, source, tx| {
             if state.terminal_open
                 && tx
@@ -477,6 +482,13 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         state
             .browser
             .track(&mut overlays, from, "crate::palette::overlay", true);
+    }
+    {
+        let from = overlays.len();
+        crate::recent_threads::overlay(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::recent_threads::overlay", true);
     }
     crate::connection_ui::band(state, &kit, &mut overlays);
     // A web view is a native window above this surface: it steps aside for what overlaps it.
@@ -3809,6 +3821,14 @@ fn composer_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bo
     if plain && matches!(event.key, Key::Escape) && state.dismiss_suggestion() {
         return true;
     }
+    // T3: Escape in an empty composer stops the run, after the menus above took theirs; the
+    // field would otherwise take it to drop its focus.
+    if matches!(event.key, Key::Escape)
+        && state.bound_command_in_composer(event, tx).as_deref() == Some("thread.stop")
+        && state.run_command("thread.stop", tx)
+    {
+        return true;
+    }
     // T3's composer commands (thread.editQueuedMessage, composer.sendAlternate, ...), by
     // the bindings in force.
     if let Some(command) = state.bound_command(event, tx)
@@ -4066,18 +4086,37 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             .on_press(act(pane, |state: &mut AppState| state.resume_thread()));
     }
     if state.is_running() {
-        return el()
+        // T3: the pending Stop reads "Stopping" and cannot be pressed twice.
+        let stopping = state.is_stopping();
+        let help = if stopping {
+            t!("Stopping\u{2026}")
+        } else {
+            match state.shortcut_label("thread.stop") {
+                Some(shortcut) => t!("Interrupt ({shortcut})", shortcut = shortcut),
+                None => t!("Interrupt", context = "verb, stops the running agent"),
+            }
+        };
+        let button = el()
             .role("button")
-            .label(t!("Stop generation"))
-            .help(t!("Stop generation"))
+            .label(if stopping {
+                t!("Stopping")
+            } else {
+                t!("Stop generation")
+            })
+            .help(help)
             .size(32.0, 32.0)
             .center()
             .radius(16.0)
             .fill(kit.c.danger.fg)
-            .focusable(true)
             .key(state.ckey("composer-stop"))
-            .on_press(act(pane, |state: &mut AppState| state.interrupt()))
             .child(glyph(&icons::STOP, 12.0, Color::WHITE));
+        return if stopping {
+            button.opacity(0.64).inert()
+        } else {
+            button
+                .focusable(true)
+                .on_press(act(pane, |state: &mut AppState| state.interrupt()))
+        };
     }
     if state.ready_plan().is_some() {
         // T3's plan follow-up: Refine sends feedback, Implement (empty composer) builds it.
@@ -4244,7 +4283,16 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
     let shelf = &summary.thread.shelf;
     let now = now_millis();
     let mut menu = rune::PopupMenu::new();
-    if state.selected.as_ref() == Some(id) {
+    // T3 (#53166): the keys of settle, pin and Regenerate title show on the open thread's menu,
+    // where they would act on this thread.
+    let open = state.selected.as_ref() == Some(id);
+    let with_keys =
+        |item: PopupItem, command: &str| match open.then(|| state.shortcut_hint(command)).flatten()
+        {
+            Some(shortcut) => item.key_equivalent(shortcut),
+            None => item,
+        };
+    if open {
         menu = menu.item(PopupItem::new("find", t!("Find in thread")));
     }
     if let Some(worktree) = &summary.thread.worktree {
@@ -4255,16 +4303,22 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
     }
     if !summary.thread.archived {
         menu = menu
-            .item(if shelf.pin.is_some() {
-                PopupItem::new("unpin", t!("Unpin thread"))
-            } else {
-                PopupItem::new("pin", t!("Pin thread"))
-            })
-            .item(if shelf.settled_at.is_some() {
-                PopupItem::new("unsettle", t!("Un-settle thread"))
-            } else {
-                PopupItem::new("settle", t!("Settle thread"))
-            });
+            .item(with_keys(
+                if shelf.pin.is_some() {
+                    PopupItem::new("unpin", t!("Unpin thread"))
+                } else {
+                    PopupItem::new("pin", t!("Pin thread"))
+                },
+                "thread.pin",
+            ))
+            .item(with_keys(
+                if shelf.settled_at.is_some() {
+                    PopupItem::new("unsettle", t!("Un-settle thread"))
+                } else {
+                    PopupItem::new("settle", t!("Settle thread"))
+                },
+                "thread.settle",
+            ));
         menu = if shelf.sleeping(now) {
             menu.item(PopupItem::new("wake", t!("Wake thread")))
         } else {
@@ -4278,7 +4332,10 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
     let can_fork = state.fork_point(id).is_some();
     menu = menu
         .item(PopupItem::new("rename", t!("Rename thread")))
-        .item(PopupItem::new("retitle", t!("Regenerate title")));
+        .item(with_keys(
+            PopupItem::new("retitle", t!("Regenerate title")),
+            "thread.regenerateTitle",
+        ));
     if summary.activity == ThreadActivity::Idle && state.can_mark_unread(id) {
         menu = menu.item(PopupItem::new("mark-unread", t!("Mark unread")));
     }
@@ -4321,25 +4378,32 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
                 ),
         );
     }
-    let mut copy = rune::PopupMenu::new().item(PopupItem::new(
-        "copy-path",
-        t!("Path", context = "copy the file path"),
-    ));
+    // T3 (#54976): the thread's link is one click away; the rest of what a thread can give goes
+    // under "Copy other", identifiers first, then the workspace's.
+    let mut copy = rune::PopupMenu::new().item(PopupItem::new("copy-id", t!("Thread ID")));
     if summary.thread.worktree.is_some() {
-        copy = copy.item(PopupItem::new(
-            "copy-branch",
-            t!("Branch", context = "copy the git branch name"),
+        copy = copy
+            .separator()
+            .item(PopupItem::new(
+                "copy-branch",
+                t!("Branch", context = "copy the git branch name"),
+            ))
+            .item(PopupItem::new(
+                "copy-path",
+                t!("Path", context = "copy the file path"),
+            ));
+    } else {
+        copy = copy.separator().item(PopupItem::new(
+            "copy-path",
+            t!("Path", context = "copy the file path"),
         ));
     }
     menu = menu
         .separator()
+        .item(PopupItem::new("copy-thread", t!("Copy link")))
         .submenu(
-            t!("Copy", context = "submenu of things to copy"),
-            copy.item(PopupItem::new(
-                "copy-thread",
-                t!("Thread", context = "copy the thread contents"),
-            ))
-            .item(PopupItem::new("copy-id", t!("Thread ID"))),
+            t!("Copy other", context = "submenu of other things to copy"),
+            copy,
         )
         .item(PopupItem::new("project-settings", t!("Project settings")))
         .separator();

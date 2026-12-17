@@ -36,6 +36,8 @@ pub(crate) struct Background {
     next_check: f64,
     /// The thread last marked visited and when, so a busy poll does not repeat it.
     visited: Option<(ochre_core::ThreadId, f64)>,
+    /// The open thread the user marked unread: it stays unread while it stays open.
+    pub(crate) held_unread: Option<ochre_core::ThreadId>,
 }
 
 impl AppState {
@@ -108,6 +110,14 @@ impl AppState {
         // The intervals are 5 s or more, so a look every 5 s is as often as anything is due.
         crate::app::wake_every(self.clock, &mut self.bg.next_check, 5.0, tx);
         self.visit_selected();
+        // A stop that landed is done with.
+        if let Some((id, _)) = &self.stop_requested
+            && !self
+                .summary_of(id)
+                .is_some_and(|s| s.activity != ochre_core::ThreadActivity::Idle)
+        {
+            self.stop_requested = None;
+        }
     }
 
     /// T3's `lastVisitedAt`: the open thread counts as looked at while the window has focus,
@@ -116,7 +126,20 @@ impl AppState {
         let Some(id) = self.selected.clone() else {
             return;
         };
+        // A new run ends the hold: its completion is news.
+        let idle = self
+            .summary_of(&id)
+            .is_some_and(|s| s.activity == ochre_core::ThreadActivity::Idle);
+        if self
+            .bg
+            .held_unread
+            .as_ref()
+            .is_some_and(|held| *held != id || !idle)
+        {
+            self.bg.held_unread = None;
+        }
         if self.bg.focused == Some(false)
+            || self.bg.held_unread.is_some()
             || !self.threads.iter().any(|s| s.thread.id == id && s.unread)
             || self
                 .bg
@@ -127,6 +150,11 @@ impl AppState {
             return;
         }
         self.bg.visited = Some((id.clone(), self.clock));
+        self.visit_thread_now(id);
+    }
+
+    /// Marks a thread visited.
+    pub(crate) fn visit_thread_now(&mut self, id: ochre_core::ThreadId) {
         let client = self.client.clone();
         self.spawn_unit(async move {
             client

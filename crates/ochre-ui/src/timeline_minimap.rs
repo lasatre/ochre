@@ -308,6 +308,8 @@ pub(crate) struct Live {
     /// The turn being read, and whether the timeline is at its end (so no next turn).
     pub(crate) current: Option<usize>,
     pub(crate) at_end: bool,
+    /// The rail's turns as timeline row keys, for the previous and next turn shortcuts.
+    turns: Vec<String>,
 }
 
 /// The header T3's rail container reaches up over, which centres the rail on header and chat.
@@ -342,6 +344,19 @@ impl AppState {
             (start, end)
         });
         let current = current_index(reading, row_indices);
+        if self.minimap.turns.len() != row_indices.len()
+            || self
+                .minimap
+                .turns
+                .iter()
+                .zip(row_indices)
+                .any(|(key, index)| row_keys.get(*index) != Some(key))
+        {
+            self.minimap.turns = row_indices
+                .iter()
+                .filter_map(|index| row_keys.get(*index).cloned())
+                .collect();
+        }
         // Streaming growth keeps the end within reach of the last row.
         let at_end = range.end >= row_keys.len()
             && match (row_keys.len().checked_sub(1).and_then(rect_of), viewport) {
@@ -356,6 +371,27 @@ impl AppState {
         live.current = current;
         live.at_end = at_end;
         changed
+    }
+}
+
+impl AppState {
+    /// T3's `thread.previousTurn` and `thread.nextTurn`: the jump of the rail's turn buttons.
+    /// `false` when there is no turn that way (the key then goes on).
+    pub(crate) fn step_turn(&mut self, next: bool, tx: &mut Tx) -> bool {
+        let live = &self.minimap;
+        let Some(current) = live.current.filter(|c| *c < live.turns.len()) else {
+            return false;
+        };
+        let target = if next {
+            (!live.at_end).then_some(current + 1)
+        } else {
+            current.checked_sub(1)
+        };
+        let Some(key) = target.and_then(|t| live.turns.get(t)) else {
+            return false;
+        };
+        tx.scroll_key_to(key.clone(), TARGET_OFFSET);
+        true
     }
 }
 
