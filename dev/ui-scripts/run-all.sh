@@ -240,10 +240,12 @@ run_script() {
   sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g; s/TASK_ITEM/${task_item:-none}/g; s/SUB_ITEM/${sub_item:-none}/g" "$script" > "$run/out/$name.json"
   # Wait for the host's answers (git state) where the baseline shows them, not for the clock.
   python3 -I "$here/seed/await_keys.py" "$run/out/$name.json" "$here/baseline/$tag.tree.json" "$mark"
+  # The scripts that send and then look at the timeline wait for the empty changed-files row.
+  settle=""; case "$name" in attachments) settle=1 ;; esac
   rm -f "$run/out/$tag.terms.raw.json"
   # Under OCHRE_PARITY=ws the window is a client of an `ochre serve` on the same home (S32).
   [ "${OCHRE_PARITY:-}" = ws ] && serve_start "$home"
-  OCHRE_UI_LINK="${OCHRE_PARITY:-local}" OCHRE_UI_TERMINAL_DUMP="$(winpath "$run/out/$tag.terms.raw.json")" OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
+  OCHRE_UI_SETTLE_MARKS="$settle" OCHRE_UI_LINK="${OCHRE_PARITY:-local}" OCHRE_UI_TERMINAL_DUMP="$(winpath "$run/out/$tag.terms.raw.json")" OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
     ${mark:+--at mark:$mark} --size 1280x800 >/dev/null 2>"$run/out/$tag.err"
   [ "${OCHRE_PARITY:-}" = ws ] && stop_owner "$home"
   if [ ! -f "$run/out/$tag.tree.json" ]; then

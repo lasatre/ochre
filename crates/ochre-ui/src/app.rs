@@ -1221,6 +1221,7 @@ impl AppState {
         state.sync_instances();
         state.extra.cli_path = crate::cli_path::CliPath::new(state.platform.path_offer());
         crate::shelf::pin_now(state.platform.env("OCHRE_UI_SNOOZE_NOW"));
+        crate::view::pin_settle_marks(state.platform.env("OCHRE_UI_SETTLE_MARKS"));
         state.refresh_endpoint();
         state.refresh_editors();
         state.probe_scratch();

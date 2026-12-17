@@ -21,6 +21,9 @@ KEYS = {
     # The composer offers Send again once the turn it started is over.
     "composer-send": "composer-send",
     "actions-import-0": "actions-import-0",
+    # A finished turn's empty changed-files row (`OCHRE_UI_SETTLE_MARKS=1`, set by run-all.sh):
+    # the row comes after the turn's last snapshot and its diff.
+    "diff-settled": "diff-settled",
 }
 
 script, base = sys.argv[1], sys.argv[2]

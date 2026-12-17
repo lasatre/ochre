@@ -19,6 +19,20 @@ use crate::app::AppState;
 use crate::composer::{Pane, act, act_key, act_tx};
 use crate::{diff_view, icons, terminal_view, theme};
 
+static SETTLE_MARKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// `OCHRE_UI_SETTLE_MARKS=1` gives the latest turn's empty changed-files row a child keyed
+/// `diff-settled`. A headless script can wait on a key but not on a row that stays empty, so it
+/// cannot otherwise tell "the host said nothing changed" from "the host has not answered yet" (the
+/// row, and its diff, arrive a moment after the turn is over). The first call decides.
+pub(crate) fn pin_settle_marks(text: Option<String>) {
+    let _ = SETTLE_MARKS.get_or_init(|| text.as_deref() == Some("1"));
+}
+
+fn settle_marks() -> bool {
+    SETTLE_MARKS.get().copied().unwrap_or(false)
+}
+
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     static FIRST: std::sync::Once = std::sync::Once::new();
     FIRST.call_once(|| {
@@ -1126,6 +1140,15 @@ impl TimelineRow {
             } => render_fold(turn_id, label, *expanded, kit),
             Self::Group { items, live } => render_group(items, *live, state, kit),
             Self::Diff(turn_id) => state.turn_diff(turn_id).map_or_else(el, |cache| {
+                let empty = matches!(&cache.load, crate::diff_sources::DiffLoad::Loaded(files) if files.is_empty());
+                let latest = state
+                    .thread
+                    .as_ref()
+                    .and_then(|thread| thread.turns.last())
+                    .is_some_and(|turn| &turn.id == turn_id);
+                if empty && latest && settle_marks() {
+                    return el().child(el().key("diff-settled"));
+                }
                 diff_view::changed_files_card(turn_id, cache, &state.expanded, kit)
             }),
             Self::Outcome {

@@ -104,7 +104,7 @@ seeding are skipped, as are `diagnostics-host` and `sharing-access` (pids, timin
 the facade calls and `ochre_engine::` paths that still tie `ochre-ui` to the engine; they may only
 fall (`OCHRE_RATCHET_UPDATE=1` rewrites the file).
 `run-all.sh` runs `repositories-*` and `actions` (one tree per mark, each from a fresh copy of the seeded home) against a fourth home: project `shop` (a plain folder with Git folders `api` and `web`, a `t3.json` with a `test` script and a never-approved `worktreeLayout`) and a worktree thread of it. `branch-toolbar` runs per mark on the main home.
-`run-all.sh` waits for what the host answers in the background before it takes a tree (`seed/await_keys.py`; the key list is there) and runs in `D:/ochre-run` when D: has `ochre-target`. `parity.sh` runs the whole set on both links (`OCHRE_PARITY=ws` is the second one: the window attaches to an `ochre serve` on the same home); the baselines are shared, so a tree that differs between the links is a bug on one of them.
+`run-all.sh` waits for what the host answers in the background before it takes a tree (`seed/await_keys.py`; the key list is there; `attachments` also runs with `OCHRE_UI_SETTLE_MARKS=1`, which keys the latest turn's empty changed-files row as `diff-settled` so the script can wait for the row and its diff) and runs in `D:/ochre-run` when D: has `ochre-target`. `parity.sh` runs the whole set on both links (`OCHRE_PARITY=ws` is the second one: the window attaches to an `ochre serve` on the same home); the baselines are shared, so a tree that differs between the links is a bug on one of them.
 `parity.sh` runs every script on both links; `failover.sh` kills the owner under a window (auto takes the home over, ws reconnects when the owner returns, ws without an owner shows the band) on a scratch home of its own.
 
 ## Link matrix, failover, traces and big homes (Phase 7.3)
@@ -113,7 +113,7 @@ The window reaches the engine over one of two links: the in-process one (`OCHRE_
 (`OCHRE_UI_LINK=ws`, the window is a client; with no owner running it starts one in its own process first). `auto` is the default: ws when an owner answers, otherwise local.
 - `run-all.sh [--record|--check]` runs the trees on the in-process link (`OCHRE_PARITY=ws` runs them over the socket: it starts `ochre serve` on each tree's home and attaches). Its baselines
   are git-ignored and shared by both links. Give it about 2400 s; a busy machine can take far longer, and the trees that depend on async git summaries (`repositories-details@open`,
-  `actions@card`, `attachments@sent`) may differ under load while being SAME when the machine is quiet.
+  `actions@card`) may rarely differ under load while being SAME when the machine is quiet.
 - `parity.sh` runs `run-all.sh --check` once per link and fails if either differs (about 20 minutes per link on a quiet machine). A tree that differs only on one link is a bug of that link, not of the baseline.
 - `failover.sh` runs on a scratch home of its own and kills real owners: (A) `auto` window takes the home over after its owner is killed, (B) a `ws` window reconnects when `ochre serve` comes back,
   (C) a `ws` window with no owner holds the connection band. It stops only PIDs it started.
