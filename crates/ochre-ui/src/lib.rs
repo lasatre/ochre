@@ -160,10 +160,18 @@ mod triage_ui;
 mod usage;
 mod usage_page;
 mod view;
+#[cfg(not(target_arch = "wasm32"))]
 mod voice_dialogs;
+#[cfg(not(target_arch = "wasm32"))]
 mod voice_page;
+#[cfg(not(target_arch = "wasm32"))]
 mod voice_pill;
+#[cfg(target_arch = "wasm32")]
+mod voice_stub;
+#[cfg(not(target_arch = "wasm32"))]
 mod voice_ui;
+#[cfg(target_arch = "wasm32")]
+use voice_stub::{voice_dialogs, voice_page, voice_pill, voice_ui};
 mod welcome;
 mod welcome_projects;
 mod welcome_terminal;
@@ -177,7 +185,7 @@ use rune::AppSpec;
 use app::AppState;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::NativePlatform;
-pub use platform::{Cue, Platform, StubPlatform, VoiceFake};
+pub use platform::{Capabilities, Cue, Platform, StubPlatform, VoiceFake};
 
 fn overridden_init() -> AppState {
     unreachable!("App::init supplies the engine and runtime")

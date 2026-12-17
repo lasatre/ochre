@@ -35,6 +35,58 @@ pub struct VoiceFake {
     pub delay: Duration,
 }
 
+/// What a surface can do at all, so one place decides what Settings rows, palette entries and
+/// buttons offer (ADR-031). The desktop has everything but the soft-keyboard extras.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Web views of its own: the Preview browser, HTML renders and MCP app dialogs.
+    pub web_views: bool,
+    /// Voice dictation (a microphone and the dictation engine).
+    pub dictation: bool,
+    /// Snap Shot: capturing other windows.
+    pub snap_shot: bool,
+    /// "Reveal in the file manager" and opening a host path in a program of this machine.
+    pub reveal_path: bool,
+    /// The host's files are this machine's own.
+    pub local_files: bool,
+    /// System notifications while the window is in the background.
+    pub system_toast: bool,
+    /// Reading a held modifier (Ctrl+Q hold, hold-to-talk) outside the window.
+    pub modifier_hold: bool,
+    /// An extra row of Esc, Tab, Ctrl and arrows over the terminal (soft keyboards).
+    pub terminal_keys_row: bool,
+    /// More windows of the app (popped-out threads and players).
+    pub window_popout: bool,
+}
+
+impl Capabilities {
+    /// The desktop window.
+    pub const DESKTOP: Self = Self {
+        web_views: true,
+        dictation: true,
+        snap_shot: true,
+        reveal_path: true,
+        local_files: true,
+        system_toast: true,
+        modifier_hold: true,
+        terminal_keys_row: false,
+        window_popout: true,
+    };
+
+    /// A page in a browser (7.4): a remote window with a canvas and a soft keyboard.
+    pub const BROWSER: Self = Self {
+        web_views: false,
+        dictation: false,
+        snap_shot: false,
+        reveal_path: false,
+        local_files: false,
+        system_toast: false,
+        modifier_hold: false,
+        terminal_keys_row: true,
+        window_popout: false,
+    };
+}
+
 /// A background job of the window (no result: it sends a message back to the UI).
 pub type Task = ochre_core::marker::BoxTask;
 
@@ -71,6 +123,11 @@ pub trait AudioOutput {
 }
 
 pub trait Platform: MaybeSend + MaybeSync {
+    /// What this surface can do at all (the desktop's, unless it says otherwise).
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::DESKTOP
+    }
+
     /// Runs a job off the UI thread (the window's tokio runtime when there is one).
     fn spawn(&self, task: Task);
 
@@ -370,6 +427,16 @@ pub(crate) fn native_at(data_dir: PathBuf) -> std::sync::Arc<dyn Platform> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_desktop_has_what_a_browser_page_lacks_and_wants_a_keys_row_only_there() {
+        let desktop = StubPlatform::new(PathBuf::new(), |_| {}).capabilities();
+        assert_eq!(desktop, Capabilities::DESKTOP);
+        let browser = Capabilities::BROWSER;
+        assert!(desktop.web_views && desktop.dictation && desktop.local_files);
+        assert!(!browser.web_views && !browser.dictation && !browser.local_files);
+        assert!(browser.terminal_keys_row && !desktop.terminal_keys_row);
+    }
 
     #[test]
     fn the_native_platform_keeps_its_data_folder_and_is_local() {

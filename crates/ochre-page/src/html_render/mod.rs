@@ -4,6 +4,10 @@
 pub mod bootstrap;
 pub mod capture;
 pub mod protocol;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod proxy;
+#[cfg(target_arch = "wasm32")]
+#[path = "proxy_web.rs"]
 pub mod proxy;
 pub mod theme;
 

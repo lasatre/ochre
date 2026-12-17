@@ -11,12 +11,7 @@ use tokio::sync::broadcast;
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// One protocol event a page raised.
-#[derive(Clone, Debug)]
-pub struct CdpEvent {
-    pub method: String,
-    pub params: Value,
-}
+pub use ochre_wire::cdp::CdpEvent;
 
 /// A page's protocol connection, usable from any thread.
 pub trait PageLink: Send + Sync {
