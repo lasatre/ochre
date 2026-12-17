@@ -9,6 +9,7 @@ mod link;
 mod preview;
 mod terminals;
 mod threads;
+pub mod trace;
 mod update;
 #[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
 pub mod ws;

@@ -72,6 +72,7 @@ impl Store {
                 other => tracing::warn!(kind = other, "skipping unknown entity kind"),
             }
         }
+        state.reindex();
         Ok(state)
     }
 

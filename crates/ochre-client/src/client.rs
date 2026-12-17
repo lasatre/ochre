@@ -176,6 +176,9 @@ impl Client {
                     Ok(()) = connection.changed() => {
                         let state = connection.borrow_and_update().clone();
                         let Some(inner) = reader.upgrade() else { break };
+                        if crate::trace::enabled() {
+                            crate::trace::mark(&format!("connection {state:?}"));
+                        }
                         inner.announce(ClientUpdate::Connection(state));
                     }
                 }
@@ -392,6 +395,12 @@ impl Client {
             .call::<ochre_wire::method::Bootstrap>(Default::default())
             .await
         {
+            if crate::trace::enabled() {
+                crate::trace::bytes(
+                    "bootstrap",
+                    serde_json::to_vec(&slices).map_or(0, |v| v.len()),
+                );
+            }
             self.keep(slices);
         }
     }
@@ -972,6 +981,7 @@ impl Inner {
 
     /// Applies one message from the host to the replica, then tells listeners.
     fn take_in(self: &Arc<Self>, message: ServerMessage) {
+        crate::trace::received(&message);
         match &message {
             ServerMessage::Response {
                 id,

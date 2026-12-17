@@ -220,6 +220,7 @@ pub fn run(
         .init(move || {
             let mut state = AppState::new(client, platform, rt);
             state.first_run_gate();
+            ochre_client::trace::mark("state-ready");
             state
         })
         .args(args)

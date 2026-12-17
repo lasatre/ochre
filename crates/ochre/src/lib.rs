@@ -91,6 +91,9 @@ pub fn desktop(
     ui_args: Vec<String>,
     link: Option<String>,
 ) -> anyhow::Result<ExitCode> {
+    ochre_client::trace::start();
+    ochre_client::trace::set_rss(resident_bytes);
+    ochre_client::trace::mark("start");
     // `ochre ui --open-link <url> --snap ...`: a link for the headless UI checks.
     let mut ui_args = ui_args;
     let mut link = link;
@@ -141,13 +144,30 @@ pub fn desktop(
     let handle = rt.handle().clone();
     let link = ochre_host::local::link(ochre.clone(), ochre_host::Scopes::owner(), &handle);
     let client = ochre_client::Client::over(link, &handle);
+    ochre_client::trace::mark("link");
     // The first frame reads key rules and themes, and shows the lists, so they are in before the
     // window exists.
     client.refresh_blocking();
+    ochre_client::trace::mark("refreshed");
     client.synced_blocking(Duration::from_secs(10));
+    ochre_client::trace::mark("synced");
     let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(ochre.config().home.clone()));
     ochre_ui::run(client, platform, handle, ui_args)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// This process's resident bytes, for `OCHRE_UI_TRACE`.
+#[cfg(feature = "ui")]
+fn resident_bytes() -> u64 {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let pid = Pid::from_u32(std::process::id());
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_memory(),
+    );
+    system.process(pid).map_or(0, |p| p.memory())
 }
 
 /// The owner of this home when one answers (waiting up to `wait` for one that is starting).
@@ -184,12 +204,15 @@ fn attach(
             .map_err(anyhow::Error::msg)?;
     }
     let client = ochre_client::ws::connect_home(&home, &handle, Default::default());
+    ochre_client::trace::mark("link");
     // The first frame reads key rules and themes, and shows the lists, so they are in before the
     // window exists; a host that does not answer shows its state instead.
     client.synced_blocking(Duration::from_secs(10));
+    ochre_client::trace::mark("synced");
     if client.connection().is_connected() {
         client.refresh_blocking();
     }
+    ochre_client::trace::mark("refreshed");
     let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(home));
     ochre_ui::run(client, platform, handle, ui_args)?;
     Ok(ExitCode::SUCCESS)

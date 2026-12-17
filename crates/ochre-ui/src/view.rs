@@ -20,6 +20,11 @@ use crate::composer::{Pane, act, act_key, act_tx};
 use crate::{diff_view, icons, terminal_view, theme};
 
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| {
+        ochre_client::trace::mark("first-view");
+        ochre_client::trace::report("first-view");
+    });
     ochre_i18n::ensure_language(&state.settings.language);
     ochre_i18n::format::set_time_format(ochre_i18n::format::TimeFormat::parse(
         &state.settings.timestamp_format,

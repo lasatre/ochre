@@ -2006,3 +2006,43 @@ fn a_queued_message_records_the_selection_it_is_delivered_with() {
         Some("other")
     );
 }
+
+#[test]
+fn a_threads_rows_come_from_the_index_and_match_a_scan() {
+    let (mut s, t) = setup();
+    let (first, _) = send(&mut s, &t);
+    let (second, _) = send(&mut s, &t);
+    let scanned = |s: &State, t: &ThreadId| -> Vec<TurnId> {
+        s.turns
+            .values()
+            .filter(|turn| &turn.thread_id == t)
+            .map(|turn| turn.id.clone())
+            .collect()
+    };
+    let indexed = |s: &State, t: &ThreadId| -> Vec<TurnId> {
+        s.turns_of(t).map(|turn| turn.id.clone()).collect()
+    };
+    assert_eq!(indexed(&s, &t), scanned(&s, &t));
+    assert_eq!(s.items_of(&t).count(), 2);
+    // Rows put into the maps directly are still found (the index no longer covers them) and a
+    // rebuilt index agrees.
+    let mut loaded = s.clone();
+    let mut extra = loaded.turns[&first].clone();
+    extra.id = TurnId::new();
+    loaded.turns.insert(extra.id.clone(), extra);
+    assert_eq!(loaded.turns_of(&t).count(), 3);
+    loaded.reindex();
+    assert_eq!(loaded.turns_of(&t).count(), 3);
+    // Removing turns and deleting the thread keep the index current.
+    s.apply(&Event::TurnsRemoved {
+        thread_id: t.clone(),
+        turn_ids: vec![first],
+    });
+    assert_eq!(indexed(&s, &t), vec![second]);
+    assert_eq!(s.items_of(&t).count(), 1);
+    s.apply(&Event::ThreadDeleted {
+        thread_id: t.clone(),
+    });
+    assert_eq!(s.turns_of(&t).count(), 0);
+    assert!(s.turns.is_empty() && s.items.is_empty());
+}
