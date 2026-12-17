@@ -1,11 +1,16 @@
 use ochre_core::{Effect, Event, State};
-use rusqlite::{Connection, params};
-use std::path::Path;
+use rusqlite::{Connection, OpenFlags, params};
+use std::path::{Path, PathBuf};
 
 /// Durable state: event log, projections and outbox, written in one transaction per command.
 pub struct Store {
     conn: Connection,
+    /// Where the database file is; `None` for an in-memory store.
+    path: Option<PathBuf>,
 }
+
+/// Below this many rows, [`Store::load`] reads on one thread.
+const PARALLEL_LOAD_ROWS: i64 = 20_000;
 
 /// How many events the log keeps. Projections, not the log, are the source of truth.
 const EVENT_LOG_WINDOW: i64 = 20_000;
@@ -21,14 +26,14 @@ pub enum StoreError {
 impl Store {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let conn = Connection::open(path)?;
-        Self::init(conn)
+        Self::init(conn, Some(path.to_path_buf()))
     }
 
     pub fn in_memory() -> Result<Self, StoreError> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(conn: Connection) -> Result<Self, StoreError> {
+    fn init(conn: Connection, path: Option<PathBuf>) -> Result<Self, StoreError> {
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
@@ -39,38 +44,59 @@ impl Store {
              CREATE TABLE IF NOT EXISTS outbox (
                  id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL);",
         )?;
-        Ok(Self { conn })
+        Ok(Self { conn, path })
     }
 
+    /// Reads every projection row into a [`State`]. On a file store the rows are split by rowid
+    /// over the cores, each reading on its own connection and decoding straight from the
+    /// database's buffer; reading and JSON decode are the whole cost on a large home. Load runs
+    /// at open, before anything writes (the owner lock is held), so the readers see one state.
     pub fn load(&self) -> Result<State, StoreError> {
-        let mut state = State::default();
-        let mut stmt = self.conn.prepare("SELECT kind, body FROM entities")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        for row in rows {
-            let (kind, body) = row?;
-            match kind.as_str() {
-                "project" => {
-                    let v: ochre_core::Project = serde_json::from_str(&body)?;
-                    state.projects.insert(v.id.clone(), v);
-                }
-                "thread" => {
-                    let v: ochre_core::Thread = serde_json::from_str(&body)?;
-                    state.threads.insert(v.id.clone(), v);
-                }
-                "turn" => {
-                    let v: ochre_core::Turn = serde_json::from_str(&body)?;
-                    state.turns.insert(v.id.clone(), v);
-                }
-                "item" => {
-                    let v: ochre_core::Item = serde_json::from_str(&body)?;
-                    state.items.insert(v.id.clone(), v);
-                }
-                "request" => {
-                    let v: ochre_core::Request = serde_json::from_str(&body)?;
-                    state.requests.insert(v.id.clone(), v);
-                }
-                other => tracing::warn!(kind = other, "skipping unknown entity kind"),
+        let (lo, hi): (Option<i64>, Option<i64>) =
+            self.conn
+                .query_row("SELECT MIN(rowid), MAX(rowid) FROM entities", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+        let (Some(lo), Some(hi)) = (lo, hi) else {
+            return Ok(State::default());
+        };
+        let workers = match self.path {
+            Some(_) if hi - lo >= PARALLEL_LOAD_ROWS => {
+                std::thread::available_parallelism().map_or(1, |n| n.get())
             }
+            _ => 1,
+        };
+        let step = (hi - lo) / workers as i64 + 1;
+        let ranges = (0..workers as i64).map(|i| (lo + i * step, lo + (i + 1) * step - 1));
+        let parts = match &self.path {
+            Some(path) if workers > 1 => std::thread::scope(|scope| {
+                ranges
+                    .map(|(from, to)| {
+                        scope.spawn(move || {
+                            let conn = Connection::open_with_flags(
+                                path,
+                                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                            )?;
+                            load_range(&conn, from, to)
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })?,
+            _ => vec![load_range(&self.conn, lo, hi)?],
+        };
+        let mut state = State::default();
+        for mut part in parts {
+            state.projects.append(&mut part.projects);
+            state.threads.append(&mut part.threads);
+            state.turns.append(&mut part.turns);
+            state.items.append(&mut part.items);
+            state.requests.append(&mut part.requests);
         }
         state.reindex();
         Ok(state)
@@ -171,6 +197,41 @@ impl Store {
     pub fn compact(&self) -> Result<(), StoreError> {
         self.trim_events_to(EVENT_LOG_WINDOW as u64)
     }
+}
+
+fn load_range(conn: &Connection, from: i64, to: i64) -> Result<State, StoreError> {
+    let mut state = State::default();
+    let mut stmt =
+        conn.prepare_cached("SELECT kind, body FROM entities WHERE rowid BETWEEN ?1 AND ?2")?;
+    let mut rows = stmt.query(params![from, to])?;
+    while let Some(row) = rows.next()? {
+        let kind = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+        let body = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+        match kind {
+            "project" => {
+                let v: ochre_core::Project = serde_json::from_str(body)?;
+                state.projects.insert(v.id.clone(), v);
+            }
+            "thread" => {
+                let v: ochre_core::Thread = serde_json::from_str(body)?;
+                state.threads.insert(v.id.clone(), v);
+            }
+            "turn" => {
+                let v: ochre_core::Turn = serde_json::from_str(body)?;
+                state.turns.insert(v.id.clone(), v);
+            }
+            "item" => {
+                let v: ochre_core::Item = serde_json::from_str(body)?;
+                state.items.insert(v.id.clone(), v);
+            }
+            "request" => {
+                let v: ochre_core::Request = serde_json::from_str(body)?;
+                state.requests.insert(v.id.clone(), v);
+            }
+            other => tracing::warn!(kind = other, "skipping unknown entity kind"),
+        }
+    }
+    Ok(state)
 }
 
 fn upsert(
@@ -334,6 +395,104 @@ mod tests {
         d.events.iter().for_each(|e| state.apply(e));
         assert_eq!(store.load().unwrap(), state);
         assert!(state.items.is_empty());
+    }
+
+    /// The projections are the durable state, so "replay" is applying every committed event to
+    /// an empty `State`. A file store large enough to load in parallel, with rows deleted and
+    /// rewritten along the way, must load to exactly that, and to what a one-thread load reads.
+    #[test]
+    fn parallel_load_equals_replaying_every_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        let mut replayed = State::default();
+        let project_id = ProjectId::new();
+        let mut pattern = State::default();
+        let thread_id = ThreadId::new();
+        for command in [
+            Command::CreateProject {
+                project_id: project_id.clone(),
+                name: "p".into(),
+                root: "/w".into(),
+            },
+            Command::CreateThread {
+                thread_id: thread_id.clone(),
+                project_id: project_id.clone(),
+                title: "t".into(),
+                provider: ProviderKind::ClaudeCode,
+                provider_instance: None,
+                model: None,
+                permission_mode: PermissionMode::Supervised,
+                worktree: None,
+                model_options: Default::default(),
+                delegated_from: None,
+            },
+            Command::SendMessage {
+                thread_id: thread_id.clone(),
+                turn_id: TurnId::new(),
+                item_id: ItemId::new(),
+                text: "hi".into(),
+                scheduled_task_id: None,
+                notification: None,
+                selection: None,
+                output_schema: None,
+            },
+        ] {
+            let d = decide(&pattern, &command, 1).unwrap();
+            d.events.iter().for_each(|e| pattern.apply(e));
+            store.commit(1, &d.events, &[]).unwrap();
+            d.events.iter().for_each(|e| replayed.apply(e));
+        }
+        let thread = pattern.threads[&thread_id].clone();
+        let turn = pattern.turns.values().next().unwrap().clone();
+        let item = pattern.items.values().next().unwrap().clone();
+        let mut doomed = Vec::new();
+        for t in 0..60 {
+            let mut thread = thread.clone();
+            thread.id = ThreadId::new();
+            thread.title = format!("thread {t}");
+            let mut events = vec![Event::ThreadUpserted {
+                thread: thread.clone(),
+            }];
+            for _ in 0..8 {
+                let mut turn = turn.clone();
+                turn.id = TurnId::new();
+                turn.thread_id = thread.id.clone();
+                events.push(Event::TurnUpserted { turn: turn.clone() });
+                for _ in 0..(PARALLEL_LOAD_ROWS as usize / 240 + 1) {
+                    let mut item = item.clone();
+                    item.id = ItemId::new();
+                    item.thread_id = thread.id.clone();
+                    item.turn_id = turn.id.clone();
+                    events.push(Event::ItemUpserted { item });
+                }
+            }
+            if t % 7 == 0 {
+                doomed.push(thread.id.clone());
+            }
+            store.commit(2, &events, &[]).unwrap();
+            events.iter().for_each(|e| replayed.apply(e));
+        }
+        for thread_id in doomed {
+            let events = [Event::ThreadDeleted { thread_id }];
+            store.commit(3, &events, &[]).unwrap();
+            events.iter().for_each(|e| replayed.apply(e));
+        }
+        assert!(replayed.items.len() as i64 > PARALLEL_LOAD_ROWS);
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        let parallel = store.load().unwrap();
+        assert_eq!(parallel, replayed);
+        for thread in replayed.threads.keys() {
+            assert_eq!(
+                parallel.items_of(thread).count(),
+                replayed.items_of(thread).count()
+            );
+        }
+        let mut serial = Store::open(&path).unwrap();
+        serial.path = None;
+        assert_eq!(serial.load().unwrap(), parallel);
     }
 
     fn project_event(name: &str) -> Event {

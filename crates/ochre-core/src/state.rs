@@ -28,6 +28,24 @@ struct ByThread {
     counts: [usize; 3],
 }
 
+/// Sorts the pairs and builds each thread's set from its sorted run, which a `BTreeSet` builds
+/// in one pass instead of one search per id.
+fn group_by_thread<'a, T: Ord + Clone + 'a>(
+    pairs: impl Iterator<Item = (&'a ThreadId, &'a T)>,
+) -> BTreeMap<ThreadId, BTreeSet<T>> {
+    let mut pairs: Vec<_> = pairs.collect();
+    pairs.sort_unstable();
+    pairs
+        .chunk_by(|a, b| a.0 == b.0)
+        .map(|run| {
+            (
+                run[0].0.clone(),
+                run.iter().map(|(_, id)| (*id).clone()).collect(),
+            )
+        })
+        .collect()
+}
+
 /// An index is a cache: two states are equal when their rows are.
 impl PartialEq for ByThread {
     fn eq(&self, _: &Self) -> bool {
@@ -168,29 +186,12 @@ impl State {
     /// Builds the per-thread index after rows were put into the maps directly (loading a
     /// store); `apply` keeps it current from then on.
     pub fn reindex(&mut self) {
-        self.by_thread = ByThread::default();
-        for turn in self.turns.values() {
-            self.by_thread
-                .turns
-                .entry(turn.thread_id.clone())
-                .or_default()
-                .insert(turn.id.clone());
-        }
-        for item in self.items.values() {
-            self.by_thread
-                .items
-                .entry(item.thread_id.clone())
-                .or_default()
-                .insert(item.id.clone());
-        }
-        for request in self.requests.values() {
-            self.by_thread
-                .requests
-                .entry(request.thread_id.clone())
-                .or_default()
-                .insert(request.id.clone());
-        }
-        self.by_thread.counts = [self.turns.len(), self.items.len(), self.requests.len()];
+        self.by_thread = ByThread {
+            turns: group_by_thread(self.turns.values().map(|t| (&t.thread_id, &t.id))),
+            items: group_by_thread(self.items.values().map(|i| (&i.thread_id, &i.id))),
+            requests: group_by_thread(self.requests.values().map(|r| (&r.thread_id, &r.id))),
+            counts: [self.turns.len(), self.items.len(), self.requests.len()],
+        };
     }
 
     /// A turn queued, running or waiting on the user, or a request nobody answered (T3's
