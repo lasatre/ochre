@@ -97,6 +97,8 @@ pub async fn handle_as(ochre: &Ochre, msg: &Value, caller: &tools::Caller) -> Op
                     !tools::THREAD_ONLY.iter().any(|n| d["name"] == *n)
                         && !preview_tools::NAMES.iter().any(|n| d["name"] == *n)
                 });
+            } else {
+                defs.retain(|d| !tools::OUTSIDE_ONLY.iter().any(|n| d["name"] == *n));
             }
             // T3 offers `workflow` only while Labs Workflows is on, and never to a thread.
             if matches!(caller, tools::Caller::Thread(_)) || !ochre.settings().workflows_enabled {

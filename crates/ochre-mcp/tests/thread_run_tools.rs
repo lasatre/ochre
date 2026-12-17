@@ -728,3 +728,146 @@ async fn thread_update_shelve_and_list_follow_t3s_shapes() {
     assert_eq!(projects["projects"].as_array().unwrap().len(), 1);
     assert_eq!(projects["next_cursor"], Value::Null);
 }
+
+#[tokio::test]
+async fn force_stop_lets_go_of_the_agent_and_refuses_when_a_newer_run_started() {
+    let e = env().await;
+    let (t, first) = e.hang(None).await;
+    assert!(e.ochre.has_live_session(&t));
+    // It is for outside clients: an agent in a thread neither sees nor may call it.
+    let me = Caller::Thread(t.clone());
+    let refused = call_as(
+        &e.ochre,
+        "thread_force_stop",
+        &json!({ "thread_id": t, "run_id": first }),
+        &me,
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.0.contains("external MCP client"), "{}", refused.0);
+    let listed = ochre_mcp::handle(
+        &e.ochre,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["name"] == "thread_force_stop")
+    );
+    let out = ok(call(
+        &e.ochre,
+        "thread_force_stop",
+        &json!({ "thread_id": t, "run_id": first }),
+    )
+    .await);
+    assert_eq!(
+        out,
+        json!({ "outcome": "released", "shared_with_thread_ids": [] })
+    );
+    assert_eq!(e.status(&first), TurnStatus::Interrupted);
+    assert!(!e.ochre.has_live_session(&t));
+    // A run that started after the one named is not stopped by a stale request.
+    let (t2, old) = e.hang(None).await;
+    ok(call(&e.ochre, "thread_interrupt", &json!({ "thread_id": t2 })).await);
+    let newer = e.ochre.send(&t2, "hang").await.unwrap();
+    for _ in 0..100 {
+        if e.status(&newer) == TurnStatus::Running {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let stale = call(
+        &e.ochre,
+        "thread_force_stop",
+        &json!({ "thread_id": t2, "run_id": old }),
+    )
+    .await
+    .unwrap_err();
+    assert!(stale.0.contains("nothing was force stopped"), "{}", stale.0);
+    assert_eq!(e.status(&newer), TurnStatus::Running);
+    // A task is stopped with `task_cancel`.
+    let (kid, kid_run) = e.hang(Some(&t2)).await;
+    let task = call(
+        &e.ochre,
+        "thread_force_stop",
+        &json!({ "thread_id": kid, "run_id": kid_run }),
+    )
+    .await
+    .unwrap_err();
+    assert!(task.0.contains("task_cancel"), "{}", task.0);
+}
+
+#[tokio::test]
+async fn a_launched_thread_wakes_its_caller_when_it_ends() {
+    let e = env().await;
+    let (me, _) = e.hang(None).await;
+    let who = Caller::Thread(me.clone());
+    let started = ok(call_as(
+        &e.ochre,
+        "thread_launch",
+        &json!({ "title": "child", "message": "hang", "notify_on_completion": true }),
+        &who,
+    )
+    .await);
+    let child = ThreadId::from(started["thread_id"].as_str().unwrap());
+    ok(call(&e.ochre, "thread_interrupt", &json!({ "thread_id": child })).await);
+    let mut woke = None;
+    for _ in 0..200 {
+        woke = e.ochre.read(|s| {
+            s.turns_of(&me)
+                .find_map(|t| t.notification.clone().map(|n| (t.id.clone(), n)))
+        });
+        if woke.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (turn, notification) = woke.expect("a wake for the caller");
+    assert_eq!(notification.summary, "Launched thread interrupted");
+    let text = e.ochre.turn_message(&turn).unwrap();
+    assert!(
+        text.contains(&format!(
+            "ended: interrupted. Read it with thread_read thread_id {child}"
+        )),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_thread_list_page_stays_under_the_output_limit_and_resumes_where_it_stopped() {
+    let e = env().await;
+    let big = "x".repeat(9_000);
+    for n in 0..6 {
+        e.thread(
+            &format!("t{n}"),
+            json!({ "title": format!("{n} {big}") }),
+            &[("a", "completed", false)],
+        )
+        .await;
+    }
+    let first = ok(call(&e.ochre, "thread_list", &json!({ "limit": 6 })).await);
+    let shown = first["threads"].as_array().unwrap().len();
+    assert!((1..6).contains(&shown), "{shown}");
+    assert!(first.to_string().len() <= 31_000);
+    assert_eq!(first["next_cursor"], shown);
+    let second = ok(call(
+        &e.ochre,
+        "thread_list",
+        &json!({ "limit": 6, "cursor": shown }),
+    )
+    .await);
+    let ids = |v: &Value| -> Vec<String> {
+        v["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["thread_id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(ids(&first).iter().all(|id| !ids(&second).contains(id)));
+    assert_eq!(first["total"], second["total"]);
+}

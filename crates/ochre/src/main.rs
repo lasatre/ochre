@@ -40,8 +40,12 @@ enum Cmd {
         #[arg(long)]
         web_dir: Option<std::path::PathBuf>,
     },
-    /// MCP over stdio, for agents that launch a command (OpenClaw, Claude Code, Codex).
-    Mcp,
+    /// MCP over stdio, for agents that launch a command (OpenClaw, Claude Code, Codex). With a
+    /// subcommand: print the running server's MCP URL.
+    Mcp {
+        #[command(subcommand)]
+        cmd: Option<McpCmd>,
+    },
     /// Open the window with arguments for the UI framework. Debug builds take rune's headless
     /// tooling: `ochre ui --snap out.png --settle`, `--tree tree.json`, `--script events.json`.
     #[command(hide = true)]
@@ -757,6 +761,16 @@ enum DiagnosticsCmd {
 }
 
 #[derive(Subcommand)]
+enum McpCmd {
+    /// Print the MCP URL of the running server on this machine (no token).
+    Url {
+        /// Emit JSON instead of the bare URL.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum TraceCmd {
     /// Summarize the local server trace file: counts, rates, and latency.
     Summary {
@@ -1231,9 +1245,12 @@ fn main() -> ExitCode {
             ))
             .map(|_| ExitCode::SUCCESS)
         }
-        Some(Cmd::Mcp) => rt
+        Some(Cmd::Mcp { cmd: None }) => rt
             .block_on(owner::stdio_bridge())
             .map(|_| ExitCode::SUCCESS),
+        Some(Cmd::Mcp {
+            cmd: Some(McpCmd::Url { json }),
+        }) => rt.block_on(mcp_url(json)).map(|_| ExitCode::SUCCESS),
         Some(Cmd::Trace(TraceCmd::Summary { since, limit })) => trace_summary(since, limit),
         Some(Cmd::Doctor { fix, dry_run, home }) => doctor(fix, dry_run, home),
         Some(Cmd::Triage { agent, model, home }) => triage(agent, model, home),
@@ -1343,6 +1360,29 @@ fn triage(
 }
 
 /// Reads the trace files directly: no owner is needed or started.
+/// T3's `t3 mcp url`: where outside agents on this machine reach the running server. It starts
+/// nothing, so a script can tell whether Ochre is up; the bearer token stays out of it (see
+/// `ochre endpoint`).
+async fn mcp_url(json: bool) -> anyhow::Result<()> {
+    let running = match owner::read_endpoint() {
+        Some(endpoint) if owner::alive(&endpoint).await => Some(endpoint),
+        _ => None,
+    };
+    let Some(endpoint) = running else {
+        anyhow::bail!(
+            "No running Ochre server uses {}. Start Ochre, then retry.",
+            ochre_engine::paths::home().display()
+        );
+    };
+    eprintln!("Only agents on this machine can reach this URL.");
+    if json {
+        println!("{}", json!({ "url": endpoint.url(), "connect": false }));
+    } else {
+        println!("{}", endpoint.url());
+    }
+    Ok(())
+}
+
 fn trace_summary(since_ms: Option<f64>, limit: u32) -> anyhow::Result<ExitCode> {
     use ochre_engine::trace::TraceConfig;
     let config = TraceConfig::from_env(&ochre_engine::paths::home());
@@ -2591,7 +2631,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             None,
         ),
         Cmd::Serve { .. }
-        | Cmd::Mcp
+        | Cmd::Mcp { .. }
         | Cmd::Ui { .. }
         | Cmd::Trace(_)
         | Cmd::Doctor { .. }

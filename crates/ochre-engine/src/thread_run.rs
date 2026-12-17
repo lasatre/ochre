@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use ochre_core::{
-    Command, CommandError, ItemKind, State, ThreadActivity, ThreadId, Turn, TurnId, TurnStatus,
+    Command, CommandError, ItemId, ItemKind, Notification, State, ThreadActivity, ThreadId, Turn,
+    TurnId, TurnStatus,
 };
 use serde_json::Value;
 
@@ -27,6 +28,18 @@ pub fn turn_status(s: &State, turn: &Turn) -> &'static str {
         TurnStatus::Failed { .. } => "failed",
         TurnStatus::Interrupted => "interrupted",
     }
+}
+
+/// How long a launch notice waits for the launched thread (T3's `NOTICE_WAIT_MS`).
+const LAUNCH_NOTICE_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// What a force stop did (T3's `OrchestrationV2ForceStopThreadResult`).
+#[derive(Clone, Debug)]
+pub struct ForceStopped {
+    /// `released`: the thread's agent session was let go.
+    pub outcome: &'static str,
+    /// Other threads served by the same agent process; always empty here.
+    pub shared_with: Vec<ThreadId>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -274,6 +287,104 @@ impl Ochre {
             }
         }
         Ok(stopped)
+    }
+
+    /// T3's `t3_thread_force_stop`: after Stop was ignored, ends the run and lets go of the
+    /// thread's agent process (T3 kills its process group). Refused when a newer run has started
+    /// since, so a stale request never stops fresh work. Ochre's sessions are one per thread, so
+    /// none is ever shared with another thread.
+    pub async fn force_stop(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &TurnId,
+    ) -> Result<ForceStopped, OchreError> {
+        let superseded = self
+            .read(|s| {
+                let run = s.turns.get(run_id).filter(|t| &t.thread_id == thread_id)?;
+                let began = |t: &Turn| t.started_at.unwrap_or(t.created_at);
+                Some(s.turns_of(thread_id).any(|t| {
+                    t.id != *run_id && !t.waiting && (began(t), &t.id) > (began(run), run_id)
+                }))
+            })
+            .ok_or_else(|| CommandError::NotFound(format!("run {run_id} of thread {thread_id}")))?;
+        if superseded {
+            return Err(CommandError::Conflict(
+                "A new turn started, so nothing was force stopped.".into(),
+            )
+            .into());
+        }
+        self.disconnect_session(thread_id).await?;
+        Ok(ForceStopped {
+            outcome: "released",
+            shared_with: Vec::new(),
+        })
+    }
+
+    /// T3's `notifyOnCompletion` for a launched thread: once its first run and the work it
+    /// delegated end, one queued message wakes `caller` with how it ended. Best effort and
+    /// detached from the tool call: a restart, an archived or deleted caller, or any error
+    /// drops it.
+    pub fn notify_when_launch_ends(
+        &self,
+        caller: ThreadId,
+        launched: ThreadId,
+        run_id: TurnId,
+        link: Option<String>,
+    ) {
+        let ochre = self.clone();
+        tokio::spawn(async move {
+            let waited = ochre
+                .wait_run(
+                    &launched,
+                    WaitRun {
+                        run_id: Some(run_id),
+                        timeout: LAUNCH_NOTICE_WAIT,
+                        until_delegated_work_settled: true,
+                        until_output: false,
+                    },
+                )
+                .await;
+            let Ok(waited) = waited else {
+                return;
+            };
+            if waited.timed_out {
+                return;
+            }
+            let status = waited
+                .result_run
+                .map_or(waited.status, |(_, status)| status);
+            let reachable = ochre.read(|s| s.threads.get(&caller).is_some_and(|t| !t.archived));
+            if !reachable {
+                return;
+            }
+            let outcome = match status {
+                "completed" => "completed",
+                "failed" => "failed",
+                _ => "updated",
+            };
+            let sent = ochre
+                .dispatch(Command::SendMessage {
+                    thread_id: caller,
+                    turn_id: TurnId::new(),
+                    item_id: ItemId::new(),
+                    text: format!(
+                        "The thread you launched, {}, ended: {status}. Read it with thread_read thread_id {launched}.",
+                        link.as_deref().unwrap_or(launched.as_str())
+                    ),
+                    scheduled_task_id: None,
+                    output_schema: None,
+                    notification: Some(Notification {
+                        outcome: outcome.into(),
+                        summary: format!("Launched thread {status}"),
+                        pull_requests: Vec::new(),
+                    }),
+                    selection: None,
+                })
+                .await;
+            if let Err(e) = sent {
+                tracing::debug!(error = %e, "dropped a launch notice");
+            }
+        });
     }
 
     /// Whether the thread has a turn still to run or running.

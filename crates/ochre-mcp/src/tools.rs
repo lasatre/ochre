@@ -68,6 +68,7 @@ fn hints(name: &str) -> Option<Hints> {
         "thread_send" => h(Some("Send to an Ochre thread"), None, t, None, t),
         "thread_wait" => h(Some("Wait for an Ochre thread"), t, f, t, None),
         "thread_interrupt" => h(Some("Interrupt an Ochre thread"), None, t, None, None),
+        "thread_force_stop" => h(Some("Force stop an Ochre thread"), None, t, None, None),
         "thread_shelve" => h(Some("Organize a thread"), None, t, None, None),
         "submit_output" | "background_wait" => h(None, t, f, None, None),
         "worktree_status" => h(Some("Get thread worktree status"), t, f, t, f),
@@ -386,6 +387,7 @@ fn core_definitions() -> Vec<Value> {
                     "items": { "type": "object", "properties": { "path": { "type": "string" }, "name": { "type": "string" }, "data": { "type": "string" } } }
                 },
                 "output_schema": output_schema_property("As in `thread_send`. Needs `message`."),
+                "notify_on_completion": { "type": "boolean", "description": "Wake you once when its first run ends, only to act on its result. Best effort." },
                 "client_request_id": { "type": "string", "maxLength": 256 }
             }),
             &["title"],
@@ -556,6 +558,16 @@ fn core_definitions() -> Vec<Value> {
                 "client_request_id": { "type": "string", "maxLength": 256 }
             }),
             &["thread_id"],
+        ),
+        tool(
+            "thread_force_stop",
+            "Force stop a thread's specified run after it ignores Stop. Can kill the thread's agent process. Use only when the user asks to force stop. For a delegate, use `task_cancel`.",
+            false,
+            json!({
+                "thread_id": thread,
+                "run_id": { "type": "string", "description": "The run that ignored Stop. Force stop refuses if a newer run has started." }
+            }),
+            &["thread_id", "run_id"],
         ),
         tool(
             "request_list",
@@ -1346,6 +1358,9 @@ fn mode_name(mode: PermissionMode) -> String {
 /// Tools a delegated task's child thread does not see (T3's `hiddenFromSubagents`).
 pub const HIDDEN_FROM_SUBAGENTS: [&str; 2] = ["watch_pull_request", "unwatch_pull_request"];
 
+/// Tools only an outside client sees (T3's `hiddenFromThreads`).
+pub const OUTSIDE_ONLY: [&str; 1] = ["thread_force_stop"];
+
 /// Tools only an agent inside a thread sees (T3's `hiddenFromOutsideClients`).
 pub const THREAD_ONLY: [&str; 13] = [
     "submit_output",
@@ -1433,6 +1448,11 @@ pub async fn call_as(
     let Caller::Thread(me) = caller else {
         return call(ochre, name, args).await;
     };
+    if OUTSIDE_ONLY.contains(&name) {
+        return Err(ToolError(
+            "Force stop requires an external MCP client.".into(),
+        ));
+    }
     if name == "open_prompt_link" {
         return Err(ToolError(
             "`open_prompt_link` fills the person's draft, so it is for their own clients, not an agent in a thread."
@@ -2358,6 +2378,33 @@ fn launched_json(ochre: &Ochre, thread: &ThreadId, turn: Option<&TurnId>) -> Val
     })
 }
 
+/// Claude Code saves MCP results over about 25k tokens to a file instead of showing them. Bytes,
+/// not characters: CJK text runs near one token per character (T3's `THREAD_RESULT_MAX_BYTES`).
+const THREAD_RESULT_MAX_BYTES: usize = 30_000;
+
+/// How many leading rows of a `thread_list` page fit [`THREAD_RESULT_MAX_BYTES`]; never zero for
+/// a non-empty page, so paging always moves on.
+fn thread_list_rows_within_budget(envelope: &Value, rows: &[Value]) -> usize {
+    let total = envelope["total"].clone();
+    // The page ends with `null` or a cursor below `total`: count the wider of the two.
+    let wrapped = |next: Value| {
+        let mut e = envelope.clone();
+        e["threads"] = json!([]);
+        e["next_cursor"] = next;
+        e.to_string().len()
+    };
+    let mut bytes = wrapped(Value::Null).max(wrapped(total));
+    let mut count = 0;
+    for row in rows {
+        bytes += row.to_string().len() + usize::from(count > 0);
+        if count > 0 && bytes > THREAD_RESULT_MAX_BYTES {
+            break;
+        }
+        count += 1;
+    }
+    count
+}
+
 /// T3's `thread_read`: a page of the thread's items by position, with its newest runs.
 fn thread_read(ochre: &Ochre, args: &Value) -> Result<Value, ToolError> {
     let thread: ThreadId = str_arg(args, "thread_id")?.into();
@@ -2484,6 +2531,7 @@ fn tool_search(
         .into_iter()
         .filter(|d| d["name"] != "tool_search")
         .filter(|d| !unavailable.iter().any(|n| d["name"] == *n))
+        .filter(|d| !OUTSIDE_ONLY.iter().any(|n| d["name"] == *n))
         .filter(|d| !hidden_from_subagent || !HIDDEN_FROM_SUBAGENTS.iter().any(|n| d["name"] == *n))
         .filter(|d| {
             !no_forge
@@ -2900,14 +2948,24 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                     v
                 })
                 .collect();
-            let next = (cursor + limit < total).then_some(cursor + limit);
-            json!({
+            // T3 #58240: a page that would pass the MCP clients' output limit is cut short, and
+            // the next page resumes at the first thread left out.
+            let envelope = json!({
                 "project_id": project,
                 "current_thread_id": args["current_thread_id"],
-                "threads": page,
                 "total": total,
-                "next_cursor": next,
-            })
+            });
+            let kept = thread_list_rows_within_budget(&envelope, &page);
+            let resume = if kept < page.len() {
+                cursor + kept
+            } else {
+                cursor + limit
+            };
+            let next = (resume < total).then_some(resume);
+            let mut out = envelope;
+            out["threads"] = json!(&page[..kept]);
+            out["next_cursor"] = json!(next);
+            out
         }
         "thread_launch" => {
             if let Some(done) = replayed(args, "thread_launch") {
@@ -3034,6 +3092,16 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 tokio::spawn(async move {
                     let _ = ochre.regenerate_title(&thread).await;
                 });
+            }
+            if args["notify_on_completion"].as_bool() == Some(true)
+                && let (Some(caller), Some(run)) = (args["current_thread_id"].as_str(), &turn_id)
+            {
+                ochre.notify_when_launch_ends(
+                    caller.into(),
+                    thread_id.clone(),
+                    run.clone(),
+                    Some(thread_link(&thread_id)),
+                );
             }
             let out = launched_json(ochre, &thread_id, turn_id.as_ref());
             remember(args, "thread_launch", &out);
@@ -3267,6 +3335,21 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             });
             remember(args, "thread_interrupt", &out);
             out
+        }
+        "thread_force_stop" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let run: TurnId = str_arg(args, "run_id")?.into();
+            if ochre.read(|s| {
+                s.threads
+                    .get(&thread)
+                    .is_some_and(|t| t.delegated_from.is_some())
+            }) {
+                return Err(ToolError(
+                    "This thread is a delegated task. Stop it with `task_cancel`.".into(),
+                ));
+            }
+            let stopped = ochre.force_stop(&thread, &run).await?;
+            json!({ "outcome": stopped.outcome, "shared_with_thread_ids": stopped.shared_with })
         }
         "request_list" => {
             let thread = args["thread_id"].as_str().map(ThreadId::from);
