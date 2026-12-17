@@ -71,6 +71,11 @@ pub(crate) struct Inner {
     /// Settings waiting to be written, in the order they were asked for.
     settings_writes: mpsc::UnboundedSender<SettingsWrite>,
     pub(crate) spawner: Spawner,
+    /// What the host last said a new thread starts with, by project (a browser page cannot wait
+    /// for the answer, so it reads the last one and asks again).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) new_thread_models:
+        Mutex<HashMap<Option<ochre_core::ProjectId>, crate::threads::NewThreadModel>>,
     pub(crate) preview: crate::preview::Mirror,
     pub(crate) terminals: crate::terminals::Terminals,
     #[cfg_attr(
@@ -154,6 +159,8 @@ impl Client {
             probing: Mutex::default(),
             catalog_asked: AtomicBool::new(false),
             spawner: runtime.clone(),
+            #[cfg(target_arch = "wasm32")]
+            new_thread_models: Mutex::default(),
             preview: Default::default(),
             terminals: Default::default(),
             timeout,
@@ -217,6 +224,12 @@ impl Client {
             });
         }
         client
+    }
+
+    /// Runs `task` on the client's spawner (the window's runtime, or the page's event loop), for
+    /// work that waits for an answer and then hands it on: the window never blocks for one.
+    pub fn spawn(&self, task: impl std::future::Future<Output = ()> + crate::MaybeSend + 'static) {
+        self.inner.spawner.spawn(task);
     }
 
     /// What changed besides answers, after the replica took it in. A listener that subscribes

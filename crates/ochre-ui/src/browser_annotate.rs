@@ -344,6 +344,7 @@ impl AppState {
         );
         if let Some(png) = crop {
             let name = crate::annotation::screenshot_name(&annotation.id);
+            #[cfg(not(target_arch = "wasm32"))]
             match crate::client_calls::save_attachment(&self.client, &name, &png) {
                 Ok(file) => self.attached(
                     None,
@@ -354,6 +355,23 @@ impl AppState {
                     }]),
                 ),
                 Err(error) => self.say(error),
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let (client, size) = (self.client.clone(), png.len() as u64);
+                let saved_as = name.clone();
+                self.ask_then(
+                    async move {
+                        crate::client_calls::save_attachment_async(&client, &saved_as, &png).await
+                    },
+                    move |state, saved| match saved {
+                        Ok(file) => state.attached(
+                            None,
+                            Ok(vec![crate::attachments::Pending { file, name, size }]),
+                        ),
+                        Err(error) => state.say(error),
+                    },
+                );
             }
         }
         if submitted.submission == "send" && self.browser_thread().is_some() {

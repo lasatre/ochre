@@ -184,11 +184,11 @@ impl HtmlRows {
         let mut slot = picture.pixels.borrow_mut();
         if slot.is_none() {
             let pixels = Pixels::new();
-            let (client, file, target) = (client.clone(), picture.file.clone(), pixels.clone());
-            std::thread::spawn(move || {
+            let (reader, file, target) = (client.clone(), picture.file.clone(), pixels.clone());
+            client.spawn(async move {
                 use base64::Engine as _;
                 let asset = ochre_wire::workspace::AssetRef::Attachment { file };
-                let Ok(got) = client.call_sync::<ochre_wire::method::AssetGet>(asset) else {
+                let Ok(got) = reader.call::<ochre_wire::method::AssetGet>(asset).await else {
                     return;
                 };
                 let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(got.data) else {

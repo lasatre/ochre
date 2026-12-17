@@ -244,6 +244,11 @@ macro_rules! method_table {
             workspace_write: WorkspaceWrite(WriteParams) -> Empty, Operate;
             workspace_create: WorkspaceCreate(WriteParams) -> Created, Operate;
             asset_get: AssetGet(AssetRef) -> Asset, Files;
+            asset_stat: AssetStatMethod(AssetRef) -> $crate::host_files::AssetStat, Files;
+            open_asset_on_host: OpenAssetOnHost(AssetRef) -> Empty, Admin;
+            folder_list: FolderListMethod($crate::host_files::FolderListParams) -> $crate::host_files::FolderList, Files;
+            link_probe: LinkProbeMethod($crate::host_files::LinkProbeParams) -> $crate::host_files::LinkProbed, Files;
+            skill_descriptions: SkillDescriptionsMethod($crate::host_files::SkillsParams) -> $crate::host_files::Skills, Read;
             attachment_put: AttachmentPutMethod(AttachmentPut) -> AttachmentSaved, Operate;
             voice_cloud_ready: VoiceCloudReady($crate::voice::CloudReady) -> Empty, Operate;
             voice_transcribe: VoiceTranscribe($crate::voice::Transcribe) -> $crate::voice::Transcribed, Operate;

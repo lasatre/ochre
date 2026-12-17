@@ -3518,3 +3518,163 @@ async fn an_apps_requests_run_on_the_host_through_the_threads_session() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_remote_window_lists_folders_stats_assets_and_probes_links_on_the_host() {
+    let (home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let tree = home.path().join("tree");
+    for dir in ["beta", "Alpha", ".hidden"] {
+        std::fs::create_dir_all(tree.join(dir)).unwrap();
+    }
+    std::fs::write(tree.join("file.txt"), "x").unwrap();
+
+    // Folder names only, case-insensitively sorted, with the parent to go up to.
+    let listed = call(
+        &ctx,
+        "folder_list",
+        json!({ "path": tree.to_string_lossy() }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed["folders"], json!([".hidden", "Alpha", "beta"]));
+    assert_eq!(
+        listed["parent"].as_str().map(std::path::Path::new),
+        tree.parent()
+    );
+    let refused = call(&ctx, "folder_list", json!({ "path": "relative/dir" }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "invalid");
+    let gone = call(
+        &ctx,
+        "folder_list",
+        json!({ "path": tree.join("nope").to_string_lossy() }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(gone.code, ochre_wire::workspace::MISSING);
+
+    // An attachment's size, by the same names `asset_get` accepts.
+    let attachments = ochre.attachments_dir();
+    std::fs::create_dir_all(&attachments).unwrap();
+    std::fs::write(attachments.join("a.bin"), [7u8; 5]).unwrap();
+    let stat = call(
+        &ctx,
+        "asset_stat",
+        json!({ "kind": "attachment", "file": "a.bin" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stat["size"], 5);
+    for file in ["../a.bin", "x/a.bin", ".hidden", ""] {
+        let refused = call(
+            &ctx,
+            "asset_stat",
+            json!({ "kind": "attachment", "file": file }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "invalid", "{file}");
+    }
+    let missing = call(
+        &ctx,
+        "asset_stat",
+        json!({ "kind": "attachment", "file": "none.bin" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code, ochre_wire::workspace::MISSING);
+    let icon = call(
+        &ctx,
+        "asset_stat",
+        json!({ "kind": "favicon", "project": "x" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(icon.code, "invalid");
+
+    // Paths and commits a link names: the kind of each, and only real commits of a repository.
+    let repo = home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+    };
+    git(&["init", "-q", "."]);
+    std::fs::write(repo.join("a.txt"), "a").unwrap();
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-qm",
+        "one",
+    ]);
+    let head = String::from_utf8(git(&["rev-parse", "HEAD"]).stdout).unwrap();
+    let root = repo.to_string_lossy().into_owned();
+    let probed = call(
+        &ctx,
+        "link_probe",
+        json!({
+            "paths": [
+                tree.to_string_lossy(),
+                tree.join("file.txt").to_string_lossy(),
+                tree.join("nope").to_string_lossy(),
+            ],
+            "commits": [
+                { "root": root, "sha": head.trim() },
+                { "root": root, "sha": "0123456789abcdef0123456789abcdef01234567" },
+                { "root": root, "sha": "--output=x" },
+                { "root": tree.join("nope").to_string_lossy(), "sha": head.trim() },
+            ],
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(probed["paths"], json!(["dir", "file", "missing"]));
+    assert_eq!(probed["commits"], json!([true, false, false, false]));
+
+    assert!(scope_of_is("folder_list", Scope::Files));
+    assert!(scope_of_is("asset_stat", Scope::Files));
+    assert!(scope_of_is("link_probe", Scope::Files));
+    assert!(scope_of_is("open_asset_on_host", Scope::Admin));
+    assert!(scope_of_is("skill_descriptions", Scope::Read));
+}
+
+#[test]
+fn skill_descriptions_come_from_front_matter_and_the_first_root_wins() {
+    let home = tempfile::tempdir().unwrap();
+    let write = |root: &str, name: &str, text: &str| {
+        let dir = home.path().join(root).join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), text).unwrap();
+    };
+    write(
+        "user",
+        "review",
+        "---\nname: review\ndescription: \"Reviews code\"\n---\nbody",
+    );
+    write("user", "bare", "no front matter");
+    write(
+        "project",
+        "review",
+        "---\ndescription: The project's\n---\n",
+    );
+    write("project", "deploy", "---\ndescription: Ships it\n---\n");
+    let skills =
+        crate::methods::read_skills([home.path().join("user"), home.path().join("project")]);
+    assert_eq!(skills.descriptions.len(), 2);
+    assert_eq!(skills.descriptions["review"], "Reviews code");
+    assert_eq!(skills.descriptions["deploy"], "Ships it");
+}

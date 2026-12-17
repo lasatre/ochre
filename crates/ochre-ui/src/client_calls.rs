@@ -2,13 +2,14 @@
 //! the call site is turned into a spawn and a message (ADR-033); the ratchet counts them.
 
 use crate::app::AppState;
+use ochre_core::marker::MaybeSend;
 use ochre_wire::Method;
 
 impl AppState {
     /// Runs `work` off the UI thread and hands its answer to `then` on it.
     pub(crate) fn ask_then<T: Send + 'static>(
         &self,
-        work: impl std::future::Future<Output = T> + Send + 'static,
+        work: impl std::future::Future<Output = T> + MaybeSend + 'static,
         then: impl FnOnce(&mut AppState, T) + Send + 'static,
     ) {
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
@@ -25,7 +26,7 @@ impl AppState {
     /// [`Self::ask_then`] for a follow-up that needs the window's event handle.
     pub(crate) fn ask_with_tx<T: Send + 'static>(
         &self,
-        work: impl std::future::Future<Output = T> + Send + 'static,
+        work: impl std::future::Future<Output = T> + MaybeSend + 'static,
         then: impl FnOnce(&mut AppState, &mut rune::Tx, T) + Send + 'static,
     ) {
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
@@ -221,8 +222,27 @@ pub(crate) fn engine_text(e: &ochre_client::ClientError) -> String {
     }
 }
 
+/// Stores bytes on the host as an attachment and returns the file's name there.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn save_attachment_async(
+    client: &ochre_client::Client,
+    name: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    client
+        .call::<ochre_wire::method::AttachmentPutMethod>(ochre_wire::workspace::AttachmentPut {
+            name: name.to_owned(),
+            data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+            snap_shot: None,
+        })
+        .await
+        .map(|saved| saved.file)
+        .map_err(|e| engine_text(&e))
+}
+
 /// Stores bytes on the host as an attachment and returns the file's name there. Blocks for the
 /// transfer: call it off the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn save_attachment(
     client: &ochre_client::Client,
     name: &str,

@@ -232,9 +232,11 @@ impl AppState {
 
 /// Fetches an extension's icon into `pixels` off the UI thread; a card without one keeps its glyph.
 fn fetch_icon(client: ochre_client::Client, url: String, pixels: Pixels) {
-    std::thread::spawn(move || {
-        let icon = client
-            .call_sync::<ochre_wire::method::ThemeIcon>(ochre_wire::IdParams { id: url })
+    let reader = client.clone();
+    client.spawn(async move {
+        let icon = reader
+            .call::<ochre_wire::method::ThemeIcon>(ochre_wire::IdParams { id: url })
+            .await
             .ok()
             .and_then(|icon| icon.bytes);
         if let Some(bytes) = icon

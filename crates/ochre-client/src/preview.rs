@@ -79,11 +79,24 @@ impl Mirror {
 
 impl Client {
     /// Reads the tabs once and starts following the host's (hold the guard for the window's
-    /// life). Blocks for the first read.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// life). Natively blocks for the first read; a browser page never blocks, so the copy
+    /// fills when the read lands.
     pub fn preview_follow(&self) -> crate::TopicWatch {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Ok(view) = self.call_bounded::<method::PreviewTabsRead>(Default::default()) {
             self.inner.preview.apply(view);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let client = self.clone();
+            self.spawn(async move {
+                if let Ok(view) = client
+                    .call::<method::PreviewTabsRead>(Default::default())
+                    .await
+                {
+                    client.inner.preview.apply(view);
+                }
+            });
         }
         self.watch_topic(ochre_wire::preview::TOPIC)
     }
@@ -117,9 +130,25 @@ impl Client {
     }
 
     /// Opens a tab on the host (it names the tab) and puts it in the copy. The error is the
-    /// host's message. Blocks for the answer.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// host's message. Blocks for the answer, so a browser page, which never blocks and shows
+    /// no web views of its own, always gets an error.
     pub fn preview_open(
+        &self,
+        thread: &ThreadId,
+        input: Option<&str>,
+        profile: Option<&str>,
+    ) -> Result<PreviewTab, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (thread, input, profile);
+            Err("A browser page opens no tabs; use the host's window.".to_owned())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.preview_open_blocking(thread, input, profile)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn preview_open_blocking(
         &self,
         thread: &ThreadId,
         input: Option<&str>,
@@ -217,8 +246,8 @@ impl Client {
     }
 
     /// The pages a project's previews visited, newest first. The first read of a project asks the
-    /// host (blocking); the copy follows this client's own visits after that.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// host (blocking natively; a browser page shows nothing until the answer lands); the copy
+    /// follows this client's own visits after that.
     pub fn browser_history(&self, project: &ProjectId) -> Vec<ochre_wire::preview::HistoryEntry> {
         let known = self
             .inner
@@ -229,19 +258,52 @@ impl Client {
             .1
             .contains(project);
         if !known {
-            let entries = self
-                .call_bounded::<method::BrowserHistoryRead>(ochre_wire::projects::ProjectParams {
-                    project_id: project.clone(),
-                })
-                .unwrap_or_default();
-            let mut held = self
-                .inner
-                .preview
-                .history
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            held.0.set_entries(project.as_str(), entries);
-            held.1.insert(project.clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let entries = self
+                    .call_bounded::<method::BrowserHistoryRead>(
+                        ochre_wire::projects::ProjectParams {
+                            project_id: project.clone(),
+                        },
+                    )
+                    .unwrap_or_default();
+                let mut held = self
+                    .inner
+                    .preview
+                    .history
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                held.0.set_entries(project.as_str(), entries);
+                held.1.insert(project.clone());
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.inner
+                    .preview
+                    .history
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .1
+                    .insert(project.clone());
+                let (client, project) = (self.clone(), project.clone());
+                self.spawn(async move {
+                    let entries = client
+                        .call::<method::BrowserHistoryRead>(ochre_wire::projects::ProjectParams {
+                            project_id: project.clone(),
+                        })
+                        .await
+                        .unwrap_or_default();
+                    let mut held = client
+                        .inner
+                        .preview
+                        .history
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    held.0.set_entries(project.as_str(), entries);
+                    drop(held);
+                    client.inner.preview.registry.touch();
+                });
+            }
         }
         self.inner
             .preview

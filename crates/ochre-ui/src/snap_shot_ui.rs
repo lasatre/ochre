@@ -7,7 +7,9 @@
 use std::sync::Arc;
 
 use ochre_i18n::{jsx, msg, t};
-use ochre_wire::snapshot::{Captured, Modifier, Skipped, Sound, Source};
+#[cfg(not(target_arch = "wasm32"))]
+use ochre_wire::snapshot::Captured;
+use ochre_wire::snapshot::{Modifier, Skipped, Sound, Source};
 use rune::{Color, El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
@@ -70,6 +72,7 @@ pub(crate) struct Saved {
 
 /// Stores a capture on the host: the image as an attachment with the captured-window data beside
 /// it. Blocks for the transfer; run it off the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
 fn save_capture(client: &ochre_client::Client, captured: Captured) -> Result<Saved, Skipped> {
     let size = captured.png.len() as u64;
     let saved = client
@@ -159,7 +162,13 @@ impl AppState {
         }
     }
 
+    /// The shortcut was pressed: capture the window in use, off the UI thread. A browser page
+    /// cannot see other windows.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn snap_shot_pressed(&mut self) {}
+
     /// The shortcut was pressed: capture the window in use, off the UI thread.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn snap_shot_pressed(&mut self) {
         let s = self.settings.snap_shot.clone();
         if !s.enabled || self.snaps.busy {

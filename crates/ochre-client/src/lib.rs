@@ -5,6 +5,7 @@
 
 mod client;
 mod host;
+mod host_files;
 mod link;
 mod preview;
 mod spawner;

@@ -399,6 +399,25 @@ impl AppState {
         if let Some(thread) = url.strip_prefix(crate::view::THREAD_CHIP) {
             self.open_thread_chip(ochre_core::ThreadId::from(thread), tx.mods().cmd, tx);
         } else if let Some(file) = url.strip_prefix(ATTACHMENT_LINK) {
+            if !self.platform.host_is_local() {
+                // The file is on the host: it opens there, in its editor.
+                let (client, file) = (self.client.clone(), file.to_owned());
+                self.ask_then(
+                    async move {
+                        let asset = ochre_wire::workspace::AssetRef::Attachment { file };
+                        client
+                            .open_asset_on_host(asset)
+                            .await
+                            .map_err(|e| e.message())
+                    },
+                    |state, opened| {
+                        if let Err(error) = opened {
+                            state.say(error);
+                        }
+                    },
+                );
+                return;
+            }
             let path = self.platform.attachments_dir().join(file);
             let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
             let _ = tx.open_url(&url);

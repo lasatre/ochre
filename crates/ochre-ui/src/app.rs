@@ -1,3 +1,4 @@
+use ochre_core::marker::MaybeSend;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
@@ -38,6 +39,10 @@ pub(crate) use crate::diff_sources::{DiffCache, DiffLoad, DiffPanel, DiffScope, 
 /// A follow-up that runs on the window's thread with its event handle.
 pub(crate) type WithTx = Box<dyn FnOnce(&mut AppState, &mut Tx) + Send>;
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(dead_code, reason = "voice and Snap Shot have no browser build")
+)]
 pub(crate) enum Incoming {
     /// Something voice input's background threads report.
     Voice(Box<crate::voice_ui::Message>),
@@ -919,6 +924,7 @@ impl AppState {
                 let watch = client.watch(id);
                 // Start-up, before the first frame exists: the window opens on its thread, as it opens
                 // on its lists. A host that is slow shows the loading row instead.
+                #[cfg(not(target_arch = "wasm32"))]
                 client.thread_ready_blocking(id, std::time::Duration::from_secs(2));
                 (Some(watch), client.thread(id))
             }
@@ -3121,6 +3127,25 @@ impl AppState {
         {
             return;
         }
+        // A window on another machine asks the host, which reads its own skills.
+        if !self.platform.host_is_local() {
+            self.skill_descriptions = Some((root.clone(), Default::default()));
+            let (client, asked) = (self.client.clone(), root.clone());
+            self.ask_then(
+                async move { client.skill_descriptions(Some(&asked)).await },
+                move |state, found| {
+                    let current = state
+                        .skill_descriptions
+                        .as_ref()
+                        .is_some_and(|(r, _)| *r == root);
+                    if let (true, Ok(skills)) = (current, found) {
+                        state.skill_descriptions =
+                            Some((root, skills.descriptions.into_iter().collect()));
+                    }
+                },
+            );
+            return;
+        }
         let descriptions =
             crate::commands::skill_descriptions(&*self.platform, std::path::Path::new(&root));
         self.skill_descriptions = Some((root, descriptions));
@@ -3298,7 +3323,13 @@ impl AppState {
         capable && (steer != opposite)
     }
 
+    /// Saves files from disk as attachments (picker, drop, pasted files). A browser page has no
+    /// host paths: its files arrive as bytes (`attach_bytes`).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn attach_paths(&mut self, _paths: Vec<PathBuf>) {}
+
     /// Saves files from disk as attachments (picker, drop, pasted files).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn attach_paths(&mut self, paths: Vec<PathBuf>) {
         let target = self.question_target();
         // T3 adds a dropped or pasted folder as an `@folder` reference instead of a file.
@@ -3351,6 +3382,21 @@ impl AppState {
     }
 
     /// Saves in-memory bytes (a pasted image, a large paste) as an attachment.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn attach_bytes(&mut self, name: String, bytes: Vec<u8>) {
+        let client = self.client.clone();
+        let target = self.question_target();
+        let pane = self.subject_pane();
+        self.spawn_message(async move {
+            let size = bytes.len() as u64;
+            let saved = crate::client_calls::save_attachment_async(&client, &name, &bytes).await;
+            let done = saved.map(|file| vec![crate::attachments::Pending { file, name, size }]);
+            Incoming::Attached(pane, target, done)
+        });
+    }
+
+    /// Saves in-memory bytes (a pasted image, a large paste) as an attachment.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn attach_bytes(&mut self, name: String, bytes: Vec<u8>) {
         let client = self.client.clone();
         let target = self.question_target();
@@ -3456,10 +3502,11 @@ impl AppState {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_attachments(
         &mut self,
         target: Option<String>,
-        work: impl FnOnce() -> Result<Vec<crate::attachments::Pending>, String> + Send + 'static,
+        work: impl FnOnce() -> Result<Vec<crate::attachments::Pending>, String> + MaybeSend + 'static,
     ) {
         let sender = self.sender.clone();
         let wake = self.wake.clone();
@@ -5418,12 +5465,12 @@ impl AppState {
     }
 
     /// Runs a job off the UI thread.
-    pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+    pub(crate) fn spawn(&self, task: impl Future<Output = ()> + MaybeSend + 'static) {
         self.platform.spawn(Box::pin(task));
     }
 
     /// Runs blocking work off the UI thread.
-    pub(crate) fn spawn_blocking(&self, work: impl FnOnce() + Send + 'static) {
+    pub(crate) fn spawn_blocking(&self, work: impl FnOnce() + MaybeSend + 'static) {
         self.platform.spawn_blocking(Box::new(work));
     }
 
@@ -5437,7 +5484,10 @@ impl AppState {
     }
 
     /// Runs `operation` off the UI thread and delivers its message to `poll`.
-    pub(crate) fn spawn_message(&self, operation: impl Future<Output = Incoming> + Send + 'static) {
+    pub(crate) fn spawn_message(
+        &self,
+        operation: impl Future<Output = Incoming> + MaybeSend + 'static,
+    ) {
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         self.spawn(async move {

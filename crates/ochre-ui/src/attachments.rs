@@ -19,6 +19,10 @@ use crate::view::glyph;
 /// T3's large-paste threshold (`PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES`).
 pub(crate) const LARGE_PASTE: usize = 32 * 1024;
 /// T3's file limit (`PROVIDER_SEND_TURN_MAX_FILE_BYTES`).
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(dead_code, reason = "a browser attaches bytes, not host paths")
+)]
 pub(crate) const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
 /// A file saved for the next message.
@@ -90,10 +94,15 @@ pub(crate) struct Thumbnails {
 }
 
 /// Reads an asset from the host and decodes it, at most `edge` pixels on the longer side.
-fn load(client: &ochre_client::Client, asset: &AssetRef, edge: u32) -> Option<image::RgbaImage> {
+async fn load(
+    client: &ochre_client::Client,
+    asset: &AssetRef,
+    edge: u32,
+) -> Option<image::RgbaImage> {
     use base64::Engine as _;
     let got = client
-        .call_sync::<ochre_wire::method::AssetGet>(asset.clone())
+        .call::<ochre_wire::method::AssetGet>(asset.clone())
+        .await
         .ok()?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(got.data)
@@ -116,9 +125,9 @@ impl Thumbnails {
         }
         let pixels = Pixels::new();
         self.images.borrow_mut().insert(key, pixels.clone());
-        let (client, asset, target) = (client.clone(), asset.clone(), pixels.clone());
-        std::thread::spawn(move || {
-            if let Some(rgba) = load(&client, &asset, edge) {
+        let (reader, asset, target) = (client.clone(), asset.clone(), pixels.clone());
+        client.spawn(async move {
+            if let Some(rgba) = load(&reader, &asset, edge).await {
                 target.set(rgba.width(), rgba.height(), rgba.into_raw());
             }
         });
@@ -160,9 +169,9 @@ impl Thumbnails {
             .map(|((_, edge), pixels)| (*edge, pixels.clone()))
             .collect();
         for (edge, target) in known {
-            let (client, asset) = (client.clone(), asset.clone());
-            std::thread::spawn(move || {
-                if let Some(rgba) = load(&client, &asset, edge) {
+            let (reader, asset) = (client.clone(), asset.clone());
+            client.spawn(async move {
+                if let Some(rgba) = load(&reader, &asset, edge).await {
                     target.set(rgba.width(), rgba.height(), rgba.into_raw());
                 }
             });

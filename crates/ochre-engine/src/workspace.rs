@@ -498,6 +498,19 @@ pub fn read_bytes(root: &Path, relative: &str, max: u64) -> Result<Vec<u8>, Read
     std::fs::read(&path).map_err(|_| ReadError::Failed)
 }
 
+/// The path of a file inside `root`, and its size, without reading it.
+pub fn file_info(root: &Path, relative: &str) -> Result<(PathBuf, u64), ReadError> {
+    let path = inside(root, relative)?;
+    let meta = std::fs::metadata(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => ReadError::Missing(relative.to_owned()),
+        _ => ReadError::Failed,
+    })?;
+    if !meta.is_file() {
+        return Err(ReadError::NotAFile);
+    }
+    Ok((path, meta.len()))
+}
+
 /// Reads a workspace file as text: at most [`MAX_READ_BYTES`], refused when binary.
 pub fn read_file(root: &Path, relative: &str) -> Result<ReadFile, ReadError> {
     use std::io::Read;

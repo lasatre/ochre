@@ -23,6 +23,9 @@ fn thread(id: &ThreadId) -> ThreadParams {
     }
 }
 
+/// A new thread's agent, model and effort.
+pub(crate) type NewThreadModel = (ochre_core::ProviderKind, Option<String>, Option<String>);
+
 fn message(id: &ThreadId, text: &str) -> SendParams {
     SendParams {
         thread_id: id.clone(),
@@ -409,12 +412,45 @@ impl Client {
     }
 
     /// What a new thread starts with: the project's agent and model, or the fallback while the
-    /// default agent is out of usage. Waits for the host, so ask when a draft opens, not per frame.
+    /// default agent is out of usage. Natively waits for the host, so ask when a draft opens, not
+    /// per frame. A browser page never waits: it answers with what the host said last time (the
+    /// saved defaults the first time) and asks again for the next draft.
+    #[cfg(target_arch = "wasm32")]
+    pub fn new_thread_model(&self, project: Option<&ochre_core::ProjectId>) -> NewThreadModel {
+        let key = project.cloned();
+        let last = self
+            .inner
+            .new_thread_models
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        let (client, ask) = (self.clone(), key);
+        self.spawn(async move {
+            let params = ochre_wire::threads::NewThreadModelParams {
+                project: ask.clone(),
+            };
+            if let Ok(chosen) = client.call::<method::NewThreadModelMethod>(params).await {
+                client
+                    .inner
+                    .new_thread_models
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(ask, (chosen.provider, chosen.model, chosen.effort));
+            }
+        });
+        last.unwrap_or_else(|| {
+            let settings = self.settings();
+            (
+                settings.default_provider,
+                settings.default_model.clone(),
+                settings.default_effort.clone(),
+            )
+        })
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn new_thread_model(
-        &self,
-        project: Option<&ochre_core::ProjectId>,
-    ) -> (ochre_core::ProviderKind, Option<String>, Option<String>) {
+    pub fn new_thread_model(&self, project: Option<&ochre_core::ProjectId>) -> NewThreadModel {
         let asked = self.call_bounded::<method::NewThreadModelMethod>(
             ochre_wire::threads::NewThreadModelParams {
                 project: project.cloned(),

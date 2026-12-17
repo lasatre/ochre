@@ -404,6 +404,7 @@ pub(crate) enum Scoped {
     BranchPrefix,
     BranchInstructions,
     TitleInstructions,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "the voice page"))]
     SpeechWords,
     GuideModel,
     GuideInstructions,
@@ -600,6 +601,10 @@ pub(crate) fn scoped_row(
 
 /// A project-overridable row with a body under it (a dictionary): [`scoped_row`]'s status and
 /// reset above the body.
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(dead_code, reason = "only the voice page uses it")
+)]
 pub(crate) fn scoped_block(
     state: &AppState,
     kit: &Kit,

@@ -2031,6 +2031,142 @@ mod handlers {
         })
     }
 
+    /// The file an asset names on this machine, with its size, without reading it.
+    async fn asset_file(
+        ctx: &Ctx,
+        asset: ochre_wire::workspace::AssetRef,
+    ) -> Result<(std::path::PathBuf, u64), WireError> {
+        use ochre_wire::workspace::AssetRef;
+        let (root, relative) = match asset {
+            AssetRef::Workspace { root, path } => (root_of(&ctx.ochre, &root)?, path),
+            AssetRef::Attachment { file } => {
+                if file.is_empty() || file.contains(['/', '\\']) || file.starts_with('.') {
+                    return Err(WireError::new("invalid", "Not an attachment name."));
+                }
+                (ctx.ochre.attachments_dir(), file)
+            }
+            _ => return Err(WireError::new("invalid", "Not a file asset.")),
+        };
+        blocking(move || ochre_engine::workspace::file_info(&root, &relative)).await
+    }
+
+    pub async fn asset_stat(
+        ctx: &Ctx,
+        asset: ochre_wire::workspace::AssetRef,
+    ) -> Result<ochre_wire::host_files::AssetStat, WireError> {
+        let (_, size) = asset_file(ctx, asset).await?;
+        Ok(ochre_wire::host_files::AssetStat { size })
+    }
+
+    pub async fn open_asset_on_host(
+        ctx: &Ctx,
+        asset: ochre_wire::workspace::AssetRef,
+    ) -> Result<Empty, WireError> {
+        let (path, _) = asset_file(ctx, asset).await?;
+        let request = ochre_wire::editors::OpenRequest {
+            target: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        on_facade(ctx, move |o| o.open_in_editor(None, &request))
+            .await?
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn folder_list(
+        _: &Ctx,
+        p: ochre_wire::host_files::FolderListParams,
+    ) -> Result<ochre_wire::host_files::FolderList, WireError> {
+        let home = host_home()
+            .ok_or_else(|| WireError::new("not-found", "The host has no home folder."))?;
+        tokio::task::spawn_blocking(move || {
+            let dir = match p.path.strip_prefix('~') {
+                Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+                    home.join(rest.trim_start_matches(['/', '\\']))
+                }
+                _ => std::path::PathBuf::from(&p.path),
+            };
+            if !dir.is_absolute() {
+                return Err(WireError::new("invalid", "Not an absolute folder."));
+            }
+            let read = std::fs::read_dir(&dir).map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => {
+                    WireError::new(ochre_wire::workspace::MISSING, p.path.clone())
+                }
+                _ => WireError::new("invalid", e.to_string()),
+            })?;
+            let mut folders: Vec<String> = read
+                .flatten()
+                .filter(|entry| std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir()))
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            folders.sort_by_key(|name| name.to_lowercase());
+            Ok(ochre_wire::host_files::FolderList {
+                path: dir.to_string_lossy().into_owned(),
+                parent: dir.parent().map(|p| p.to_string_lossy().into_owned()),
+                home: home.to_string_lossy().into_owned(),
+                folders,
+            })
+        })
+        .await
+        .map_err(|e| WireError::new("internal", e.to_string()))?
+    }
+
+    pub async fn link_probe(
+        _: &Ctx,
+        p: ochre_wire::host_files::LinkProbeParams,
+    ) -> Result<ochre_wire::host_files::LinkProbed, WireError> {
+        use ochre_wire::host_files::PathKind;
+        tokio::task::spawn_blocking(move || {
+            let paths = p
+                .paths
+                .iter()
+                .map(|path| match std::fs::metadata(path) {
+                    Ok(m) if m.is_dir() => PathKind::Dir,
+                    Ok(_) => PathKind::File,
+                    Err(_) => PathKind::Missing,
+                })
+                .collect();
+            let commits = p
+                .commits
+                .iter()
+                .map(|probe| {
+                    let sha_ok = (4..=64).contains(&probe.sha.len())
+                        && probe.sha.bytes().all(|b| b.is_ascii_hexdigit());
+                    sha_ok
+                        && std::path::Path::new(&probe.root).is_dir()
+                        && std::process::Command::new("git")
+                            .args(["cat-file", "-e", &format!("{}^{{commit}}", probe.sha)])
+                            .current_dir(&probe.root)
+                            .output()
+                            .is_ok_and(|o| o.status.success())
+                })
+                .collect();
+            ochre_wire::host_files::LinkProbed { paths, commits }
+        })
+        .await
+        .map_err(|e| WireError::new("internal", e.to_string()))
+    }
+
+    pub async fn skill_descriptions(
+        _: &Ctx,
+        p: ochre_wire::host_files::SkillsParams,
+    ) -> Result<ochre_wire::host_files::Skills, WireError> {
+        tokio::task::spawn_blocking(move || {
+            let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+                .map(std::path::PathBuf::from)
+                .or_else(|| host_home().map(|h| h.join(".claude")));
+            let roots = [
+                config.map(|c| c.join("skills")),
+                p.project_root
+                    .map(|r| std::path::PathBuf::from(r).join(".claude").join("skills")),
+            ];
+            read_skills(roots.into_iter().flatten())
+        })
+        .await
+        .map_err(|e| WireError::new("internal", e.to_string()))
+    }
+
     pub async fn attachment_put(
         ctx: &Ctx,
         p: ochre_wire::workspace::AttachmentPut,
@@ -3229,6 +3365,37 @@ async fn blocking<T: Send + 'static>(
             }
             other => WireError::new("invalid", other.to_string()),
         })
+}
+
+/// The skills under each folder (one folder per skill with a `SKILL.md`), the first root's
+/// description winning over a later one's.
+pub(crate) fn read_skills(
+    roots: impl IntoIterator<Item = std::path::PathBuf>,
+) -> ochre_wire::host_files::Skills {
+    let mut descriptions = std::collections::BTreeMap::new();
+    for root in roots {
+        let Ok(dirs) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for dir in dirs.flatten() {
+            let Ok(text) = std::fs::read_to_string(dir.path().join("SKILL.md")) else {
+                continue;
+            };
+            if let Some(description) = ochre_wire::host_files::front_matter(&text, "description") {
+                descriptions
+                    .entry(dir.file_name().to_string_lossy().into_owned())
+                    .or_insert(description);
+            }
+        }
+    }
+    ochre_wire::host_files::Skills { descriptions }
+}
+
+/// The host's home folder.
+fn host_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
 }
 
 /// The folder a request names; a thread or project that does not exist (or has no folder) is

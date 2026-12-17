@@ -25,6 +25,7 @@ pub mod github;
 pub mod github_page;
 pub mod github_pr;
 pub mod hash;
+pub mod host_files;
 pub mod host_jobs;
 pub mod host_pressure;
 pub mod host_resources;

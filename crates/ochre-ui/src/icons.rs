@@ -1,3 +1,8 @@
+#![cfg_attr(
+    target_arch = "wasm32",
+    allow(dead_code, reason = "the browser build has no voice pages")
+)]
+
 use rune::Icon;
 
 macro_rules! icon {
