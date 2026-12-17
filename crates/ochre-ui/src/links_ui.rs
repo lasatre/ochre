@@ -27,25 +27,36 @@ pub(crate) struct TerminalLink {
     pub(crate) kind: LinkKind,
 }
 
-/// What activating a link opens: its URL, or its path (or the shorter reading of it) when that
-/// exists under `cwd`. `None` when there is nothing to open.
+/// What activating a link opens: its URL, or its path (or a shorter reading of it) when that
+/// exists under `cwd`. `None` when there is nothing to open. A path in the middle of prose or a
+/// build prefix is tried after the whole text, the one under `column` first.
 fn link_target(
     found: &LinkMatch,
+    column: usize,
     cwd: &std::path::Path,
     home: Option<&std::path::Path>,
 ) -> Option<String> {
     if found.kind == LinkKind::Url {
         return Some(found.text.clone());
     }
-    let readings = std::iter::once(&found.text).chain(found.fallback.iter().map(|(t, _)| t));
-    readings
+    let reading = |m: &LinkMatch| {
+        std::iter::once(m.text.clone())
+            .chain(m.fallback.iter().map(|(t, _)| t.clone()))
+            .collect::<Vec<_>>()
+    };
+    let (under, elsewhere): (Vec<&LinkMatch>, Vec<&LinkMatch>) = found
+        .inner
+        .iter()
+        .partition(|m| (m.start..m.end).contains(&column));
+    reading(found)
         .into_iter()
+        .chain(under.into_iter().flat_map(reading))
+        .chain(elsewhere.into_iter().flat_map(reading))
         .find(|text| {
             terminal_links::resolve_path_target(text, cwd, home)
                 .path
                 .exists()
         })
-        .cloned()
 }
 
 /// T3's `isWebUrl`.
@@ -127,8 +138,14 @@ impl AppState {
         column: usize,
     ) -> Option<TerminalLink> {
         let line = self.terminal_row_text(terminal_id, row)?;
-        let found = terminal_links::link_at(&line, column)?;
-        let target = self.link_target_of(&found)?;
+        let root = self.workspace_root();
+        let found = terminal_links::link_at_in(
+            &line,
+            column,
+            root.as_deref().and_then(std::path::Path::to_str),
+            false,
+        )?;
+        let target = self.link_target_of(&found, column)?;
         Some(TerminalLink {
             row,
             start: found.start,
@@ -139,12 +156,13 @@ impl AppState {
         })
     }
 
-    fn link_target_of(&self, found: &LinkMatch) -> Option<String> {
+    fn link_target_of(&self, found: &LinkMatch, column: usize) -> Option<String> {
         if found.kind == LinkKind::Url {
             return Some(found.text.clone());
         }
         link_target(
             found,
+            column,
             &self.workspace_root()?,
             self.platform.home_dir().as_deref(),
         )
@@ -351,7 +369,7 @@ mod tests {
         std::fs::write(dir.path().join("src/main.rs"), "fn main() {}").expect("write");
         let target = |text: &str| {
             let found = &terminal_links::extract_links(text)[0];
-            link_target(found, dir.path(), None)
+            link_target(found, found.start, dir.path(), None)
         };
         assert_eq!(
             target("at src/main.rs:3:7"),

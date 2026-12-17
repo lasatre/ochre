@@ -2009,11 +2009,8 @@ fn power_shell_assignment_program_name(
             program: Program::of(called),
         };
     }
-    let direct = captures(
-        re!(r"^(?:@?\(\s*)?([A-Za-z][A-Za-z0-9_.-]*)(?-u:\b)"),
-        &value,
-    )
-    .map(|c| c[1].to_owned());
+    let direct =
+        captures(re!(r"^(?:@?\(\s*)?([A-Za-z][A-Za-z0-9_.-]*)\b"), &value).map(|c| c[1].to_owned());
     if let Some(direct) = direct
         && !NON_DESCRIPTIVE_SHELL_PROGRAMS.contains(&direct.to_lowercase().as_str())
     {
