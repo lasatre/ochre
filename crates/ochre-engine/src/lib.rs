@@ -38,6 +38,7 @@ pub mod process;
 pub mod process_monitor;
 pub mod project_file;
 pub mod prompt_link;
+pub mod prompt_suggestion;
 pub mod provider;
 pub mod provider_updates;
 pub mod reach;

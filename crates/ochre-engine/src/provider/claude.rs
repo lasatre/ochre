@@ -1452,6 +1452,39 @@ fn claude_config_dir(config: &SessionConfig) -> Option<std::path::PathBuf> {
         })
 }
 
+/// T3 #52256: a new session turns on Claude in Chrome when it can and nobody chose otherwise.
+fn chrome_default(config: &SessionConfig) -> bool {
+    use super::claude_chrome::{Os, should_enable};
+    if !config.tools.ochre.as_ref().is_some_and(|o| o.browser) {
+        return false;
+    }
+    let Some(home) = crate::antigravity::user_home() else {
+        return false;
+    };
+    let lookup = |name: &str| {
+        config
+            .env
+            .iter()
+            .find(|(k, _)| {
+                if cfg!(windows) {
+                    k.eq_ignore_ascii_case(name)
+                } else {
+                    k == name
+                }
+            })
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var(name).ok())
+    };
+    should_enable(
+        true,
+        &config.extra_args,
+        &config.cwd,
+        &home,
+        Os::current(),
+        &lookup,
+    )
+}
+
 fn start(config: &SessionConfig) -> std::io::Result<Proc> {
     if let (Some(id), Some(dir)) = (&config.resume, claude_config_dir(config)) {
         match carry_transcript(&dir, &config.cwd, id) {
@@ -1469,6 +1502,9 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if chrome_default(config) {
+        cmd.env(super::claude_chrome::ENV_NAME, "1");
+    }
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW: no console flashes from a GUI parent.

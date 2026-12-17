@@ -1698,7 +1698,11 @@ impl Ochre {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
                         store.retain(|(t, _)| *t != thread_id);
-                        store.push((thread_id.clone(), PromptSuggestion { turn_id, text }));
+                        // Empty text withdraws the last one (ACP's list update), and a
+                        // prediction not worth offering never replaces it.
+                        if let Some(text) = crate::prompt_suggestion::offerable(&text) {
+                            store.push((thread_id.clone(), PromptSuggestion { turn_id, text }));
+                        }
                         let extra = store.len().saturating_sub(MAX_PROMPT_SUGGESTIONS);
                         store.drain(..extra);
                     }

@@ -9,6 +9,7 @@ pub mod acp_terminals;
 pub mod antigravity_outcome;
 pub mod attachments;
 pub mod claude;
+pub mod claude_chrome;
 pub mod codex;
 pub mod codex_wire;
 pub mod muse;

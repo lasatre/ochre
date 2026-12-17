@@ -214,11 +214,18 @@ pub struct Launch<'a> {
     pub ephemeral: bool,
     pub disable_extensions: bool,
     pub disable_tools: bool,
+    /// A prompt-suggestion copy: fork this snapshot into `session_dir`, with the guard extension.
+    pub fork: Option<&'a Path>,
+    pub session_dir: Option<&'a Path>,
+    pub guard: Option<&'a Path>,
 }
 
 /// T3's `buildPiRpcLaunch`: the arguments of `pi --mode rpc` for a session.
 pub fn launch_args(l: &Launch) -> Vec<String> {
     let mut user: Vec<String> = l.args.to_vec();
+    if l.session_dir.is_some() {
+        user = without_options(&user, &["--session-dir"], &[]);
+    }
     if l.disable_extensions {
         user = without_options(&user, &["--extension", "-e"], &[]);
     }
@@ -235,6 +242,14 @@ pub fn launch_args(l: &Launch) -> Vec<String> {
     } else if let Some(session) = l.session {
         args.push("--session".into());
         args.push(session.display().to_string());
+    }
+    if let (Some(dir), Some(snapshot)) = (l.session_dir, l.fork) {
+        args.extend([
+            "--session-dir".into(),
+            dir.display().to_string(),
+            "--fork".into(),
+            snapshot.display().to_string(),
+        ]);
     }
     args.extend(user);
     if l.probe && !args.iter().any(|a| a == "--offline") {
@@ -263,6 +278,9 @@ pub fn launch_args(l: &Launch) -> Vec<String> {
             args.push("--extension".into());
             args.push(shown);
         }
+    }
+    if let Some(guard) = l.guard {
+        args.extend(["--extension".into(), guard.display().to_string()]);
     }
     args
 }
@@ -750,6 +768,15 @@ impl OneShot {
         })
     }
 
+    /// A line to Pi that expects no response (an extension dialog's answer).
+    pub async fn send(&mut self, value: &Value) -> Result<(), String> {
+        self.stdin
+            .write_all(format!("{value}\n").as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        self.stdin.flush().await.map_err(|e| e.to_string())
+    }
+
     /// The next event Pi sends (anything that is not a response).
     pub async fn next_event(&mut self) -> Result<Value, String> {
         loop {
@@ -799,6 +826,213 @@ impl OneShot {
 }
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// T3's `T3_PI_CACHE_SESSION_ID_ENV`.
+pub const CACHE_SESSION_ID_ENV: &str = "OCHRE_PI_CACHE_SESSION_ID";
+
+/// T3's `PI_PROMPT_SUGGESTION_TIMEOUT`.
+const SUGGESTION_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Loaded into a prompt-suggestion copy of a session (T3's `PI_T3_SUGGESTION_GUARD_EXTENSION_SOURCE`):
+/// nothing the prediction asks for may run, and requests carry the live session's id, which
+/// providers like OpenAI key their cache on.
+const SUGGESTION_GUARD_SOURCE: &str = r#"const LIVE_SESSION_ID = process.env["OCHRE_PI_CACHE_SESSION_ID"];
+
+export default function ochreSuggestionGuard(pi) {
+  pi.on("tool_call", () => ({
+    block: true,
+    reason: "Tools are unavailable while predicting the next prompt.",
+  }));
+  if (!LIVE_SESSION_ID) return;
+  const own = (ctx) => ctx.sessionManager.getSessionId();
+  pi.on("before_provider_request", (event, ctx) =>
+    event.payload?.prompt_cache_key === own(ctx)
+      ? { ...event.payload, prompt_cache_key: LIVE_SESSION_ID }
+      : undefined,
+  );
+  pi.on("before_provider_headers", (event, ctx) => {
+    for (const [name, value] of Object.entries(event.headers)) {
+      if (value === own(ctx)) event.headers[name] = LIVE_SESSION_ID;
+    }
+  });
+}
+"#;
+
+/// T3's `PROMPT_SUGGESTION_INSTRUCTION`, sent to a copy of the session.
+pub const PROMPT_SUGGESTION_INSTRUCTION: &str = "Predict the human user's next message in their own words, under 20 words. Never mimic automatic notifications. If there's no clear follow-up, reply with nothing. Output only the message. Do not use tools.";
+
+/// A folder under the system's temp folder, removed on drop.
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new() -> Option<Self> {
+        let dir =
+            std::env::temp_dir().join(format!("ochre-pi-suggestion-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What a prediction copy of a session needs from the live one.
+pub struct SuggestionRequest<'a> {
+    pub binary: &'a Path,
+    pub extra: &'a [String],
+    pub env: &'a [(String, String)],
+    pub cwd: &'a Path,
+    /// The live session's file; the copy forks a snapshot of it.
+    pub session_file: &'a Path,
+    /// Ochre's own extension, so the copy loads what the live Pi does.
+    pub extension: Option<&'a Path>,
+    /// The live Pi's model (`provider/id`) and thinking level.
+    pub model: Option<&'a str>,
+    pub thinking: Option<&'a str>,
+}
+
+/// T3's `samplePromptSuggestion`: Pi has no native prediction, so a copy of the session answers
+/// one prompt. The copy loads what the live Pi does, so its request can reuse the turn's prompt
+/// cache, and a guard extension blocks every tool call before it runs. `None` when there is
+/// nothing to offer.
+pub async fn sample_suggestion(r: SuggestionRequest<'_>) -> Option<String> {
+    // Complete lines only: Pi repairs a torn last line by appending to the file it reads.
+    let bytes = std::fs::read(r.session_file).ok()?;
+    let end = bytes.iter().rposition(|b| *b == b'\n')?;
+    let live_id = std::str::from_utf8(&bytes[..=end])
+        .ok()
+        .and_then(|t| t.lines().next())
+        .and_then(|l| serde_json::from_str::<Value>(l).ok())
+        .and_then(|h| (h["type"] == "session").then(|| h["id"].as_str().map(str::to_owned))?);
+    let dir = ScratchDir::new()?;
+    let snapshot = dir.path().join("snapshot.jsonl");
+    std::fs::write(&snapshot, &bytes[..=end]).ok()?;
+    let guard = dir.path().join("suggestion-guard.ts");
+    std::fs::write(&guard, SUGGESTION_GUARD_SOURCE).ok()?;
+    let mut env = r.env.to_vec();
+    if let Some(id) = live_id {
+        env.push((CACHE_SESSION_ID_ENV.into(), id));
+    }
+    let work = async {
+        let mut shot = OneShot::start_with(
+            r.binary,
+            r.extra,
+            &env,
+            r.cwd,
+            Launch {
+                extension: r.extension,
+                fork: Some(&snapshot),
+                session_dir: Some(dir.path()),
+                guard: Some(&guard),
+                ..Default::default()
+            },
+        )
+        .await?;
+        if let Some(model) = r.model {
+            let inventory = shot
+                .request(json!({ "type": "get_available_models" }))
+                .await
+                .unwrap_or(Value::Null);
+            let reported = inventory["models"].as_array().cloned().unwrap_or_default();
+            let (provider, id) = resolve_slug(model, &reported)?;
+            shot.request(json!({ "type": "set_model", "provider": provider, "modelId": id }))
+                .await
+                .ok()?;
+        }
+        if let Some(level) = r.thinking {
+            let _ = shot
+                .request(json!({ "type": "set_thinking_level", "level": level }))
+                .await;
+        }
+        shot.request(json!({ "type": "prompt", "message": PROMPT_SUGGESTION_INSTRUCTION }))
+            .await
+            .ok()?;
+        let mut reply: Option<String> = None;
+        let mut streamed: std::collections::BTreeMap<u64, String> = Default::default();
+        loop {
+            let event = shot.next_event().await.ok()?;
+            match event["type"].as_str() {
+                Some("extension_ui_request")
+                    if matches!(
+                        event["method"].as_str(),
+                        Some("select" | "confirm" | "input" | "editor")
+                    ) =>
+                {
+                    // A dialog would wait for a user who never sees it.
+                    shot.send(
+                        &json!({ "type": "extension_ui_response", "id": event["id"], "cancelled": true }),
+                    )
+                    .await
+                    .ok()?;
+                }
+                Some("message_start") if event["message"]["role"] == "assistant" => {
+                    streamed.clear();
+                    reply = None;
+                }
+                Some("message_update") => {
+                    let update = &event["assistantMessageEvent"];
+                    let index = update["contentIndex"].as_u64().unwrap_or(0);
+                    match update["type"].as_str() {
+                        Some("text_start") => {
+                            streamed.insert(index, String::new());
+                        }
+                        Some("text_delta") => streamed
+                            .entry(index)
+                            .or_default()
+                            .push_str(update["delta"].as_str().unwrap_or_default()),
+                        Some("text_end") => {
+                            streamed.insert(
+                                index,
+                                update["content"].as_str().unwrap_or_default().to_owned(),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                Some("message_end") if event["message"]["role"] == "assistant" => {
+                    // Extensions can edit the final message after Pi streams the model's reply.
+                    reply = (event["message"]["stopReason"] == "stop").then(|| {
+                        if streamed.is_empty() {
+                            event["message"]["content"]
+                                .as_array()
+                                .map(|parts| {
+                                    parts
+                                        .iter()
+                                        .filter_map(|p| p["text"].as_str())
+                                        .collect::<String>()
+                                })
+                                .unwrap_or_default()
+                        } else {
+                            streamed.values().cloned().collect()
+                        }
+                    });
+                    streamed.clear();
+                }
+                Some("agent_settled") => break,
+                _ => {}
+            }
+        }
+        reply
+    };
+    let text = tokio::time::timeout(SUGGESTION_TIMEOUT, work)
+        .await
+        .ok()??;
+    // Stripping ANSI alone would leave any decorated extension text in the suggestion.
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+    {
+        return None;
+    }
+    crate::prompt_suggestion::offerable(&text)
+}
 
 /// T3's `PiTextGeneration`: one prompt in an ephemeral Pi with no extensions and no tools, whose
 /// last assistant text is returned. `model` is `provider/id` or `default`.

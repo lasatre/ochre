@@ -169,6 +169,14 @@ impl Translator {
         self.session.as_deref()
     }
 
+    /// The model slug and thinking level the live Pi runs with.
+    pub fn applied(&self) -> (Option<&str>, Option<&str>) {
+        (
+            self.applied_model.as_deref(),
+            self.applied_thinking.as_deref(),
+        )
+    }
+
     pub fn take_fatal(&mut self) -> Option<String> {
         self.fatal.take()
     }
@@ -1370,6 +1378,11 @@ struct Session {
     deadline: Option<tokio::time::Instant>,
     abort_by: Option<tokio::time::Instant>,
     out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
+    /// The turn running and whether a prediction may follow it: not a continuation or a slash
+    /// command, which the user does not carry on from.
+    predictable: Option<(TurnId, bool)>,
+    /// The latest prediction; a newer turn supersedes it.
+    sampler: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Session {
@@ -1411,6 +1424,11 @@ impl Session {
                 Action::Write(v) => self.write(&v).await,
                 Action::Out(SessionOutput::TurnFinished { turn_id, status }) => {
                     self.abort_by = None;
+                    if status == TurnStatus::Completed
+                        && self.predictable == Some((turn_id.clone(), true))
+                    {
+                        self.predict(turn_id.clone());
+                    }
                     self.send(SessionOutput::TurnFinished {
                         turn_id: turn_id.clone(),
                         status,
@@ -1442,6 +1460,63 @@ impl Session {
                 Action::Out(o) => self.send(o),
             }
         }
+    }
+
+    /// T3's `runPromptSampler`: a copy of the session predicts the next message while the user
+    /// reads the reply.
+    fn predict(&mut self, turn_id: TurnId) {
+        let Some(session_file) = self.tr.session_file().map(std::path::PathBuf::from) else {
+            return;
+        };
+        let (model, thinking) = self.tr.applied();
+        let (model, thinking) = (model.map(str::to_owned), thinking.map(str::to_owned));
+        let config = self.config.clone();
+        let out = self.out.clone();
+        if let Some(old) = self.sampler.take() {
+            old.abort();
+        }
+        self.sampler = Some(tokio::spawn(async move {
+            let dir = config
+                .attachments
+                .parent()
+                .unwrap_or(&config.cwd)
+                .join("pi");
+            let instructions = config.tools.ochre.as_ref().map_or_else(
+                || crate::thread_mcp::instructions(false),
+                |o| o.instructions(false),
+            );
+            let extension = wire::materialize_extension(&dir, &instructions).ok();
+            let mcp = config
+                .tools
+                .ochre
+                .as_ref()
+                .map(|o| (o.url.as_str(), o.authorization.as_str()));
+            // Approvals would wait on a user no one asks; the guard blocks every call instead.
+            let env = wire::launch_env(
+                &config.env,
+                extension.as_deref(),
+                PermissionMode::FullAccess,
+                mcp,
+            );
+            let Some(text) = wire::sample_suggestion(wire::SuggestionRequest {
+                binary: &config.binary,
+                extra: &config.extra_args,
+                env: &env,
+                cwd: &config.cwd,
+                session_file: &session_file,
+                extension: extension.as_deref(),
+                model: model.as_deref(),
+                thinking: thinking.as_deref(),
+            })
+            .await
+            else {
+                return;
+            };
+            let _ = out.send((
+                config.thread_id.clone(),
+                SessionOutput::PromptSuggestion { turn_id, text },
+            ));
+        }));
     }
 
     /// The arguments and environment of this session's Pi, and its extension.
@@ -1562,6 +1637,15 @@ impl Session {
                 let _ = out.send((id.clone(), o));
             })
             .await;
+        if let Some(old) = self.sampler.take() {
+            old.abort();
+        }
+        self.predictable = Some((
+            turn_id.clone(),
+            self.config.prompt_suggestions
+                && !text.trim_start().starts_with('/')
+                && !text.starts_with(crate::RESUME_PROMPT),
+        ));
         let (message, images) = user_input(&self.config, &text);
         let actions = self.tr.prompt(turn_id.clone(), &message, &images);
         self.send(SessionOutput::TurnStarted(turn_id));
@@ -1582,6 +1666,8 @@ async fn run(
         deadline: None,
         abort_by: None,
         out,
+        predictable: None,
+        sampler: None,
     };
     loop {
         // Start the process (and the handshake) once a turn needs it.
@@ -1703,6 +1789,9 @@ async fn run(
                 }
             }
         }
+    }
+    if let Some(sampler) = s.sampler.take() {
+        sampler.abort();
     }
     s.fail_all("The session stopped.".to_owned());
 }

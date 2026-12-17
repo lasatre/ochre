@@ -217,6 +217,11 @@ pub struct Translator {
     step_calls: std::collections::HashSet<String>,
     /// Devin runs its commands in terminals the client keeps.
     terminals: Option<super::acp_terminals::Terminals>,
+    /// Advertise `session.promptSuggestions` (T3's Labs setting), so the agent may predict.
+    suggestions: bool,
+    /// The last prompt sent: its turn, the session it went to, and whether it was a continuation.
+    /// A suggestion is offered only against it.
+    last_prompted: Option<(TurnId, String, bool)>,
 }
 
 impl Translator {
@@ -262,6 +267,8 @@ impl Translator {
             plan_row: None,
             step_calls: Default::default(),
             terminals: None,
+            suggestions: config.prompt_suggestions,
+            last_prompted: None,
         }
     }
 
@@ -318,6 +325,10 @@ impl Translator {
             }
             _ => {}
         }
+        if self.suggestions {
+            // Agents read client capabilities once at initialize, so the setting reaches new sessions.
+            v["params"]["clientCapabilities"]["session"] = json!({ "promptSuggestions": {} });
+        }
         if let Some(meta) = &self.profile.initialize_meta {
             v["params"]["_meta"] = meta.clone();
         }
@@ -371,6 +382,11 @@ impl Translator {
     /// [`Translator::prompt`], with blocks after the text (attachments the agent takes inline).
     pub fn prompt_with(&mut self, turn_id: TurnId, text: &str, extra: Vec<Value>) -> Option<Value> {
         let session_id = self.session_id.clone()?;
+        self.last_prompted = Some((
+            turn_id.clone(),
+            session_id.clone(),
+            text.starts_with(crate::RESUME_PROMPT),
+        ));
         self.turn = Some(turn_id.clone());
         self.text = None;
         self.thought = None;
@@ -572,6 +588,35 @@ impl Translator {
         }))
     }
 
+    /// T3's `offerPromptSuggestion`: offered only against the last prompt of the session, and not
+    /// for a continuation. Accepting inserts plain text, so only a text-only suggestion counts;
+    /// each update replaces the list, so one with nothing offerable withdraws the last (empty text).
+    fn on_suggestions(&mut self, params: &Value) -> Vec<Action> {
+        let Some((turn_id, session, false)) = self.last_prompted.clone() else {
+            return vec![];
+        };
+        if !self.suggestions || params["sessionId"].as_str() != Some(session.as_str()) {
+            return vec![];
+        }
+        let text = params["update"]["suggestions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["prompt"].as_array())
+            .find(|blocks| blocks.iter().all(|b| b["type"] == "text"))
+            .map(|blocks| {
+                blocks
+                    .iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        vec![Action::Out(SessionOutput::PromptSuggestion {
+            turn_id,
+            text,
+        })]
+    }
+
     fn on_notification(&mut self, method: &str, params: &Value, now: Millis) -> Vec<Action> {
         // Copilot holds a prompt open while a background shell runs; its idle event ends the
         // turn (T3's `assistant.idle`).
@@ -618,6 +663,10 @@ impl Translator {
         if method != "session/update" {
             tracing::debug!(method, "acp: ignored notification");
             return vec![];
+        }
+        // The prediction follows the prompt's response, so it comes with no turn open.
+        if params["update"]["sessionUpdate"] == "prompt_suggestions_update" {
+            return self.on_suggestions(params);
         }
         // Updates without an open turn are replayed history or idle chatter; the engine already
         // has those items.
@@ -2651,6 +2700,87 @@ mod tests {
         let turn = TurnId::new();
         let prompt = tr.prompt(turn.clone(), "hi").unwrap();
         (tr, turn, prompt)
+    }
+
+    fn suggestion_update(session: &str, prompts: Value) -> Value {
+        json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session,
+            "update": { "sessionUpdate": "prompt_suggestions_update", "suggestions": prompts } } })
+    }
+
+    fn suggested(actions: &[Action]) -> Vec<(&TurnId, &str)> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Out(SessionOutput::PromptSuggestion { turn_id, text }) => {
+                    Some((turn_id, text.as_str()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn prompt_suggestions_are_advertised_only_when_the_setting_is_on() {
+        let mut tr = Translator::new(&config(None));
+        assert!(tr.begin()["params"]["clientCapabilities"]["session"].is_null());
+        let mut on = config(None);
+        on.prompt_suggestions = true;
+        let mut tr = Translator::new(&on);
+        assert_eq!(
+            tr.begin()["params"]["clientCapabilities"]["session"],
+            json!({ "promptSuggestions": {} })
+        );
+    }
+
+    #[test]
+    fn a_prompt_suggestion_is_offered_against_the_last_prompt_and_replaced_by_the_next_list() {
+        let mut on = config(None);
+        on.prompt_suggestions = true;
+        let mut tr = Translator::new(&on);
+        tr.session_id = Some("s".into());
+        let turn = TurnId::new();
+        let prompt = tr.prompt(turn.clone(), "hi").unwrap();
+        tr.on_line(
+            &json!({ "jsonrpc": "2.0", "id": prompt["id"], "result": { "stopReason": "end_turn" } })
+                .to_string(),
+            1,
+        );
+        // It arrives after the prompt's response, with no turn open; a resource link is skipped.
+        let list = json!([
+            { "prompt": [{ "type": "resource_link", "uri": "file:///a", "name": "a" }] },
+            { "prompt": [{ "type": "text", "text": "Run the " }, { "type": "text", "text": "tests" }] },
+        ]);
+        let out = tr.on_line(&suggestion_update("s", list).to_string(), 2);
+        assert_eq!(suggested(&out), vec![(&turn, "Run the tests")]);
+        // Another session's update is not ours; a list with nothing offerable withdraws the last.
+        assert!(
+            suggested(&tr.on_line(&suggestion_update("other", json!([])).to_string(), 3))
+                .is_empty()
+        );
+        let out = tr.on_line(&suggestion_update("s", json!([])).to_string(), 4);
+        assert_eq!(suggested(&out), vec![(&turn, "")]);
+    }
+
+    #[test]
+    fn no_prompt_suggestion_follows_a_continuation_or_when_the_setting_is_off() {
+        let update = suggestion_update(
+            "s",
+            json!([{ "prompt": [{ "type": "text", "text": "More" }] }]),
+        );
+        let mut on = config(None);
+        on.prompt_suggestions = true;
+        let mut tr = Translator::new(&on);
+        tr.session_id = Some("s".into());
+        tr.prompt(
+            TurnId::new(),
+            &format!("{}\nkeep going", crate::RESUME_PROMPT),
+        )
+        .unwrap();
+        assert!(suggested(&tr.on_line(&update.to_string(), 1)).is_empty());
+        let mut tr = Translator::new(&config(None));
+        tr.session_id = Some("s".into());
+        tr.prompt(TurnId::new(), "hi").unwrap();
+        assert!(suggested(&tr.on_line(&update.to_string(), 1)).is_empty());
     }
 
     fn items(actions: &[Action]) -> Vec<&Item> {

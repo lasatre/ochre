@@ -16,6 +16,8 @@
 //! - `hang`: waits for `abort` (ends aborted) or a steering message (echoes it, then ends).
 //! - `/ochre-service-tier <id>`: the extension's command: remembers the tier, no agent run.
 //! - `/compact` (the `compact` command): a compaction.
+//! - the prompt-suggestion prompt (`Predict the human user's next message`): replies
+//!   `OCHRE_FAKE_PI_SUGGESTION` when set (the prediction copy started with `--fork`).
 //! - anything else (with `OCHRE_FAKE_PI_REPLY` set: that text): replies `echo: <prompt> [model=.. thinking=.. tier=.. turns=N]`.
 //!
 //! `OCHRE_FAKE_PI_LOG=<file>` appends the arguments, the environment's Ochre variables and every
@@ -374,6 +376,7 @@ impl Fake {
         }
         let mut message = json!({ "role": "assistant", "provider": self.model.0, "model": self.model.1,
             "usage": { "input": 40, "output": 10, "cacheRead": 5, "cacheWrite": 0, "totalTokens": 55 } });
+        message["stopReason"] = json!("stop");
         if let Some(e) = error {
             message["stopReason"] = json!("error");
             message["errorMessage"] = json!(e);
@@ -576,6 +579,12 @@ impl Fake {
                         emit(&json!({ "type": "message_end", "message": { "role": "assistant" } }));
                         self.assistant(&format!("steered: {steer}"), None, None);
                     }
+                }
+                _ if text.starts_with("Predict the human user's next message")
+                    && std::env::var_os("OCHRE_FAKE_PI_SUGGESTION").is_some() =>
+                {
+                    let reply = std::env::var("OCHRE_FAKE_PI_SUGGESTION").unwrap_or_default();
+                    self.assistant(&reply, None, None);
                 }
                 _ => {
                     let tier = self.tier.clone().unwrap_or_else(|| "-".into());

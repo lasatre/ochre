@@ -904,3 +904,42 @@ async fn usage_reads_the_session_folder_a_launch_argument_names() {
         pi.1
     );
 }
+
+#[tokio::test]
+async fn a_copy_of_the_session_predicts_the_next_message_when_the_setting_is_on() {
+    let e = env_with(&[("OCHRE_FAKE_PI_SUGGESTION", "Now add tests for it")], &[]).await;
+    // Off by default: one Pi, no copy.
+    let (thread, _) = e.launch("hi").await;
+    assert_eq!(e.ochre.prompt_suggestion(&thread), None);
+    assert!(e.starts().iter().all(|a| !a.contains(&"--fork".to_owned())));
+
+    let mut settings = e.ochre.settings();
+    settings.prompt_suggestions = true;
+    e.ochre.update_settings(settings).unwrap();
+    let (thread, _) = e.launch("hi again").await;
+    e.until("a suggestion", |e| {
+        e.ochre.prompt_suggestion(&thread).is_some()
+    })
+    .await;
+    let suggestion = e.ochre.prompt_suggestion(&thread).unwrap();
+    assert_eq!(suggestion.text, "Now add tests for it");
+    assert_eq!(suggestion.turn_id, e.last_turn(&thread).id);
+    // The copy forked a snapshot of the session and loaded the guard that blocks tools.
+    let copy = e
+        .starts()
+        .into_iter()
+        .find(|a| a.contains(&"--fork".to_owned()))
+        .expect("a copy started");
+    assert!(
+        copy.iter().any(|a| a.ends_with("suggestion-guard.ts")),
+        "{copy:?}"
+    );
+    // The copy was asked once; the live Pi's own timeline holds only the user's turn.
+    assert_eq!(e.texts(&thread).len(), 1);
+
+    // A slash command is not conversation to carry on from.
+    let before = e.starts().len();
+    e.send(&thread, "/compact").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(e.starts().len(), before);
+}
