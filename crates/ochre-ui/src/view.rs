@@ -2244,7 +2244,10 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
             ..
         } => {
             let command = input.get("command").and_then(serde_json::Value::as_str);
-            let mut detail = command.map_or_else(|| pretty_json(input), str::to_owned);
+            let mut detail = command.map_or_else(
+                || pretty_json(input),
+                |c| crate::command_label::with_visible_control_characters(c.trim()),
+            );
             match output {
                 Some(output) if !output.trim().is_empty() => {
                     detail.push_str("\n\n");

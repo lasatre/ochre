@@ -2,11 +2,15 @@
 //! each call's kind and label, a group's summary ("Ran 2 commands and read 1 file"), and which
 //! calls a visibility setting hides.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use ochre_core::{Item, ItemKind};
 use ochre_i18n::t;
 use ochre_wire::settings::{HiddenTools, ToolCalls};
 use serde_json::Value;
 
+use crate::command_label;
 use crate::icons;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,9 +87,48 @@ fn file_of(item: &Item) -> Option<String> {
     }
 }
 
-/// The command's program, for T3's live label "Running git".
-fn program(command: &str) -> &str {
-    command.split_whitespace().next().unwrap_or(command)
+thread_local! {
+    static PROGRAMS: RefCell<HashMap<String, Option<String>>> = RefCell::new(HashMap::new());
+    static DISPLAYS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+}
+
+/// Rows are drawn every frame and T3's parser reads the whole script, so each command is read once.
+fn memoized<T: Clone>(
+    cache: &'static std::thread::LocalKey<RefCell<HashMap<String, T>>>,
+    command: &str,
+    read: impl FnOnce(&str) -> T,
+) -> T {
+    if let Some(hit) = cache.with(|c| c.borrow().get(command).cloned()) {
+        return hit;
+    }
+    let value = read(command);
+    cache.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() >= 512 {
+            c.clear();
+        }
+        c.insert(command.to_owned(), value.clone());
+    });
+    value
+}
+
+/// The command's program, for T3's live label "Running git"; none when the command names no
+/// program worth showing (shell syntax, a lookup), which T3 words "Running command".
+fn program(command: &str) -> Option<String> {
+    memoized(&PROGRAMS, command, |c| {
+        command_label::command_program_name(c, cfg!(windows))
+    })
+}
+
+/// A command as its row shows it: the script inside a shell wrapper, on one line as T3's
+/// single-line row folds the script's newlines.
+fn command_text(command: &str) -> String {
+    memoized(&DISPLAYS, command, |c| {
+        command_label::command_display_text(c)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
 }
 
 /// The page a browser tool worked on: T3's `toolIcon` (`{"_tag": "website", "pageUrl"}`) in the
@@ -139,9 +182,7 @@ pub(crate) fn label(item: &Item) -> String {
         return label;
     }
     let detail = match kind(item) {
-        Some(Kind::Command) => {
-            input_str(input, "command").map(|c| c.lines().next().unwrap_or(c).to_owned())
-        }
+        Some(Kind::Command) => input_str(input, "command").map(command_text),
         Some(Kind::Read | Kind::Edit) => file_of(item).map(|f| file_name(&f).to_owned()),
         Some(Kind::CodeSearch) => input_str(input, "pattern")
             .or_else(|| input_str(input, "path"))
@@ -171,17 +212,42 @@ pub(crate) fn live_label(item: &Item) -> String {
     if let Some(label) = crate::tool_sentences::row_label(item) {
         return label;
     }
-    let subject = match kind(item) {
-        Some(Kind::Command) => input_str(input, "command").map(program).unwrap_or(name),
-        _ => name,
-    }
-    .to_owned();
-    if !finished(item) {
-        t!("Running {subject}", subject = subject)
+    let command = match kind(item) {
+        Some(Kind::Command) => input_str(input, "command").filter(|c| !c.trim().is_empty()),
+        _ => None,
+    };
+    let status = if !finished(item) {
+        Status::Running
     } else if failed(item) {
-        t!("Failed {subject}", subject = subject)
+        Status::Failed
     } else {
-        t!("Ran {subject}", subject = subject)
+        Status::Ran
+    };
+    match command.map(program) {
+        Some(None) => match status {
+            Status::Running => t!("Running command"),
+            Status::Failed => t!("Failed command"),
+            Status::Ran => t!("Ran command"),
+        },
+        Some(Some(program)) => status.with(&program),
+        None => status.with(name),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Status {
+    Running,
+    Failed,
+    Ran,
+}
+
+impl Status {
+    fn with(self, program: &str) -> String {
+        match self {
+            Status::Running => t!("Running {program}", program = program),
+            Status::Failed => t!("Failed {program}", program = program),
+            Status::Ran => t!("Ran {program}", program = program),
+        }
     }
 }
 
@@ -545,6 +611,38 @@ mod tests {
             false,
         );
         assert_eq!(label(&read), "Read main.rs");
+    }
+
+    #[test]
+    fn a_shell_wrapper_shows_its_script_and_names_the_program_inside() {
+        let wrapped = |command: &str, output: Option<&str>, is_error: bool| {
+            tool("Bash", json!({ "command": command }), output, is_error)
+        };
+        let call = wrapped("bash -lc 'cd app && git status\ngit diff'", None, false);
+        assert_eq!(label(&call), "cd app && git status git diff");
+        assert_eq!(live_label(&call), "Running git");
+        let done = wrapped("zsh -lc 'CI=1 vp test run'", Some(""), false);
+        assert_eq!(label(&done), "CI=1 vp test run");
+        assert_eq!(live_label(&done), "Ran vp");
+        let failed = wrapped("cmd /c \"npm test\"", Some("x"), true);
+        assert_eq!(label(&failed), "npm test");
+        assert_eq!(live_label(&failed), "Failed npm");
+    }
+
+    #[test]
+    fn a_command_without_a_program_is_just_a_command() {
+        let lookup = |output: Option<&str>, is_error: bool| {
+            tool(
+                "Bash",
+                json!({"command": "command -v git"}),
+                output,
+                is_error,
+            )
+        };
+        assert_eq!(live_label(&lookup(None, false)), "Running command");
+        assert_eq!(live_label(&lookup(Some(""), false)), "Ran command");
+        assert_eq!(live_label(&lookup(Some("x"), true)), "Failed command");
+        assert_eq!(label(&lookup(None, false)), "command -v git");
     }
 
     #[test]
