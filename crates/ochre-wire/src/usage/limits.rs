@@ -95,7 +95,8 @@ pub fn duration(ms: i64) -> String {
     } else if h > 0 {
         format!("{h}h {m}m")
     } else {
-        format!("{m}m")
+        // Time still left under a minute counts as a minute: a countdown never reads "0m" early.
+        format!("{}m", if ms > 0 { m.max(1) } else { 0 })
     }
 }
 

@@ -107,12 +107,16 @@ fn claude(v: &Value, out: &mut Vec<Record>) {
         Speed::Standard
     };
     let session = v["sessionId"].as_str().unwrap_or_default().to_owned();
-    let totals = |u: &Value| Totals {
-        uncached_input: count(&u["input_tokens"]),
-        cached_input: count(&u["cache_read_input_tokens"]),
-        cache_creation: count(&u["cache_creation_input_tokens"]),
-        output: count(&u["output_tokens"]),
-        reasoning: 0,
+    // Thinking tokens are folded into the output; recent transcripts break them out (T3 #55115).
+    let totals = |u: &Value| {
+        let output = count(&u["output_tokens"]);
+        Totals {
+            uncached_input: count(&u["input_tokens"]),
+            cached_input: count(&u["cache_read_input_tokens"]),
+            cache_creation: count(&u["cache_creation_input_tokens"]),
+            output,
+            reasoning: output.min(count(&u["output_tokens_details"]["thinking_tokens"])),
+        }
     };
     out.push(Record {
         provider: Provider::Claude,
@@ -577,7 +581,12 @@ fn grok(v: &Value, out: &mut Vec<Record>) {
             reasoning: output.min(count(&t["reasoningTokens"])),
         }
     };
-    let ticks = |t: &Value| t["costUsdTicks"].as_f64().filter(|n| n.is_finite());
+    // One check decides whether a cost was reported, so a split cannot count a model both ways.
+    let ticks = |t: &Value| {
+        t["costUsdTicks"]
+            .as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.0)
+    };
     let mut entries: Vec<(String, &Value)> = usage["modelUsage"]
         .as_object()
         .map(|m| m.iter().map(|(k, v)| (k.clone(), v)).collect())
@@ -816,6 +825,30 @@ mod tests {
         assert_eq!(recs[0].cache_1h, 15085);
         assert_eq!(recs[1].model, "claude-fable-5-2");
         assert_eq!(recs[1].dedupe.as_deref(), Some("msg_1:req_1:advisor:0"));
+    }
+
+    #[test]
+    fn claude_thinking_tokens_are_split_out_of_the_output() {
+        let line = r#"{"type":"assistant","timestamp":"2026-11-17T07:27:58.032Z","sessionId":"s1","message":{"id":"m","model":"claude-opus-5-5","usage":{"input_tokens":2,"output_tokens":71,"output_tokens_details":{"thinking_tokens":40}}}}"#;
+        let (recs, _) = run(Provider::Claude, &[line]);
+        assert_eq!((recs[0].totals.output, recs[0].totals.reasoning), (71, 40));
+        let over = line.replace("40", "900");
+        let (recs, _) = run(Provider::Claude, &[over.as_str()]);
+        assert_eq!(recs[0].totals.reasoning, 71, "never more than the output");
+    }
+
+    #[test]
+    fn a_grok_cost_below_zero_is_not_a_reported_cost() {
+        let line = r#"{"params":{"sessionId":"g1","_meta":{"agentTimestampMs":1793044805624},"update":{"sessionUpdate":"turn_completed","prompt_id":"p1","usage":{"inputTokens":300,"outputTokens":30,"costUsdTicks":30000000000,"modelUsage":{"grok-4":{"inputTokens":200,"outputTokens":20,"costUsdTicks":-5},"grok-mini":{"inputTokens":100,"outputTokens":10}}}}}}"#;
+        let (recs, _) = run(Provider::Grok, &[line]);
+        let cost = |m: &str| {
+            recs.iter()
+                .find(|r| r.model == m)
+                .and_then(|r| r.reported_cost)
+        };
+        // Both models share the turn's 3 dollars by tokens, none counted twice.
+        let total = cost("grok-4").unwrap_or(0.0) + cost("grok-mini").unwrap_or(0.0);
+        assert!((total - 3.0).abs() < 1e-9, "{total}");
     }
 
     #[test]

@@ -186,7 +186,8 @@ fn resolve_alias(aliases: &BTreeMap<String, String>, model: &str) -> Option<Stri
 
 // ---- The scan cache ----
 
-const CACHE_VERSION: u32 = 1;
+/// 2: Claude thinking tokens and Grok costs below zero (T3 #55115, #57725).
+const CACHE_VERSION: u32 = 2;
 /// Files older than the window start (less this slack) are not read.
 const MTIME_SLACK_MS: i64 = 36 * 3_600_000;
 
@@ -258,7 +259,7 @@ impl ScanCache {
         let Some(stored) = std::fs::read(cache_path(home))
             .ok()
             .and_then(|b| serde_json::from_slice::<StoredCache>(&b).ok())
-            .filter(|c| c.version == CACHE_VERSION)
+            .filter(|c| c.version == CACHE_VERSION || c.version == 1)
         else {
             return ScanCache::default();
         };
@@ -283,6 +284,10 @@ impl ScanCache {
             cache_1h: r.8,
             model_calls: r.9.max(1),
         };
+        // An older cache keeps its history, but the files whose reading changed are read again.
+        let reread = |f: &StoredFile| {
+            stored.version < CACHE_VERSION && matches!(f.p, Provider::Claude | Provider::Grok)
+        };
         ScanCache {
             files: stored
                 .files
@@ -291,7 +296,7 @@ impl ScanCache {
                     (
                         PathBuf::from(path),
                         FileEntry {
-                            size: f.s,
+                            size: if reread(f) { u64::MAX } else { f.s },
                             mtime: f.m,
                             provider: Some(f.p),
                             records: f.r.iter().map(|r| thaw(f.p, r)).collect(),

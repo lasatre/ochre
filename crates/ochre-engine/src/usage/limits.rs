@@ -504,6 +504,8 @@ mod tests {
         );
         assert_eq!(resets_in(&w, 0).as_deref(), Some("resets in 3h 0m"));
         assert_eq!(duration(2 * 86_400_000 + 3_600_000), "2d 1h");
+        assert_eq!(duration(30_000), "1m", "the last minute never reads 0m");
+        assert_eq!(duration(0), "0m");
         let good = Limits {
             windows: vec![w],
             ..Default::default()
