@@ -311,6 +311,8 @@ struct Inner {
     prompt_suggestions: Mutex<Vec<(ThreadId, PromptSuggestion)>>,
     /// The latest provider CLI versions found, by the URL they came from.
     latest_versions: Mutex<crate::provider_updates::LatestCache>,
+    /// Per provider, the release automatic updates are waiting out and its attempts.
+    auto_updates: Mutex<HashMap<ProviderKind, crate::provider_updates::SeenRelease>>,
     catalog_probing: std::sync::atomic::AtomicBool,
     /// OpenCode's model display names, once probed.
     /// What each ACP agent's `session/new` offered: its models and session options.
@@ -478,6 +480,7 @@ impl Ochre {
                 catalog: Mutex::new(None),
                 prompt_suggestions: Mutex::new(Vec::new()),
                 latest_versions: Mutex::new(Default::default()),
+                auto_updates: Mutex::new(HashMap::new()),
                 catalog_probing: std::sync::atomic::AtomicBool::new(false),
                 acp_registry: Mutex::new(crate::acp_registry::Source::from_env()),
                 acp_auth: Default::default(),
@@ -550,6 +553,7 @@ impl Ochre {
         ochre.start_settle_schedule();
         ochre.start_acp_updates();
         ochre.start_usage_limits();
+        ochre.start_provider_auto_update();
         ochre.sync_keybindings();
         // Windows holding a copy of the rules learn of an edit to the file, which nothing else
         // would look for once they stop asking.
@@ -4150,29 +4154,55 @@ impl Ochre {
     }
 
     /// T3's "Before the cache expires": two minutes before an idle Claude thread over 200,000
-    /// tokens loses its prompt cache, compact it, unless anything changed or it should rest.
+    /// tokens loses its prompt cache, compact it, unless anything changed or it should rest. A
+    /// scheduled task that continues the thread and fires again only after the cache expires
+    /// compacts right after its run, while the cache is warm, whatever the mode but Never
+    /// (T3 #51064).
     fn schedule_idle_compaction(&self, thread_id: &ThreadId) {
         const LEAD_MS: Millis = 2 * 60_000;
         let now = provider::now_ms();
         let mode = self
             .settings()
             .idle_compaction_for(ProviderKind::ClaudeCode);
+        if mode == crate::settings::IdleCompactionMode::Off {
+            return;
+        }
+        let next_scheduled = self.read(|s| {
+            let id = s
+                .turns_of(thread_id)
+                .max_by_key(|t| t.created_at)?
+                .scheduled_task_id
+                .clone()?;
+            let task = self.scheduled_task(&id)?;
+            (task.enabled
+                && task.thread_id.as_ref() == Some(thread_id)
+                && task.thread_mode == crate::scheduled_tasks::ThreadMode::Continue)
+                .then_some(task.next_run_at)
+                .flatten()
+        });
         let Some((expires, at)) = self.read(|s| {
             let t = s.threads.get(thread_id)?;
             let c = t.context.as_ref()?;
-            let on = t.provider == ProviderKind::ClaudeCode
-                && mode == crate::settings::IdleCompactionMode::BeforeCacheExpires
-                && c.used >= 200_000;
+            let on = t.provider == ProviderKind::ClaudeCode && c.used >= 200_000;
             on.then_some((c.at + c.cache_ttl_ms? as Millis, c.at))
         }) else {
             return;
         };
+        // The next scheduled run would miss the cache, so compact while it is warm.
+        let compact_now = next_scheduled.is_some_and(|next| next > expires);
+        if !compact_now && mode != crate::settings::IdleCompactionMode::BeforeCacheExpires {
+            return;
+        }
         if now >= expires {
             return;
         }
         let (ochre, thread_id) = (self.clone(), thread_id.clone());
         self.inner.runtime.spawn(async move {
-            let wait = u64::try_from(expires - LEAD_MS - provider::now_ms()).unwrap_or(0);
+            let wait = if compact_now {
+                0
+            } else {
+                u64::try_from(expires - LEAD_MS - provider::now_ms()).unwrap_or(0)
+            };
             tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
             let now = provider::now_ms();
             let due = ochre.read(|s| {
@@ -5785,6 +5815,107 @@ impl Ochre {
                 latest,
                 command: updates::command_line(&program, &args),
             }))
+    }
+
+    /// Whether a provider CLI may be in use: a turn running or queued, including one waiting on
+    /// a person. Unlike keep-awake, a pull request watch does not count (T3's
+    /// `hasProviderWork`). Other Ochre homes on this machine are not asked (T3 shares a lease
+    /// directory between its servers).
+    fn provider_work(&self) -> bool {
+        self.read(|s| {
+            s.turns.values().any(|t| t.status.is_open())
+                || s.requests.values().any(|r| r.decision.is_none())
+        })
+    }
+
+    /// T3's automatic CLI updates: every 30 minutes, the first after 5 so start-up's provider
+    /// probes are done.
+    pub(crate) fn start_provider_auto_update(&self) {
+        let ochre = self.clone();
+        self.inner.runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+            loop {
+                ochre
+                    .provider_auto_update_sweep(provider::now_ms() as u64)
+                    .await;
+                tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+            }
+        });
+    }
+
+    /// One pass of the automatic updates (T3's `ProviderAutoUpdate.sweep`): with the setting and
+    /// the update checks on and no agent working, a provider whose latest release has been the
+    /// latest for a day is updated. A failed install is tried once more, a day later.
+    #[doc(hidden)]
+    pub async fn provider_auto_update_sweep(&self, now: u64) {
+        let eligible = || {
+            let settings = self.settings();
+            settings.auto_update_providers
+                && settings.provider_update_checks
+                && !self.provider_work()
+        };
+        if !eligible() {
+            return;
+        }
+        for kind in [
+            ProviderKind::ClaudeCode,
+            ProviderKind::Codex,
+            ProviderKind::Muse,
+        ] {
+            let Ok(Some(update)) = self.provider_update(kind, false).await else {
+                continue;
+            };
+            // An install Ochre cannot update itself is left alone, as T3 leaves a pinned or
+            // manually installed CLI.
+            if update.command.is_empty() {
+                continue;
+            }
+            let go = {
+                let mut seen = self
+                    .inner
+                    .auto_updates
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if seen.get(&kind).is_none_or(|r| r.version != update.latest) {
+                    // Whenever the latest release changes, or comes back, its day starts again.
+                    seen.insert(
+                        kind,
+                        crate::provider_updates::SeenRelease {
+                            version: update.latest.clone(),
+                            install_at: now + crate::provider_updates::DAY_MS,
+                            attempts: 0,
+                        },
+                    );
+                }
+                seen.get(&kind)
+                    .is_some_and(|r| now >= r.install_at && r.attempts < 2)
+            };
+            if !go {
+                continue;
+            }
+            if !eligible() {
+                return;
+            }
+            let result = self.update_provider(kind).await;
+            match &result {
+                Ok(()) => {
+                    tracing::info!(provider = ?kind, version = %update.latest, "updated a provider CLI")
+                }
+                Err(e) => {
+                    tracing::warn!(provider = ?kind, error = %e, "automatic provider update failed")
+                }
+            }
+            if let Some(r) = self
+                .inner
+                .auto_updates
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(&kind)
+            {
+                r.attempts += 1;
+                r.install_at = now + crate::provider_updates::DAY_MS;
+            }
+        }
     }
 
     /// Runs the install's update command and checks that the version moved (T3's "Update now").

@@ -539,7 +539,7 @@ fn task_row(state: &AppState, t: &ScheduledTask, now: Millis, kit: &Kit) -> El {
             |at| t!("Next run {time}", time = until(at, now)),
         )
     };
-    let badge = match t.last_run_status {
+    let badge = match t.reported_status() {
         RunStatus::Never => None,
         RunStatus::Running => Some((
             t!("Running", context = "scheduled task run status"),

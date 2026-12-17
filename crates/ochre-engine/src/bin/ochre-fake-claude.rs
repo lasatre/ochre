@@ -11,6 +11,7 @@
 //! - `stream:<chunks>[:<ms>]`: streams a reply of that many text deltas (a word each, `ms` apart,
 //!   2 by default) and ends the turn, for watching a long reply arrive.
 //! - `bulk:<n>`: shows `n` tool calls with 200 bytes of output each in one turn, a long thread in one send.
+//! - `quiet`: ends the turn with no reply at all.
 //! - `fail`: ends the turn with an error result.
 //! - `OCHRE_FAKE_CLAUDE_FAIL_FORK=1`: `--fork-session` exits at once, the way a missing session does.
 //! - `hang`: waits until it receives an interrupt.
@@ -567,6 +568,9 @@ impl Fake {
                 );
             }
             self.text(&format!("did {count} calls"));
+            self.result(None);
+        } else if prompt.trim() == "quiet" {
+            // A check that found nothing to say: the turn ends with no reply.
             self.result(None);
         } else if prompt.trim() == "fail" {
             self.result(Some("boom"));

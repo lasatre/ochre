@@ -185,6 +185,10 @@ pub struct Settings {
     /// T3's `enableProviderUpdateChecks` (on by default): look up newer versions of the
     /// provider CLIs.
     pub provider_update_checks: bool,
+    /// T3's `autoUpdateProviders` (off by default): install a newer provider CLI a day after its
+    /// release, when no agent is working. Needs `provider_update_checks`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto_update_providers: bool,
     /// T3's Source control writing settings and its Git fetch interval.
     pub source_control: SourceControl,
     /// T3's worktree cleanup rules.
@@ -1330,6 +1334,7 @@ impl Default for Settings {
             prompt_suggestions: false,
             background_activity: Default::default(),
             provider_update_checks: true,
+            auto_update_providers: false,
             source_control: SourceControl::default(),
             worktree_cleanup: WorktreeCleanup::default(),
             browser_artifacts_after_days: None,

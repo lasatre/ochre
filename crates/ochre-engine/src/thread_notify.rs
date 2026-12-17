@@ -49,7 +49,12 @@ pub fn see(state: &State, thread_id: &ThreadId, now: Millis) -> Option<Seen> {
         need,
         options: Options {
             archived: thread.archived,
-            quiet: last.is_some_and(|t| t.status == TurnStatus::Interrupted),
+            // A stopped run, or a scheduled check that said nothing (T3's `latestRunQuiet`): no
+            // completion alert.
+            quiet: last.is_some_and(|t| {
+                t.status == TurnStatus::Interrupted
+                    || crate::scheduled_tasks::is_quiet_run(state, t)
+            }),
             snoozed: is_snoozed_for_notification(&thread.shelf, completed_at, now),
         },
         title: thread.title.clone(),

@@ -5543,3 +5543,322 @@ async fn a_providers_models_follow_its_hidden_favorite_and_custom_settings() {
     assert!(unfiltered.iter().any(|m| m.slug == first));
     assert!(!unfiltered.iter().any(|m| m.slug == "my-model"));
 }
+
+/// A thread whose first turn hangs until interrupted, and is running.
+async fn hanging_thread(e: &Env) -> (ThreadId, TurnId) {
+    let (thread, turn) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: "hang".into(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+            prompt: Some("hang".into()),
+            delegated_from: None,
+        })
+        .await
+        .unwrap();
+    let turn = turn.expect("a turn");
+    for _ in 0..200 {
+        if e.ochre
+            .read(|s| s.turns[&turn].status == TurnStatus::Running)
+        {
+            return (thread, turn);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the turn never started");
+}
+
+#[tokio::test]
+async fn a_gate_script_decides_whether_a_timed_run_starts() {
+    use ochre_engine::scheduled_tasks::{Schedule, TaskInput};
+    let e = env().await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("where it ran.txt");
+    let threads = || e.ochre.read(|s| s.threads.len());
+    let task = e
+        .ochre
+        .upsert_scheduled_task(TaskInput {
+            prompt: Some("check things".into()),
+            schedule: Some(Schedule::Interval {
+                every_ms: 3_600_000,
+            }),
+            project_id: Some(e.project.clone()),
+            gate_script: Some(Some("exit 1".into())),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(task.gate_script.as_deref(), Some("exit 1"));
+    let before = threads();
+    // Any other exit skips the slot without a word and moves on.
+    assert_eq!(
+        e.ochre.run_scheduled_task_as_due(&task.id).await.unwrap(),
+        None
+    );
+    assert_eq!(threads(), before);
+    let skipped = e.ochre.scheduled_task(&task.id).unwrap();
+    assert_eq!(
+        (skipped.run_count, skipped.last_run_error.clone()),
+        (0, None),
+        "a skip is not a run and not a failure"
+    );
+    assert!(skipped.next_run_at.is_some());
+    // "Run now" is an explicit request: no gate.
+    let now = e.ochre.run_scheduled_task_now(&task.id).await.unwrap();
+    assert!(now.is_some());
+    // Exit 0 passes, in the folder the run works in, through a line with quotes (it reaches
+    // cmd.exe as written).
+    let record = if cfg!(windows) {
+        format!("\"%ComSpec%\" /c cd > \"{}\"", out.display())
+    } else {
+        format!("pwd > \"{}\"", out.display())
+    };
+    e.ochre
+        .upsert_scheduled_task(TaskInput {
+            id: Some(task.id.clone()),
+            gate_script: Some(Some(record)),
+            ..Default::default()
+        })
+        .unwrap();
+    let ran = e.ochre.run_scheduled_task_as_due(&task.id).await.unwrap();
+    let thread = ran.expect("the gate passed");
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let seen = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        ochre_core::same_path(seen.trim(), e.repo.to_str().unwrap()),
+        "{seen}"
+    );
+    // A blank command clears the gate.
+    let cleared = e
+        .ochre
+        .upsert_scheduled_task(TaskInput {
+            id: Some(task.id.clone()),
+            gate_script: Some(Some("  ".into())),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(cleared.gate_script, None);
+}
+
+#[tokio::test]
+async fn steer_or_start_reaches_an_agent_in_one_long_turn_and_queue_waits() {
+    use ochre_engine::scheduled_tasks::{RunStatus, Schedule, SendMode, TaskInput, ThreadMode};
+    let e = env().await;
+    let (thread, running) = hanging_thread(&e).await;
+    let task = |mode: SendMode| TaskInput {
+        prompt: Some("any news?".into()),
+        schedule: Some(Schedule::Interval {
+            every_ms: 3_600_000,
+        }),
+        project_id: Some(e.project.clone()),
+        thread_id: Some(Some(thread.clone())),
+        thread_mode: Some(ThreadMode::Continue),
+        send_mode: Some(mode),
+        ..Default::default()
+    };
+    let turns = || e.ochre.read(|s| s.turns_of(&thread).count());
+    // Queue: a copy waits behind the running turn, and the task says so.
+    let queueing = e
+        .ochre
+        .upsert_scheduled_task(task(SendMode::Queue))
+        .unwrap();
+    e.ochre
+        .run_scheduled_task_as_due(&queueing.id)
+        .await
+        .unwrap();
+    assert_eq!(turns(), 2);
+    let waiting = e.ochre.scheduled_task(&queueing.id).unwrap();
+    assert!(waiting.last_run_queued && waiting.last_run_in_progress);
+    assert_eq!(waiting.last_run_status, RunStatus::Succeeded);
+    assert_eq!(waiting.reported_status(), RunStatus::Running);
+    // The next tick sends the waiting copy no second one: queue mode leaves it queued.
+    e.ochre
+        .run_scheduled_task_as_due(&queueing.id)
+        .await
+        .unwrap();
+    assert_eq!(turns(), 2);
+    e.ochre
+        .cancel_queued(&waiting_turn(&e, &thread))
+        .await
+        .unwrap();
+
+    // Steer or start: the prompt joins the running turn as it is.
+    let steering = e.ochre.upsert_scheduled_task(task(SendMode::Auto)).unwrap();
+    assert_eq!(steering.send_mode, SendMode::Auto);
+    e.ochre
+        .run_scheduled_task_as_due(&steering.id)
+        .await
+        .unwrap();
+    assert_eq!(turns(), 1, "no second turn: the message steered in");
+    let joined = e.ochre.scheduled_task(&steering.id).unwrap();
+    assert_eq!(joined.pending_turn.as_deref(), Some(running.as_str()));
+    assert!(joined.last_run_in_progress && !joined.last_run_queued);
+    let steered = e.ochre.read(|s| {
+        s.items_of(&thread)
+            .filter(|i| matches!(&i.kind, ItemKind::UserMessage { text } if text == "any news?"))
+            .count()
+    });
+    assert!(steered >= 1);
+    // The run reads Running until the turn ends, then settles.
+    e.ochre.interrupt(&thread).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        while e
+            .ochre
+            .scheduled_task(&steering.id)
+            .is_some_and(|t| t.last_run_in_progress)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the run settles when its turn ends");
+    // Only a task that continues one thread has a turn to join.
+    let fresh = e
+        .ochre
+        .upsert_scheduled_task(TaskInput {
+            thread_mode: Some(ThreadMode::FreshSession),
+            ..task(SendMode::Auto)
+        })
+        .unwrap();
+    assert_eq!(fresh.effective_send_mode(), SendMode::Queue);
+}
+
+fn waiting_turn(e: &Env, thread: &ThreadId) -> TurnId {
+    e.ochre.read(|s| {
+        s.turns_of(thread)
+            .find(|t| t.waiting)
+            .map(|t| t.id.clone())
+            .expect("a queued turn")
+    })
+}
+
+#[tokio::test]
+async fn a_scheduled_check_that_says_nothing_settles_its_thread_and_a_reply_does_not() {
+    use ochre_engine::scheduled_tasks::{Schedule, TaskInput};
+    let e = env().await;
+    let make = |prompt: &str| TaskInput {
+        prompt: Some(prompt.into()),
+        schedule: Some(Schedule::Interval {
+            every_ms: 3_600_000,
+        }),
+        project_id: Some(e.project.clone()),
+        ..Default::default()
+    };
+    let settled = |thread: &ThreadId| {
+        e.ochre.read(|s| {
+            s.threads
+                .get(thread)
+                .is_some_and(|t| t.shelf.settled_at.is_some())
+        })
+    };
+    let quiet = e.ochre.upsert_scheduled_task(make("quiet")).unwrap();
+    let quiet_thread = e
+        .ochre
+        .run_scheduled_task_now(&quiet.id)
+        .await
+        .unwrap()
+        .unwrap();
+    e.ochre.wait(&quiet_thread, WAIT).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        while !settled(&quiet_thread) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a run with no reply settles its thread");
+    // Nobody is told a quiet run finished.
+    let notice = e
+        .ochre
+        .read(|s| ochre_engine::thread_notify::see(s, &quiet_thread, 0));
+    assert!(notice.is_some_and(|n| n.options.quiet));
+
+    let talkative = e
+        .ochre
+        .upsert_scheduled_task(make("say something"))
+        .unwrap();
+    let thread = e
+        .ochre
+        .run_scheduled_task_now(&talkative.id)
+        .await
+        .unwrap()
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!settled(&thread), "a reply keeps the thread where it is");
+}
+
+#[tokio::test]
+async fn a_new_provider_release_is_installed_a_day_later_when_no_agent_works() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/latest", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let body = "99.0.0\n";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let e = env().await;
+    let version_file = e._dirs.0.path().join("claude-version.txt");
+    let mut settings = e.ochre.settings();
+    let mut claude = settings.provider(ProviderKind::ClaudeCode);
+    claude.env.extend([
+        ("OCHRE_CLAUDE_INSTALL".to_owned(), "native".to_owned()),
+        ("OCHRE_CLAUDE_LATEST_URL".to_owned(), url),
+        (
+            "OCHRE_FAKE_CLAUDE_VERSION_FILE".to_owned(),
+            version_file.display().to_string(),
+        ),
+    ]);
+    settings.providers.insert(ProviderKind::ClaudeCode, claude);
+    e.ochre.update_settings(settings.clone()).unwrap();
+    let version = || async {
+        e.ochre
+            .provider_status(ProviderKind::ClaudeCode, true)
+            .await
+            .version
+    };
+    const DAY: u64 = 86_400_000;
+    // Off by default: nothing is installed, however long it waits.
+    e.ochre.provider_auto_update_sweep(0).await;
+    e.ochre.provider_auto_update_sweep(3 * DAY).await;
+    assert_eq!(
+        version().await.as_deref(),
+        Some("2.1.0 (Claude Code, fake)")
+    );
+
+    settings.auto_update_providers = true;
+    e.ochre.update_settings(settings.clone()).unwrap();
+    // The release is seen and its day starts; an hour short of it, nothing happens.
+    let start = 10 * DAY;
+    e.ochre.provider_auto_update_sweep(start).await;
+    e.ochre.provider_auto_update_sweep(start + DAY - 1).await;
+    assert_eq!(
+        version().await.as_deref(),
+        Some("2.1.0 (Claude Code, fake)")
+    );
+    // An agent working holds it back even after the day.
+    let (thread, _) = hanging_thread(&e).await;
+    e.ochre.provider_auto_update_sweep(start + DAY).await;
+    assert_eq!(
+        version().await.as_deref(),
+        Some("2.1.0 (Claude Code, fake)")
+    );
+    e.ochre.interrupt(&thread).await.unwrap();
+    e.ochre.provider_auto_update_sweep(start + DAY).await;
+    assert_eq!(
+        version().await.as_deref(),
+        Some("99.0.0 (Claude Code, fake)")
+    );
+}

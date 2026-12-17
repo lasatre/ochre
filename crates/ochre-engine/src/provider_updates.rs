@@ -339,6 +339,19 @@ fn mise_latest(tool: &str) -> Result<String, String> {
 
 pub use ochre_wire::providers::ProviderUpdate as Update;
 
+/// A day: a release must stay the latest this long before it is installed, so one pulled or
+/// found broken in that time never is (T3 `ProviderAutoUpdate`).
+pub(crate) const DAY_MS: u64 = 86_400_000;
+
+/// A provider's latest release as automatic updates see it: when it may be installed and how many
+/// installs were tried.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeenRelease {
+    pub version: String,
+    pub install_at: u64,
+    pub attempts: u32,
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

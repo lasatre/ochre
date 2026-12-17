@@ -76,6 +76,27 @@ pub enum RunStatus {
     Failed,
 }
 
+/// How a run reaches the bound thread when its agent is busy (T3's `sendMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendMode {
+    /// Wait for the current turn to finish.
+    #[default]
+    Queue,
+    /// "Steer or start": join the running turn when it can take the prompt as it is, else queue.
+    Auto,
+}
+
+impl SendMode {
+    fn is_queue(&self) -> bool {
+        *self == SendMode::Queue
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScheduledTask {
     pub id: String,
@@ -89,6 +110,9 @@ pub struct ScheduledTask {
     pub thread_id: Option<ThreadId>,
     #[serde(default)]
     pub thread_mode: ThreadMode,
+    /// Only a task that continues one thread has a turn to join; the rest always queue.
+    #[serde(default, skip_serializing_if = "SendMode::is_queue")]
+    pub send_mode: SendMode,
     #[serde(default)]
     pub workspace: Workspace,
     pub provider: ProviderKind,
@@ -114,9 +138,50 @@ pub struct ScheduledTask {
     pub last_run_error: Option<String>,
     #[serde(default)]
     pub run_count: u64,
+    /// The last run's message still waits in the thread queue, so the agent has not read it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub last_run_queued: bool,
+    /// The last run was sent and its turn has not ended, so its status is not final yet.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub last_run_in_progress: bool,
+    /// The turn the last run's message went to, while `last_run_in_progress`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_turn: Option<String>,
+    /// A shell command run before each scheduled run, in the thread's folder: the run starts only
+    /// if it exits 0 (T3's gate script). Set by a person; agents cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_script: Option<String>,
     /// A webhook task's URL secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_token: Option<String>,
+}
+
+impl ScheduledTask {
+    /// T3's `scheduledTaskEffectiveSendMode`: the mode a run sends with.
+    pub fn effective_send_mode(&self) -> SendMode {
+        if self.thread_mode == ThreadMode::Continue {
+            self.send_mode
+        } else {
+            SendMode::Queue
+        }
+    }
+
+    /// T3's `reportedScheduledRunStatus`: a task whose last run was sent but whose turn has not
+    /// ended still reads Running; pair it with [`ScheduledTask::is_queued`] for "Queued".
+    pub fn reported_status(&self) -> RunStatus {
+        if self.last_run_status == RunStatus::Succeeded
+            && (self.last_run_queued || self.last_run_in_progress)
+        {
+            RunStatus::Running
+        } else {
+            self.last_run_status
+        }
+    }
+
+    /// The last run's message waits behind a turn.
+    pub fn is_queued(&self) -> bool {
+        self.last_run_status == RunStatus::Succeeded && self.last_run_queued
+    }
 }
 
 /// What a client may set; the rest is Ochre's.
@@ -136,6 +201,14 @@ pub struct TaskInput {
     )]
     pub thread_id: Option<Option<ThreadId>>,
     pub thread_mode: Option<ThreadMode>,
+    /// Omitted keeps the stored mode, which may be one only Settings offers.
+    pub send_mode: Option<SendMode>,
+    /// Omitted keeps the stored command; `Some(None)` clears it. Only a person's clients send it.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
+    pub gate_script: Option<Option<String>>,
     pub workspace: Option<Workspace>,
     pub provider: Option<ProviderKind>,
     #[serde(
