@@ -252,6 +252,8 @@ macro_rules! method_table {
             attachment_put: AttachmentPutMethod(AttachmentPut) -> AttachmentSaved, Operate;
             voice_cloud_ready: VoiceCloudReady($crate::voice::CloudReady) -> Empty, Operate;
             voice_transcribe: VoiceTranscribe($crate::voice::Transcribe) -> $crate::voice::Transcribed, Operate;
+            speech_catalog: SpeechCatalogMethod($crate::read_aloud::SpeechCatalogRequest) -> $crate::read_aloud::SpeechCatalog, Operate;
+            speech_synthesize: SpeechSynthesizeMethod($crate::read_aloud::SpeechSynthesize) -> $crate::read_aloud::Synthesized, Operate;
             clean_transcript: CleanTranscript($crate::voice::CleanTranscript) -> $crate::voice::Cleaned, Operate;
             project_create: ProjectCreate(ProjectCreateParams) -> ProjectCreated, Operate;
             project_new: ProjectNew(ProjectNewParams) -> ProjectCreated, Operate;

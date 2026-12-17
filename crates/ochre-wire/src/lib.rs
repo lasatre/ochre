@@ -51,6 +51,7 @@ pub mod prompt_link;
 pub mod providers;
 pub mod pull_requests;
 pub mod reach;
+pub mod read_aloud;
 pub mod reclaim;
 pub mod recording;
 mod replica;

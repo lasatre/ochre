@@ -263,6 +263,8 @@ pub struct VoiceSettings {
     /// T3's `speechPostProcessingModelSelection`: a model of its own for cleanup; `None` uses
     /// the text generation model.
     pub cleanup_model: Option<(ProviderKind, String)>,
+    /// T3's `readAloud` client setting.
+    pub read_aloud: crate::read_aloud::ReadAloudSettings,
 }
 
 impl Default for VoiceSettings {
@@ -285,6 +287,7 @@ impl Default for VoiceSettings {
             cleanup_prompt: CleanupPrompt::default(),
             correction_word: String::new(),
             cleanup_model: None,
+            read_aloud: crate::read_aloud::ReadAloudSettings::default(),
         }
     }
 }

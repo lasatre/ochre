@@ -20,6 +20,7 @@ pub mod models;
 pub mod options;
 pub mod resample;
 pub mod shortcut;
+pub mod speech;
 pub mod wav;
 pub mod words;
 
