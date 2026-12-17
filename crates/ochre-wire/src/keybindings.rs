@@ -84,6 +84,13 @@ pub fn defaults() -> Vec<Rule> {
         rule("mod+alt+shift+a", "appearance.cycle", t),
         rule("mod+alt+shift+t", "themeEditor.toggle", None),
         rule("mod+s", "composer.stash", t),
+        rule(
+            "escape",
+            "thread.stop",
+            Some(
+                "!terminalFocus && !previewFocus && (!editableFocus || (composerFocus && composerEmpty))",
+            ),
+        ),
         rule("mod+shift+enter", "thread.steerQueuedMessage", t),
         rule("alt+arrowup", "thread.editQueuedMessage", cf),
         rule(
@@ -106,6 +113,18 @@ pub fn defaults() -> Vec<Rule> {
             "composer.sendAndNewThread",
             Some("composerFocus && !draftThreadRoute"),
         ),
+        rule(
+            "mod+enter",
+            "composer.sendAndNextThread",
+            Some("composerFocus && !draftThreadRoute && !turnRunning"),
+        ),
+        rule(
+            "ctrl+enter",
+            "thread.steerQueuedMessage",
+            Some(
+                "!terminalFocus && (!editableFocus || composerFocus) && (isMac || !composerFocus || composerEmpty)",
+            ),
+        ),
         rule("mod+n", "chat.new", t),
         rule("mod+shift+o", "chat.new", t),
         rule("mod+shift+n", "chat.newLocal", t),
@@ -118,6 +137,16 @@ pub fn defaults() -> Vec<Rule> {
         rule("mod+shift+m", "modelPicker.toggle", t),
         rule("mod+shift+h", "composer.host", t),
         rule("mod+shift+e", "composer.effort", t),
+        rule(
+            "ctrl+shift+,",
+            "composer.decreaseEffort",
+            Some("!terminalFocus && !previewFocus && (!editableFocus || composerFocus)"),
+        ),
+        rule(
+            "ctrl+shift+.",
+            "composer.increaseEffort",
+            Some("!terminalFocus && !previewFocus && (!editableFocus || composerFocus)"),
+        ),
         rule("mod+shift+a", "composer.mode", t),
         rule("mod+shift+x", "composer.workspace", t),
         rule("mod+shift+g", "composer.branch", t),
@@ -145,6 +174,12 @@ pub fn defaults() -> Vec<Rule> {
             "cmd+shift+]",
             "terminal.next",
             Some("terminalFocus && isMac"),
+        ),
+        rule("ctrl+tab", "thread.recent.next", Some("isDesktop")),
+        rule(
+            "ctrl+shift+tab",
+            "thread.recent.previous",
+            Some("isDesktop"),
         ),
         rule("mod+shift+c", "thread.copyReference", t),
         rule("mod+shift+s", "thread.settle", t),
@@ -175,8 +210,27 @@ pub fn defaults() -> Vec<Rule> {
         rule("l", "usage.limits", u),
         rule("mod+shift+1", "usage.period.day", u),
         rule("mod+shift+2", "usage.period.week", u),
-        rule("mod+shift+3", "usage.period.month", u),
-        rule("mod+shift+4", "usage.period.quarter", u),
+        // macOS reserves Cmd+Shift+3 and Cmd+Shift+4 for screenshots.
+        rule(
+            "mod+shift+3",
+            "usage.period.month",
+            Some("usagePageOpen && !isMac"),
+        ),
+        rule(
+            "mod+shift+4",
+            "usage.period.quarter",
+            Some("usagePageOpen && !isMac"),
+        ),
+        rule(
+            "mod+alt+3",
+            "usage.period.month",
+            Some("usagePageOpen && isMac"),
+        ),
+        rule(
+            "mod+alt+4",
+            "usage.period.quarter",
+            Some("usagePageOpen && isMac"),
+        ),
     ]);
     out
 }
@@ -222,6 +276,7 @@ pub fn commands() -> Vec<String> {
         "composer.sendAlternate",
         "composer.sendBackground",
         "composer.sendAndNewThread",
+        "composer.sendAndNextThread",
         "composer.dictation",
         "composer.host",
         "composer.cycleHost",
@@ -236,6 +291,7 @@ pub fn commands() -> Vec<String> {
         "chat.newLocal",
         "chat.newWithoutProject",
         "chat.find",
+        "chat.citeSelection",
         "editor.openFavorite",
         "usage.cost",
         "usage.tokens",
@@ -259,7 +315,12 @@ pub fn commands() -> Vec<String> {
             "thread.editQueuedMessage",
             "thread.previous",
             "thread.next",
+            "thread.previousTurn",
+            "thread.nextTurn",
+            "thread.recent.next",
+            "thread.recent.previous",
             "thread.copyReference",
+            "thread.toggleRead",
             "thread.settle",
             "thread.pin",
             "thread.regenerateTitle",
@@ -595,7 +656,7 @@ impl Resolved {
         let s = &self.shortcut;
         let send = matches!(
             self.rule.command.as_str(),
-            "composer.sendAlternate" | "composer.sendBackground"
+            "composer.sendAlternate" | "composer.sendBackground" | "composer.sendAndNextThread"
         );
         if requires_modifier
             && send

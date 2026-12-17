@@ -154,11 +154,102 @@ fn to_value(r: &Rule) -> serde_json::Value {
     serde_json::to_value(r).unwrap_or_default()
 }
 
+/// A default added or changed after the first release: a file that still has the `alongside`
+/// rule gets `rule` too, once (T3's `LATE_DEFAULT_KEYBINDINGS`).
+struct Late {
+    id: &'static str,
+    alongside: Rule,
+    rule: Rule,
+    replace_alongside_with: Option<Rule>,
+}
+
+fn default_rule(command: &str, key: &str) -> Rule {
+    defaults()
+        .into_iter()
+        .find(|r| r.command == command && r.key == key)
+        .unwrap_or_else(|| panic!("missing default keybinding {command} ({key})"))
+}
+
+fn late_defaults() -> Vec<Late> {
+    vec![
+        Late {
+            id: "composer.sendBackground:mod+enter",
+            alongside: default_rule("composer.sendBackground", "mod+alt+enter"),
+            rule: default_rule("composer.sendBackground", "mod+enter"),
+            replace_alongside_with: None,
+        },
+        Late {
+            id: "thread.steerQueuedMessage:ctrl+enter",
+            alongside: default_rule("thread.steerQueuedMessage", "mod+shift+enter"),
+            rule: default_rule("thread.steerQueuedMessage", "ctrl+enter"),
+            replace_alongside_with: None,
+        },
+        // Saved files keep the old Cmd+Shift+3/4 defaults, which macOS takes for screenshots.
+        Late {
+            id: "usage.period.month:mod+alt+3",
+            alongside: rule("mod+shift+3", "usage.period.month", Some("usagePageOpen")),
+            rule: default_rule("usage.period.month", "mod+alt+3"),
+            replace_alongside_with: Some(default_rule("usage.period.month", "mod+shift+3")),
+        },
+        Late {
+            id: "usage.period.quarter:mod+alt+4",
+            alongside: rule("mod+shift+4", "usage.period.quarter", Some("usagePageOpen")),
+            rule: default_rule("usage.period.quarter", "mod+alt+4"),
+            replace_alongside_with: Some(default_rule("usage.period.quarter", "mod+shift+4")),
+        },
+    ]
+}
+
+fn migrations_path(home: &std::path::Path) -> std::path::PathBuf {
+    home.join("keybindings-migrations")
+}
+
+fn applied_migrations(home: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(migrations_path(home))
+        .map(|text| {
+            text.lines()
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn record_migrations(home: &std::path::Path, mut ids: Vec<String>) -> Result<(), String> {
+    ids.dedup();
+    let at = migrations_path(home);
+    let tmp = at.with_extension("tmp");
+    std::fs::write(&tmp, format!("{}\n", ids.join("\n")))
+        .and_then(|()| std::fs::rename(&tmp, &at))
+        .map_err(|_| "failed to record keybinding migrations".to_owned())
+}
+
+/// The same key in the same `when` (T3's `hasSameShortcutContext`).
+fn same_context(a: &Rule, b: &Rule) -> bool {
+    let key = |r: &Rule| parse_shortcut(&r.key).map(|s| s.encode());
+    let when = |r: &Rule| r.when.as_deref().and_then(parse_when).map(|w| w.print());
+    key(a).is_some() && key(a) == key(b) && when(a) == when(b)
+}
+
 /// T3's `syncDefaultKeybindingsOnStartup`: a missing file gets every default; a valid one gets
-/// the defaults of commands it never names, ahead of its own rules.
+/// the defaults of commands it never names, ahead of its own rules, and the late defaults it
+/// has not been offered yet.
 pub fn sync_defaults(home: &std::path::Path) -> Result<(), String> {
+    let late = late_defaults();
+    let mut applied = applied_migrations(home);
+    let pending: Vec<&Late> = late
+        .iter()
+        .filter(|l| !applied.iter().any(|id| id == l.id))
+        .collect();
     let items = match raw(home)? {
-        None => return write_raw(home, &defaults().iter().map(to_value).collect::<Vec<_>>()),
+        None => {
+            write_raw(home, &defaults().iter().map(to_value).collect::<Vec<_>>())?;
+            if !pending.is_empty() {
+                applied.extend(late.iter().map(|l| l.id.to_owned()));
+                record_migrations(home, applied)?;
+            }
+            return Ok(());
+        }
         Some(items) => items,
     };
     let (_, issues) = load(home);
@@ -167,24 +258,57 @@ pub fn sync_defaults(home: &std::path::Path) -> Result<(), String> {
     }
     let rules: Vec<Rule> = items.iter().filter_map(as_rule).collect();
     let named: Vec<&str> = rules.iter().map(|r| r.command.as_str()).collect();
-    let clash = |d: &Rule| {
-        rules.iter().any(|r| {
-            parse_shortcut(&r.key).map(|s| s.encode()) == parse_shortcut(&d.key).map(|s| s.encode())
-                && r.when.as_deref().and_then(parse_when).map(|w| w.print())
-                    == d.when.as_deref().and_then(parse_when).map(|w| w.print())
+    let mut missing: Vec<Rule> = defaults()
+        .into_iter()
+        .filter(|d| {
+            !named.contains(&d.command.as_str()) && !rules.iter().any(|r| same_context(r, d))
         })
-    };
-    let missing: Vec<serde_json::Value> = defaults()
-        .iter()
-        .filter(|d| !named.contains(&d.command.as_str()) && !clash(d))
-        .map(to_value)
         .collect();
-    if missing.is_empty() {
-        return Ok(());
+    for l in &pending {
+        let disabled = Rule {
+            when: Some("false".into()),
+            ..l.rule.clone()
+        };
+        if rules.iter().any(|r| same(r, &l.alongside))
+            && !rules
+                .iter()
+                .any(|r| same_context(r, &l.rule) || same(r, &disabled))
+        {
+            missing.push(l.rule.clone());
+        }
     }
-    let mut out = missing;
-    out.extend(items);
-    write_raw(home, &out)
+    let room = MAX_KEYBINDINGS.saturating_sub(rules.len());
+    let skipped = missing.split_off(missing.len().min(room));
+    if !missing.is_empty() {
+        let replacement = |value: &serde_json::Value| {
+            let rule = as_rule(value)?;
+            pending
+                .iter()
+                .find(|l| {
+                    l.replace_alongside_with.is_some()
+                        && missing.contains(&l.rule)
+                        && same(&rule, &l.alongside)
+                })
+                .and_then(|l| l.replace_alongside_with.as_ref().map(to_value))
+        };
+        let mut out: Vec<serde_json::Value> = missing.iter().map(to_value).collect();
+        out.extend(
+            items
+                .iter()
+                .map(|v| replacement(v).unwrap_or_else(|| v.clone())),
+        );
+        write_raw(home, &out)?;
+    }
+    let settled: Vec<String> = pending
+        .iter()
+        .filter(|l| !skipped.contains(&l.rule))
+        .map(|l| l.id.to_owned())
+        .collect();
+    if !settled.is_empty() {
+        applied.extend(settled);
+        record_migrations(home, applied)?;
+    }
+    Ok(())
 }
 
 /// T3's `upsertKeybinding`: removes `replace` and any rule identical to `rule`, then appends
@@ -294,6 +418,43 @@ mod tests {
             parse_when("!(a && b) || c && !d").expect("parses").print(),
             "!(a && b) || c && !d"
         );
+    }
+
+    #[test]
+    fn late_defaults_reach_an_older_file_once() {
+        let dir = std::env::temp_dir().join(format!("ochre-kb-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let old = [
+            rule(
+                "mod+shift+enter",
+                "thread.steerQueuedMessage",
+                Some("!terminalFocus"),
+            ),
+            rule("mod+shift+3", "usage.period.month", Some("usagePageOpen")),
+        ];
+        save(&dir, &old).expect("saves");
+        sync_defaults(&dir).expect("syncs");
+        let rules = load(&dir).0;
+        let has =
+            |key: &str, command: &str| rules.iter().any(|r| r.key == key && r.command == command);
+        assert!(has("ctrl+enter", "thread.steerQueuedMessage"));
+        assert!(has("mod+alt+3", "usage.period.month"));
+        // The old Cmd+Shift+3 rule now stops at macOS.
+        assert!(rules.iter().any(
+            |r| r.key == "mod+shift+3" && r.when.as_deref() == Some("usagePageOpen && !isMac")
+        ));
+        assert!(has("escape", "thread.stop") && has("ctrl+tab", "thread.recent.next"));
+        // A rule the user removes does not come back.
+        let ctrl_enter = rules
+            .iter()
+            .find(|r| r.key == "ctrl+enter")
+            .cloned()
+            .expect("added");
+        remove(&dir, &ctrl_enter).expect("removes");
+        sync_defaults(&dir).expect("syncs again");
+        assert!(!load(&dir).0.iter().any(|r| r.key == "ctrl+enter"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
