@@ -20,10 +20,25 @@ pub(crate) struct Proactive {
     thread: Option<ThreadId>,
     running: bool,
     links: usize,
+    /// How many subagents were working.
+    agents: usize,
     waiting: Option<TurnId>,
 }
 
 impl AppState {
+    /// Subagents of the open thread that are working now.
+    fn working_subagents(&self) -> usize {
+        let Some(view) = &self.thread else {
+            return 0;
+        };
+        crate::relationships_ui::relations(
+            &view.summary.thread,
+            self.threads.iter().chain(&self.archived),
+        )
+        .active
+        .len()
+    }
+
     pub(crate) fn proactive_tick(&mut self, tx: &mut Tx) -> bool {
         if !self.settings.diffs.proactive_panels {
             self.extra.proactive = Proactive::default();
@@ -42,16 +57,24 @@ impl AppState {
             .filter(|t| t.status == TurnStatus::Completed)
             .map(|t| t.id.clone());
         let link = view.summary.thread.pull_requests.last().cloned();
+        let agents = self.working_subagents();
         let previous = std::mem::take(&mut self.extra.proactive);
         let same = previous.thread.as_ref() == Some(&id);
         let mut next = Proactive {
             thread: Some(id),
             running,
             links,
+            agents,
             waiting: same.then_some(previous.waiting.clone()).flatten(),
         };
         let mut changed = false;
         if same {
+            // A subagent that starts opens the Subagents tab; once it is closed it stays closed
+            // until another starts.
+            if agents > previous.agents {
+                self.show_tab(crate::files::Tab::Subagents);
+                changed = true;
+            }
             // A pull request linked to the thread opens first.
             if links > previous.links
                 && let Some(link) = link

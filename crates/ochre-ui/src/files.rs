@@ -35,6 +35,8 @@ pub(crate) enum Tab {
     Linked,
     /// The thread's terminals docked in the panel (T3's `terminal` surface).
     Terminal,
+    /// The thread's subagents (T3's `subagents` surface).
+    Subagents,
 }
 
 impl Tab {
@@ -49,6 +51,7 @@ impl Tab {
             Tab::Issue(key) => format!("issue:{key}"),
             Tab::Linked => "linked".into(),
             Tab::Terminal => "terminal".into(),
+            Tab::Subagents => "subagents".into(),
         }
     }
 
@@ -63,6 +66,7 @@ impl Tab {
             // The key's parts: tracker, host, scope, issue key, project.
             Tab::Linked => t!("Linked items"),
             Tab::Terminal => t!("Terminal"),
+            Tab::Subagents => t!("Subagents"),
             Tab::Issue(key) => {
                 let parts: Vec<&str> = key.split('\u{1}').collect();
                 match (parts.first(), parts.get(3)) {
@@ -572,7 +576,7 @@ impl AppState {
                 self.close_side_tab(id.clone());
             }
             Tab::Browser(id) => self.close_browser_tab(id),
-            Tab::PullRequest(_) | Tab::Issue(_) | Tab::Linked => {}
+            Tab::PullRequest(_) | Tab::Issue(_) | Tab::Linked | Tab::Subagents => {}
             Tab::Terminal => self.terminal_open = false,
         }
         if self.files.active >= index && self.files.active > 0 {
@@ -804,6 +808,7 @@ impl AppState {
                 Tab::PullRequest(key) => self.show_tab(Tab::PullRequest(key)),
                 Tab::Issue(key) => self.show_tab(Tab::Issue(key)),
                 Tab::Linked => self.show_tab(Tab::Linked),
+                Tab::Subagents => self.show_tab(Tab::Subagents),
                 Tab::Terminal => self.open_terminal_tab(tx),
             }
             break;
@@ -931,6 +936,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             Tab::Issue(_) => &icons::CIRCLE_DOT,
             Tab::Linked => &icons::LINK,
             Tab::Terminal => &icons::TERMINAL_SQUARE,
+            Tab::Subagents => &icons::SUBAGENT,
         };
         let favicon = match tab {
             Tab::Browser(browser) => state.browser_favicon_el(browser),
@@ -1155,6 +1161,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         Some(Tab::Issue(key)) => crate::issue_detail::detail_body(state, key, true, kit, overlays),
         Some(Tab::Linked) => linked_surface(state, kit),
         Some(Tab::Terminal) => crate::terminal_view::terminal_drawer(state, kit, true),
+        Some(Tab::Subagents) => crate::relationships_ui::subagents_surface(state, kit),
         None => el(),
     };
     let wide = state.right_panel_maximized();
@@ -1361,6 +1368,22 @@ fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                     state.show_tab(Tab::Linked);
                 }),
             hint(has_linked, t!("No linked items available."), None),
+        ))
+        .item(with(
+            MenuItem::new(t!("Subagents"))
+                .key("add-surface-subagents")
+                .icon(&icons::SUBAGENT)
+                .shortcut("A")
+                .disabled(!state.has_subagents())
+                .on_select(|state: &mut AppState| {
+                    state.files.add_menu = false;
+                    state.show_tab(Tab::Subagents);
+                }),
+            hint(
+                state.has_subagents(),
+                t!("No subagents in this thread yet."),
+                Some(t!("Watch and open subagents running for this thread.")),
+            ),
         ))
         .item(with(
             MenuItem::new(t!("Side chat"))

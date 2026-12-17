@@ -50,6 +50,8 @@ pub(crate) enum PaletteAction {
     DeleteCurrent,
     /// T3's "Show linked items": the thread's pull requests and issues in the right panel.
     ShowLinkedItems,
+    /// T3's "Show subagents": the thread's subagents in the right panel.
+    ShowSubagents,
     /// T3's "Pin project" / "Unpin project" on the current project.
     PinProject,
     /// T3's "Copy prompt link" and "Copy prompt link with repo and model".
@@ -526,6 +528,16 @@ fn actions(state: &AppState) -> Vec<Row> {
                     Target::Action(PaletteAction::ShowLinkedItems),
                 )
                 .keywords("pull requests issues linked stack prs"),
+            );
+        }
+        if state.has_subagents() {
+            list.push(
+                row_of(
+                    t!("Show subagents"),
+                    Glyph::Icon(&icons::SUBAGENT),
+                    Target::Action(PaletteAction::ShowSubagents),
+                )
+                .keywords("subagents agents lineage delegated children panel"),
             );
         }
         list.push(

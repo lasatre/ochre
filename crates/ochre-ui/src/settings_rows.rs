@@ -372,11 +372,11 @@ pub(crate) fn diff_rows(state: &AppState, kit: &Kit) -> (Vec<El>, Vec<El>) {
         state,
         kit,
         None,
-        &t!("Open pull requests and changes panels proactively"),
+        &t!("Open subagents, pull requests, and changes panels proactively"),
         &t!(
-            "Open linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines."
+            "Open active subagents and linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines."
         ),
-        &t!("Open pull requests and changes panels proactively"),
+        &t!("Open subagents, pull requests, and changes panels proactively"),
         &t!("Reset proactive panels to default"),
         d.proactive_panels,
         false,

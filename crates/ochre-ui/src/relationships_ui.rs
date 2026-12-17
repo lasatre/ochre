@@ -375,9 +375,12 @@ pub(crate) fn block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> 
             kit,
             "thread-details-lineage",
             lineage_heading(relations.running_agents()),
-            state
-                .has_live_session(&thread.id)
-                .then(|| disconnect_menu(thread.id.clone(), kit)),
+            lineage_actions(
+                state,
+                thread,
+                !(relations.active.is_empty() && relations.previous.is_empty()),
+                kit,
+            ),
         );
         let key = format!("lineage-more:{}", thread.id);
         let all = state.expanded.contains(&key);
@@ -438,6 +441,96 @@ pub(crate) fn block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> 
     Some(out)
 }
 
+/// The open thread's subagents for the panel's Subagents tab, working ones first, each with
+/// its timing and outcome filled in.
+fn subagent_rows(state: &AppState) -> Vec<Related> {
+    let Some(view) = &state.thread else {
+        return Vec::new();
+    };
+    let relations = relations(
+        &view.summary.thread,
+        state.threads.iter().chain(&state.archived),
+    );
+    let mut rows: Vec<Related> = relations
+        .active
+        .into_iter()
+        .chain(relations.previous)
+        .collect();
+    for r in &mut rows {
+        r.timing = child_timing(state, &r.id);
+        r.failed = child_failed(state, &r.id);
+    }
+    rows
+}
+
+impl AppState {
+    /// Whether the open thread has subagents, which the Subagents surface lists.
+    pub(crate) fn has_subagents(&self) -> bool {
+        self.thread.as_ref().is_some_and(|view| {
+            let relations = relations(
+                &view.summary.thread,
+                self.threads.iter().chain(&self.archived),
+            );
+            !(relations.active.is_empty() && relations.previous.is_empty())
+        })
+    }
+}
+
+/// T3's Subagents right-panel tab (`ThreadSubagentsPanel`): the thread's subagents, each a row
+/// that opens it, and how many there are.
+pub(crate) fn subagents_surface(state: &AppState, kit: &Kit) -> El {
+    let rows = subagent_rows(state);
+    if rows.is_empty() {
+        return col()
+            .key("subagents-panel")
+            .w_full()
+            .grow(1.0)
+            .center()
+            .gap(8.0)
+            .padding(24.0)
+            .child(glyph(&icons::SUBAGENT, 24.0, kit.c.icon_faint))
+            .child(
+                text(t!("No subagents yet"))
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.text_base),
+            );
+    }
+    let now = crate::view::now_millis();
+    let count = rows.len();
+    col()
+        .key("subagents-panel")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .padding(6.0)
+                .gap(2.0)
+                .scroll(rune::ScrollSpec::default())
+                .children(rows.iter().map(|r| relation_row(r, now, kit))),
+        )
+        .child(
+            row()
+                .w_full()
+                .px(10.0)
+                .py(6.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted.alpha(0.6))
+                .child(
+                    text(t!(
+                        "{count, plural, one {{count} subagent} other {{count} subagents}}",
+                        count = count
+                    ))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+                ),
+        )
+}
+
 pub(crate) fn section(kit: &Kit, key: &'static str, heading: String, action: Option<El>) -> El {
     col().key(key).w_full().px(2.0).pt(4.0).pb(2.0).child(
         row()
@@ -454,6 +547,45 @@ pub(crate) fn section(kit: &Kit, key: &'static str, heading: String, action: Opt
             )
             .children(action),
     )
+}
+
+/// What the Lineage heading offers: T3's button that shows the subagents in the right panel (or
+/// closes it again) once there are subagents, and the "More thread actions" menu.
+fn lineage_actions(state: &AppState, thread: &Thread, subagents: bool, kit: &Kit) -> Option<El> {
+    let open =
+        state.right_panel_open() && state.active_tab() == Some(&crate::files::Tab::Subagents);
+    let label = if open {
+        t!("Close right panel")
+    } else {
+        t!("Open subagents in panel")
+    };
+    let panel = subagents.then(|| {
+        el().key("lineage-subagents")
+            .role("button")
+            .label(label.clone())
+            .help(label)
+            .expanded(open)
+            .focusable(true)
+            .size(24.0, 24.0)
+            .center()
+            .radius(kit.radius.md)
+            .hover(kit.c.hover)
+            .on_press(move |state: &mut AppState| {
+                if open {
+                    state.hide_right_panel();
+                } else {
+                    state.show_tab(crate::files::Tab::Subagents);
+                }
+            })
+            .child(glyph(&icons::PANEL, 14.0, kit.c.icon_muted))
+    });
+    let more = state
+        .has_live_session(&thread.id)
+        .then(|| disconnect_menu(thread.id.clone(), kit));
+    if panel.is_none() && more.is_none() {
+        return None;
+    }
+    Some(row().gap(2.0).center_y().children(panel).children(more))
 }
 
 /// T3's "More thread actions" menu on the Lineage heading: Disconnect agent session.
