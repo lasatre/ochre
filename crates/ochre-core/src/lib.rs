@@ -5,6 +5,7 @@ mod decide;
 mod event;
 pub mod goal;
 pub mod handoff;
+pub mod marker;
 pub mod merge;
 mod model;
 pub mod side_chat;

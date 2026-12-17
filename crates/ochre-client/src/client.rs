@@ -1,4 +1,5 @@
 use crate::link::{ConnectionState, Link};
+use crate::spawner::Spawner;
 use crate::update::ClientUpdate;
 use ochre_core::{Project, Request, ThreadId};
 use ochre_wire::{
@@ -69,7 +70,7 @@ pub(crate) struct Inner {
     catalog_asked: AtomicBool,
     /// Settings waiting to be written, in the order they were asked for.
     settings_writes: mpsc::UnboundedSender<SettingsWrite>,
-    pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) spawner: Spawner,
     pub(crate) preview: crate::preview::Mirror,
     pub(crate) terminals: crate::terminals::Terminals,
     #[cfg_attr(
@@ -122,17 +123,14 @@ impl ClientError {
 impl Client {
     /// Runs the link's reader on `runtime` and starts the shell stream: the replica fills with
     /// projects and thread summaries (see [`Self::synced`]).
-    pub fn over(link: Link, runtime: &tokio::runtime::Handle) -> Self {
+    pub fn over(link: Link, runtime: impl Into<Spawner>) -> Self {
         Self::over_with(link, runtime, None)
     }
 
     /// [`Self::over`], where a call that gets no answer in `timeout` fails with
     /// [`ClientError::Timeout`]. Ignored in the browser build, which has no timers here.
-    pub fn over_with(
-        link: Link,
-        runtime: &tokio::runtime::Handle,
-        timeout: Option<Duration>,
-    ) -> Self {
+    pub fn over_with(link: Link, runtime: impl Into<Spawner>, timeout: Option<Duration>) -> Self {
+        let runtime: Spawner = runtime.into();
         let (settings_writes, mut writes) = mpsc::unbounded_channel::<SettingsWrite>();
         let inner = Arc::new(Inner {
             settings_writes,
@@ -155,7 +153,7 @@ impl Client {
             topics: Mutex::default(),
             probing: Mutex::default(),
             catalog_asked: AtomicBool::new(false),
-            runtime: runtime.clone(),
+            spawner: runtime.clone(),
             preview: Default::default(),
             terminals: Default::default(),
             timeout,
@@ -318,7 +316,7 @@ impl Client {
             return;
         }
         let client = self.clone();
-        self.inner.runtime.spawn(async move {
+        self.inner.spawner.spawn(async move {
             match client.wait(answered).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(error)) | Err(error) => {
@@ -511,7 +509,7 @@ impl Client {
                 .insert(key.clone());
             if first {
                 let client = self.clone();
-                self.inner.runtime.spawn(async move {
+                self.inner.spawner.spawn(async move {
                     let _ = client
                         .call::<ochre_wire::method::ModelsLoad>(ochre_wire::models::LoadModels {
                             kind: key.0,
@@ -532,7 +530,7 @@ impl Client {
             let first = !self.inner.catalog_asked.swap(true, Ordering::Relaxed);
             if first {
                 let client = self.clone();
-                self.inner.runtime.spawn(async move {
+                self.inner.spawner.spawn(async move {
                     let _ = client
                         .call::<ochre_wire::method::CatalogLoad>(Default::default())
                         .await;
@@ -623,7 +621,7 @@ impl Client {
     /// Reads the slices again and waits; for start-up and tests, off the window's thread.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn refresh_blocking(&self) {
-        let (client, runtime) = (self.clone(), self.inner.runtime.clone());
+        let (client, runtime) = (self.clone(), self.inner.spawner.clone());
         std::thread::scope(|scope| {
             let _ = scope
                 .spawn(move || runtime.block_on(client.refresh_slices()))
@@ -703,7 +701,7 @@ impl Client {
         ) {
             return Err(ClientError::Closed);
         }
-        let (client, runtime) = (self.clone(), self.inner.runtime.clone());
+        let (client, runtime) = (self.clone(), self.inner.spawner.clone());
         std::thread::scope(|scope| {
             scope
                 .spawn(move || {
@@ -843,7 +841,7 @@ impl Client {
     /// the in-process link, where the snapshot is a hop away; false when the time ran out.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn thread_ready_blocking(&self, thread_id: &ThreadId, limit: Duration) -> bool {
-        let (client, runtime, id) = (self.clone(), self.inner.runtime.clone(), thread_id.clone());
+        let (client, runtime, id) = (self.clone(), self.inner.spawner.clone(), thread_id.clone());
         std::thread::scope(|scope| {
             scope
                 .spawn(move || {
@@ -861,7 +859,7 @@ impl Client {
     /// [`Self::synced`] for code that cannot await, for at most `limit`.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn synced_blocking(&self, limit: Duration) -> bool {
-        let (client, runtime) = (self.clone(), self.inner.runtime.clone());
+        let (client, runtime) = (self.clone(), self.inner.spawner.clone());
         std::thread::scope(|scope| {
             scope
                 .spawn(move || {
@@ -1093,7 +1091,7 @@ impl Inner {
             client.terminal_attach(&thread_id, &terminal_id);
         }
         let preview = topics.iter().any(|t| t == ochre_wire::preview::TOPIC);
-        self.runtime.spawn(async move {
+        self.spawner.spawn(async move {
             // What the host holds besides the log may have changed while the socket was down.
             client.refresh_slices().await;
             if preview
@@ -1124,7 +1122,7 @@ impl Inner {
         {
             // The slice is read again first, so a listener that reacts reads the new one.
             let (inner, topic) = (self.clone(), topic.clone());
-            self.runtime.spawn(async move {
+            self.spawner.spawn(async move {
                 Client {
                     inner: inner.clone(),
                 }

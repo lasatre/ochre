@@ -393,7 +393,7 @@ impl Client {
         if start {
             let client = self.clone();
             self.inner
-                .runtime
+                .spawner
                 .spawn(async move { client.drain(host).await });
         }
     }

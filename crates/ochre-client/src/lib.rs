@@ -7,6 +7,7 @@ mod client;
 mod host;
 mod link;
 mod preview;
+mod spawner;
 mod terminals;
 mod threads;
 pub mod trace;
@@ -16,6 +17,7 @@ pub mod ws;
 
 pub use client::{Client, ClientError, ThreadWatch, TopicWatch};
 pub use link::{ConnectionState, Link, LinkEnd};
+pub use spawner::{BoxTask, MaybeSend, Spawner};
 pub use terminals::{TerminalInput, TerminalState};
 pub use update::ClientUpdate;
 

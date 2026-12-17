@@ -6,11 +6,10 @@
 //! power reading and the voice fake are here.
 
 use std::any::Any;
-use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::time::Duration;
 
+use ochre_core::marker::{BoxWork, MaybeSend, MaybeSync};
 use ochre_wire::background::Host;
 use ochre_wire::snapshot::{Captured, Skipped, Sound};
 
@@ -37,7 +36,7 @@ pub struct VoiceFake {
 }
 
 /// A background job of the window (no result: it sends a message back to the UI).
-pub type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
+pub type Task = ochre_core::marker::BoxTask;
 
 /// A way to make web views, and, in headless runs, the stand-in a test reads back.
 pub struct Views {
@@ -71,12 +70,12 @@ pub trait AudioOutput {
     fn start(&self, samples: Vec<f32>, rate: u32, paused: bool) -> Box<dyn AudioPlay>;
 }
 
-pub trait Platform: Send + Sync {
+pub trait Platform: MaybeSend + MaybeSync {
     /// Runs a job off the UI thread (the window's tokio runtime when there is one).
     fn spawn(&self, task: Task);
 
     /// Runs blocking work off the UI thread.
-    fn spawn_blocking(&self, work: Box<dyn FnOnce() + Send>);
+    fn spawn_blocking(&self, work: BoxWork);
 
     /// The virtual-key code of a shortcut key as the keybinding rules name it, where this
     /// machine's keyboard can be read.
@@ -179,17 +178,25 @@ pub trait Platform: Send + Sync {
     fn voice_fake(&self) -> Option<VoiceFake>;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+type Spawn = Box<dyn Fn(Task) + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+type Spawn = Box<dyn Fn(Task)>;
+
 /// A machine with nothing to offer: no sound, keyboard, speakers or capture. Jobs run on the
 /// runtime it is given. For tests that need no real desktop, and the starting point of the
 /// browser build.
 pub struct StubPlatform {
     data_dir: PathBuf,
-    spawner: Box<dyn Fn(Task) + Send + Sync>,
+    spawner: Spawn,
 }
 
 impl StubPlatform {
     /// `spawner` runs the jobs (a runtime's `spawn`, or the browser's `spawn_local`).
-    pub fn new(data_dir: PathBuf, spawner: impl Fn(Task) + Send + Sync + 'static) -> Self {
+    pub fn new(
+        data_dir: PathBuf,
+        spawner: impl Fn(Task) + MaybeSend + MaybeSync + 'static,
+    ) -> Self {
         Self {
             data_dir,
             spawner: Box::new(spawner),
@@ -209,7 +216,7 @@ impl Platform for StubPlatform {
         (self.spawner)(task);
     }
 
-    fn spawn_blocking(&self, work: Box<dyn FnOnce() + Send>) {
+    fn spawn_blocking(&self, work: BoxWork) {
         (self.spawner)(Box::pin(async move { work() }));
     }
 
