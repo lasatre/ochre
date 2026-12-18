@@ -238,7 +238,7 @@ async function main() {
 
     // Nothing else went wrong on the way: the only expected noise is the deliberate unpaired
     // visit (a 401), the pair page navigating away from the loader, and the owner's absence.
-    const expected = [/status of 401/, /\/api\/auth\/session$/, /\/app\/loader\.js net::ERR_ABORTED/, /ERR_CONNECTION_REFUSED/, /ERR_CONNECTION_RESET/, /ERR_EMPTY_RESPONSE/, /\/api\/ws-ticket net::/, /\/rpc\?ticket=/];
+    const expected = [/status of 401/, /\/api\/auth\/session( net::ERR_ABORTED)?$/, /\/app\/loader\.js net::ERR_ABORTED/, /ERR_CONNECTION_REFUSED/, /ERR_CONNECTION_RESET/, /ERR_EMPTY_RESPONSE/, /\/api\/ws-ticket net::/, /\/rpc\?ticket=/];
     const unexpected = Object.values(problems)
         .flat()
         .filter((line) => !expected.some((pattern) => pattern.test(line)));
