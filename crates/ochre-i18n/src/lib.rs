@@ -23,6 +23,7 @@ pub mod icu;
 pub mod key;
 pub mod locale;
 pub mod scan;
+pub mod tree;
 pub mod wording;
 
 mod catalog;

@@ -148,13 +148,13 @@ fn number_text(n: f64) -> String {
 }
 
 #[derive(Debug)]
-enum Selector {
+pub(crate) enum Selector {
     Exact(f64),
     Category(String),
 }
 
 #[derive(Debug)]
-enum Node {
+pub(crate) enum Node {
     Literal(String),
     Arg(String),
     Pound,
@@ -397,6 +397,11 @@ thread_local! {
     static PARSED: RefCell<HashMap<String, Option<Rc<Vec<Node>>>>> = RefCell::new(HashMap::new());
     static RULES: RefCell<HashMap<(String, bool), RuleSlot>> =
         RefCell::new(HashMap::new());
+}
+
+/// The nodes of `message`, or `None` when it does not parse.
+pub(crate) fn parse(message: &str) -> Option<Vec<Node>> {
+    Parser::new(message).message(false, false).ok()
 }
 
 fn parsed(message: &str) -> Option<Rc<Vec<Node>>> {

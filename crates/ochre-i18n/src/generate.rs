@@ -2,7 +2,9 @@
 //!
 //! The scanner finds every `t!` and `msg!` call, each is keyed as T3 keys it, and the translation
 //! of each key is taken from T3's catalog of that locale, so `i18n/<locale>.json` holds only
-//! what Ochre uses. `--check` is T3's `i18n:check`: it writes nothing and lists the keys that
+//! what Ochre uses. T3's catalogs are message trees keyed by a hash of the tree (`tree.rs`), read
+//! from a git revision of T3's repository (`origin/main`) or from a folder; Ochre's own files keep
+//! Ochre's keys and ICU strings. `--check` is T3's `i18n:check`: it writes nothing and lists the keys that
 //! neither T3's catalog nor `<locale>.ochre.json` translates, and files that are out of date.
 
 use std::collections::BTreeMap;
@@ -13,15 +15,62 @@ use anyhow::{Context, Result};
 use crate::key::{Format, key_hex_as};
 use crate::locale::SUPPORTED_LOCALES;
 use crate::scan::{Call, Scan, scan_tree};
+use crate::tree::{Hints, icu_tree, to_icu, tree_key};
 
 /// T3's name for the product, and ours.
 const T3_NAME: &str = "T3 Code";
 const OCHRE_NAME: &str = "Ochre";
 
+/// T3's web catalogs, relative to its repository.
+const T3_CATALOGS: &str = "apps/web/src/i18n/translations";
+
+/// Where T3's catalogs are read from.
+#[derive(Clone, Debug)]
+pub enum T3Source {
+    /// A revision of T3's git repository, read with `git show` so a stale working tree does not
+    /// matter.
+    Git { repo: PathBuf, rev: String },
+    /// A folder of `<locale>.json` files.
+    Dir(PathBuf),
+}
+
+impl T3Source {
+    fn read(&self, locale: &str) -> Result<Option<String>> {
+        match self {
+            T3Source::Dir(dir) => {
+                let path = dir.join(format!("{locale}.json"));
+                if !path.exists() {
+                    return Ok(None);
+                }
+                Ok(Some(
+                    std::fs::read_to_string(&path)
+                        .with_context(|| format!("reading {}", path.display()))?,
+                ))
+            }
+            T3Source::Git { repo, rev } => {
+                let spec = format!("{rev}:{T3_CATALOGS}/{locale}.json");
+                let output = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(repo)
+                    .args(["show", &spec])
+                    .output()
+                    .with_context(|| format!("running git in {}", repo.display()))?;
+                if !output.status.success() {
+                    anyhow::bail!(
+                        "git show {spec} in {} failed: {}",
+                        repo.display(),
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    );
+                }
+                Ok(Some(String::from_utf8(output.stdout)?))
+            }
+        }
+    }
+}
+
 pub struct Options {
     pub root: PathBuf,
-    /// T3's `apps/web/src/i18n/translations`.
-    pub t3_dir: PathBuf,
+    pub t3: T3Source,
     pub check: bool,
 }
 
@@ -34,6 +83,9 @@ pub struct LocaleReport {
     pub from_t3_renamed: usize,
     /// Keys only Ochre's own file translates.
     pub from_ochre: usize,
+    /// Keys T3's catalog no longer has (T3 reworded or removed the string) that the committed
+    /// catalog translates from an earlier T3: the translation stays.
+    pub kept: usize,
     /// Keys nothing translates: (key, source, context).
     pub missing: Vec<(String, String, Option<String>)>,
     /// Keys of `<locale>.ochre.json` no `t!` call uses any more.
@@ -89,22 +141,73 @@ pub fn catalog_dir(root: &Path) -> PathBuf {
     root.join("crates/ochre-i18n/i18n")
 }
 
-/// The catalog files Ochre embeds are keyed by the hash of the source as Ochre writes it. T3's
-/// catalogs know "T3 Code" where Ochre's strings say "Ochre", so when the Ochre wording has no
-/// match the lookup retries with the T3 wording, and a translation found that way has its
-/// "T3 Code" renamed back to "Ochre".
-fn lookup(t3: &BTreeMap<String, String>, call: &Call) -> Option<(String, bool)> {
+/// T3's catalog of one locale by its key: a string, or the tree of a message with values.
+type T3Catalog = BTreeMap<String, serde_json::Value>;
+
+/// T3's text for `source` under one wording: its key is T3's hash of the message tree. A catalog
+/// from before General Translation 12 keyed ICU strings by a hash of the string, and is still
+/// read: a string found under that key is ICU already. Plain text is also tried under the other
+/// format, because T3 writes the same English as `gt()` in one place and `<T>` in another and
+/// translates both alike.
+fn lookup_source(t3: &T3Catalog, source: &str, call: &Call) -> Option<String> {
     let context = call.context.as_deref();
-    if let Some(found) = t3.get(&key_hex_as(&call.source, context, call.format)) {
-        return Some((found.clone(), false));
+    let (tree, hints) = match call.format {
+        Format::Icu => icu_tree(source)?,
+        Format::Jsx => (serde_json::Value::String(source.to_owned()), Hints::new()),
+    };
+    if let Some(found) = t3.get(&tree_key(&tree, context, call.format)) {
+        return match (call.format, found) {
+            (Format::Jsx, serde_json::Value::String(text)) => Some(text.clone()),
+            (Format::Jsx, _) => None,
+            (Format::Icu, found) => to_icu(found, &hints),
+        };
+    }
+    if let Some(text) = t3
+        .get(&key_hex_as(source, context, call.format))
+        .and_then(serde_json::Value::as_str)
+    {
+        return Some(text.to_owned());
+    }
+    let other = match call.format {
+        Format::Icu => Format::Jsx,
+        Format::Jsx => Format::Icu,
+    };
+    tree.as_str()?;
+    match t3.get(&tree_key(&tree, context, other))? {
+        serde_json::Value::String(text) if call.format == Format::Icu => {
+            to_icu(&serde_json::Value::String(text.clone()), &hints)
+        }
+        serde_json::Value::String(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// Ochre's strings say "Ochre" where T3's catalogs know "T3 Code", so when the Ochre wording has
+/// no match the lookup retries with the T3 wording, and a translation found that way has its
+/// "T3 Code" renamed back to "Ochre".
+fn lookup(t3: &T3Catalog, call: &Call) -> Option<(String, bool)> {
+    if let Some(found) = lookup_source(t3, &call.source, call) {
+        return Some((found, false));
     }
     if call.source.contains(OCHRE_NAME) {
         let t3_source = call.source.replace(OCHRE_NAME, T3_NAME);
-        if let Some(found) = t3.get(&key_hex_as(&t3_source, context, call.format)) {
+        if let Some(found) = lookup_source(t3, &t3_source, call) {
             return Some((found.replace(T3_NAME, OCHRE_NAME), true));
         }
     }
     None
+}
+
+fn read_t3(source: &T3Source, locale: &str) -> Result<T3Catalog> {
+    let Some(text) = source.read(locale)? else {
+        return Ok(T3Catalog::new());
+    };
+    let value: serde_json::Value =
+        serde_json::from_str(&text).with_context(|| format!("parsing T3's {locale} catalog"))?;
+    Ok(value
+        .as_object()
+        .map(|map| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default())
 }
 
 /// A catalog file's string entries by key; other entries (T3's JSX translations, the
@@ -154,8 +257,9 @@ pub fn run(options: &Options) -> Result<Report> {
     let out_dir = catalog_dir(&options.root);
     let mut locales = Vec::new();
     for locale in SUPPORTED_LOCALES.iter().filter(|l| **l != "en") {
-        let t3 = read_catalog(&options.t3_dir.join(format!("{locale}.json")))?;
+        let t3 = read_t3(&options.t3, locale)?;
         let ochre = read_catalog(&out_dir.join(format!("{locale}.ochre.json")))?;
+        let previous = read_catalog(&out_dir.join(format!("{locale}.json")))?;
         let mut report = LocaleReport {
             locale: (*locale).to_owned(),
             ..LocaleReport::default()
@@ -168,6 +272,9 @@ pub fn run(options: &Options) -> Result<Report> {
                 entries.insert(key.clone(), text);
             } else if ochre.contains_key(key) {
                 report.from_ochre += 1;
+            } else if let Some(text) = previous.get(key) {
+                report.kept += 1;
+                entries.insert(key.clone(), text.clone());
             } else {
                 report
                     .missing
@@ -223,10 +330,23 @@ mod tests {
         }
     }
 
-    fn catalog(entries: &[(&str, Option<&str>, &str)]) -> BTreeMap<String, String> {
+    /// A catalog in the format before General Translation 12: ICU strings under the hash of the
+    /// ICU source.
+    fn catalog(entries: &[(&str, Option<&str>, &str)]) -> T3Catalog {
         entries
             .iter()
-            .map(|(source, context, value)| (key_hex(source, *context), (*value).to_owned()))
+            .map(|(source, context, value)| (key_hex(source, *context), (*value).into()))
+            .collect()
+    }
+
+    /// A catalog in T3's current format: message trees under the hash of the English tree.
+    fn tree_catalog(entries: &[(&str, Option<&str>, serde_json::Value)]) -> T3Catalog {
+        entries
+            .iter()
+            .map(|(source, context, value)| {
+                let (tree, _) = icu_tree(source).expect("source parses");
+                (tree_key(&tree, *context, Format::Icu), value.clone())
+            })
             .collect()
     }
 
@@ -249,6 +369,53 @@ mod tests {
             Some(("Ochre!".to_owned(), false))
         );
         assert_eq!(lookup(&t3, &call("Nothing", None)), None);
+    }
+
+    #[test]
+    fn a_tree_catalog_is_found_by_the_hash_of_the_tree() {
+        let t3 = tree_catalog(&[
+            ("Voice settings", None, "Spracheinstellungen".into()),
+            (
+                "Thread on {machine}",
+                None,
+                serde_json::json!(["Thread auf ", ["machine"]]),
+            ),
+            (
+                "{count, plural, one {{count} thread} other {{count} threads}}",
+                None,
+                serde_json::json!([["count", "plural", {
+                    "one": [["count"], " Thread"],
+                    "other": [["count"], " Threads"],
+                }]]),
+            ),
+            ("Open", Some("verb, opens a file"), "Öffnen".into()),
+        ]);
+        let found = |source: &str, context: Option<&str>| lookup(&t3, &call(source, context));
+        assert_eq!(
+            found("Voice settings", None).map(|f| f.0).as_deref(),
+            Some("Spracheinstellungen")
+        );
+        assert_eq!(
+            found("Thread on {machine}", None).map(|f| f.0).as_deref(),
+            Some("Thread auf {machine}")
+        );
+        assert_eq!(
+            found(
+                "{count, plural, one {{count} thread} other {{count} threads}}",
+                None
+            )
+            .map(|f| f.0)
+            .as_deref(),
+            Some("{count, plural, one {{count} Thread} other {{count} Threads}}")
+        );
+        assert!(found("Open", None).is_none());
+        assert!(found("Open", Some("verb, opens a file")).is_some());
+        // The T3 Code wording is tried for an Ochre string, as for the old catalogs.
+        let t3 = tree_catalog(&[("Welcome to T3 Code", None, "Willkommen bei T3 Code".into())]);
+        assert_eq!(
+            lookup(&t3, &call("Welcome to Ochre", None)),
+            Some(("Willkommen bei Ochre".to_owned(), true))
+        );
     }
 
     #[test]
@@ -281,7 +448,7 @@ mod tests {
         }
         let options = Options {
             root,
-            t3_dir,
+            t3: T3Source::Dir(t3_dir),
             check: false,
         };
         (dir, options)
@@ -366,6 +533,29 @@ mod tests {
             .expect("fr");
         assert!(!fr.out_of_date);
         assert_eq!(fr.missing.len(), 2);
+    }
+
+    #[test]
+    fn a_translation_t3_dropped_stays_until_ochre_drops_the_string() {
+        let source = r#"fn x() { t!("Close the pane"); }"#;
+        let (_dir, mut options) = workspace(source, &[("de", &[])]);
+        let key = key_hex("Close the pane", None);
+        let file = catalog_dir(&options.root).join("de.json");
+        std::fs::write(&file, format!(r#"{{"{key}": "Bereich schließen"}}"#)).expect("previous");
+        options.check = true;
+        let de = |report: Report| report.locales.into_iter().find(|l| l.locale == "de");
+        let checked = de(run(&options).expect("check")).expect("de");
+        assert_eq!((checked.kept, checked.missing.len()), (1, 0));
+        options.check = false;
+        run(&options).expect("generate");
+        assert_eq!(
+            read_catalog(&file).expect("file")[&key],
+            "Bereich schließen"
+        );
+        // Without the call the entry is gone.
+        std::fs::write(options.root.join("crates/app/src/lib.rs"), "fn x() {}").expect("source");
+        run(&options).expect("generate");
+        assert!(read_catalog(&file).expect("file").is_empty());
     }
 
     #[test]

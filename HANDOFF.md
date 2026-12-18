@@ -532,6 +532,21 @@ and fails on a missing key, a stale `.ochre.json` entry or an out-of-date catalo
 `missing 0` for every locale). `--export-missing <file>` lists untranslated keys for translators.
 `<locale>.ochre.json` holds Ochre-only translations (`_machine_translated: true` until a person
 reviews them); T3's text wins over it for the same key. `i18n/T3-LICENSE.txt` ships with T3's text.
+**T3's catalog format (General Translation 12, T3 #46460).** T3's catalogs are message trees, not ICU
+strings, and their keys are a hash of the tree (`{dataFormat: "MESSAGE_TREE"` for `gt()` text, `"JSX"` for
+a `<T>`, `source`, `context?}`, sorted keys, SHA-256, 16 hex): plain text is a string, `["Thread on ",
+["machine"]]`, `["count", "plural", {"one": ..., "other": ...}]`, `0` for `#`. Ochre keeps its own keys
+(the hash of the ICU source, `key.rs`) and its `.ochre.json` files untouched; `ochre_i18n::tree` builds the
+tree T3 would have for an Ochre ICU message to look it up, and writes T3's translated tree back as ICU
+(a select keeps the branch order of the Ochre source, a plural is in CLDR order; apostrophes are doubled next to
+an argument as T3's old catalogs did). A string with markup or elements (`{t, i, c}`) is not a message and is
+skipped. Plain text is also tried under the other format, since T3 writes one English text as `gt()` in one
+place and `<T>` in another. The old format (ICU strings under the hash of the ICU source) is still read.
+`generate` reads T3 from a git revision, not the working tree: `--t3-repo` (default `../t3coderust`) and
+`--t3-ref` (default `origin/main`; `git fetch` there first), so a stale checkout cannot matter; `--t3 <dir>`
+reads `<locale>.json` files from a folder instead. A translation the committed catalog has but T3's revision no
+longer does (T3 reworded or removed the string since the catalog was written) is kept and counted as `kept` in the
+report; it leaves when Ochre stops using the string. The gate stays `generate --check` (`missing 0` everywhere).
 After adding or changing a string: run `generate`, translate what `--check` lists into all ten
 `.ochre.json` files, run `--check`. The headless checks in ru, ja and de showed no leftover
 English besides names, ids and provider-reported text.
