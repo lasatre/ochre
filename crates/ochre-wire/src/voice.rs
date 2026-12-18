@@ -263,7 +263,8 @@ pub struct VoiceSettings {
     /// T3's `speechPostProcessingModelSelection`: a model of its own for cleanup; `None` uses
     /// the text generation model.
     pub cleanup_model: Option<(ProviderKind, String)>,
-    /// T3's `readAloud` client setting.
+    /// T3's `readAloud` client setting; settings files stay as they were until it is used.
+    #[serde(skip_serializing_if = "crate::read_aloud::ReadAloudSettings::is_default")]
     pub read_aloud: crate::read_aloud::ReadAloudSettings,
 }
 

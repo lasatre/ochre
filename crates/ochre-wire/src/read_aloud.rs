@@ -110,6 +110,12 @@ impl Default for ReadAloudSettings {
     }
 }
 
+impl ReadAloudSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The longest text one synthesis takes (T3's `SPEECH_SYNTHESIS_MAX_TEXT`).
 pub const SYNTHESIS_MAX_TEXT: usize = 32_000;
 
