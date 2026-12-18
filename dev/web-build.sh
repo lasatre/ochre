@@ -78,7 +78,7 @@ rune_dir=$("$cargo" metadata --format-version 1 --filter-platform wasm32-unknown
 for face in Inter-Regular.ttf Inter-Medium.ttf Inter-SemiBold.ttf; do
     cp "$(dirname "$rune_dir")/assets/web/$face" "$stage/"
 done
-cp "$here/web/index.html" "$stage/index.html"
+cp "$here/web/index.html" "$here/web/loader.js" "$stage/"
 
 
 # A content hash in the wasm's name makes it cacheable for good; app.js names it.

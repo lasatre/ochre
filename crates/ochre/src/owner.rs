@@ -8,6 +8,10 @@ use std::fs::File;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+/// Where the browser client's files are, when `ochre serve --web-dir` said so (else
+/// `OCHRE_WEB_DIR`, the folder `web` next to the program, or `web` in the data folder).
+pub static WEB_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
 /// Takes the owner lock, opens the engine and starts MCP. Keep the returned file alive: dropping
 /// it releases ownership.
 pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
@@ -34,9 +38,17 @@ pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
     // The host routes ride on MCP's loopback port and are also served on their own listeners
     // (loopback for Tailscale and the tunnel, and the private networks when the user turns Network
     // access on); MCP and the hooks are never on those.
-    let host_router = ochre_host::router(
+    let web = ochre_host::web::locate(
+        WEB_DIR
+            .get()
+            .cloned()
+            .or_else(|| std::env::var_os("OCHRE_WEB_DIR").map(Into::into)),
+        &ochre.config().home,
+    );
+    let host_router = ochre_host::router_with_web(
         ochre.clone(),
         ochre_mcp::load_or_create_token(&config_home(&ochre))?,
+        web,
     );
     let routes = host_router.clone();
     let endpoint = ochre_mcp::serve_on_with(ochre.clone(), listener, move |_| routes).await?;

@@ -19,6 +19,7 @@ mod socket;
 mod terminal;
 mod throttle;
 mod tickets;
+pub mod web;
 
 pub use auth::pairing_allowed;
 pub use ochre_wire::Scopes;
@@ -37,19 +38,30 @@ pub(crate) struct Host {
     tickets: Tickets,
     /// Failed pairing attempts, per client.
     throttle: Arc<throttle::Throttle>,
+    /// The browser client's files, when there are any to serve.
+    web: Option<Arc<std::path::Path>>,
 }
 
 /// The routes to merge into the owner's server. The server must be started with
 /// `into_make_service_with_connect_info::<SocketAddr>()` so pairing can see the peer.
 pub fn router(ochre: Ochre, token: String) -> Router {
+    router_with_web(ochre, token, None)
+}
+
+/// [`router`] that also serves the browser client from `web` (a folder `dev/web-build.sh` made;
+/// see [`web::locate`]). Without one, `GET /` says this build has no browser client.
+pub fn router_with_web(ochre: Ochre, token: String, web: Option<std::path::PathBuf>) -> Router {
     let host = Host {
         ochre,
         token: token.into(),
         tickets: Tickets::default(),
         throttle: Arc::default(),
+        web: web.map(Into::into),
     };
     auth::routes()
+        .merge(web::routes())
         .route("/rpc", axum::routing::any(socket::upgrade))
+        .layer(axum::middleware::from_fn(web::same_origin))
         .with_state(host)
 }
 
@@ -57,5 +69,7 @@ pub fn router(ochre: Ochre, token: String) -> Router {
 mod auth_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod web_tests;
 #[cfg(test)]
 mod ws_tests;

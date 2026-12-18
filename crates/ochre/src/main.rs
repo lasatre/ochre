@@ -36,6 +36,9 @@ enum Cmd {
         /// The HTTPS port for --tailscale-serve.
         #[arg(long, requires = "tailscale_serve")]
         tailscale_serve_port: Option<u16>,
+        /// The folder `dev/web-build.sh` made: serve the browser client from it at `/`.
+        #[arg(long)]
+        web_dir: Option<std::path::PathBuf>,
     },
     /// MCP over stdio, for agents that launch a command (OpenClaw, Claude Code, Codex).
     Mcp,
@@ -1212,8 +1215,12 @@ fn main() -> ExitCode {
             network,
             tailscale_serve,
             tailscale_serve_port,
-        }) => rt
-            .block_on(owner::serve(
+            web_dir,
+        }) => {
+            if let Some(dir) = web_dir {
+                let _ = owner::WEB_DIR.set(dir);
+            }
+            rt.block_on(owner::serve(
                 port,
                 ochre_engine::reach::Patch {
                     network_access: network.then_some(true),
@@ -1222,7 +1229,8 @@ fn main() -> ExitCode {
                     ..Default::default()
                 },
             ))
-            .map(|_| ExitCode::SUCCESS),
+            .map(|_| ExitCode::SUCCESS)
+        }
         Some(Cmd::Mcp) => rt
             .block_on(owner::stdio_bridge())
             .map(|_| ExitCode::SUCCESS),

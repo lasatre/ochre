@@ -310,7 +310,14 @@ async fn pair_page() -> Html<&'static str> {
 /// Who a probe sees: only this Ochre's data folder answers with its id, so another app or another
 /// Ochre on a Serve port or a tunnel's name is told apart before any credential goes there.
 async fn environment(State(host): State<Host>) -> Response {
-    Json(json!({ "name": "Ochre", "home_id": host.ochre.reach().home_id() })).into_response()
+    Json(json!({
+        "name": "Ochre",
+        "home_id": host.ochre.reach().home_id(),
+        // The browser client's loader reads this before it has a credential: over plain HTTP from
+        // another machine it runs only when the owner opted in (`ochre auth insecure on`).
+        "allow_insecure": host.ochre.access().allow_insecure_pairing(),
+    }))
+    .into_response()
 }
 
 /// The owner (`endpoint.json`'s token), from this machine: network exposure is decided where the

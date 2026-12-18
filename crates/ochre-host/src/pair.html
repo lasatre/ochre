@@ -1,6 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
 <title>Pair with Ochre</title>
 <style>body{font:16px system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem}</style>
 <h1>Pair with Ochre</h1>
@@ -14,7 +15,11 @@
   try {
     const r = await fetch("/api/auth/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ secret }) });
     const body = await r.json();
-    out.textContent = r.ok ? "Paired as " + (body.session.label || "this device") + ". This browser now has access." : (body.message || "Pairing failed.");
+    if (!r.ok) { out.textContent = body.message || "Pairing failed."; return; }
+    // With the browser client served, go straight to it; otherwise say what happened.
+    const client = await fetch("/app/loader.js", { method: "HEAD" }).then((c) => c.ok, () => false);
+    if (client) { location.replace("/"); return; }
+    out.textContent = "Paired as " + (body.session.label || "this device") + ". This browser now has access.";
   } catch (e) { out.textContent = "Pairing failed: " + e; }
 })();
 </script>
