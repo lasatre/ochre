@@ -656,3 +656,11 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - (T3 delta U1) Ctrl+Tab on a real keyboard and a real window: Ctrl+Tab then release flips to the previous thread, holding Ctrl for 200 ms shows "Recent threads", Tab / Shift+Tab move, Esc cancels, Alt-Tab away while it is open cancels it. Headless runs press the keys through rune's script events, so the OS taking Ctrl+Tab for itself (some Windows shells) is not covered.
 - (T3 delta U1) Escape stops a running turn in a real window while a native popup menu, the model picker or a dialog is open: it must close that first and not interrupt. The headless script checks the composer case and the palette; native context menus are not drawn headless.
 - (T3 delta U1) The thread menu's key hints (Settle / Pin) on the native Windows popup menu: rune says hints are shown beside the title; headless draws no native menus, so look at the open thread's menu once.
+## T3 delta V1/V2 (voice, read aloud)
+- Real speakers: enable Settings > Voice > Read aloud > System voices, press the speaker beside Copy on a finished reply. Expect speech, the word lit in step (within a word or so), the paragraph tinted, the player above the composer; Pause, Resume, Stop, and 1.25x (restarts at the sentence). Leave the thread: reading stops.
+- System voices: Settings lists the installed Windows voices; picking one changes the voice. Try a language pack voice with a reply in that language.
+- Grok TTS, OpenRouter, ElevenLabs with a real key (never done here): Manage key, pick a model and voice, Play preview. Expect audio, and for ElevenLabs the lit word exactly on the spoken one; Grok and OpenRouter estimate. At 1.5x OpenRouter and ElevenLabs should sound faster without a higher pitch. A wrong key says it was rejected; a missing key points at Settings.
+- Dictation spacing in a real draft: dictate after a word in Russian, Korean, Hindi, Arabic and French with a guillemet before the caret; no run-together words.
+- A Bluetooth headset on its 8 kHz call profile: dictation records instead of failing.
+- A recording longer than five minutes is transcribed whole (local and cloud).
+- Settings > Voice > Advanced > Model memory: Unload now frees the model after a dictation; the row says no model is loaded.
