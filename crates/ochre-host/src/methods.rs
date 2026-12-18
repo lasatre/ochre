@@ -2219,6 +2219,27 @@ mod handlers {
         Ok(ochre_wire::voice::Transcribed { text })
     }
 
+    pub async fn speech_catalog(
+        ctx: &Ctx,
+        p: ochre_wire::read_aloud::SpeechCatalogRequest,
+    ) -> Result<ochre_wire::read_aloud::SpeechCatalog, WireError> {
+        let ochre = ctx.ochre.clone();
+        tokio::task::spawn_blocking(move || ochre.speech_catalog(p.provider))
+            .await
+            .map_err(|e| WireError::new("internal", e.to_string()))
+    }
+
+    pub async fn speech_synthesize(
+        ctx: &Ctx,
+        p: ochre_wire::read_aloud::SpeechSynthesize,
+    ) -> Result<ochre_wire::read_aloud::Synthesized, WireError> {
+        let ochre = ctx.ochre.clone();
+        tokio::task::spawn_blocking(move || ochre.speech_synthesize(p))
+            .await
+            .map_err(|e| WireError::new("internal", e.to_string()))?
+            .map_err(voice_error)
+    }
+
     pub async fn clean_transcript(
         ctx: &Ctx,
         p: ochre_wire::voice::CleanTranscript,

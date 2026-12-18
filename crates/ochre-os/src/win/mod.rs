@@ -6,6 +6,7 @@ pub(crate) mod hook;
 pub(crate) mod icon;
 pub(crate) mod keys;
 pub(crate) mod links;
+pub(crate) mod speech;
 pub(crate) mod toast;
 pub(crate) mod uia;
 pub(crate) mod user_path;

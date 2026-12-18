@@ -9,6 +9,7 @@ pub mod editors;
 pub mod host_power;
 pub mod keys;
 pub mod snapshot;
+pub mod speech;
 
 #[cfg(windows)]
 mod win;

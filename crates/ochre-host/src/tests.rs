@@ -1865,6 +1865,57 @@ async fn cloud_transcription_needs_a_key_the_host_holds_and_never_reveals_it() {
 }
 
 #[tokio::test]
+async fn hosted_speech_needs_a_key_the_host_holds_and_system_voices_stay_on_the_window() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let speak = |provider: &str, text: &str| {
+        json!({
+            "provider": provider, "text": text, "model": "", "voice": "", "speed": 1.0,
+            "language": "auto",
+        })
+    };
+    // No key: the answer points at Settings, and nothing is sent.
+    let missing = call(&ctx, "speech_synthesize", speak("xai", "Hello."))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "voice");
+    assert_eq!(missing.data.unwrap()["settings"], true);
+    assert!(missing.message.contains("Grok TTS API key"));
+    // The catalog says why it is empty instead of failing.
+    let catalog = call(&ctx, "speech_catalog", json!({ "provider": "elevenlabs" }))
+        .await
+        .unwrap();
+    assert!(
+        catalog["error"]
+            .as_str()
+            .unwrap()
+            .contains("ElevenLabs API key")
+    );
+    // System voices belong to the machine that plays them.
+    let system = call(&ctx, "speech_synthesize", speak("system", "Hello."))
+        .await
+        .unwrap_err();
+    assert_eq!(system.code, "voice");
+    let empty = call(&ctx, "speech_synthesize", speak("xai", "  "))
+        .await
+        .unwrap_err();
+    assert_eq!(empty.message, "There is no text to read.");
+    let (mut guest, mut rx) = session(&ochre, Scopes::only([Scope::Read]));
+    guest
+        .client_message(request(1, "speech_synthesize", speak("xai", "Hello.")))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+}
+
+#[tokio::test]
 async fn project_methods_create_rename_and_remove_on_the_host() {
     let (home, ochre) = engine().await;
     let ctx = Ctx::new(
