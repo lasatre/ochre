@@ -9,7 +9,8 @@
 #
 # Environment: OCHRE_TARGET (default D:/ochre-target/debug when it exists, else target/debug)
 # holds ochre.exe and the ochre-fake-* binaries; OCHRE_RUN_DIR is where the scratch home and
-# the binary copies go (default: a new directory under $TEMP, removed at the end).
+# the binary copies go (default: a new directory under $TEMP, removed at the end). A directory an
+# earlier run left is emptied first, so every run starts from the same world.
 # Only scripts that run on a home with one project and one thread are included; the rest need
 # seeding of their own (see README.md). Snapshots are not kept: the trees are the oracle.
 set -u
@@ -25,7 +26,15 @@ fi
 own_run=${OCHRE_RUN_DIR:+}
 if [ -z "${OCHRE_RUN_DIR:-}" ] && [ -d /d/ochre-target ]; then OCHRE_RUN_DIR=/d/ochre-run; rm -rf "$OCHRE_RUN_DIR"; own_run=1; fi
 run="${OCHRE_RUN_DIR:-$(mktemp -d "${TEMP:-/tmp}/ochre-run-all.XXXXXX")}"
+# A run dir an earlier run used still holds its homes and repos, and the scripts then see an older
+# world (a second thread in the same repo takes the branch ochre/fake-hello-2, and the card's
+# branch row reads differently). Wipe a directory this script made; the marker keeps it from
+# ever emptying one it did not.
+if [ -f "$run/.run-all" ] || { [ -d "$run/home" ] && [ -d "$run/out" ] && [ -d "$run/bin" ]; }; then
+  rm -rf "${run:?}"/*
+fi
 mkdir -p "$run/bin" "$run/home" "$run/out" "$run/repo" "$here/baseline"
+: > "$run/.run-all"
 cp "$target"/ochre.exe "$target"/ochre-fake-*.exe "$run/bin/" 2>/dev/null || cp "$target"/ochre "$target"/ochre-fake-* "$run/bin/"
 exe="$run/bin/ochre"; [ -f "$exe.exe" ] && exe="$exe.exe"
 winpath() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$1"; fi; }
