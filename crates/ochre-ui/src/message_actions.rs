@@ -224,6 +224,12 @@ pub(crate) fn assistant_buttons(
     }
     if finished && !source.trim().is_empty() {
         buttons.push(reply_button(item_id, kit));
+        buttons.extend(crate::read_aloud_ui::button(
+            state,
+            &item_id.to_string(),
+            source,
+            kit,
+        ));
     }
     buttons
 }

@@ -15,7 +15,9 @@ use ochre_wire::snapshot::{Captured, Skipped};
 use tokio::runtime::Handle;
 
 use crate::notify_ui::{Activation, SystemToast};
-use crate::platform::{AudioOutput, Cue, DirEntryInfo, KeyWatch, Platform, Task, Views, VoiceFake};
+use crate::platform::{
+    AudioOutput, Cue, DirEntryInfo, KeyWatch, Platform, SpokenText, Task, Views, VoiceFake,
+};
 
 /// The desktop window: its data folder is the host's own, because the owner runs in-process.
 pub struct NativePlatform {
@@ -190,6 +192,28 @@ impl Platform for NativePlatform {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0),
             ),
+        })
+    }
+    fn speech_voices(&self) -> Vec<ochre_wire::read_aloud::SystemVoice> {
+        if audio::speech_fake() {
+            return vec![ochre_wire::read_aloud::SystemVoice {
+                id: "fake-voice".into(),
+                name: "Fake voice".into(),
+                language: "en-US".into(),
+            }];
+        }
+        ochre_os::speech::voices()
+    }
+
+    fn speech_speak(&self, text: &str, voice: &str, speed: f32) -> Result<SpokenText, String> {
+        if audio::speech_fake() {
+            return Ok(audio::fake_speech(text));
+        }
+        let spoken = ochre_os::speech::speak(text, voice, speed)?;
+        Ok(SpokenText {
+            rate: spoken.rate,
+            samples: spoken.samples,
+            words: spoken.words,
         })
     }
 }

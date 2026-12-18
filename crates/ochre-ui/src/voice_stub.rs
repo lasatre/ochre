@@ -72,6 +72,15 @@ pub(crate) mod voice_ui {
 
         pub(crate) fn voice_cancel(&mut self) {}
 
+        /// A setting of the voice page's, saved (read aloud has its own on every surface).
+        pub(crate) fn voice_save(
+            &mut self,
+            change: impl FnOnce(&mut ochre_wire::voice::VoiceSettings),
+        ) {
+            change(&mut self.settings.voice);
+            self.save_settings();
+        }
+
         pub(crate) fn voice_page_opened(&mut self) {}
 
         pub(crate) fn refresh_voice_microphones(&mut self) {}

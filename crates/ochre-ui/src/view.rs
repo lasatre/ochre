@@ -465,6 +465,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         crate::snap_shot_ui::details_dialog(state, &kit, &mut overlays);
         crate::voice_dialogs::setup_dialog(state, &kit, &mut overlays);
         crate::voice_dialogs::cloud_dialog(state, &kit, &mut overlays);
+        crate::read_aloud_ui::key_dialog(state, &kit, &mut overlays);
         state
             .browser
             .track(&mut overlays, from, "snap-shot-dialogs", true);
@@ -1819,7 +1820,13 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             };
             let titled = crate::message_actions::with_thread_titles(state, source);
             let source: &str = &titled;
-            let marks = crate::find::markdown_highlights(state, &item.id, source, kit);
+            let mut marks = crate::find::markdown_highlights(state, &item.id, source, kit);
+            marks.extend(crate::read_aloud_ui::highlights(
+                state,
+                &item.id.to_string(),
+                source,
+                kit,
+            ));
             assistant_markdown(
                 state,
                 &item.id,
@@ -3359,6 +3366,9 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     }
     if let Some(reply) = crate::message_actions::reply_banner(state, kit) {
         panel = panel.child(reply);
+    }
+    if let Some(player) = crate::read_aloud_ui::bar(state, kit) {
+        panel = panel.child(player);
     }
     // T3's alert under the editor when the prompt is over the provider's limit.
     if let Some(excess) = state.cs().length_error {

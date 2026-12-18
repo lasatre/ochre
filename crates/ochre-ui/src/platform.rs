@@ -116,6 +116,15 @@ pub trait AudioPlay {
     fn stop(&self);
 }
 
+/// A text a system voice spoke: mono samples at `rate` hertz, and when each word is said.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpokenText {
+    pub rate: u32,
+    pub samples: Vec<f32>,
+    /// Offsets are characters of the text that was spoken.
+    pub words: Vec<ochre_wire::read_aloud::SpeechWord>,
+}
+
 /// The speakers: opened once for as long as a recording is played.
 pub trait AudioOutput {
     /// Starts mono `samples` at `rate` hertz.
@@ -233,6 +242,17 @@ pub trait Platform: MaybeSend + MaybeSync {
 
     /// The voice fake when headless runs ask for it.
     fn voice_fake(&self) -> Option<VoiceFake>;
+
+    /// The voices of this machine, for read aloud (none where it has no speech).
+    fn speech_voices(&self) -> Vec<ochre_wire::read_aloud::SystemVoice> {
+        Vec::new()
+    }
+
+    /// Speaks `text` with the system voice `voice` (empty: the default one) at `speed` times its
+    /// pace, into audio and word positions. Blocking: call it off the UI thread.
+    fn speech_speak(&self, _text: &str, _voice: &str, _speed: f32) -> Result<SpokenText, String> {
+        Err("This computer has no system voices.".into())
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

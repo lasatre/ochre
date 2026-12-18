@@ -915,6 +915,12 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
             dictionary_rows(state, kit),
         ))
         .child(section(kit, &t!("Cleanup"), "", cleanup_rows(state, kit)))
+        .child(section(
+            kit,
+            &t!("Read aloud"),
+            "",
+            crate::read_aloud_ui::rows(state, kit),
+        ))
 }
 
 fn model_of(state: &AppState) -> Model {
@@ -1981,7 +1987,32 @@ fn advanced_rows(state: &AppState, kit: &Kit) -> Vec<El> {
                 |s: &mut AppState, id: &str| s.voice_save(|v| v.unload = Unload::from_id(id)),
             ),
         ),
+        model_memory_row(state, kit),
     ]
+}
+
+/// T3's `SpeechModelMemoryRow`: what the engine holds, and a button that frees it now.
+fn model_memory_row(state: &AppState, kit: &Kit) -> El {
+    let (loaded, busy) = (state.voice.engine.is_loaded(), state.voice.engine.is_busy());
+    let description = if busy {
+        t!("The speech engine is busy.")
+    } else if !loaded {
+        t!("No speech model is loaded.")
+    } else {
+        t!("The model reloads the next time you transcribe.")
+    };
+    settings_row(
+        kit,
+        &t!("Model memory"),
+        Some(&description),
+        Button::new(t!("Unload now"))
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .disabled(!loaded || busy)
+            .on_press(|s: &mut AppState| s.voice.engine.unload())
+            .build(kit)
+            .key("voice-unload-now"),
+    )
 }
 
 fn unload_label(unload: Unload) -> String {
@@ -2360,6 +2391,7 @@ impl AppState {
     /// The page opens with its fields filled from the settings.
     pub(crate) fn voice_page_opened(&mut self) {
         self.voice_seed();
+        self.read_aloud_load();
     }
 }
 

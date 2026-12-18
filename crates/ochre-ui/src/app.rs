@@ -482,6 +482,8 @@ pub(crate) struct AppState {
     pub(crate) snaps: crate::snap_shot_ui::SnapShots,
     /// Voice input: the dictation, the Voice page and its dialogs.
     pub(crate) voice: Box<crate::voice_ui::Voice>,
+    /// Read aloud: the reply being read, the voices and the key dialog.
+    pub(crate) read_aloud: Box<crate::read_aloud_ui::ReadAloud>,
     /// The lightbox: `(file, label)` of each image and the one shown.
     pub(crate) lightbox: Option<(Vec<(String, String)>, usize)>,
     /// Files are being dragged over the chat (T3's drop overlay).
@@ -981,6 +983,7 @@ impl AppState {
             html_stale_images: Vec::new(),
             snaps: Default::default(),
             voice: Box::new(crate::voice_ui::Voice::new(platform.data_dir())),
+            read_aloud: Box::default(),
             lightbox: None,
             drop_hover: false,
             memory,
@@ -1378,6 +1381,7 @@ impl AppState {
         changed |= self.machine_load_tick(tx);
         changed |= self.servers_tick(tx);
         changed |= self.voice_tick(clock, tx);
+        changed |= self.read_aloud_tick(clock, tx);
         changed |= self.quit_tick(clock, tx);
         changed |= self.proactive_tick(tx);
         changed |= self.stream_filter_tick(tx);

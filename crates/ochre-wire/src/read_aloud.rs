@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 /// Who speaks (T3's `READ_ALOUD_LABELS`). T3's local models are not ported: Windows' own voices
 /// need no download.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum ReadAloudProvider {
     #[default]
