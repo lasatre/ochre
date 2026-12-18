@@ -252,6 +252,14 @@ run_script() {
   # The scripts that send and then look at the timeline wait for the empty changed-files row.
   settle=""; case "$name" in attachments) settle=1 ;; esac
   rm -f "$run/out/$tag.terms.raw.json"
+  # T3 hides Git actions in the thread details by default; the baseline trees show them, so the
+  # scratch homes turn them on (the Settings > Appearance trees show that switch).
+  python3 -I -c '
+import json, os, sys
+p = sys.argv[1]
+d = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
+d.setdefault("appearance", {}).setdefault("thread_details_items", {})["gitActions"] = True
+json.dump(d, open(p, "w", encoding="utf-8", newline="\n"))' "$(winpath "$home/settings.json")"
   # Under OCHRE_PARITY=ws the window is a client of an `ochre serve` on the same home (S32).
   [ "${OCHRE_PARITY:-}" = ws ] && serve_start "$home"
   OCHRE_UI_SETTLE_MARKS="$settle" OCHRE_UI_LINK="${OCHRE_PARITY:-local}" OCHRE_UI_TERMINAL_DUMP="$(winpath "$run/out/$tag.terms.raw.json")" OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
