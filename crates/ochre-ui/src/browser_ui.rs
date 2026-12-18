@@ -51,6 +51,7 @@ thread_local! {
 }
 
 /// Remembers the app window so web views can be made inside it later (UI thread only).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn register_window(window: &rune::WindowHandle) {
     WINDOW.with(|slot| *slot.borrow_mut() = Some(window.clone()));
 }

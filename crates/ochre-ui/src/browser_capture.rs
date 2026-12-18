@@ -208,7 +208,7 @@ impl AppState {
         self.set_toast_label(toast, action, t!("Copied!"));
         let action = action.clone();
         self.spawn_message(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            crate::sleep::sleep(std::time::Duration::from_secs(2)).await;
             Incoming::BrowserCapture(Done::Restore {
                 toast,
                 action,

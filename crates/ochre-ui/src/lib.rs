@@ -133,6 +133,7 @@ mod setup_card;
 mod shelf;
 mod side_chat_ui;
 mod sidebar;
+mod sleep;
 mod snap_shot_ui;
 mod snooze_ui;
 mod stream_filter;
@@ -202,7 +203,7 @@ fn app(
         on_key: Some(AppState::handle_global_key),
         ..AppSpec::new("Ochre", (1280.0, 800.0), overridden_init, view::view)
     };
-    rune::App::new(spec)
+    let app = rune::App::new(spec)
         .on_focus(|state, focused, _| {
             state.window_focus_changed(focused);
             state.notify_focus_changed(focused);
@@ -214,14 +215,24 @@ fn app(
             }
         })
         .on_visibility(|state, visible, _| state.window_visibility_changed(visible))
-        .on_window(browser_ui::register_window)
         .on_close(|state, tx| state.browser_popouts_close_all(tx))
         .init(move || {
+            // First-run setup belongs to the host's own window: a remote window starts with an
+            // empty replica (so it would always look like a first run) and may not write the
+            // host's settings.
+            let local = platform.capabilities().local_files;
             let mut state = AppState::new(client, platform);
-            state.first_run_gate();
+            if local {
+                state.first_run_gate();
+            }
             ochre_client::trace::mark("state-ready");
             state
-        })
+        });
+    // The window handle is for the web views' parent; a page has neither (and rune's web target
+    // refuses an app that asks for native window hooks).
+    #[cfg(not(target_arch = "wasm32"))]
+    let app = app.on_window(browser_ui::register_window);
+    app
 }
 
 /// Opens Ochre's main window and blocks the calling (UI) thread until it closes.

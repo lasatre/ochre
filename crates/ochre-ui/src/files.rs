@@ -731,7 +731,7 @@ impl AppState {
         view.edits += 1;
         let (path, edits) = (path.to_owned(), view.edits);
         self.spawn_message(async move {
-            tokio::time::sleep(SAVE_AFTER).await;
+            crate::sleep::sleep(SAVE_AFTER).await;
             Incoming::SaveDue { path, edits }
         });
     }

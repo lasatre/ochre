@@ -58,7 +58,7 @@ impl AppState {
     pub(crate) fn mark_copy_button(&mut self, key: String) {
         self.chat.copied = Some(key.clone());
         self.spawn_message(async move {
-            tokio::time::sleep(COPY_TICK).await;
+            crate::sleep::sleep(COPY_TICK).await;
             Incoming::CopyTickDone(key)
         });
     }

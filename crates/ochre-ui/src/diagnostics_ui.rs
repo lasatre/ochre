@@ -76,7 +76,7 @@ impl AppState {
     fn copied_trace_id(&mut self, cell: String) {
         self.diagnostics.copied = Some(cell.clone());
         self.spawn_message(async move {
-            tokio::time::sleep(Duration::from_millis(1_200)).await;
+            crate::sleep::sleep(Duration::from_millis(1_200)).await;
             Incoming::TraceIdCopyDone(cell)
         });
     }

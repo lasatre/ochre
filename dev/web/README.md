@@ -1,0 +1,41 @@
+# The browser client
+
+`crates/ochre-web` is the whole UI compiled to WebAssembly and drawn on a canvas by rune. The host
+serves it (`ochre serve --web-dir <folder>`) at `/`; `/pair#<secret>` is how a browser gets in.
+
+```sh
+dev/web-build.sh                      # release build into <target dir>/ochre-web (prints raw and gzip size)
+dev/web-build.sh --dev --out DIR      # fast, large, with function names (for smoke runs and debugging)
+ochre serve --web-dir <folder>        # or OCHRE_WEB_DIR, or a `web` folder next to ochre.exe or in the data folder
+ochre pair --url https://<host>       # prints the link; open it in the browser
+```
+
+Browsers need a secure context for WebGPU, the clipboard and notifications: serve it over HTTPS
+(Tailscale Serve or a tunnel, see Settings > Network). Plain HTTP works on `localhost`; from another
+machine the loader refuses to run until `ochre auth insecure on`, and then runs degraded
+(WebGL2 or a CPU canvas, no clipboard or notifications).
+
+Files: `index.html` and `loader.js` (what runs before any app code: the plain-HTTP check, the
+signed-in check) are copied from here; `app.js`, `app_bg.<hash>.wasm`, `snippets/` and the Inter
+faces come from the build. The host serves `.gz` and `.br` siblings by `Accept-Encoding`, answers
+`index.html` with a CSP (no inline script) and refuses browser requests whose `Origin` is another
+site.
+
+## Smoke run
+
+`smoke.sh` runs `smoke.mjs` against a scratch owner (the debug `ochre.exe` and its fakes, a
+scratch home, loopback only) in a headless Chromium with a scratch profile and
+`--host-resolver-rules` that resolve nothing but 127.0.0.1. It pairs, loads the app, opens a thread,
+sends a message, shrinks to phone size, stops the owner, expects the band, restarts it and
+expects the band to go. Input is synthesised inside the page; the real cursor never moves.
+
+```sh
+export CHROMIUM_PATH=<chrome.exe of Playwright's chromium-NNNN>
+export PLAYWRIGHT_MODULE=<path of playwright-core/index.mjs>
+export OCHRE_SMOKE_OUT=<folder for the screenshots> OCHRE_SMOKE_PROFILE=<scratch profile folder>
+dev/web/smoke.sh                      # OCHRE_SMOKE_WEB picks the web folder (default: the dev one, then the release one)
+```
+
+The page draws on a canvas, so checks read the accessibility mirror (`getByRole`, `getByText`) for
+where things are and tap by coordinates. Headless Chromium has no real GPU: rune rejects the
+software adapter and stays on its CPU canvas, which is what the screenshots show.

@@ -78,7 +78,7 @@ impl AppState {
             loading_toast: None,
         });
         self.spawn_message(async move {
-            tokio::time::sleep(std::time::Duration::from_secs_f64(SLOW_SECS)).await;
+            crate::sleep::sleep(std::time::Duration::from_secs_f64(SLOW_SECS)).await;
             Incoming::TriageSlow
         });
         let client = self.client.clone();
@@ -160,7 +160,7 @@ impl AppState {
         tx.copy(CLI_COMMAND);
         self.triage.copied = true;
         self.spawn_message(async {
-            tokio::time::sleep(std::time::Duration::from_secs_f64(COPIED_SECS)).await;
+            crate::sleep::sleep(std::time::Duration::from_secs_f64(COPIED_SECS)).await;
             Incoming::TriageCopiedDone
         });
     }

@@ -1255,11 +1255,20 @@ impl AppState {
         self.workflows_refresh();
         self.refresh_usage_requests(|_| {});
         self.sync_snap_shot_hook();
-        let (preview, html) = (
-            self.agent_browser_host(wake.clone()),
-            self.html_capture_host(wake.clone()),
-        );
-        crate::host_runner::HostRunner::start(self.client.clone(), preview, html, &*self.platform);
+        // A window with no web views of its own (a browser page) must not claim the roles that
+        // drive them: the host would send the agents' browser jobs to a window that cannot run them.
+        if self.platform.capabilities().web_views {
+            let (preview, html) = (
+                self.agent_browser_host(wake.clone()),
+                self.html_capture_host(wake.clone()),
+            );
+            crate::host_runner::HostRunner::start(
+                self.client.clone(),
+                preview,
+                html,
+                &*self.platform,
+            );
+        }
         self.warn_settings_recovered();
         // A slice the client keeps (settings, reports) was read again: paint what it holds now.
         let mut slices = self.client.listen();
@@ -5513,23 +5522,37 @@ impl AppState {
             .collect();
         let client = self.client.clone();
         self.spawn_message(async move {
-            let tasks: Vec<_> = previous
-                .into_iter()
-                .map(|(id, before)| {
-                    let client = client.clone();
-                    tokio::spawn(async move {
-                        client
-                            .regenerate_title(&id)
-                            .await
-                            .map(|after| after == before)
-                            .map_err(|error| crate::client_calls::engine_text(&error))
-                    })
-                })
-                .collect();
-            let mut outcomes = Vec::new();
-            for task in tasks {
-                outcomes.push(task.await.unwrap_or_else(|e| Err(e.to_string())));
-            }
+            let regenerate = |id: ThreadId, before: String| {
+                let client = client.clone();
+                async move {
+                    client
+                        .regenerate_title(&id)
+                        .await
+                        .map(|after| after == before)
+                        .map_err(|error| crate::client_calls::engine_text(&error))
+                }
+            };
+            // A page has no runtime to spawn on: one after the other there.
+            #[cfg(target_arch = "wasm32")]
+            let outcomes = {
+                let mut outcomes = Vec::new();
+                for (id, before) in previous {
+                    outcomes.push(regenerate(id, before).await);
+                }
+                outcomes
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let outcomes = {
+                let tasks: Vec<_> = previous
+                    .into_iter()
+                    .map(|(id, before)| tokio::spawn(regenerate(id, before)))
+                    .collect();
+                let mut outcomes = Vec::new();
+                for task in tasks {
+                    outcomes.push(task.await.unwrap_or_else(|e| Err(e.to_string())));
+                }
+                outcomes
+            };
             Incoming::TitlesRegenerated(outcomes)
         });
     }
