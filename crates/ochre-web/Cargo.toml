@@ -10,6 +10,9 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[dependencies]
+serde_json.workspace = true
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 ochre-client.workspace = true
 ochre-core.workspace = true
@@ -22,7 +25,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc80
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Location", "Navigator", "UrlSearchParams"] }
+web-sys = { version = "0.3", features = ["Window", "Location", "Navigator", "Document", "Performance", "Request", "RequestInit", "RequestCredentials", "Response", "WebSocket", "MessageEvent", "CloseEvent", "Event", "EventTarget", "console"] }
 
 [lints]
 workspace = true
