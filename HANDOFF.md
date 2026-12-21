@@ -2220,8 +2220,8 @@ a "Copy thread" palette row beside a PR/surface copy row, and `thread.copyRefere
 folder path first (palette row titled to match).
 Not ported: a PR, issue or diff tab's address for `thread.copyReference` (falls back to the thread's PR or thread); keybinding rows in the palette's
 settings search (Ochre's index has no per-command rows); T3's thread pop-out command (Electron windows); the macOS-only parts (Cmd+Shift+3/4 move
-is wired but untestable here). The i18n catalogs of T3 moved to an AST array format the generator cannot read, so the new keys' T3 translations were
-copied by hand from `origin/main` into the `.ochre.json` files (machine-translated flag stays on); porting the generator to the new format is open.
+is wired but untestable here). The new keys' T3 translations were first copied by hand
+into the `.ochre.json` files; the generator now reads T3's new format (4.9), so they come from T3 again and the hand copies are gone.
 Scripts: `recent-threads.json` and `stop-key.json` (eighth home).
 ## T3 delta V1 and V2: voice input updates and read aloud (branch `t3delta/voice`, 2026-12-17)
 
@@ -2253,4 +2253,4 @@ Not ported, with reasons:
 - Item 10: inline background-work details under the status line (Ochre has no Background work status line), expanded tool rows reusing the background command box (cosmetic), subagents inline with the work rows (Ochre keeps them outside the "Worked for" fold, in order; moving them would change every subagent tree).
 - Item 11: "Quote selection in composer" from the file viewer (needs a text selection across virtual rows and a new "File excerpt" context format the model is told about; line comments cover citing lines), the image resizing setting (Ochre does not resize attachments), queued messages' token counts (those are the thread details' context tooltip upstream), "Click to queue / steer" hints (already T3's tooltips since batch 4).
 - Item 12: "Open in new tab" (Ochre's file tabs are always kept; there is no preview tab to replace), Copy folder path / commit SHA / issue link / browser URL (they belong to the Cmd+Shift+C `thread.copyReference` command, batch U1), Find in terminal (the window holds only the visible rows; a search over the scrollback needs the host terminal), Cancel for Push and Commit & push (the engine runs the push to the end and has no cancel; a button that only hid it would lie).
-- Wire/engine additions: `skill_text` method, `ItemKind::ProviderRetry`, `open_threads_at_last_user_message`. Strings: T3's own translations where its newer catalog has the sentence (from `origin/main`, copied into `<locale>.ochre.json`), five machine translations for the rest.
+- Wire/engine additions: `skill_text` method, `ItemKind::ProviderRetry`, `open_threads_at_last_user_message`. Strings: T3's own translations where its newer catalog has the sentence (from `origin/main`, now through the generator), five machine translations for the rest.
