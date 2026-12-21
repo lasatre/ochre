@@ -198,6 +198,7 @@ pub(crate) struct Browser {
     pub(crate) html: crate::html_capture::HtmlWindow,
     /// `OCHRE_DEBUG_OPEN_BROWSER`: an address (or `blank`) to open in the first tab once a thread
     /// shows (debug builds only; real-window checks have no input to type it with).
+    #[cfg(debug_assertions)]
     pub(crate) debug_open: Option<String>,
 }
 
