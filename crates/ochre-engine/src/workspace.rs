@@ -207,12 +207,21 @@ fn slash_path(path: &Path) -> String {
         .join("/")
 }
 
-/// T3's `normalizeSearchQuery` for paths: trimmed, lowercase, leading `@`, `.` and `/` dropped.
+/// T3's `normalizeSearchQuery` for paths: trimmed, lowercase, leading `@`, `/`, `./` and `../`
+/// dropped. Any other leading dot is part of a name, as in `.env`.
 pub fn normalize_query(query: &str) -> String {
-    query
-        .trim()
-        .trim_start_matches(['@', '.', '/'])
-        .to_lowercase()
+    let mut rest = query.trim();
+    loop {
+        let dots = rest.len() - rest.trim_start_matches('.').len();
+        let after = &rest[dots..];
+        rest = if let Some(tail) = rest.strip_prefix(['@', '/']) {
+            tail
+        } else if matches!(dots, 1 | 2) && (after.is_empty() || after.starts_with('/')) {
+            after
+        } else {
+            return rest.to_lowercase();
+        };
+    }
 }
 
 /// T3's `scoreSubsequenceMatch`: lower is better, `None` when `query` is not a subsequence.
@@ -553,6 +562,34 @@ pub fn read_file(root: &Path, relative: &str) -> Result<ReadFile, ReadError> {
 pub const MAX_CONTENT_MATCHES: usize = 500;
 const MAX_LINE_CHARS: usize = 512;
 
+/// Git grep reads a whole file into memory before it can tell that it is binary, so files over
+/// this size are left out (T3's `GIT_GREP_MAX_FILE_BYTES`).
+const MAX_GREP_FILE_BYTES: u64 = 10 * 1024 * 1024;
+/// Every file left out is an argument, and Windows caps a command line at 32,767 characters.
+const MAX_GREP_EXCLUDE_CHARS: usize = 16_000;
+
+/// Pathspecs that keep git grep away from huge files, the largest first when not all fit.
+fn huge_file_excludes(root: &Path) -> Vec<String> {
+    let paths = git_files(root).unwrap_or_else(|| walk_files(root));
+    let mut huge: Vec<(u64, String)> = paths
+        .into_iter()
+        .filter_map(|path| {
+            let meta = std::fs::symlink_metadata(root.join(&path)).ok()?;
+            (meta.is_file() && meta.len() > MAX_GREP_FILE_BYTES).then_some((meta.len(), path))
+        })
+        .collect();
+    huge.sort_unstable_by(|a, b| b.cmp(a));
+    let mut room = MAX_GREP_EXCLUDE_CHARS;
+    huge.into_iter()
+        .map(|(_, path)| format!(":(exclude,literal){path}"))
+        .take_while(|spec| {
+            let fits = spec.len() < room;
+            room = room.saturating_sub(spec.len() + 3);
+            fits
+        })
+        .collect()
+}
+
 /// Searches file contents as T3's fallback does (`git grep --untracked -I -n`, at most 100
 /// matches a file), with git's own colour marks giving the match ranges.
 pub fn search_contents(root: &Path, query: &str, options: ContentOptions) -> ContentSearch {
@@ -571,6 +608,9 @@ pub fn search_contents(root: &Path, query: &str, options: ContentOptions) -> Con
         "core.quotepath=off",
         "-c",
         "color.grep.match=bold red",
+        // Each worker holds one whole file in memory.
+        "-c",
+        "grep.threads=4",
         "grep",
         "--color=always",
         "-I",
@@ -580,20 +620,43 @@ pub fn search_contents(root: &Path, query: &str, options: ContentOptions) -> Con
         "100",
     ];
     args.push(if in_repo { "--untracked" } else { "--no-index" });
-    args.push(if options.regex { "-E" } else { "-F" });
     if !options.case_sensitive {
         args.push("-i");
     }
     if options.whole_word {
         args.push("-w");
     }
-    args.extend(["-e", query, "--", "."]);
-    let Ok(out) = std::process::Command::new("git")
-        .args(&args)
-        .current_dir(root)
-        .stdin(std::process::Stdio::null())
-        .output()
-    else {
+    let excludes = huge_file_excludes(root);
+    let grep = |mode: &str, pattern: &str| {
+        std::process::Command::new("git")
+            .args(&args)
+            .args([mode, "-e", pattern, "--", "."])
+            .args(&excludes)
+            .current_dir(root)
+            .stdin(std::process::Stdio::null())
+            .output()
+    };
+    let out = if options.regex {
+        // Git hands a CRLF line over with its `\r`, so `$` needs to know that line ending. PCRE
+        // takes such options only at the very start; a query that sets its own keeps it.
+        let pattern = if query.starts_with("(*") {
+            query.to_owned()
+        } else {
+            format!("(*ANYCRLF)(?m){query}")
+        };
+        grep("-P", &pattern).and_then(|out| {
+            let message = String::from_utf8_lossy(&out.stderr);
+            if message.contains("USE_LIBPCRE") || message.contains("Perl-compatible") {
+                // This Git was built without PCRE.
+                grep("-E", query)
+            } else {
+                Ok(out)
+            }
+        })
+    } else {
+        grep("-F", query)
+    };
+    let Ok(out) = out else {
         return ContentSearch::default();
     };
     // 1 is "no match"; 128 or more is a bad pattern or another failure.
@@ -861,5 +924,86 @@ let Main = main;
                 .iter()
                 .any(|e| e.path == "src" && e.kind == EntryKind::Directory)
         );
+    }
+
+    #[test]
+    fn a_dotfile_query_keeps_its_dot() {
+        for (query, wanted) in [
+            (".env", ".env"),
+            ("@.github/w", ".github/w"),
+            ("./src", "src"),
+            ("../../src", "src"),
+            ("@/src", "src"),
+            (".", ""),
+            ("..", ""),
+            ("...x", "...x"),
+        ] {
+            assert_eq!(normalize_query(query), wanted, "{query}");
+        }
+    }
+
+    #[test]
+    fn a_line_end_matches_in_a_windows_file() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        std::fs::write(root.join("dos.txt"), "let a = 1;\r\nlet b = 2; // x\r\n").expect("write");
+        std::fs::write(root.join("unix.txt"), "let c = 3;\n").expect("write");
+        for repo in [false, true] {
+            if repo {
+                std::process::Command::new("git")
+                    .args(["init", "-q"])
+                    .current_dir(root)
+                    .output()
+                    .expect("git");
+            }
+            let regex = |query: &str| {
+                search_contents(
+                    root,
+                    query,
+                    ContentOptions {
+                        regex: true,
+                        ..Default::default()
+                    },
+                )
+            };
+            let found = regex(r";$");
+            let mut lines: Vec<(&str, usize)> = found
+                .matches
+                .iter()
+                .map(|m| (m.path.as_str(), m.line_number))
+                .collect();
+            lines.sort_unstable();
+            assert_eq!(lines, [("dos.txt", 1), ("unix.txt", 1)]);
+            let dos = found
+                .matches
+                .iter()
+                .find(|m| m.path == "dos.txt")
+                .expect("dos");
+            assert_eq!(dos.line_content, "let a = 1;");
+            assert_eq!(dos.match_ranges, [(9, 10)]);
+            assert!(regex("(").regex_error);
+        }
+    }
+
+    #[test]
+    fn content_search_leaves_huge_files_out() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        let mut big = b"needle\n".to_vec();
+        big.resize(10 * 1024 * 1024 + 1, b' ');
+        std::fs::write(root.join("big [1].txt"), &big).expect("write");
+        std::fs::write(root.join("small.txt"), "needle\n").expect("write");
+        for repo in [false, true] {
+            if repo {
+                std::process::Command::new("git")
+                    .args(["init", "-q"])
+                    .current_dir(root)
+                    .output()
+                    .expect("git");
+            }
+            let found = search_contents(root, "needle", ContentOptions::default());
+            let paths: Vec<&str> = found.matches.iter().map(|m| m.path.as_str()).collect();
+            assert_eq!(paths, ["small.txt"], "in a repository: {repo}");
+        }
     }
 }
