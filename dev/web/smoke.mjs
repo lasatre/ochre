@@ -12,6 +12,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { crc32, deflateSync } from 'node:zlib';
 
 const env = (name, fallback) => process.env[name] ?? fallback;
 const need = (name) => {
@@ -30,10 +31,13 @@ const chromium_path = need('CHROMIUM_PATH');
 const keep = env('OCHRE_SMOKE_KEEP', '') !== '';
 
 const home = join(run, 'home');
+// A second Ochre that takes over the first one's address: another home on one origin.
+const otherHome = join(run, 'other-home');
 const repo = join(run, 'repo');
+const otherRepo = join(run, 'secret-lab');
 const iso = join(run, 'iso');
 mkdirSync(out, { recursive: true });
-for (const dir of ['iso/home', 'iso/appdata', 'iso/localappdata', 'iso/xdg/data', 'iso/xdg/config', 'iso/xdg/cache', 'iso/xdg/state', 'home', 'repo']) {
+for (const dir of ['iso/home', 'iso/appdata', 'iso/localappdata', 'iso/xdg/data', 'iso/xdg/config', 'iso/xdg/cache', 'iso/xdg/state', 'home', 'repo', 'other-home', 'secret-lab']) {
     mkdirSync(join(run, dir), { recursive: true });
 }
 
@@ -78,17 +82,19 @@ const until = async (what, probe, ms = 60000) => {
 
 // -- the owner -----------------------------------------------------------------------------
 let owner = null;
-const endpointFile = join(home, 'endpoint.json');
-const endpoint = () => JSON.parse(readFileSync(endpointFile, 'utf8'));
-const cli = (...args) => execFileSync(exe, args, { env: ownerEnv, cwd: run, encoding: 'utf8', timeout: 120000 });
+let currentHome = home;
+const endpointFile = () => join(currentHome, 'endpoint.json');
+const endpoint = () => JSON.parse(readFileSync(endpointFile(), 'utf8'));
+const cli = (...args) => execFileSync(exe, args, { env: { ...ownerEnv, OCHRE_HOME: currentHome }, cwd: run, encoding: 'utf8', timeout: 120000 });
 
 // A restarted owner listens on the port it had, as a service or a Serve route would: the page's
 // origin is that port.
 let port = 0;
-async function startOwner() {
-    rmSync(endpointFile, { force: true });
-    owner = spawn(exe, ['serve', '--port', String(port), '--web-dir', webDir], { env: ownerEnv, cwd: run, stdio: 'ignore' });
-    await until('the owner to publish its endpoint', () => existsSync(endpointFile));
+async function startOwner(at = home) {
+    currentHome = at;
+    rmSync(endpointFile(), { force: true });
+    owner = spawn(exe, ['serve', '--port', String(port), '--web-dir', webDir], { env: { ...ownerEnv, OCHRE_HOME: at }, cwd: run, stdio: 'ignore' });
+    await until('the owner to publish its endpoint', () => existsSync(endpointFile()));
     port = endpoint().port;
     await sleep(500);
 }
@@ -101,8 +107,16 @@ async function stopOwner() {
     const exited = new Promise((done) => child.once('exit', done));
     child.kill();
     await Promise.race([exited, sleep(10000)]);
-    rmSync(endpointFile, { force: true });
+    rmSync(endpointFile(), { force: true });
 }
+
+// The owner's own HTTP API, as Settings > Authorized clients uses it.
+const api = async (method, path) => {
+    const { port: at, token } = endpoint();
+    const response = await fetch(`http://127.0.0.1:${at}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' } });
+    return response.json();
+};
+const pairLink = (origin, label) => cli('pair', '--url', origin, '--label', label).split(/\s+/).find((word) => word.includes('/pair#'));
 
 // -- the page ------------------------------------------------------------------------------
 const problems = { console: [], page: [], failed: [], http: [] };
@@ -125,12 +139,49 @@ const tap = async (locator) => {
 const aria = async () =>
     page.evaluate(() => document.documentElement.innerText + '\n' + [...document.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label')).join('\n'));
 
+// Everything this browser holds for the origin: the mark, and every record's text.
+const stored = () => page.evaluate(async () => {
+    const database = await new Promise((done) => {
+        const request = indexedDB.open('ochre', 1);
+        request.onupgradeneeded = () => request.result.createObjectStore('records');
+        request.onsuccess = () => done(request.result);
+    });
+    const records = await new Promise((done) => {
+        const request = database.transaction('records').objectStore('records').getAll();
+        request.onsuccess = () => done(request.result);
+    });
+    database.close();
+    return { mark: localStorage.getItem('ochre-cache'), count: records.length, text: records.map((r) => r.text).join('\n') };
+});
+
+// A red square as a PNG file.
+function redPng(side) {
+    const chunk = (type, data) => {
+        const body = Buffer.concat([Buffer.from(type), data]);
+        const [size, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+        size.writeUInt32BE(data.length);
+        sum.writeUInt32BE(crc32(body));
+        return Buffer.concat([size, body, sum]);
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(side, 0);
+    header.writeUInt32BE(side, 4);
+    header.set([8, 2, 0, 0, 0], 8);
+    const line = Buffer.concat([Buffer.from([0]), Buffer.alloc(side * 3, Buffer.from([220, 30, 30]))]);
+    const pixels = deflateSync(Buffer.concat(Array(side).fill(line)));
+    return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', header), chunk('IDAT', pixels), chunk('IEND', Buffer.alloc(0))]);
+}
+
+async function repository(dir, file) {
+    execFileSync('git', ['init', '-q', '.'], { cwd: dir });
+    writeFileSync(join(dir, file), 'fn main() {}\n');
+    execFileSync('git', ['add', '.'], { cwd: dir });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init'], { cwd: dir });
+}
+
 async function main() {
     // The repository and the first thread, so the lists have something to show.
-    execFileSync('git', ['init', '-q', '.'], { cwd: repo });
-    writeFileSync(join(repo, 'main.rs'), 'fn main() {}\n');
-    execFileSync('git', ['add', '.'], { cwd: repo });
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init'], { cwd: repo });
+    await repository(repo, 'main.rs');
 
     await startOwner();
     const field = (text, name) => new RegExp(`"${name}": *"([0-9a-f-]{36})"`).exec(text)?.[1];
@@ -139,7 +190,7 @@ async function main() {
     check('the scratch owner has a project and a thread', project && thread);
 
     const origin = `http://127.0.0.1:${endpoint().port}`;
-    const pairLine = cli('pair', '--url', origin, '--label', 'smoke').split(/\s+/).find((word) => word.includes('/pair#'));
+    const pairLine = pairLink(origin, 'smoke');
     check('ochre pair made a link for the loopback origin', pairLine?.startsWith(`${origin}/pair#`), pairLine);
 
     const playwright = await import(pathToFileURL(need('PLAYWRIGHT_MODULE')).href);
@@ -236,9 +287,194 @@ async function main() {
     check('the thread is still there after the resume', await seen('echo: browser says hi'));
     await shot('07-back');
 
+    // -- files (W10) --------------------------------------------------------------------------
+    // A focused composer is a text field of the page's own, not of the mirror: it is found by the
+    // button below it.
+    const send = async (words) => {
+        const box = await page.getByRole('button', { name: 'Attach files' }).first().boundingBox();
+        await page.mouse.click(box.x + 200, box.y - 40);
+        await page.keyboard.type(words);
+        await page.keyboard.press('Enter');
+    };
+    const said = async () => (await aria()).replace(/\s+/g, ' ');
+    // The picker: the page's own file input, answered by the test instead of a dialog.
+    const [chooser] = await Promise.all([
+        page.waitForEvent('filechooser', { timeout: 20000 }),
+        tap(page.getByRole('button', { name: 'Attach files' })),
+    ]);
+    await chooser.setFiles([
+        { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('picked by hand') },
+        { name: 'photo', mimeType: 'application/octet-stream', buffer: redPng(64) },
+    ]);
+    await until('the picked files', async () => (await said()).includes('Remove notes.txt'), 20000);
+    check('files from the picker are attached', (await said()).includes('Remove photo'));
+    // A drop anywhere on the page, with a real browser File.
+    await page.evaluate(() => {
+        const data = new DataTransfer();
+        data.items.add(new File(['dropped on the page'], 'dropped.md', { type: 'text/markdown' }));
+        const at = document.querySelector('canvas[data-rune-canvas]');
+        for (const type of ['dragover', 'drop']) {
+            at.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
+        }
+    });
+    await until('the dropped file', async () => (await said()).includes('Remove dropped.md'), 20000);
+    check('a file dropped on the page is attached', true);
+    await shot('08-attached');
+    await send('three files');
+    await until('the answer to the files', () => seen('echo: three files'), 60000);
+    await sleep(1500);
+    const cards = await said();
+    check('the sent files show as an image and cards (their sizes: 09-files-sent.png)', cards.includes('Preview photo') && cards.includes('Open notes.txt') && cards.includes('Open dropped.md'));
+    await shot('09-files-sent');
+
+    // -- a short break (W12) --------------------------------------------------------------------
+    const mine = async (what) => JSON.stringify(JSON.parse(cli('thread', 'read', thread))).split(`"${what}"`).length - 1;
+    await stopOwner();
+    await until('the band', () => seen('Reconnecting'), 60000);
+    await send('sent in the gap');
+    await until('the waiting message', () => seen('Your message will be sent'), 10000);
+    check('a message sent during a short break waits', true);
+    await shot('10-waiting');
+    await startOwner();
+    await until('the answer after the break', () => seen('echo: sent in the gap'), 60000);
+    await sleep(2000);
+    check('it went out once when the host was back', (await mine('sent in the gap')) === 1, String(await mine('sent in the gap')));
+    await shot('11-sent-after-break');
+
+    // -- the cache (W11) ------------------------------------------------------------------------
+    await until('the thread to be kept', async () => (await stored()).text.includes('echo: sent in the gap'), 60000);
+    await until('the static files to be kept', () => page.evaluate(async () => Boolean(navigator.serviceWorker?.controller) && (await caches.keys()).some((name) => name.startsWith('ochre-static-'))), 60000);
+    await stopOwner();
+    await page.reload();
+    await until('the app without its host', () => page.$('canvas[data-rune-canvas]'), 60000);
+    await until('the kept lists', () => seen('Regenerated Fake Title'), 30000);
+    check('a reload while the owner is stopped shows the kept lists', await seen('repo'));
+    await tap(text('Regenerated Fake Title'));
+    await until('the kept thread', () => seen('echo: sent in the gap'), 20000);
+    await until('the mark of an old copy', () => seen('Showing what was last loaded'), 10000);
+    check('and the kept thread, marked as old', true);
+    await shot('12-reload-offline');
+
+    // The host stays away: past the wait, the text stays and the person is told.
+    await sleep(15500);
+    await send('sent too late');
+    await until('the refusal', async () => (await said()).includes('Not connected: message not sent'), 10000);
+    const typed = await page.evaluate(() => [...document.querySelectorAll('textarea,input')].map((e) => e.value).join('|'));
+    check('after a longer outage the message is refused and its text stays', typed.includes('sent too late'), typed);
+    await shot('13-not-sent');
+    await sleep(1000);
+    await startOwner();
+    await until('the page to be live again', async () => !(await seen('Showing what was last loaded')), 90000);
+    await sleep(2000);
+    check('the refused message was not sent behind the person\'s back', (await mine('sent too late')) === 0);
+    check('the page resumed from the kept copy', await seen('echo: sent in the gap'));
+
+    // A copy of another build, or a broken one, is dropped without a crash.
+    await page.evaluate(async () => {
+        const database = await new Promise((done) => { const r = indexedDB.open('ochre', 1); r.onsuccess = () => done(r.result); });
+        const records = database.transaction('records', 'readwrite').objectStore('records');
+        records.get('kept:shell').onsuccess = (event) => records.put({ ...event.target.result, text: '{"tag":"0.0.old","shell":{}}' }, 'kept:shell');
+        await new Promise((done) => { records.transaction.oncomplete = done; });
+        database.close();
+        // The page would write a good copy again as it leaves: go as a crashed tab would.
+        window.addEventListener('pagehide', (event) => event.stopImmediatePropagation(), true);
+    });
+    await page.reload();
+    await until('the lists from the host', () => seen('Regenerated Fake Title'), 60000);
+    check('a copy the page cannot read is discarded and the host asked instead', problems.page.length === 0, problems.page.join(' | '));
+
+    // -- a revoked session ----------------------------------------------------------------------
+    const revoke = async (label) => {
+        const { sessions } = await api('GET', '/api/auth/access');
+        const found = sessions.filter((s) => s.label === label);
+        for (const session of found) await api('POST', `/api/auth/sessions/${session.id}/revoke`);
+        return found.length;
+    };
+    await tap(text('Regenerated Fake Title'));
+    await until('a kept copy', async () => (await stored()).text.includes('echo: '), 60000);
+    await page.goto('about:blank');
+    check('the session was revoked while the page was closed', (await revoke('smoke')) === 1);
+    await page.goto(origin + '/');
+    await until('the signed-out text', async () => (await page.textContent('#status').catch(() => '')).includes('was signed out'), 30000);
+    let left = await stored();
+    check('the next load shows and keeps nothing', !(await page.$('canvas')) && left.mark === null && left.count === 0, JSON.stringify(left).slice(0, 200));
+    await shot('14-signed-out');
+    await stopOwner();
+    await page.reload();
+    await until('the unreachable text', async () => (await page.textContent('#status').catch(() => '')).includes('cannot be reached'), 30000);
+    check('nor does a load without the host', !(await page.$('canvas')));
+    await startOwner();
+
+    // Revoked while the page is open: the screen empties at once.
+    await page.goto(pairLink(origin, 'live'));
+    await until('the lists', () => seen('Regenerated Fake Title'), 120000);
+    await until('a kept copy', async () => (await stored()).text.includes('Regenerated Fake Title'), 60000);
+    await revoke('live');
+    await until('the signed-out screen', () => seen('This browser was signed out'), 60000);
+    left = await stored();
+    check('revoking a live page empties its screen and its copy', !(await seen('Regenerated Fake Title')) && left.mark === null && left.count === 0, JSON.stringify(left).slice(0, 200));
+    await shot('15-revoked-live');
+
+    // -- two sessions, then two homes, on one origin ----------------------------------------------
+    await page.goto(pairLink(origin, 'first'));
+    await until('the lists', () => seen('Regenerated Fake Title'), 120000);
+    await until('a kept copy', async () => (await stored()).text.includes('Regenerated Fake Title'), 60000);
+    // Paired anew, and the host goes away before the app has loaded once as the new session.
+    await context.route('**/app/loader.js', async (route) => {
+        if (route.request().method() !== 'HEAD') return route.fallback();
+        await stopOwner();
+        return route.fulfill({ status: 200, body: '' });
+    });
+    await page.goto(pairLink(origin, 'second'));
+    await until('the unreachable text', async () => (await page.textContent('#status').catch(() => '')).includes('cannot be reached'), 60000);
+    check('a new session is never shown the copy of the one before', !(await page.$('canvas')));
+    await context.unroute('**/app/loader.js');
+    await startOwner();
+    await until('the lists', () => seen('Regenerated Fake Title'), 120000);
+    await until('a kept copy', async () => (await stored()).text.includes('Regenerated Fake Title'), 60000);
+
+    // Closed first, so the page cannot notice the change itself.
+    await page.goto('about:blank');
+    await stopOwner();
+    await repository(otherRepo, 'lab.rs');
+    await startOwner(otherHome);
+    const lab = field(cli('project', 'create', otherRepo), 'project_id');
+    cli('thread', 'launch', '--project', lab, '--wait', 'lab notes');
+    await page.goto(origin + '/');
+    await until('the other home to refuse', async () => (await page.textContent('#status').catch(() => '')).includes('signed out'), 30000);
+    left = await stored();
+    check('another home on the same address clears the copy of the first', left.count === 0 && left.mark === null, JSON.stringify(left).slice(0, 200));
+    await page.goto(pairLink(origin, 'lab'));
+    await until('the other home\'s project', () => seen('secret-lab'), 120000);
+    check('and never shows its threads', (await page.getByText('repo', { exact: true }).count()) === 0);
+    await until('its copy', async () => (await stored()).text.includes('secret-lab'), 60000);
+    check('the copy is the second home\'s alone', !(await stored()).text.includes(thread));
+    await shot('16-other-home');
+    await page.goto('about:blank');
+    await stopOwner();
+    await startOwner(home);
+    await page.goto(origin + '/');
+    await until('the first home to refuse', async () => (await page.textContent('#status').catch(() => '')).includes('signed out'), 30000);
+    check('the first home, back again, does not show the second\'s', !(await aria()).includes('secret-lab') && (await stored()).count === 0);
+
+    // Signing out from the page itself.
+    await page.goto(pairLink(origin, 'leaver'));
+    await until('the lists', () => seen('Regenerated Fake Title'), 120000);
+    await until('a kept copy', async () => (await stored()).text.includes('Regenerated Fake Title'), 60000);
+    await tap(page.getByRole('button', { name: 'Settings' }));
+    await until('Settings', () => seen('Sharing & access'), 20000);
+    await tap(text('Sharing & access'));
+    await until('Sign out', async () => (await page.getByRole('button', { name: 'Sign out' }).count()) > 0, 20000);
+    await shot('17-sign-out');
+    await tap(page.getByRole('button', { name: 'Sign out' }));
+    await until('the pairing text', async () => (await page.textContent('#status').catch(() => '')).includes('Pair this browser'), 30000);
+    left = await stored();
+    const { sessions } = await api('GET', '/api/auth/access');
+    check('signing out ends the session and deletes the copy', left.count === 0 && left.mark === null && !sessions.some((s) => s.label === 'leaver'), JSON.stringify(left).slice(0, 200));
+
     // Nothing else went wrong on the way: the only expected noise is the deliberate unpaired
     // visit (a 401), the pair page navigating away from the loader, and the owner's absence.
-    const expected = [/status of 401/, /\/api\/auth\/session( net::ERR_ABORTED)?$/, /\/app\/loader\.js net::ERR_ABORTED/, /ERR_CONNECTION_REFUSED/, /ERR_CONNECTION_RESET/, /ERR_EMPTY_RESPONSE/, /\/api\/ws-ticket net::/, /\/rpc\?ticket=/];
+    const expected = [/status of 401/, /401 http/, /sw\.js/, /\/api\/auth\/session( net::ERR_ABORTED)?$/, /\/app\/loader\.js net::ERR_ABORTED/, /ERR_CONNECTION_REFUSED/, /ERR_CONNECTION_RESET/, /ERR_EMPTY_RESPONSE/, /\/api\/ws-ticket net::/, /\/rpc\?ticket=/];
     const unexpected = Object.values(problems)
         .flat()
         .filter((line) => !expected.some((pattern) => pattern.test(line)));

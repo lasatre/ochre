@@ -15,8 +15,10 @@ Browsers need a secure context for WebGPU, the clipboard and notifications: serv
 machine the loader refuses to run until `ochre auth insecure on`, and then runs degraded
 (WebGL2 or a CPU canvas, no clipboard or notifications).
 
-Files: `index.html` and `loader.js` (what runs before any app code: the plain-HTTP check, the
-signed-in check) are copied from here; `app.js`, `app_bg.<hash>.wasm`, `snippets/` and the Inter
+Files: `index.html`, `loader.js` (what runs before any app code: the plain-HTTP check, the
+signed-in check, whether the kept copy may be shown), `store.js` (that copy: IndexedDB plus a mark
+in localStorage that names the home and session it is for) and `sw.js` (keeps this build's static
+files, so a reload works while the host is away) are copied from here, with the build's id put in; `app.js`, `app_bg.<hash>.wasm`, `snippets/` and the Inter
 faces come from the build. The host serves `.gz` and `.br` siblings by `Accept-Encoding`, answers
 `index.html` with a CSP (no inline script) and refuses browser requests whose `Origin` is another
 site.
@@ -27,7 +29,10 @@ site.
 scratch home, loopback only) in a headless Chromium with a scratch profile and
 `--host-resolver-rules` that resolve nothing but 127.0.0.1. It pairs, loads the app, opens a thread,
 sends a message, shrinks to phone size, stops the owner, expects the band, restarts it and
-expects the band to go. Input is synthesised inside the page; the real cursor never moves.
+expects the band to go. Then it attaches files (picker and drop), sends during a short break and
+after a long one, reloads with the owner stopped, breaks the kept copy, revokes the session (page
+closed, then open), pairs a second session and a second home on the same address, and signs out,
+reading the browser's storage after each. Input is synthesised inside the page; the real cursor never moves.
 
 ```sh
 export CHROMIUM_PATH=<chrome.exe of Playwright's chromium-NNNN>
