@@ -676,3 +676,8 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - (R1) A real safeguard fallback or organization model restriction: the thread's model changes and a "Model changed" notice appears.
 - (R1) Edit an MCP server in Settings with a Claude thread open: the next message uses it, and `/goal` and the conversation are still there.
 - (R1) "Resume after usage limits" on a real limit: after a refused resume the banner shows a time about 2 minutes ahead.
+
+## T3 delta U4, engine half (thread groups, moving a thread)
+- Moving a thread that has a real Claude conversation: `thread_move_workspace` to another project, then send. Claude keeps sessions per folder, so expect either a native resume or "Recovered context" with the earlier turns, never an empty conversation. (Only the fake agent was run.)
+- An agent asked to "group my related threads" with Labs, Thread groups on: expect `thread_list` with `all_projects`, then `thread_group` with one UUID, a short name and a fitting icon for each group, and no thread moved out of a group it had.
+- A project on a removable or network drive that is unplugged: expect the warning only when Windows says the path does not exist; a drive that is "not ready" must not pause sending.
