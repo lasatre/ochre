@@ -112,7 +112,12 @@ pub fn local_status(cwd: &Path) -> Result<LocalStatus> {
     let mut entries = raw.split('\0').peekable();
     while let Some(entry) = entries.next() {
         if let Some(head) = entry.strip_prefix("# branch.head ") {
-            status.ref_name = (head != "(detached)").then(|| head.to_owned());
+            // Git's marker is also a name a branch can have (T3 #59239).
+            status.ref_name = if head == "(detached)" {
+                current_branch(cwd)?
+            } else {
+                Some(head.to_owned())
+            };
         } else if let Some(up) = entry.strip_prefix("# branch.upstream ") {
             status.upstream = Some(up.to_owned());
         } else if entry == "# branch.oid (initial)" {
