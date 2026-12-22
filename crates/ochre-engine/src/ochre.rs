@@ -3484,11 +3484,11 @@ impl Ochre {
         Ok(())
     }
 
+    /// The user's Stop button, wherever it is pressed.
     pub async fn interrupt(&self, thread_id: &ThreadId) -> Result<(), OchreError> {
-        self.dispatch(Command::Interrupt {
-            thread_id: thread_id.clone(),
-        })
-        .await
+        self.stop_with_tasks(thread_id, |thread_id| Command::Interrupt { thread_id })
+            .await
+            .map(|_| ())
     }
 
     pub fn pending_requests(&self, thread_id: Option<&ThreadId>) -> Vec<Request> {

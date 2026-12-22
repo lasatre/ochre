@@ -606,12 +606,13 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             thread_id,
             delegation,
         } => {
-            let mut t = thread(state, thread_id)?.clone();
-            if t.delegated_from.as_ref() != Some(delegation) {
-                t.delegated_from = Some(delegation.clone());
-                if delegation.delivered {
-                    keep_waiting_follow_ups(state, &mut t);
-                }
+            let before = thread(state, thread_id)?;
+            let mut t = before.clone();
+            t.delegated_from = Some(delegation.clone());
+            if delegation.delivered {
+                keep_waiting_follow_ups(state, &mut t);
+            }
+            if &t != before {
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
         }

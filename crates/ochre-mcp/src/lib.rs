@@ -458,7 +458,9 @@ mod tests {
             (super::tools::Caller::Outside, true),
             (super::tools::Caller::Thread("t".into()), false),
         ] {
-            let answer = super::handle_as(&ochre, &hello, &caller).await.expect("an answer");
+            let answer = super::handle_as(&ochre, &hello, &caller)
+                .await
+                .expect("an answer");
             assert_eq!(answer["result"]["instructions"].is_string(), told);
         }
     }
