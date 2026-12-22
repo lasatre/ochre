@@ -80,6 +80,7 @@ fn status_of(e: &WireError) -> StatusCode {
     match e.code.as_str() {
         "forbidden" => StatusCode::FORBIDDEN,
         "not-found" => StatusCode::NOT_FOUND,
+        "not-saved" => StatusCode::INTERNAL_SERVER_ERROR,
         _ => StatusCode::BAD_REQUEST,
     }
 }
@@ -286,11 +287,17 @@ async fn revoke_others(State(host): State<Host>, headers: HeaderMap) -> Response
         Ok(p) => p,
         Err(r) => return *r,
     };
-    let ended = host
+    match host
         .ochre
         .access()
-        .revoke_other_sessions(now_ms(), p.session_id.as_deref());
-    Json(json!({ "revoked": ended })).into_response()
+        .revoke_other_sessions(now_ms(), p.session_id.as_deref())
+    {
+        Ok(ended) => Json(json!({ "revoked": ended })).into_response(),
+        Err(e) => {
+            let e = access_error(e);
+            error(status_of(&e), e)
+        }
+    }
 }
 
 async fn insecure_pairing(
@@ -302,8 +309,13 @@ async fn insecure_pairing(
         return *r;
     }
     let allow = params["allow"].as_bool().unwrap_or(false);
-    host.ochre.set_allow_insecure(allow);
-    Json(json!({ "allow_insecure_pairing": allow })).into_response()
+    match host.ochre.set_allow_insecure(allow) {
+        Ok(()) => Json(json!({ "allow_insecure_pairing": allow })).into_response(),
+        Err(e) => {
+            let e = access_error(e);
+            error(status_of(&e), e)
+        }
+    }
 }
 
 async fn revoke_grant(

@@ -717,7 +717,7 @@ impl AppState {
     fn access_revoke_others(&mut self) {
         self.call_then::<ochre_wire::method::AccessRevokeOthers>(
             ochre_wire::Empty {},
-            |state, _| state.access.read_at = f64::NEG_INFINITY,
+            |state, revoked| state.access_revoked(revoked.map(|_| ())),
         );
     }
 

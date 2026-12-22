@@ -1137,9 +1137,10 @@ impl Ochre {
 
     /// `ochre auth insecure on|off`: whether other devices may use plain HTTP, which decides what
     /// the host answers and which routes a link may use.
-    pub fn set_allow_insecure(&self, allow: bool) {
-        self.inner.access.set_allow_insecure_pairing(allow);
+    pub fn set_allow_insecure(&self, allow: bool) -> Result<(), access::AccessError> {
+        let saved = self.inner.access.set_allow_insecure_pairing(allow);
         self.inner.reach.set_plain_http(allow);
+        saved
     }
 
     /// Network access, Tailscale and the Cloudflare tunnel (`<home>/network.json`).

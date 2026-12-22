@@ -141,6 +141,7 @@ pub fn access_error(e: ochre_engine::access::AccessError) -> WireError {
         AccessError::Forbidden(m) => WireError::new("forbidden", m),
         AccessError::Invalid(m) => WireError::new("invalid", m),
         AccessError::NotFound => WireError::new("not-found", "no such session or link"),
+        AccessError::NotSaved(m) => WireError::new("not-saved", m),
     }
 }
 
@@ -3369,7 +3370,8 @@ mod handlers {
         let revoked = ctx
             .ochre
             .access()
-            .revoke_other_sessions(now_ms(), ctx.session_id.as_deref());
+            .revoke_other_sessions(now_ms(), ctx.session_id.as_deref())
+            .map_err(access_error)?;
         Ok(Revoked { revoked })
     }
 

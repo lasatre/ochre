@@ -374,7 +374,7 @@ async fn sec_other_machines_need_https_until_the_owner_allows_plain_http() {
         }
     }
     // The refusal did not spend the link, and the owner's word lets the same phone in.
-    ochre.set_allow_insecure(true);
+    ochre.set_allow_insecure(true).unwrap();
     let (status, _) = http(port, "POST", "/api/auth/pair", &[], &body).await;
     assert_eq!(status, 200);
     // Only the owner gives it: an admin link cannot lower the bar for everyone.
@@ -492,4 +492,37 @@ async fn sec_a_session_gets_only_icons_an_open_page_named() {
     named(&mut desk, &href).await;
     let got = ask(&mut c, "asset_get", icon(&href)).await.unwrap();
     assert!(got["name"].as_str().unwrap().ends_with(".svg"));
+}
+
+#[tokio::test]
+async fn sec_a_revoke_that_cannot_be_saved_says_so_and_still_ends_the_session() {
+    let (home, ochre) = engine().await;
+    let port = serve(&ochre).await;
+    let now = crate::methods::now_ms();
+    let link = ochre
+        .access()
+        .create_grant(now, &Scopes::owner(), None, &[Scope::Operate])
+        .unwrap();
+    let s = ochre
+        .access()
+        .exchange(now, &link.secret, None, None)
+        .unwrap();
+    // Stands for a full disk or a locked file.
+    std::fs::create_dir(home.path().join("auth.json.tmp")).unwrap();
+    let owner = [("Authorization", "Bearer owner-token")];
+    let revoke = format!("/api/auth/sessions/{}/revoke", s.session.id);
+    let (status, said) = http(port, "POST", &revoke, &owner, "").await;
+    assert_eq!(status, 500);
+    assert!(
+        said.contains("not-saved") && said.contains("restarts"),
+        "{said}"
+    );
+    let (status, _) = http(port, "POST", "/api/auth/revoke-others", &owner, "").await;
+    assert_eq!(status, 500, "still not saved");
+    let bearer = format!("Bearer {}", s.token);
+    let auth = [("Authorization", bearer.as_str())];
+    assert_eq!(
+        http(port, "GET", "/api/auth/session", &auth, "").await.0,
+        401
+    );
 }

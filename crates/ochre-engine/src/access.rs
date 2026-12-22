@@ -31,6 +31,9 @@ pub enum AccessError {
     Invalid(String),
     #[error("not found")]
     NotFound,
+    /// `auth.json` could not be written, with what that means for what was asked.
+    #[error("{0}")]
+    NotSaved(String),
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -71,6 +74,9 @@ struct Data {
     sessions: Vec<SessionRecord>,
     #[serde(default)]
     allow_insecure_pairing: bool,
+    /// The file is behind what is here: the last write failed.
+    #[serde(skip)]
+    unsaved: bool,
 }
 
 pub struct Access {
@@ -185,7 +191,8 @@ impl Access {
         }
     }
 
-    fn save(&self, data: &Data) {
+    /// Writes the file. Until a write works, what is here holds for this run alone.
+    fn save(&self, data: &mut Data) -> std::io::Result<()> {
         let result = serde_json::to_vec_pretty(data)
             .map_err(std::io::Error::other)
             .and_then(|bytes| {
@@ -193,9 +200,18 @@ impl Access {
                 std::fs::write(&tmp, bytes)?;
                 std::fs::rename(&tmp, &self.path)
             });
-        if let Err(e) = result {
-            tracing::warn!(error = %e, "could not save auth.json");
-        }
+        data.unsaved = result.is_err();
+        result.inspect_err(|e| tracing::warn!(error = %e, "could not save auth.json"))
+    }
+
+    /// Saves something taken away. It holds from now on either way; a write that fails is what
+    /// the owner has to know about, because the next start reads the old file.
+    fn save_removal(&self, data: &mut Data) -> Result<(), AccessError> {
+        self.save(data).map_err(|e| {
+            AccessError::NotSaved(format!(
+                "Done for now, but it could not be saved and comes undone when Ochre restarts: {e}. Ochre tries again while its list of clients is open; free some disk space, or remove auth.json from its data folder to end every session."
+            ))
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Data> {
@@ -251,7 +267,12 @@ impl Access {
         };
         let mut data = self.lock();
         data.grants.push(record);
-        self.save(&data);
+        if let Err(e) = self.save(&mut data) {
+            data.grants.pop();
+            return Err(AccessError::NotSaved(format!(
+                "The link could not be saved, so it was not made: {e}"
+            )));
+        }
         Ok(created)
     }
 
@@ -294,13 +315,23 @@ impl Access {
             revoked_at: None,
             persisted_seen: now,
         };
+        let grant_id = grant.id.clone();
         grant.consumed_by = Some(session.id.clone());
         let paired = PairedSession {
             session: session_info(&session),
             token,
         };
         data.sessions.push(session);
-        self.save(&data);
+        // A link whose use is not on record would work again after a restart.
+        if let Err(e) = self.save(&mut data) {
+            data.sessions.pop();
+            for g in data.grants.iter_mut().filter(|g| g.id == grant_id) {
+                g.consumed_by = None;
+            }
+            return Err(AccessError::NotSaved(format!(
+                "Ochre could not save the new session, so this device was not paired: {e}"
+            )));
+        }
         Ok(paired)
     }
 
@@ -317,7 +348,7 @@ impl Access {
         let info = session_info(session);
         if now - session.persisted_seen >= SEEN_WRITE_EVERY_MS {
             session.persisted_seen = now;
-            self.save(&data);
+            let _ = self.save(&mut data);
         }
         Some(info)
     }
@@ -338,7 +369,11 @@ impl Access {
     }
 
     pub fn list(&self, now: Millis) -> AccessList {
-        let data = self.lock();
+        let mut data = self.lock();
+        // The Sharing page asks once a second, so a full disk that has room again is noticed.
+        if data.unsaved {
+            let _ = self.save(&mut data);
+        }
         let mut sessions: Vec<_> = data
             .sessions
             .iter()
@@ -375,13 +410,17 @@ impl Access {
             .find(|s| s.id == id && s.revoked_at.is_none())
             .ok_or(AccessError::NotFound)?;
         session.revoked_at = Some(now);
-        self.save(&data);
+        let saved = self.save_removal(&mut data);
         let _ = self.revoked.send(id.to_owned());
-        Ok(())
+        saved
     }
 
     /// T3's "Revoke others": every session but `keep`. Returns how many ended.
-    pub fn revoke_other_sessions(&self, now: Millis, keep: Option<&str>) -> usize {
+    pub fn revoke_other_sessions(
+        &self,
+        now: Millis,
+        keep: Option<&str>,
+    ) -> Result<usize, AccessError> {
         let mut data = self.lock();
         let mut ended = Vec::new();
         for s in data
@@ -392,13 +431,15 @@ impl Access {
             s.revoked_at = Some(now);
             ended.push(s.id.clone());
         }
-        if !ended.is_empty() {
-            self.save(&data);
-        }
+        let saved = if !ended.is_empty() || data.unsaved {
+            self.save_removal(&mut data)
+        } else {
+            Ok(())
+        };
         for id in &ended {
             let _ = self.revoked.send(id.clone());
         }
-        ended.len()
+        saved.map(|()| ended.len())
     }
 
     pub fn revoke_grant(&self, now: Millis, id: &str) -> Result<(), AccessError> {
@@ -409,8 +450,7 @@ impl Access {
             .find(|g| g.id == id && g.consumed_by.is_none() && g.revoked_at.is_none())
             .ok_or(AccessError::NotFound)?;
         grant.revoked_at = Some(now);
-        self.save(&data);
-        Ok(())
+        self.save_removal(&mut data)
     }
 
     /// Session ids as they are revoked.
@@ -422,10 +462,10 @@ impl Access {
         self.lock().allow_insecure_pairing
     }
 
-    pub fn set_allow_insecure_pairing(&self, allow: bool) {
+    pub(crate) fn set_allow_insecure_pairing(&self, allow: bool) -> Result<(), AccessError> {
         let mut data = self.lock();
         data.allow_insecure_pairing = allow;
-        self.save(&data);
+        self.save_removal(&mut data)
     }
 }
 
@@ -588,7 +628,7 @@ mod tests {
         let two = a
             .exchange(2, &link(&a, 0, &[Scope::Read]).secret, None, None)
             .unwrap();
-        assert_eq!(a.revoke_other_sessions(3, Some(&one.session.id)), 1);
+        assert_eq!(a.revoke_other_sessions(3, Some(&one.session.id)), Ok(1));
         assert!(a.authenticate(4, &one.token).is_some());
         assert!(a.authenticate(4, &two.token).is_none());
     }
@@ -609,6 +649,38 @@ mod tests {
         let a = Access::open(dir.path(), 4);
         assert!(a.authenticate(5, &paired.token).is_none());
         assert!(Access::path(dir.path()).with_extension("json.bad").exists());
+    }
+
+    #[test]
+    fn what_cannot_be_saved_is_refused_or_said() {
+        let (dir, a) = access();
+        let g = link(&a, 0, &[Scope::Read]);
+        let paired = a.exchange(1, &g.secret, None, None).unwrap();
+        let open = link(&a, 1, &[Scope::Read]);
+        // Stands for a full disk or a locked file.
+        let blocked = dir.path().join("auth.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let not_saved = |r: Result<(), AccessError>| matches!(r, Err(AccessError::NotSaved(_)));
+        assert!(not_saved(a.exchange(2, &open.secret, None, None).map(drop)));
+        let made = a.create_grant(2, &Scopes::owner(), None, &[Scope::Read]);
+        assert!(not_saved(made.map(drop)));
+        let list = a.list(2);
+        assert_eq!(list.sessions.len(), 1, "nobody was let in");
+        assert_eq!(list.grants.len(), 1, "and the link is not spent");
+        assert!(not_saved(a.set_allow_insecure_pairing(false)));
+        let mut told = a.revocations();
+        assert!(not_saved(a.revoke_session(3, &paired.session.id)));
+        assert!(
+            a.authenticate(3, &paired.token).is_none(),
+            "ended all the same"
+        );
+        assert_eq!(told.try_recv().unwrap(), paired.session.id);
+        assert!(not_saved(a.revoke_other_sessions(3, None).map(drop)));
+        // Room again: the next look at the list saves it, and the restart keeps it.
+        std::fs::remove_dir(&blocked).unwrap();
+        a.list(4);
+        let again = Access::open(dir.path(), 5);
+        assert!(again.authenticate(5, &paired.token).is_none());
     }
 
     #[test]

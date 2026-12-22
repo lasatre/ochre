@@ -489,7 +489,7 @@ async fn pairing_over_plain_http_from_elsewhere_is_refused_unless_allowed() {
     )
     .await;
     assert_eq!(refused.status, 403);
-    s.ochre.set_allow_insecure(true);
+    s.ochre.set_allow_insecure(true).unwrap();
     let allowed = http(
         s.port,
         "POST",
@@ -723,7 +723,7 @@ async fn the_host_listens_on_loopback_always_and_on_the_network_only_when_asked(
     );
     // Plain HTTP: a link points there only once the owner allows that.
     assert!(reach.default_route().is_none());
-    net.s.ochre.set_allow_insecure(true);
+    net.s.ochre.set_allow_insecure(true).unwrap();
     assert_eq!(reach.default_route().unwrap().id, "lan:127.0.0.2");
     // Not MCP, not the hooks: only the host routes are served here.
     let (code, _) = http_at("127.0.0.2", port, "/mcp").await.unwrap();
