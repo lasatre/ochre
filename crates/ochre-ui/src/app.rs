@@ -2105,9 +2105,7 @@ impl AppState {
                             self.rollback_confirm = None;
                             self.rollback_error = None;
                             // T3: the prompt returns to the composer.
-                            if let Some(prompt) = self.rollback_prompt.take() {
-                                self.cs_mut().edit.replace_text(&prompt);
-                            }
+                            self.restore_rolled_back();
                         }
                         Err(error) => {
                             self.rollback_confirm = Some(turn_id);
@@ -4152,6 +4150,14 @@ impl AppState {
                     Incoming::RestoreIsolated(thread_id, value)
                 });
             }
+        }
+    }
+
+    /// Puts the message a rollback took back in the composer, its review comments, terminal
+    /// excerpts and links as chips again.
+    fn restore_rolled_back(&mut self) {
+        if let Some(prompt) = self.rollback_prompt.take() {
+            crate::commands::restore(&mut self.cs_mut().edit, &prompt);
         }
     }
 
@@ -6663,6 +6669,24 @@ pub(crate) fn now_ms() -> i64 {
 mod tests {
     use crate::diff_sources::turn_signature;
     use ochre_core::{CheckpointRef, ThreadId, Turn, TurnId, TurnStatus};
+
+    #[test]
+    fn edit_from_here_brings_review_comments_back_as_chips() {
+        let comment = crate::review::ReviewComment::for_file("c", "a.rs", 1, 1, "hm", "x\n");
+        let mut sent = rune::TextEdit::default();
+        sent.replace_text("fix  please");
+        sent.replace_with_pill(4..4, comment.element(), &comment.label());
+        let wire = crate::commands::serialize(&sent);
+        assert!(wire.contains("[Review comment: "));
+
+        let mut state = crate::browser_ui::tests::state();
+        state.rollback_prompt = Some(wire.clone());
+        state.restore_rolled_back();
+        let edit = &state.cs().edit;
+        assert_eq!(edit.text, "fix a.rs L1 please");
+        assert_eq!(edit.pills().count(), 1);
+        assert_eq!(crate::commands::serialize(edit), wire);
+    }
 
     #[test]
     fn checkpoint_signature_tracks_both_ends() {
