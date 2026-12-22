@@ -11,6 +11,8 @@ use ochre_wire::{CreateGrantParams, PairParams, Scope, Scopes, WireError};
 use serde_json::json;
 use std::net::SocketAddr;
 
+const BODY_WITHIN: std::time::Duration = std::time::Duration::from_secs(15);
+
 pub const COOKIE: &str = "ochre_session";
 
 /// Who a request is.
@@ -120,6 +122,7 @@ pub(crate) async fn transport(
 ) -> Response {
     let path = request.uri().path();
     let guarded = path == "/rpc" || path.starts_with("/api/");
+    let signing_in = path.starts_with("/api/auth/");
     let forwarded = request
         .headers()
         .get("x-forwarded-proto")
@@ -134,7 +137,14 @@ pub(crate) async fn transport(
             ),
         );
     }
-    next.run(request).await
+    if !signing_in {
+        return next.run(request).await;
+    }
+    // These take a small body before they know who asks; one that trickles in ends here.
+    match tokio::time::timeout(BODY_WITHIN, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
 }
 
 /// Who a request says it is, for the pairing brake: the client behind a local proxy when the

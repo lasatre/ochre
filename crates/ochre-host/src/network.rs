@@ -10,7 +10,7 @@
 //! connections it already has.
 
 use axum::Router;
-use axum::serve::{Listener, ListenerExt};
+use axum::serve::Listener;
 use ochre_engine::Ochre;
 use ochre_engine::reach::interfaces::accepts_private_connection;
 use ochre_engine::reach::{Candidate, Listening, NetworkProblem, Reach};
@@ -186,13 +186,53 @@ async fn bind_loopback(preferred: u16) -> std::io::Result<TcpListener> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await
 }
 
-fn serve_loopback(listener: TcpListener, router: Router) {
-    tokio::spawn(async move {
-        let app = router.into_make_service_with_connect_info::<SocketAddr>();
-        if let Err(e) = axum::serve(listener, app).await {
-            tracing::error!(error = %e, "host listener stopped");
+/// What strangers may hold of a listener.
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    /// Connections at once; more are closed as they come.
+    pub(crate) connections: usize,
+    /// How long a connection may take to send a request's head, the wait for one included.
+    pub(crate) head: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connections: 256,
+            head: Duration::from_secs(30),
         }
-    });
+    }
+}
+
+/// `axum::serve` with [`Limits`], which it has no place for. HTTP/1.1 only: that is what
+/// browsers without TLS, `cloudflared` and Tailscale Serve speak to a plain port.
+pub(crate) async fn serve<L>(mut listener: L, router: Router, limits: Limits)
+where
+    L: Listener<Addr = SocketAddr>,
+{
+    let free = Arc::new(tokio::sync::Semaphore::new(limits.connections));
+    loop {
+        let (io, remote) = listener.accept().await;
+        let Ok(slot) = free.clone().try_acquire_owned() else {
+            tracing::debug!(%remote, "closed a connection: too many are open");
+            continue;
+        };
+        let peer = axum::extract::connect_info::ConnectInfo(remote);
+        let app = router.clone().layer(axum::Extension(peer));
+        tokio::spawn(async move {
+            let service = hyper_util::service::TowerToHyperService::new(app);
+            let served = hyper::server::conn::http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(limits.head)
+                .serve_connection(hyper_util::rt::TokioIo::new(io), service)
+                .with_upgrades()
+                .await;
+            if let Err(error) = served {
+                tracing::debug!(%error, "a connection ended early");
+            }
+            drop(slot);
+        });
+    }
 }
 
 async fn run(reach: Arc<Reach>, router: Router) {
@@ -214,7 +254,7 @@ async fn run(reach: Arc<Reach>, router: Router) {
         return;
     };
     let port = local.port();
-    serve_loopback(listener, router.clone());
+    tokio::spawn(serve(listener, router.clone(), Limits::default()));
     reach.report_listening(port, Vec::new(), None);
 
     let dropped = Arc::new(Dropped::default());
@@ -256,16 +296,8 @@ async fn reconcile(
                     inner,
                     off: off_rx,
                     dropped: dropped.clone(),
-                }
-                .tap_io(|_| {});
-                let app = router
-                    .clone()
-                    .into_make_service_with_connect_info::<SocketAddr>();
-                let task = tokio::spawn(async move {
-                    if let Err(e) = axum::serve(private, app).await {
-                        tracing::error!(error = %e, "network listener stopped");
-                    }
-                });
+                };
+                let task = tokio::spawn(serve(private, router.clone(), Limits::default()));
                 bound.insert(
                     candidate.ip,
                     Bound {

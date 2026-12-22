@@ -712,3 +712,40 @@ async fn sec_a_revoke_ends_a_socket_the_host_waits_for() {
     let ended = tokio::time::timeout(std::time::Duration::from_secs(5), client).await;
     assert!(ended.is_ok(), "the socket outlived the revoke");
 }
+
+#[tokio::test]
+async fn sec_idle_and_surplus_connections_are_closed() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (_home, ochre) = engine().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let limits = crate::network::Limits {
+        connections: 2,
+        head: std::time::Duration::from_secs(1),
+    };
+    let app = network_router(ochre.clone(), None);
+    tokio::spawn(crate::network::serve(listener, app, limits));
+    let open = async || {
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap()
+    };
+    let closed = async |s: &mut tokio::net::TcpStream, within: u64| {
+        let mut rest = Vec::new();
+        let within = std::time::Duration::from_millis(within);
+        tokio::time::timeout(within, s.read_to_end(&mut rest))
+            .await
+            .is_ok()
+    };
+    // Two that say nothing, or half a head, take every place; the third is closed at once.
+    let (mut silent, mut slow) = (open().await, open().await);
+    slow.write_all(b"GET / HTTP/1.1\r\nHost: 127")
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(closed(&mut open().await, 500).await);
+    // They lose them in time, and a real request is served.
+    assert!(closed(&mut silent, 4_000).await && closed(&mut slow, 4_000).await);
+    let (status, _) = http(port, "GET", "/pair", &[], "").await;
+    assert_eq!(status, 200);
+}
