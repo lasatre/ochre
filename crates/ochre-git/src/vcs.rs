@@ -106,13 +106,19 @@ pub fn local_status(cwd: &Path) -> Result<LocalStatus> {
     let mut status = LocalStatus::default();
     let mut paths: Vec<String> = Vec::new();
     let mut untracked: Vec<String> = Vec::new();
+    // Git leaves `branch.ab` out when the upstream's ref is gone (a deleted branch, pruned), and
+    // on an unborn branch, which can still follow a fetched one.
+    let (mut compared, mut unborn) = (false, false);
     let mut entries = raw.split('\0').peekable();
     while let Some(entry) = entries.next() {
         if let Some(head) = entry.strip_prefix("# branch.head ") {
             status.ref_name = (head != "(detached)").then(|| head.to_owned());
         } else if let Some(up) = entry.strip_prefix("# branch.upstream ") {
             status.upstream = Some(up.to_owned());
+        } else if entry == "# branch.oid (initial)" {
+            unborn = true;
         } else if let Some(ab) = entry.strip_prefix("# branch.ab ") {
+            compared = true;
             let mut parts = ab.split(' ');
             status.ahead = parts
                 .next()
@@ -132,6 +138,9 @@ pub fn local_status(cwd: &Path) -> Result<LocalStatus> {
         } else if let Some(path) = entry.strip_prefix("? ") {
             untracked.push(path.to_owned());
         }
+    }
+    if !compared && !unborn {
+        status.upstream = None;
     }
     let mut counts: HashMap<String, (u64, u64)> = HashMap::new();
     if has_head(cwd)? {

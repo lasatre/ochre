@@ -164,7 +164,11 @@ pub fn status(env: &ForgeEnv, cwd: &Path, remote: bool) -> VcsStatus {
     VcsStatus {
         is_repo: true,
         has_upstream: local.upstream.is_some(),
-        ahead: local.ahead,
+        // Nothing to compare with upstream: T3 counts what the default branch lacks.
+        ahead: match local.upstream {
+            Some(_) => local.ahead,
+            None => ahead_of_default.unwrap_or(0),
+        },
         behind: local.behind,
         ahead_of_default,
         changes,
