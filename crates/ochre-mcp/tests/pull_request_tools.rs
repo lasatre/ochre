@@ -64,13 +64,13 @@ struct Env {
     ochre: Ochre,
     repo: PathBuf,
     project: ProjectId,
-    _dirs: Vec<tempfile::TempDir>,
+    _dirs: Vec<ochre_testdir::TempDir>,
 }
 
 /// A checkout on branch `feat`; `github` gives it an `origin` on GitHub.
 async fn env(github: bool) -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo_dir = ochre_testdir::tempdir().unwrap();
     let repo = repo_dir.path().to_path_buf();
     git(&repo, &["init", "-q", "-b", "main"]);
     std::fs::write(repo.join("a.txt"), "a\n").unwrap();

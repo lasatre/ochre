@@ -39,9 +39,9 @@ fn repo(dir: &Path) {
     }
 }
 
-async fn open() -> (Ochre, tempfile::TempDir, tempfile::TempDir) {
-    let home = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
+async fn open() -> (Ochre, ochre_testdir::TempDir, ochre_testdir::TempDir) {
+    let home = ochre_testdir::tempdir().unwrap();
+    let work = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: None,

@@ -17,7 +17,7 @@ struct Env {
     project: ProjectId,
     scenario: PathBuf,
     home: PathBuf,
-    _dirs: (tempfile::TempDir, tempfile::TempDir),
+    _dirs: (ochre_testdir::TempDir, ochre_testdir::TempDir),
 }
 
 fn scenario(capabilities: Option<Value>, rules: Value) -> Value {
@@ -60,8 +60,8 @@ fn scenario(capabilities: Option<Value>, rules: Value) -> Value {
 }
 
 async fn env(scenario: Value) -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo = ochre_testdir::tempdir().unwrap();
     assert!(
         std::process::Command::new("git")
             .args(["init", "-q"])

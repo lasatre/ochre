@@ -55,11 +55,11 @@ fn routes() -> Value {
 
 struct Az {
     forge: Generic<AzureHost>,
-    dir: tempfile::TempDir,
+    dir: ochre_testdir::TempDir,
 }
 
 fn az(routes: Value) -> Az {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ochre_testdir::tempdir().unwrap();
     git(dir.path(), &["init", "-q", "-b", "main"]);
     std::fs::write(
         dir.path().join(".git/ochre-fake-az.json"),
@@ -345,7 +345,7 @@ fn failures_carry_t3s_reasons() {
 #[test]
 fn the_diff_is_built_by_git_from_the_two_branches() {
     // A "server" repository with main and feature/x, reached through the remote's web address.
-    let server = tempfile::tempdir().unwrap();
+    let server = ochre_testdir::tempdir().unwrap();
     git(server.path(), &["init", "-q", "-b", "main"]);
     std::fs::write(server.path().join("a.txt"), "one\n").unwrap();
     git(server.path(), &["add", "."]);

@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn a_path_is_a_link_only_when_it_exists() {
-        let dir = tempfile::tempdir().expect("dir");
+        let dir = ochre_testdir::tempdir().expect("dir");
         std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
         std::fs::write(dir.path().join("src/main.rs"), "fn main() {}").expect("write");
         let target = |text: &str| {

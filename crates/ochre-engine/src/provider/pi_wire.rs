@@ -861,28 +861,6 @@ export default function ochreSuggestionGuard(pi) {
 /// T3's `PROMPT_SUGGESTION_INSTRUCTION`, sent to a copy of the session.
 pub const PROMPT_SUGGESTION_INSTRUCTION: &str = "Predict the human user's next message in their own words, under 20 words. Never mimic automatic notifications. If there's no clear follow-up, reply with nothing. Output only the message. Do not use tools.";
 
-/// A folder under the system's temp folder, removed on drop.
-struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    fn new() -> Option<Self> {
-        let dir =
-            std::env::temp_dir().join(format!("ochre-pi-suggestion-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).ok()?;
-        Some(Self(dir))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// What a prediction copy of a session needs from the live one.
 pub struct SuggestionRequest<'a> {
     pub binary: &'a Path,
@@ -911,7 +889,7 @@ pub async fn sample_suggestion(r: SuggestionRequest<'_>) -> Option<String> {
         .and_then(|t| t.lines().next())
         .and_then(|l| serde_json::from_str::<Value>(l).ok())
         .and_then(|h| (h["type"] == "session").then(|| h["id"].as_str().map(str::to_owned))?);
-    let dir = ScratchDir::new()?;
+    let dir = crate::scratch_dir::ScratchDir::new("pi-suggestion").ok()?;
     let snapshot = dir.path().join("snapshot.jsonl");
     std::fs::write(&snapshot, &bytes[..=end]).ok()?;
     let guard = dir.path().join("suggestion-guard.ts");

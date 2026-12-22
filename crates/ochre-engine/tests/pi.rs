@@ -14,8 +14,8 @@ struct Env {
     ochre: Ochre,
     project: ProjectId,
     repo: PathBuf,
-    scratch: tempfile::TempDir,
-    _dirs: (tempfile::TempDir, tempfile::TempDir),
+    scratch: ochre_testdir::TempDir,
+    _dirs: (ochre_testdir::TempDir, ochre_testdir::TempDir),
 }
 
 fn git(repo: &Path, args: &[&str]) {
@@ -30,9 +30,9 @@ fn git(repo: &Path, args: &[&str]) {
 }
 
 async fn env_with(extra: &[(&str, &str)], args: &[&str]) -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo_dir = ochre_testdir::tempdir().unwrap();
+    let scratch = ochre_testdir::tempdir().unwrap();
     let repo = repo_dir.path().to_path_buf();
     git(&repo, &["init", "-q"]);
     std::fs::write(repo.join("readme.txt"), "hi\n").unwrap();
@@ -813,7 +813,7 @@ async fn a_missing_session_file_starts_a_fresh_session_on_the_next_message() {
 
 #[tokio::test]
 async fn pi_writes_text_in_an_ephemeral_run_without_tools_or_extensions() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ochre_testdir::tempdir().unwrap();
     let log = dir.path().join("pi.log");
     let env = vec![
         ("OCHRE_FAKE_PI_LOG".to_owned(), log.display().to_string()),
@@ -886,7 +886,7 @@ async fn a_dialog_with_a_timeout_is_cancelled_and_its_card_closes() {
 #[tokio::test]
 async fn usage_reads_the_session_folder_a_launch_argument_names() {
     let e = env().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ochre_testdir::tempdir().unwrap();
     std::fs::write(dir.path().join("s.jsonl"), "{}\n").unwrap();
     let mut settings = e.ochre.settings();
     let mut pi = settings.provider(ProviderKind::Pi);

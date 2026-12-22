@@ -51,12 +51,12 @@ struct Env {
     ochre: Ochre,
     repo: PathBuf,
     project: ProjectId,
-    _dirs: Vec<tempfile::TempDir>,
+    _dirs: Vec<ochre_testdir::TempDir>,
 }
 
 async fn env() -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo_dir = ochre_testdir::tempdir().unwrap();
     let repo = repo_dir.path().to_path_buf();
     git(&repo, &["init", "-q", "-b", "main"]);
     std::fs::write(repo.join("a.txt"), "a\n").unwrap();
@@ -407,7 +407,7 @@ async fn an_outside_client_names_the_project_and_the_thread() {
     .unwrap_err();
     assert_eq!(missing.0, "Thread nope was not found.");
     // A project with no tracker is not found.
-    let plain = tempfile::tempdir().unwrap();
+    let plain = ochre_testdir::tempdir().unwrap();
     git(plain.path(), &["init", "-q", "-b", "main"]);
     let p2 = e
         .ochre

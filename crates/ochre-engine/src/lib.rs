@@ -47,6 +47,7 @@ pub mod recording;
 pub mod review_guide;
 pub mod scm_hosts;
 pub mod scm_text;
+mod scratch_dir;
 pub mod secret_providers;
 pub mod secrets;
 pub mod settings;

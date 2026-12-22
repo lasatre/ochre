@@ -4040,6 +4040,7 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "tracing",
  "ureq",
+ "uuid",
 ]
 
 [[package]]
@@ -4074,6 +4075,7 @@ dependencies = [
  "ochre-os",
  "ochre-page",
  "ochre-terminal",
+ "ochre-testdir",
  "ochre-video",
  "ochre-voice",
  "ochre-wire",
@@ -4122,11 +4124,11 @@ dependencies = [
  "ochre-client",
  "ochre-core",
  "ochre-engine",
+ "ochre-testdir",
  "ochre-voice",
  "ochre-wire",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
  "tokio-tungstenite 0.28.0",
  "tracing",
@@ -4176,10 +4178,10 @@ dependencies = [
  "hmac",
  "ochre-core",
  "ochre-engine",
+ "ochre-testdir",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
  "tokio",
  "tracing",
  "ureq",
@@ -4221,11 +4223,19 @@ name = "ochre-terminal"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "ochre-testdir",
  "ochre-wire",
  "parking_lot",
  "portable-pty",
- "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ochre-testdir"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -4246,6 +4256,7 @@ dependencies = [
  "ochre-i18n",
  "ochre-os",
  "ochre-page",
+ "ochre-testdir",
  "ochre-voice",
  "ochre-webview",
  "ochre-wire",
@@ -4257,7 +4268,6 @@ dependencies = [
  "rune-kit",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
  "unicode-normalization",
  "uuid",

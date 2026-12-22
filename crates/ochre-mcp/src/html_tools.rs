@@ -271,8 +271,10 @@ mod tests {
         );
     }
 
-    async fn thread_in(mode: ochre_core::PermissionMode) -> (Ochre, ThreadId, tempfile::TempDir) {
-        let home = tempfile::tempdir().expect("home");
+    async fn thread_in(
+        mode: ochre_core::PermissionMode,
+    ) -> (Ochre, ThreadId, ochre_testdir::TempDir) {
+        let home = ochre_testdir::tempdir().expect("home");
         let ochre = Ochre::open(ochre_engine::Config {
             home: home.path().to_path_buf(),
             claude_binary: None,
@@ -283,7 +285,7 @@ mod tests {
         })
         .await
         .expect("ochre");
-        let folder = tempfile::tempdir().expect("folder");
+        let folder = ochre_testdir::tempdir().expect("folder");
         let project = ochre
             .create_project("", folder.path().to_str().expect("utf8"))
             .await

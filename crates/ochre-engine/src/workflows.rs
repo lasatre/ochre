@@ -878,7 +878,7 @@ impl Ochre {
                 return;
             }
         };
-        let _ = self.inner.workflows.set(engine.clone());
+        let _ = self.inner.workflows.set(engine.downgrade());
         let ochre = self.clone();
         tokio::spawn(async move {
             loop {
@@ -898,12 +898,12 @@ impl Ochre {
     }
 
     /// The workflow engine (None only if its database could not open).
-    pub fn workflows(&self) -> Option<&Engine> {
-        self.inner.workflows.get()
+    pub fn workflows(&self) -> Option<Engine> {
+        self.inner.workflows.get()?.upgrade()
     }
 
     /// The engine, or why workflows are not available.
-    pub fn workflows_on(&self) -> Result<&Engine, String> {
+    pub fn workflows_on(&self) -> Result<Engine, String> {
         let e = self
             .workflows()
             .ok_or("Workflows could not start: their database did not open.")?;

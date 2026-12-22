@@ -442,11 +442,8 @@ pub async fn generate_codex(
     model: &str,
     timeout: Duration,
 ) -> Result<Value, String> {
-    let dir = std::env::temp_dir().join(format!("ochre-codex-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let result = run_codex(binary, env, cwd, prompt, schema, model, timeout, &dir).await;
-    let _ = std::fs::remove_dir_all(&dir);
-    result
+    let dir = crate::scratch_dir::ScratchDir::new("codex").map_err(|e| e.to_string())?;
+    run_codex(binary, env, cwd, prompt, schema, model, timeout, dir.path()).await
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -1490,8 +1490,8 @@ pub(crate) mod tests {
         let ochre = rt
             .block_on(ochre_engine::Ochre::open(ochre_engine::Config {
                 home,
-                claude_binary: None,
-                opencode_binary: None,
+                claude_binary: Some("no-such-claude".into()),
+                opencode_binary: Some("no-such-opencode".into()),
                 gh_binary: None,
                 glab_binary: None,
                 mcp_port: 0,

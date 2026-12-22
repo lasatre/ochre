@@ -45,7 +45,7 @@ fn run_json(ochre: &Ochre, id: &str) -> Result<Value, ToolError> {
 }
 
 pub async fn call(ochre: &Ochre, args: &Value) -> Result<Value, ToolError> {
-    let engine = ochre.workflows_on().map_err(ToolError)?.clone();
+    let engine = ochre.workflows_on().map_err(ToolError)?;
     let s = |k: &str| args[k].as_str().map(str::to_owned);
     let need =
         |k: &str| s(k).ok_or_else(|| ToolError(format!("`{k}` is required for this action.")));

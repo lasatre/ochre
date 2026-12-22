@@ -25,7 +25,7 @@ ureq = "3"
 url = "2"
 
 [dev-dependencies]
-tempfile.workspace = true
+ochre-testdir.workspace = true
 
 [lints]
 workspace = true

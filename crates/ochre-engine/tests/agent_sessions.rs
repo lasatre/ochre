@@ -18,13 +18,13 @@ struct Env {
     claude: PathBuf,
     repo: PathBuf,
     project: ProjectId,
-    _dirs: Vec<tempfile::TempDir>,
+    _dirs: Vec<ochre_testdir::TempDir>,
 }
 
 async fn env() -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let claude = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let claude = ochre_testdir::tempdir().unwrap();
+    let repo_dir = ochre_testdir::tempdir().unwrap();
     let repo = std::fs::canonicalize(repo_dir.path().join("app"))
         .or_else(|_| {
             std::fs::create_dir_all(repo_dir.path().join("app")).unwrap();

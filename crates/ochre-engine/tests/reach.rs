@@ -16,7 +16,7 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 
 struct Fixture {
-    dir: tempfile::TempDir,
+    dir: ochre_testdir::TempDir,
     reach: Arc<Reach>,
     tailscale: PathBuf,
     cloudflared: PathBuf,
@@ -46,7 +46,7 @@ fn fast() -> Timing {
 }
 
 fn fixture() -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ochre_testdir::tempdir().unwrap();
     let tailscale = copy_fake(
         dir.path(),
         env!("CARGO_BIN_EXE_ochre-fake-tailscale"),
@@ -711,7 +711,7 @@ async fn settings_persist_validate_and_choose_the_default_route() {
 
 #[test]
 fn the_wanted_addresses_follow_network_access_and_the_chosen_interface() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ochre_testdir::tempdir().unwrap();
     let reach = Reach::open(dir.path(), broadcast::channel(4).0);
     let tools = reach.tools().with_addresses(|| {
         vec![
@@ -746,7 +746,7 @@ fn the_wanted_addresses_follow_network_access_and_the_chosen_interface() {
 
 #[test]
 fn applying_a_patch_checks_what_it_needs() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ochre_testdir::tempdir().unwrap();
     let reach = Reach::open(dir.path(), broadcast::channel(4).0);
     let named = ochre_engine::reach::Patch {
         tunnel: Some(Tunnel::Named { hostname: None }),

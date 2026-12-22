@@ -31,8 +31,8 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 /// A checkout whose `origin` is `github.com/o/r`.
-fn checkout(origin: &str) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn checkout(origin: &str) -> ochre_testdir::TempDir {
+    let dir = ochre_testdir::tempdir().unwrap();
     git(dir.path(), &["init", "-q", "-b", "main"]);
     std::fs::write(dir.path().join("a.txt"), "x\n").unwrap();
     git(dir.path(), &["add", "."]);
@@ -103,7 +103,7 @@ fn gh_ref(key: &str) -> Ref {
 
 #[test]
 fn github_lists_filters_and_reads_issues() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let repo = checkout("https://github.com/o/r.git");
     let mut bug = issue(1, "Crash on start", "OPEN", "2026-12-02T10:00:00Z");
     bug["labels"] = json!(["bug"]);
@@ -290,7 +290,7 @@ fn github_lists_filters_and_reads_issues() {
 
 #[test]
 fn github_writes_pass_through_the_capability_and_scope_checks() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let repo = checkout("https://github.com/o/r.git");
     seed(
         repo.path(),
@@ -418,7 +418,7 @@ fn github_writes_pass_through_the_capability_and_scope_checks() {
 
 #[test]
 fn github_reactions_are_read_and_written_on_the_issue_and_its_comments() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let repo = checkout("https://github.com/o/r.git");
     let mut one = issue(1, "One", "OPEN", "2026-12-02T10:00:00Z");
     one["reactions"] = json!({ "heart": ["ada"] });
@@ -476,7 +476,7 @@ fn github_reactions_are_read_and_written_on_the_issue_and_its_comments() {
 
 #[test]
 fn github_uses_issue_statuses_where_the_host_has_them() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let repo = checkout("https://github.com/o/r.git");
     let statuses = json!([
         { "id": "S1", "name": "Backlog", "category": { "key": "backlog", "state": "OPEN", "stateReason": null } },
@@ -514,7 +514,7 @@ fn github_uses_issue_statuses_where_the_host_has_them() {
 
 #[test]
 fn issue_urls_resolve_through_the_project_that_is_on_the_host() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let repo = checkout("https://github.com/o/r.git");
     seed(
         repo.path(),
@@ -564,7 +564,7 @@ fn issue_urls_resolve_through_the_project_that_is_on_the_host() {
         "{bad}"
     );
     // A project with no tracker.
-    let plain = tempfile::tempdir().unwrap();
+    let plain = ochre_testdir::tempdir().unwrap();
     let c2 = ctx(home.path(), &[("p2", "Plain", plain.path())]);
     assert!(matches!(
         c2.project_scope(&pid("p2"), None, None).unwrap_err(),
@@ -772,8 +772,8 @@ fn linear_is_read_and_written_over_graphql_with_the_raw_key() {
     let (base, calls) = serve(linear_handler);
     // This is the only test that points Linear anywhere.
     ochre_engine::issues::linear::set_api_url(Some(format!("{base}/graphql")));
-    let home = tempfile::tempdir().unwrap();
-    let plain = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let plain = ochre_testdir::tempdir().unwrap();
     let store = Store::new(home.path());
 
     // Connecting vets the key with Linear before storing it.
@@ -1156,8 +1156,8 @@ fn jira_ref(key: &str) -> Ref {
 #[test]
 fn jira_is_read_and_written_over_rest_with_basic_auth() {
     let (base, calls) = serve(jira_handler);
-    let home = tempfile::tempdir().unwrap();
-    let plain = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let plain = ochre_testdir::tempdir().unwrap();
     let store = Store::new(home.path());
     let fields: BTreeMap<String, String> = [
         ("site".to_owned(), base.clone()),
@@ -1443,7 +1443,7 @@ fn a_second_account_and_a_rejected_credential_are_kept_apart() {
             (200, json!({ "values": [] }))
         }
     });
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let store = Store::new(home.path());
     let fields: BTreeMap<String, String> = [
         ("site".to_owned(), base),
@@ -1506,7 +1506,7 @@ fn a_second_account_and_a_rejected_credential_are_kept_apart() {
 
 #[tokio::test]
 async fn issues_are_linked_to_threads_and_found_from_the_issue() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let repo = checkout("https://github.com/o/r.git");
     seed(
         repo.path(),

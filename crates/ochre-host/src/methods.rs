@@ -2619,7 +2619,7 @@ mod handlers {
         })
     }
 
-    fn workflow_engine(ctx: &Ctx) -> Result<&ochre_engine::workflows::Engine, WireError> {
+    fn workflow_engine(ctx: &Ctx) -> Result<ochre_engine::workflows::Engine, WireError> {
         ctx.ochre
             .workflows()
             .ok_or_else(|| WireError::new("not-found", "Workflows did not start."))

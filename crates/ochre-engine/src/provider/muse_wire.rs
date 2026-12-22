@@ -1137,16 +1137,13 @@ pub async fn generate_text(
     model: &str,
     timeout: Duration,
 ) -> Result<String, String> {
-    let dir = std::env::temp_dir().join(format!("ochre-muse-text-{}", mint_id()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let result = tokio::time::timeout(
+    let dir = crate::scratch_dir::ScratchDir::new("muse-text").map_err(|e| e.to_string())?;
+    tokio::time::timeout(
         timeout,
-        generate_in(binary, extra_args, env, &dir, prompt, schema, model),
+        generate_in(binary, extra_args, env, dir.path(), prompt, schema, model),
     )
     .await
-    .unwrap_or_else(|_| Err("Muse request timed out.".to_owned()));
-    let _ = std::fs::remove_dir_all(&dir);
-    result
+    .unwrap_or_else(|_| Err("Muse request timed out.".to_owned()))
 }
 
 async fn generate_in(

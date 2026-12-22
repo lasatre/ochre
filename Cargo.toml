@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/ochre-i18n", "crates/ochre-core", "crates/ochre-engine", "crates/ochre-mcp", "crates/ochre", "crates/ochre-ui", "crates/ochre-git", "crates/ochre-terminal", "crates/ochre-import", "crates/ochre-webview", "crates/ochre-video", "crates/ochre-os", "crates/ochre-voice", "crates/ochre-workflows", "crates/ochre-wire", "crates/ochre-page", "crates/ochre-client", "crates/ochre-host", "crates/ochre-web-spike", "crates/ochre-web"]
+members = ["crates/ochre-i18n", "crates/ochre-core", "crates/ochre-engine", "crates/ochre-mcp", "crates/ochre", "crates/ochre-ui", "crates/ochre-git", "crates/ochre-terminal", "crates/ochre-import", "crates/ochre-webview", "crates/ochre-video", "crates/ochre-os", "crates/ochre-voice", "crates/ochre-workflows", "crates/ochre-wire", "crates/ochre-page", "crates/ochre-client", "crates/ochre-host", "crates/ochre-web-spike", "crates/ochre-web", "crates/ochre-testdir"]
 # The wasm crates (ADR-031) are built on demand for wasm32; plain cargo build and run skip it.
-default-members = ["crates/ochre-i18n", "crates/ochre-core", "crates/ochre-engine", "crates/ochre-mcp", "crates/ochre", "crates/ochre-ui", "crates/ochre-git", "crates/ochre-terminal", "crates/ochre-import", "crates/ochre-webview", "crates/ochre-video", "crates/ochre-os", "crates/ochre-voice", "crates/ochre-workflows", "crates/ochre-wire", "crates/ochre-page", "crates/ochre-client"]
+default-members = ["crates/ochre-i18n", "crates/ochre-core", "crates/ochre-engine", "crates/ochre-mcp", "crates/ochre", "crates/ochre-ui", "crates/ochre-git", "crates/ochre-terminal", "crates/ochre-import", "crates/ochre-webview", "crates/ochre-video", "crates/ochre-os", "crates/ochre-voice", "crates/ochre-workflows", "crates/ochre-wire", "crates/ochre-page", "crates/ochre-client", "crates/ochre-testdir"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +19,7 @@ ochre-page = { path = "crates/ochre-page" }
 ochre-engine = { path = "crates/ochre-engine" }
 ochre-i18n = { path = "crates/ochre-i18n" }
 ochre-mcp = { path = "crates/ochre-mcp" }
+ochre-testdir = { path = "crates/ochre-testdir" }
 ochre-webview = { path = "crates/ochre-webview" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

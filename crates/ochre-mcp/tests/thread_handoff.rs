@@ -11,9 +11,14 @@ fn ok(result: Result<serde_json::Value, ToolError>) -> serde_json::Value {
     result.unwrap_or_else(|e| panic!("{}", e.0))
 }
 
-async fn open() -> (Ochre, ThreadId, tempfile::TempDir, tempfile::TempDir) {
-    let home = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+async fn open() -> (
+    Ochre,
+    ThreadId,
+    ochre_testdir::TempDir,
+    ochre_testdir::TempDir,
+) {
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: None,

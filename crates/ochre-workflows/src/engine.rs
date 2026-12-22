@@ -143,6 +143,23 @@ pub struct Engine {
     pub(crate) core: Arc<Core>,
 }
 
+/// An [`Engine`] for whoever its `Platform` belongs to: holding the engine itself there would
+/// keep both, and their databases, open for ever.
+#[derive(Clone)]
+pub struct WeakEngine(std::sync::Weak<Core>);
+
+impl WeakEngine {
+    pub fn upgrade(&self) -> Option<Engine> {
+        self.0.upgrade().map(|core| Engine { core })
+    }
+}
+
+impl Engine {
+    pub fn downgrade(&self) -> WeakEngine {
+        WeakEngine(Arc::downgrade(&self.core))
+    }
+}
+
 fn valid_file_name(name: &str) -> bool {
     !name.starts_with('.')
         && name.ends_with(".ts")

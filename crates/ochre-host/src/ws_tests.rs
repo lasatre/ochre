@@ -21,8 +21,8 @@ use tokio::sync::{Notify, watch};
 const TOKEN: &str = "owner-token";
 const LIMIT: Duration = Duration::from_secs(20);
 
-async fn engine() -> (tempfile::TempDir, Ochre) {
-    let home = tempfile::tempdir().unwrap();
+async fn engine() -> (ochre_testdir::TempDir, Ochre) {
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: Some(home.path().join("no-such-claude")),

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agent_step_runs_in_a_hidden_thread_and_returns_its_reply() {
-    let home = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let work = ochre_testdir::tempdir().unwrap();
     let workflows = home.path().join("workflows");
     std::fs::create_dir_all(&workflows).unwrap();
     std::fs::write(
@@ -50,7 +50,7 @@ workflow("hello", { version: 1, payload: Schema.Struct({ who: Schema.String }) }
     let mut settings = ochre.settings();
     settings.workflows_enabled = true;
     ochre.update_settings(settings).unwrap();
-    let engine = ochre.workflows().unwrap().clone();
+    let engine = ochre.workflows().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while !engine.enabled() && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -94,8 +94,8 @@ workflow("hello", { version: 1, payload: Schema.Struct({ who: Schema.String }) }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agent_with_returns_hands_its_result_in_through_submit_output() {
-    let home = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let work = ochre_testdir::tempdir().unwrap();
     let workflows = home.path().join("workflows");
     std::fs::create_dir_all(&workflows).unwrap();
     std::fs::write(
@@ -129,7 +129,7 @@ workflow("audit", { version: 1, payload: Schema.Struct({}) },
     let mut settings = ochre.settings();
     settings.workflows_enabled = true;
     ochre.update_settings(settings).unwrap();
-    let engine = ochre.workflows().unwrap().clone();
+    let engine = ochre.workflows().unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     while !engine.enabled() && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -180,8 +180,8 @@ workflow("audit", { version: 1, payload: Schema.Struct({}) },
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn issues_go_through_the_tracker_layer_and_pull_requests_take_the_other_actions() {
-    let home = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let work = ochre_testdir::tempdir().unwrap();
     let git = |args: &[&str]| {
         assert!(
             std::process::Command::new("git")
@@ -257,7 +257,7 @@ workflow("triage", { version: 1, payload: Schema.Struct({}) },
     let mut settings = ochre.settings();
     settings.workflows_enabled = true;
     ochre.update_settings(settings).unwrap();
-    let engine = ochre.workflows().unwrap().clone();
+    let engine = ochre.workflows().unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     while !engine.enabled() && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;

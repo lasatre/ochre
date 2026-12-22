@@ -31,15 +31,15 @@ struct Env {
     thread: ThreadId,
     repo: PathBuf,
     scope: PrScope,
-    _dirs: Vec<tempfile::TempDir>,
+    _dirs: Vec<ochre_testdir::TempDir>,
 }
 
 /// A checkout on branch `feat` whose `origin` is `github.com/o/r`, with pushes going to a local
 /// bare repository.
 async fn env() -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
-    let bare_dir = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo_dir = ochre_testdir::tempdir().unwrap();
+    let bare_dir = ochre_testdir::tempdir().unwrap();
     let repo = repo_dir.path().to_path_buf();
     git(bare_dir.path(), &["init", "-q", "--bare"]);
     git(&repo, &["init", "-q", "-b", "main"]);

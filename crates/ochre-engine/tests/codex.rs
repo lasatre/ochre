@@ -14,8 +14,8 @@ struct Env {
     ochre: Ochre,
     project: ProjectId,
     repo: PathBuf,
-    scratch: tempfile::TempDir,
-    _dirs: (tempfile::TempDir, tempfile::TempDir),
+    scratch: ochre_testdir::TempDir,
+    _dirs: (ochre_testdir::TempDir, ochre_testdir::TempDir),
 }
 
 fn git(repo: &Path, args: &[&str]) {
@@ -30,9 +30,9 @@ fn git(repo: &Path, args: &[&str]) {
 }
 
 async fn env_with(extra: &[(&str, &str)]) -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo_dir = ochre_testdir::tempdir().unwrap();
+    let scratch = ochre_testdir::tempdir().unwrap();
     let repo = repo_dir.path().to_path_buf();
     git(&repo, &["init", "-q"]);
     std::fs::write(repo.join("readme.txt"), "hi\n").unwrap();
@@ -909,7 +909,7 @@ fn app_scenario(dir: &Path) -> PathBuf {
 
 #[tokio::test]
 async fn an_mcp_tool_with_an_app_gets_its_document_and_the_app_can_call_its_server() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ochre_testdir::tempdir().unwrap();
     let scenario = app_scenario(dir.path());
     let e = env_with(&[("OCHRE_FAKE_CODEX_MCP_APPS", scenario.to_str().unwrap())]).await;
     let (thread, _) = e.launch("mcp:docs/card").await;
@@ -1071,7 +1071,7 @@ async fn a_running_commands_output_streams_before_the_row_has_it() {
 
 #[tokio::test]
 async fn text_generation_runs_codex_exec_with_a_strict_schema() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ochre_testdir::tempdir().unwrap();
     let log = dir.path().join("log.txt");
     // SAFETY-free: the fake reads its log path from the process environment it is given.
     let env = vec![("OCHRE_FAKE_CODEX_LOG".to_owned(), log.display().to_string())];

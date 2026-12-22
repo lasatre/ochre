@@ -14,8 +14,8 @@ struct Env {
     ochre: Ochre,
     project: ProjectId,
     repo: PathBuf,
-    scratch: tempfile::TempDir,
-    _dirs: (tempfile::TempDir, tempfile::TempDir),
+    scratch: ochre_testdir::TempDir,
+    _dirs: (ochre_testdir::TempDir, ochre_testdir::TempDir),
 }
 
 fn git(repo: &Path, args: &[&str]) {
@@ -30,9 +30,9 @@ fn git(repo: &Path, args: &[&str]) {
 }
 
 async fn env_with(extra: &[(&str, &str)], args: &[&str]) -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo_dir = ochre_testdir::tempdir().unwrap();
+    let scratch = ochre_testdir::tempdir().unwrap();
     let repo = repo_dir.path().to_path_buf();
     git(&repo, &["init", "-q"]);
     std::fs::write(repo.join("readme.txt"), "hi\n").unwrap();
@@ -839,7 +839,7 @@ async fn launch_arguments_come_first_and_the_environment_drops_the_inherited_api
 
 #[tokio::test]
 async fn text_generation_runs_a_read_only_host_and_reads_the_last_message() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ochre_testdir::tempdir().unwrap();
     let env = vec![
         (
             "OCHRE_FAKE_MUSE_LOG".to_owned(),

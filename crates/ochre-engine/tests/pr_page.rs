@@ -25,15 +25,15 @@ struct Env {
     project: ochre_core::ProjectId,
     repo: PathBuf,
     bare: PathBuf,
-    _dirs: Vec<tempfile::TempDir>,
+    _dirs: Vec<ochre_testdir::TempDir>,
 }
 
 /// A checkout whose `origin` is `github.com/o/r`, served by a local bare repository that also
 /// holds `refs/pull/1/head`.
 async fn env(pulls: Value) -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
-    let bare_dir = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo_dir = ochre_testdir::tempdir().unwrap();
+    let bare_dir = ochre_testdir::tempdir().unwrap();
     let repo = repo_dir.path().to_path_buf();
     git(bare_dir.path(), &["init", "-q", "--bare"]);
     git(&repo, &["init", "-q", "-b", "main"]);

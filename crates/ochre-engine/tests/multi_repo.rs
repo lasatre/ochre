@@ -38,12 +38,12 @@ struct Env {
     project: ProjectId,
     shop: PathBuf,
     base: PathBuf,
-    _dirs: (tempfile::TempDir, tempfile::TempDir),
+    _dirs: (ochre_testdir::TempDir, ochre_testdir::TempDir),
 }
 
 async fn env_with(policy: Option<serde_json::Value>) -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let work = ochre_testdir::tempdir().unwrap();
     let base = std::fs::canonicalize(work.path()).unwrap();
     let base = PathBuf::from(base.to_string_lossy().trim_start_matches(r"\\?\"));
     let shop = base.join("shop");

@@ -14,12 +14,12 @@ const WAIT: Duration = Duration::from_secs(30);
 struct Env {
     ochre: Ochre,
     project: ProjectId,
-    _dirs: (tempfile::TempDir, tempfile::TempDir),
+    _dirs: (ochre_testdir::TempDir, ochre_testdir::TempDir),
 }
 
 async fn env() -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo = ochre_testdir::tempdir().unwrap();
     let ok = std::process::Command::new("git")
         .args(["init", "-q"])
         .current_dir(repo.path())

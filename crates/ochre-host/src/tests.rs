@@ -14,8 +14,8 @@ use tokio::sync::mpsc;
 
 /// An engine on a throwaway home. The Claude path is one that does not exist: a test that sends a
 /// message must never reach a real agent.
-async fn engine() -> (tempfile::TempDir, Ochre) {
-    let home = tempfile::tempdir().unwrap();
+async fn engine() -> (ochre_testdir::TempDir, Ochre) {
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: Some(home.path().join("no-such-claude")),
@@ -2372,7 +2372,7 @@ fn fake_binary(base: &str) -> std::path::PathBuf {
 
 #[tokio::test]
 async fn pull_request_page_methods_read_and_act_on_the_host() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let repo = home.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     let git = |args: &[&str]| {
@@ -2523,7 +2523,7 @@ async fn pull_request_page_methods_read_and_act_on_the_host() {
 
 #[tokio::test]
 async fn issue_methods_read_and_act_on_the_host() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let repo = home.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     let git = |args: &[&str]| {
@@ -3198,7 +3198,7 @@ async fn thread_commands_run_on_the_host_and_a_window_cannot_delegate_or_claim_a
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_host_says_where_an_unreadable_settings_file_went_and_what_a_new_thread_starts_with() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     std::fs::write(home.path().join("settings.json"), "{ not json").unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
@@ -3395,7 +3395,7 @@ async fn commit_to_replica_latency_and_thread_read_cost() {
 
 #[tokio::test]
 async fn an_apps_requests_run_on_the_host_through_the_threads_session() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let repo = home.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     assert!(
@@ -3739,7 +3739,7 @@ fn a_skills_text_is_its_instructions_from_the_first_root_that_has_it() {
 
 #[test]
 fn skill_descriptions_come_from_front_matter_and_the_first_root_wins() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let write = |root: &str, name: &str, text: &str| {
         let dir = home.path().join(root).join(name);
         std::fs::create_dir_all(&dir).unwrap();

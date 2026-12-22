@@ -82,7 +82,7 @@ fn spawn_options(cwd: &std::path::Path) -> SpawnOptions {
 
 #[test]
 fn spawn_shell_echo_and_snapshot() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = ochre_testdir::tempdir().expect("temp dir");
     let gate = WakeGate::new();
     let mut options = spawn_options(dir.path());
     options.waker = Box::new(gate.waker());
@@ -125,7 +125,7 @@ fn spawn_shell_echo_and_snapshot() {
 
 #[test]
 fn resize_updates_grid_and_pty() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = ochre_testdir::tempdir().expect("temp dir");
     let gate = WakeGate::new();
     let mut options = spawn_options(dir.path());
     options.waker = Box::new(gate.waker());
@@ -155,7 +155,7 @@ fn resize_updates_grid_and_pty() {
 
 #[test]
 fn exit_status_after_exit_command() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = ochre_testdir::tempdir().expect("temp dir");
     let gate = WakeGate::new();
     let mut options = spawn_options(dir.path());
     options.waker = Box::new(gate.waker());
@@ -174,7 +174,7 @@ fn exit_status_after_exit_command() {
 
 #[test]
 fn scroll_and_selection_read_back_scrollback() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = ochre_testdir::tempdir().expect("temp dir");
     let gate = WakeGate::new();
     let mut options = spawn_options(dir.path());
     options.waker = Box::new(gate.waker());
@@ -233,7 +233,7 @@ fn scroll_and_selection_read_back_scrollback() {
 
 #[test]
 fn saved_history_shows_above_the_new_shell_and_reads_back_as_text() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = ochre_testdir::tempdir().expect("temp dir");
     let gate = WakeGate::new();
     let mut options = spawn_options(dir.path());
     options.waker = Box::new(gate.waker());

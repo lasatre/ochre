@@ -447,7 +447,7 @@ mod tests {
 
     #[tokio::test]
     async fn environment_read_carries_the_machine_block() {
-        let home = tempfile::tempdir().expect("temp dir");
+        let home = ochre_testdir::tempdir().expect("temp dir");
         let ochre = ochre_engine::Ochre::open(ochre_engine::Config {
             home: home.path().to_path_buf(),
             claude_binary: None,
@@ -477,8 +477,8 @@ mod tests {
         assert!(out["preferences"].is_object());
     }
 
-    async fn throwaway() -> (tempfile::TempDir, ochre_engine::Ochre) {
-        let home = tempfile::tempdir().expect("temp dir");
+    async fn throwaway() -> (ochre_testdir::TempDir, ochre_engine::Ochre) {
+        let home = ochre_testdir::tempdir().expect("temp dir");
         let ochre = ochre_engine::Ochre::open(ochre_engine::Config {
             home: home.path().to_path_buf(),
             claude_binary: None,
@@ -495,7 +495,7 @@ mod tests {
     #[tokio::test]
     async fn browser_tools_are_gated_by_the_browser_setting_and_the_project_override() {
         let (_home, ochre) = throwaway().await;
-        let folder = tempfile::tempdir().expect("temp dir");
+        let folder = ochre_testdir::tempdir().expect("temp dir");
         let project = ochre
             .create_project("", folder.path().to_str().expect("utf8"))
             .await
@@ -601,7 +601,7 @@ mod tests {
     #[tokio::test]
     async fn thread_list_leaves_side_chats_out() {
         let (_home, ochre) = throwaway().await;
-        let folder = tempfile::tempdir().expect("temp dir");
+        let folder = ochre_testdir::tempdir().expect("temp dir");
         let project = ochre
             .create_project("", folder.path().to_str().expect("utf8"))
             .await

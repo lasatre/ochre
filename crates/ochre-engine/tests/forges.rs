@@ -31,7 +31,7 @@ struct Env {
     project: ProjectId,
     repo: PathBuf,
     scope: PrScope,
-    _dirs: Vec<tempfile::TempDir>,
+    _dirs: Vec<ochre_testdir::TempDir>,
 }
 
 #[derive(Clone, Copy)]
@@ -43,9 +43,9 @@ enum Cli {
 /// A checkout on branch `feat` whose `origin` is `remote_url`, with pushes going to a local bare
 /// repository.
 async fn env(remote_url: &str, gh: Cli, glab: Cli) -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
-    let bare_dir = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo_dir = ochre_testdir::tempdir().unwrap();
+    let bare_dir = ochre_testdir::tempdir().unwrap();
     let repo = repo_dir.path().to_path_buf();
     git(bare_dir.path(), &["init", "-q", "--bare"]);
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -381,8 +381,8 @@ mod tracker {
     use ochre_engine::issues::store::Store;
     use ochre_engine::issues::{Category, State};
 
-    fn checkout(origin: &str) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+    fn checkout(origin: &str) -> ochre_testdir::TempDir {
+        let dir = ochre_testdir::tempdir().unwrap();
         git(dir.path(), &["init", "-q", "-b", "main"]);
         std::fs::write(dir.path().join("a.txt"), "x\n").unwrap();
         git(dir.path(), &["add", "."]);
@@ -418,7 +418,7 @@ mod tracker {
 
     #[test]
     fn gitlab_lists_reads_comments_creates_and_closes_issues() {
-        let home = tempfile::tempdir().unwrap();
+        let home = ochre_testdir::tempdir().unwrap();
         let repo = checkout("https://gitlab.com/g/s/p.git");
         let state = |v: Value| {
             std::fs::write(repo.path().join(".git/ochre-fake-glab.json"), v.to_string()).unwrap();
@@ -529,7 +529,7 @@ mod gitlab_publish {
 
     #[test]
     fn a_repository_is_created_in_a_picked_namespace_and_nested_ones_work() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = ochre_testdir::tempdir().unwrap();
         std::fs::create_dir(dir.path().join(".git")).unwrap();
         let state = dir.path().join(".git/ochre-fake-glab.json");
         std::fs::write(

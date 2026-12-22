@@ -51,6 +51,7 @@ win32job = "2"
 winreg = "0.56"
 
 [dev-dependencies]
+ochre-testdir.workspace = true
 tempfile.workspace = true
 ochre-os = { path = "../ochre-os", features = ["scratch"] }
 

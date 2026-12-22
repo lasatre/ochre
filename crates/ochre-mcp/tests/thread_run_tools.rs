@@ -42,12 +42,12 @@ fn fake(bin: &str) -> std::path::PathBuf {
 struct Env {
     ochre: Ochre,
     project: ProjectId,
-    _dirs: Vec<tempfile::TempDir>,
+    _dirs: Vec<ochre_testdir::TempDir>,
 }
 
 async fn env() -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: Some(fake("ochre-fake-claude")),

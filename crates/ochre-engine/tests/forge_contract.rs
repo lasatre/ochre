@@ -14,13 +14,13 @@ struct Host {
     forge: Box<dyn Forge>,
     host: &'static str,
     repo: &'static str,
-    dir: tempfile::TempDir,
+    dir: ochre_testdir::TempDir,
     state_file: &'static str,
 }
 
 impl Host {
     fn github() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = ochre_testdir::tempdir().unwrap();
         std::fs::create_dir(dir.path().join(".git")).unwrap();
         let host = Self {
             forge: Box::new(GitHubForge(Gh {
@@ -60,7 +60,7 @@ impl Host {
     }
 
     fn gitlab() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = ochre_testdir::tempdir().unwrap();
         std::fs::create_dir(dir.path().join(".git")).unwrap();
         let host = Self {
             forge: Box::new(GitLabForge::new(

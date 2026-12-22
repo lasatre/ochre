@@ -23,7 +23,7 @@ uuid.workspace = true
 [dev-dependencies]
 ochre-client = { workspace = true, features = ["ws"] }
 ochre-voice = { path = "../ochre-voice" }
-tempfile.workspace = true
+ochre-testdir.workspace = true
 tokio-tungstenite = "0.28"
 ureq = "3"
 

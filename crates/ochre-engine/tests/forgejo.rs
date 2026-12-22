@@ -73,12 +73,12 @@ fn routes() -> Value {
 
 struct Gt {
     forge: Generic<ForgejoHost>,
-    dir: tempfile::TempDir,
+    dir: ochre_testdir::TempDir,
 }
 
 impl Gt {
     fn new(routes: Value) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = ochre_testdir::tempdir().unwrap();
         std::fs::create_dir(dir.path().join(".git")).unwrap();
         let g = Self {
             forge: Generic(ForgejoHost::new(
@@ -304,12 +304,12 @@ fn failures_carry_t3s_reasons() {
 struct Fj {
     forge: Generic<ForgejoHost>,
     server: MockServer,
-    _dir: tempfile::TempDir,
+    _dir: ochre_testdir::TempDir,
 }
 
 fn fj(routes: Value) -> Fj {
     let server = MockServer::start(routes);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ochre_testdir::tempdir().unwrap();
     let keys = dir.path().join("keys.json");
     std::fs::write(
         &keys,

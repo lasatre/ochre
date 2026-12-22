@@ -56,4 +56,4 @@ workspace = true
 [dev-dependencies]
 ochre-engine.workspace = true
 ochre-host.workspace = true
-tempfile.workspace = true
+ochre-testdir.workspace = true

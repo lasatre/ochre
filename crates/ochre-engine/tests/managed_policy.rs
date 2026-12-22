@@ -13,9 +13,14 @@ use std::path::PathBuf;
 
 async fn open(
     policy: serde_json::Value,
-) -> (Ochre, ProjectId, tempfile::TempDir, tempfile::TempDir) {
-    let home = tempfile::tempdir().unwrap();
-    let folder = tempfile::tempdir().unwrap();
+) -> (
+    Ochre,
+    ProjectId,
+    ochre_testdir::TempDir,
+    ochre_testdir::TempDir,
+) {
+    let home = ochre_testdir::tempdir().unwrap();
+    let folder = ochre_testdir::tempdir().unwrap();
     let config = Config {
         home: home.path().to_path_buf(),
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),

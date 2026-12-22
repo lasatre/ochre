@@ -9,12 +9,12 @@ use serde_json::{Value, json};
 
 struct Fake {
     gh: Gh,
-    dir: tempfile::TempDir,
+    dir: ochre_testdir::TempDir,
 }
 
 impl Fake {
     fn new(state: Value) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = ochre_testdir::tempdir().unwrap();
         std::fs::create_dir(dir.path().join(".git")).unwrap();
         let fake = Self {
             gh: Gh {

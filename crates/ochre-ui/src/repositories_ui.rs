@@ -2036,7 +2036,7 @@ mod tests {
 
     #[test]
     fn the_last_choice_and_base_branch_of_each_project_are_read_back() {
-        let dir = tempfile::tempdir().expect("dir");
+        let dir = ochre_testdir::tempdir().expect("dir");
         let platform = crate::platform::native_at(dir.path().to_path_buf());
         assert!(load_remembered(&*platform).0.is_empty());
         std::fs::write(

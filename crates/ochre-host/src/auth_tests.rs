@@ -8,13 +8,13 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 struct Served {
-    _home: tempfile::TempDir,
+    _home: ochre_testdir::TempDir,
     ochre: Ochre,
     port: u16,
 }
 
 async fn served() -> Served {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: Some(home.path().join("no-such-claude")),
@@ -785,7 +785,7 @@ async fn network_settings_belong_to_the_owner_on_this_machine() {
         .await
         .host_port;
     let s = Served {
-        _home: tempfile::tempdir().unwrap(),
+        _home: ochre_testdir::tempdir().unwrap(),
         ochre: net.s.ochre.clone(),
         port,
     };

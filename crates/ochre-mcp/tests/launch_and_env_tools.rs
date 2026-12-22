@@ -55,12 +55,12 @@ struct Env {
     ochre: Ochre,
     project: ProjectId,
     root: std::path::PathBuf,
-    _dirs: Vec<tempfile::TempDir>,
+    _dirs: Vec<ochre_testdir::TempDir>,
 }
 
 async fn env() -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo = ochre_testdir::tempdir().unwrap();
     git(repo.path(), &["init", "-q", "-b", "main"]);
     std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
     git(repo.path(), &["add", "."]);
@@ -514,7 +514,7 @@ async fn preferences_and_themes_need_a_full_access_thread() {
 #[tokio::test]
 async fn project_update_keeps_the_root_default_model_auto_pull_and_env_mode() {
     let e = env().await;
-    let other = tempfile::tempdir().unwrap();
+    let other = ochre_testdir::tempdir().unwrap();
     let out = ok(call(
         &e.ochre,
         "project_update",
@@ -563,7 +563,7 @@ async fn project_update_keeps_the_root_default_model_auto_pull_and_env_mode() {
     .await
     .unwrap_err();
     assert!(missing.0.contains("not an existing folder"));
-    let second = tempfile::tempdir().unwrap();
+    let second = ochre_testdir::tempdir().unwrap();
     let id = e
         .ochre
         .create_project("", second.path().to_str().unwrap())
@@ -582,7 +582,7 @@ async fn project_update_keeps_the_root_default_model_auto_pull_and_env_mode() {
 #[tokio::test]
 async fn auto_pull_fast_forwards_a_branch_that_is_only_behind() {
     let e = env().await;
-    let remote = tempfile::tempdir().unwrap();
+    let remote = ochre_testdir::tempdir().unwrap();
     git(remote.path(), &["init", "-q", "--bare", "-b", "main"]);
     git(
         &e.root,
@@ -590,7 +590,7 @@ async fn auto_pull_fast_forwards_a_branch_that_is_only_behind() {
     );
     git(&e.root, &["push", "-q", "-u", "origin", "main"]);
     // Someone else pushes a commit.
-    let other = tempfile::tempdir().unwrap();
+    let other = ochre_testdir::tempdir().unwrap();
     git(
         other.path(),
         &["clone", "-q", remote.path().to_str().unwrap(), "."],
@@ -706,7 +706,7 @@ async fn background_wait_is_for_claude_threads_and_names_what_it_waits_on() {
 #[tokio::test]
 async fn project_create_takes_a_title_and_a_root_and_clone_a_repository_name() {
     let e = env().await;
-    let parent = tempfile::tempdir().unwrap();
+    let parent = ochre_testdir::tempdir().unwrap();
     let fresh = parent.path().join("fresh");
     let missing = call(
         &e.ochre,

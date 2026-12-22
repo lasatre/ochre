@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn drafts_and_stash_persist() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = ochre_testdir::tempdir().expect("temp dir");
         let platform = crate::platform::native_at(dir.path().to_path_buf());
         let mut m = ComposerMemory::open(platform.clone());
         m.set_draft("t1", "half a thought");

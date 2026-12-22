@@ -7,8 +7,8 @@ use std::path::Path;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 struct Served {
-    _home: tempfile::TempDir,
-    _web: Option<tempfile::TempDir>,
+    _home: ochre_testdir::TempDir,
+    _web: Option<ochre_testdir::TempDir>,
     port: u16,
 }
 
@@ -22,7 +22,7 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) {
 }
 
 async fn served(with_web: bool) -> (Served, std::path::PathBuf) {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: Some(home.path().join("no-such-claude")),
@@ -34,7 +34,7 @@ async fn served(with_web: bool) -> (Served, std::path::PathBuf) {
     .await
     .unwrap();
     // The folder sits inside a parent that also holds a file the server must never give out.
-    let parent = tempfile::tempdir().unwrap();
+    let parent = ochre_testdir::tempdir().unwrap();
     write(parent.path(), "secret.txt", b"top secret");
     let web = parent.path().join("web");
     write(&web, "index.html", b"<!doctype html><title>Ochre</title>");

@@ -13,7 +13,7 @@ struct Env {
     ochre: Ochre,
     project: ProjectId,
     repo: PathBuf,
-    _dirs: (tempfile::TempDir, tempfile::TempDir),
+    _dirs: (ochre_testdir::TempDir, ochre_testdir::TempDir),
 }
 
 fn git(repo: &Path, args: &[&str]) {
@@ -37,8 +37,8 @@ fn git_out(repo: &Path, args: &[&str]) -> String {
 }
 
 async fn env() -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo_dir = ochre_testdir::tempdir().unwrap();
     let repo = repo_dir.path().to_path_buf();
     git(&repo, &["init", "-q"]);
     std::fs::write(repo.join("readme.txt"), "hi\n").unwrap();
@@ -171,7 +171,7 @@ async fn new_projects_are_fresh_repositories_and_clones_add_the_clone() {
     );
     assert!(e.ochre.new_project("../escape").await.is_err());
 
-    let parent = tempfile::tempdir().unwrap();
+    let parent = ochre_testdir::tempdir().unwrap();
     let cloned = e
         .ochre
         .clone_project(&e.repo.to_string_lossy(), &parent.path().to_string_lossy())
@@ -1748,7 +1748,7 @@ async fn rollback_keeps_shared_files_and_resumes_at_the_previous_turn() {
 
 #[tokio::test]
 async fn a_restart_resumes_the_cut_short_turn() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let config = Config {
         home: home.path().to_path_buf(),
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
@@ -1757,7 +1757,7 @@ async fn a_restart_resumes_the_cut_short_turn() {
         glab_binary: None,
         mcp_port: 0,
     };
-    let repo = tempfile::tempdir().unwrap();
+    let repo = ochre_testdir::tempdir().unwrap();
     let thread = {
         let ochre = Ochre::open(config.clone()).await.unwrap();
         let project = ochre
@@ -1979,7 +1979,7 @@ async fn cancelling_a_worktree_setup_removes_the_worktree_and_makes_no_thread() 
 async fn picking_a_branch_from_another_worktree_moves_the_thread_there_and_back() {
     let e = env().await;
     let (thread, _) = e.launch("hello").await;
-    let side_dir = tempfile::tempdir().unwrap();
+    let side_dir = ochre_testdir::tempdir().unwrap();
     let side = side_dir.path().join("side");
     git(
         &e.repo,
@@ -2165,7 +2165,7 @@ async fn project_actions_run_in_a_terminal_and_the_setup_one_on_a_new_worktree()
 async fn commit_push_and_pr_run_as_t3s_stacked_action() {
     use ochre_engine::source_control::{ActionProgress, Cta, StackedAction, StackedRequest};
     let e = env().await;
-    let bare = tempfile::tempdir().unwrap();
+    let bare = ochre_testdir::tempdir().unwrap();
     git(bare.path(), &["init", "-q", "--bare"]);
     // A GitHub-looking remote that really pushes to the bare repository.
     let url = "https://github.com/acme/widgets.git";
@@ -2271,8 +2271,8 @@ async fn commit_push_and_pr_run_as_t3s_stacked_action() {
 #[tokio::test]
 async fn an_opencode_writer_model_writes_over_acp_without_tools() {
     use ochre_engine::source_control::{StackedAction, StackedRequest};
-    let home = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo = ochre_testdir::tempdir().unwrap();
     git(repo.path(), &["init", "-q"]);
     std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
     git(repo.path(), &["add", "."]);
@@ -2886,8 +2886,8 @@ async fn a_watched_pull_request_wakes_its_thread_and_ends_on_merge() {
 
 #[tokio::test]
 async fn acp_sessions_get_the_threads_model_reasoning_and_mode() {
-    let home = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo = ochre_testdir::tempdir().unwrap();
     git(repo.path(), &["init", "-q"]);
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
@@ -2966,8 +2966,8 @@ async fn acp_sessions_get_the_threads_model_reasoning_and_mode() {
 
 #[tokio::test]
 async fn kiro_grok_and_fx_launch_with_t3s_flags() {
-    let home = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo = ochre_testdir::tempdir().unwrap();
     git(repo.path(), &["init", "-q"]);
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
@@ -3052,7 +3052,7 @@ async fn kiro_grok_and_fx_launch_with_t3s_flags() {
 #[tokio::test]
 async fn registry_agents_install_checked_and_run_as_instances() {
     use sha2::Digest as _;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ochre_testdir::tempdir().unwrap();
     // A release archive of the fake agent, as the registry would list it.
     let stage = dir.path().join("stage");
     std::fs::create_dir_all(stage.join("bin")).unwrap();
@@ -3118,8 +3118,8 @@ async fn registry_agents_install_checked_and_run_as_instances() {
     )
     .unwrap();
 
-    let home = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo = ochre_testdir::tempdir().unwrap();
     git(repo.path(), &["init", "-q"]);
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
@@ -3209,7 +3209,7 @@ async fn registry_agents_install_checked_and_run_as_instances() {
 #[tokio::test(flavor = "multi_thread")]
 async fn agents_sign_in_through_a_browser_link_or_a_login_terminal() {
     use ochre_engine::acp_auth::{Interaction, Phase, Target};
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
@@ -3294,8 +3294,8 @@ async fn agents_sign_in_through_a_browser_link_or_a_login_terminal() {
 
 #[tokio::test]
 async fn agent_sessions_list_import_with_history_and_delete() {
-    let home = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo = ochre_testdir::tempdir().unwrap();
     git(repo.path(), &["init", "-q"]);
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
@@ -3448,8 +3448,8 @@ async fn antigravity_installed(ochre: &Ochre) -> ochre_engine::antigravity::Inst
 #[tokio::test(flavor = "multi_thread")]
 async fn antigravitys_runtime_installs_checked_and_comes_off() {
     use ochre_engine::antigravity::InstallPhase;
-    let dir = tempfile::tempdir().unwrap();
-    let home = tempfile::tempdir().unwrap();
+    let dir = ochre_testdir::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
@@ -3529,7 +3529,7 @@ async fn antigravitys_runtime_installs_checked_and_comes_off() {
 #[ignore = "downloads Google's Antigravity runtime"]
 async fn live_antigravity_install() {
     use ochre_engine::antigravity::InstallPhase;
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: None,
@@ -3560,16 +3560,16 @@ async fn live_antigravity_install() {
 struct Agy {
     ochre: Ochre,
     project: ProjectId,
-    _home: tempfile::TempDir,
-    _repo: tempfile::TempDir,
-    _bin: tempfile::TempDir,
+    _home: ochre_testdir::TempDir,
+    _repo: ochre_testdir::TempDir,
+    _bin: ochre_testdir::TempDir,
 }
 
 impl Agy {
     async fn new() -> Agy {
-        let home = tempfile::tempdir().unwrap();
-        let repo = tempfile::tempdir().unwrap();
-        let bin = tempfile::tempdir().unwrap();
+        let home = ochre_testdir::tempdir().unwrap();
+        let repo = ochre_testdir::tempdir().unwrap();
+        let bin = ochre_testdir::tempdir().unwrap();
         git(repo.path(), &["init", "-q"]);
         // A custom runtime must be named as the CLI is.
         let agy = bin
@@ -3969,7 +3969,7 @@ async fn antigravity_signs_in_with_a_google_code_a_key_or_enterprise() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "reads this computer's agent logs"]
 async fn live_usage_summary() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: None,
@@ -4054,7 +4054,7 @@ fn live_claude_limits() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn claude_status_reports_a_signed_out_cli() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
@@ -4087,7 +4087,7 @@ async fn claude_status_reports_a_signed_out_cli() {
 
 #[tokio::test]
 async fn a_requested_reclaim_runs_when_the_next_ochre_opens() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let config = Config {
         home: home.path().to_path_buf(),
         claude_binary: None,
@@ -4149,7 +4149,7 @@ fn scratch_launch(project: &ProjectId, prompt: Option<&str>) -> LaunchThread {
 
 #[tokio::test]
 async fn scratch_is_off_when_the_home_is_inside_a_git_repository() {
-    let outer = tempfile::tempdir().unwrap();
+    let outer = ochre_testdir::tempdir().unwrap();
     git(outer.path(), &["init", "-q"]);
     let home = outer.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -4177,7 +4177,7 @@ async fn scratch_is_off_when_the_home_is_inside_a_git_repository() {
 
 #[tokio::test]
 async fn ensure_scratch_project_is_idempotent_and_sets_the_icon_once() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = bare_ochre(home.path()).await;
     let root = ochre.scratch_root().expect("outside any repository");
     assert!(root.ends_with("scratch"));
@@ -4215,7 +4215,7 @@ async fn ensure_scratch_project_is_idempotent_and_sets_the_icon_once() {
     assert_eq!(again.icon, Some(ProjectIcon::Emoji { emoji: "x".into() }));
     assert_eq!(ochre.scratch_project().unwrap().id, id);
 
-    let other = tempfile::tempdir().unwrap();
+    let other = ochre_testdir::tempdir().unwrap();
     let plain = ochre
         .create_project("plain", other.path().to_str().unwrap())
         .await
@@ -4225,7 +4225,7 @@ async fn ensure_scratch_project_is_idempotent_and_sets_the_icon_once() {
 
 #[tokio::test]
 async fn a_scratch_thread_gets_its_own_folder_and_a_worktree_request_becomes_a_root_launch() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = bare_ochre(home.path()).await;
     let project = ochre.ensure_scratch_project().await.unwrap();
     let root = ochre.scratch_root().unwrap();
@@ -4279,7 +4279,7 @@ async fn a_scratch_thread_gets_its_own_folder_and_a_worktree_request_becomes_a_r
 #[tokio::test]
 async fn a_scratch_thread_becomes_a_project_with_every_thread_in_its_folder() {
     use ochre_engine::scheduled_tasks::{Schedule, TaskInput, ThreadMode};
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = bare_ochre(home.path()).await;
     let scratch = ochre.ensure_scratch_project().await.unwrap();
     let (a, _) = ochre
@@ -4359,7 +4359,7 @@ async fn a_scratch_thread_becomes_a_project_with_every_thread_in_its_folder() {
 
 #[tokio::test]
 async fn a_scratch_thread_that_is_working_cannot_become_a_project() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = bare_ochre(home.path()).await;
     let scratch = ochre.ensure_scratch_project().await.unwrap();
     let (a, _) = ochre
@@ -4406,7 +4406,7 @@ async fn a_scratch_thread_that_is_working_cannot_become_a_project() {
 #[tokio::test]
 async fn cleanup_removes_an_empty_deleted_scratch_folder_and_keeps_one_with_files() {
     use ochre_engine::cleanup::CleanupOutcome;
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = bare_ochre(home.path()).await;
     let project = ochre.ensure_scratch_project().await.unwrap();
     let mut rx = ochre.subscribe();
@@ -4473,7 +4473,7 @@ async fn cleanup_removes_an_empty_deleted_scratch_folder_and_keeps_one_with_file
 
 #[tokio::test]
 async fn cleanup_reports_a_scratch_folder_no_thread_uses_and_leaves_a_live_threads_alone() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = bare_ochre(home.path()).await;
     let project = ochre.ensure_scratch_project().await.unwrap();
     let (live, _) = ochre
@@ -5669,7 +5669,7 @@ async fn hanging_thread(e: &Env) -> (ThreadId, TurnId) {
 async fn a_gate_script_decides_whether_a_timed_run_starts() {
     use ochre_engine::scheduled_tasks::{Schedule, TaskInput};
     let e = env().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = ochre_testdir::tempdir().unwrap();
     let out = dir.path().join("where it ran.txt");
     let threads = || e.ochre.read(|s| s.threads.len());
     let task = e

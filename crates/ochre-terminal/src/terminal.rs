@@ -168,10 +168,17 @@ struct Inner {
     waker: Box<dyn Fn() + Send + Sync>,
 }
 
-/// A running terminal: PTY + parser + grid, UI-agnostic.
-#[derive(Clone)]
+/// A running terminal: PTY + parser + grid, UI-agnostic. Its shell ends with it.
 pub struct Terminal {
     inner: Arc<Inner>,
+}
+
+impl Drop for Terminal {
+    /// The reader and the waiter thread hold the state until the shell ends, so a shell nobody
+    /// ended would keep running in its folder with no one to see it.
+    fn drop(&mut self) {
+        self.kill();
+    }
 }
 
 /// Environment variables that would leak multiplexer or host app context into

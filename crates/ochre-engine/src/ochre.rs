@@ -382,8 +382,8 @@ struct Inner {
     /// Review guide runs in flight or failed, by pull request key.
     guide_runs: Mutex<HashMap<String, crate::review_guide::Run>>,
     worktree_setups: worktree_setup::Setups,
-    /// T3's workflow engine, once started.
-    workflows: std::sync::OnceLock<ochre_workflows::Engine>,
+    /// T3's workflow engine, once started; its task owns it (the engine calls back into this).
+    workflows: std::sync::OnceLock<ochre_workflows::engine::WeakEngine>,
 }
 
 /// The variant name of a derived `Debug` value, without formatting its fields: the writer

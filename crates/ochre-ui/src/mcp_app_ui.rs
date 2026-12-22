@@ -1077,8 +1077,8 @@ mod tests {
         let ochre = rt
             .block_on(Ochre::open(Config {
                 home,
-                claude_binary: None,
-                opencode_binary: None,
+                claude_binary: Some("no-such-claude".into()),
+                opencode_binary: Some("no-such-opencode".into()),
                 gh_binary: None,
                 glab_binary: None,
                 mcp_port: 0,
@@ -1224,7 +1224,7 @@ mod tests {
 
     #[test]
     fn a_saved_file_never_replaces_one_already_there() {
-        let dir = tempfile::tempdir().expect("dir");
+        let dir = ochre_testdir::tempdir().expect("dir");
         let platform = crate::platform::native_for_tests();
         let first = save_in(&*platform, dir.path(), "report.csv", b"one").expect("saved");
         let second = save_in(&*platform, dir.path(), "report.csv", b"two").expect("saved");
