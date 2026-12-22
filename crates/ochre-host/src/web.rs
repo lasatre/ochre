@@ -8,15 +8,47 @@ use crate::Host;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use std::path::{Component, PathBuf};
 use std::time::UNIX_EPOCH;
 
-/// What the loader page is allowed to do: its own script and the wasm it starts (`wasm-unsafe-eval`
-/// compiles WebAssembly, not strings), styles the canvas sets, workers and blobs the math and
-/// image paths make, and the host's own socket.
-const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' blob: data:; font-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'";
+/// What the pages are allowed to do: their own scripts and the wasm the loader starts
+/// (`wasm-unsafe-eval` compiles WebAssembly, not strings), styles the canvas sets, workers and
+/// blobs the math and image paths make, and this host's own socket, named because older browsers
+/// do not count `ws:` as `'self'`. No other page may frame them.
+fn csp(request: &HeaderMap) -> HeaderValue {
+    let host = ["x-forwarded-host", "host"]
+        .into_iter()
+        .find_map(|name| request.get(name)?.to_str().ok())
+        .filter(|h| {
+            h.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+        });
+    let socket = host.map_or_else(String::new, |h| format!(" ws://{h} wss://{h}"));
+    let text = format!(
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'{socket}; img-src 'self' blob: data:; font-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
+    );
+    HeaderValue::from_str(&text).unwrap_or(HeaderValue::from_static(
+        "default-src 'none'; frame-ancestors 'none'",
+    ))
+}
+
+/// A page built into the program, with the headers every page gets.
+pub(crate) fn page(html: &'static str, request: &HeaderMap) -> Response {
+    let mut headers = headers_of("text/html; charset=utf-8", "no-cache");
+    headers.insert(header::CONTENT_SECURITY_POLICY, csp(request));
+    (headers, html).into_response()
+}
+
+/// A script built into the program.
+pub(crate) fn script(text: &'static str) -> Response {
+    (
+        headers_of("text/javascript; charset=utf-8", "no-cache"),
+        text,
+    )
+        .into_response()
+}
 
 const NO_CLIENT: &str = "<!doctype html><meta charset=utf-8><title>Ochre</title><body style=\"font:16px system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem\"><h1>Ochre</h1><p>This build has no browser client. Build it with <code>dev/web-build.sh</code> and start the host with <code>ochre serve --web-dir &lt;folder&gt;</code>.</p>";
 
@@ -55,14 +87,13 @@ fn headers_of(mime: &'static str, cache: &'static str) -> HeaderMap {
 
 async fn index(State(host): State<Host>, request: HeaderMap) -> Response {
     let Some(dir) = host.web.as_deref() else {
-        return (StatusCode::NOT_FOUND, Html(NO_CLIENT)).into_response();
+        return (StatusCode::NOT_FOUND, page(NO_CLIENT, &request)).into_response();
     };
     let mut response = file(dir, "index.html", &request).await;
     if response.status().is_success() {
-        response.headers_mut().insert(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(CSP),
-        );
+        response
+            .headers_mut()
+            .insert(header::CONTENT_SECURITY_POLICY, csp(&request));
     }
     response
 }

@@ -4,7 +4,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use ochre_engine::access::SESSION_IDLE_MS;
 use ochre_wire::{CreateGrantParams, PairParams, Scope, Scopes, WireError};
@@ -350,10 +350,14 @@ async fn revoke_grant(
     }
 }
 
-/// Where a pairing link lands until the browser client (7.4) exists: it reads the secret from the
-/// fragment (never sent to a server or logged), exchanges it and says so.
-async fn pair_page() -> Html<&'static str> {
-    Html(include_str!("pair.html"))
+/// Where a pairing link lands: its script reads the secret from the fragment (never sent to a
+/// server or logged), exchanges it and goes on to the browser client.
+async fn pair_page(headers: HeaderMap) -> Response {
+    crate::web::page(include_str!("pair.html"), &headers)
+}
+
+async fn pair_script() -> Response {
+    crate::web::script(include_str!("pair.js"))
 }
 
 /// Who a probe sees: only this Ochre's data folder answers with its id, so another app or another
@@ -438,4 +442,5 @@ pub(crate) fn routes() -> Router<Host> {
         .route("/api/auth/revoke-others", post(revoke_others))
         .route("/api/auth/insecure-pairing", post(insecure_pairing))
         .route("/pair", get(pair_page))
+        .route("/pair.js", get(pair_script))
 }

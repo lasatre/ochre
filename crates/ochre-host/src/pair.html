@@ -6,31 +6,4 @@
 <style>body{font:16px system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem}</style>
 <h1>Pair with Ochre</h1>
 <p id="out">Pairing…</p>
-<script>
-(async () => {
-  const out = document.getElementById("out");
-  const secret = location.hash.slice(1);
-  // Over plain HTTP from another machine the host refuses the link unless its owner allowed that:
-  // ask before the secret crosses the network. The link stays in the address and unspent.
-  if (secret && location.protocol === "http:" && !/^(localhost|\[::1\]|127\.[\d.]+)$/.test(location.hostname)) {
-    const host = await fetch("/.well-known/ochre/environment").then((r) => r.json(), () => ({}));
-    if (!host.allow_insecure) {
-      out.textContent = "This page came over plain HTTP, so the link was not used. Open it over HTTPS (Tailscale HTTPS or a tunnel), or allow plain HTTP on a trusted network with \"ochre auth insecure on\" and reload.";
-      return;
-    }
-  }
-  history.replaceState(null, "", location.pathname);
-  if (!secret) { out.textContent = "This page needs a pairing link from Ochre."; return; }
-  try {
-    const r = await fetch("/api/auth/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ secret }) });
-    const body = await r.json();
-    if (!r.ok) { out.textContent = body.message || "Pairing failed."; return; }
-    // Beside the cookie, which every port of this host is sent, the app shows this key.
-    localStorage.setItem("ochre-page", body.page_key);
-    // With the browser client served, go straight to it; otherwise say what happened.
-    const client = await fetch("/app/loader.js", { method: "HEAD" }).then((c) => c.ok, () => false);
-    if (client) { location.replace("/"); return; }
-    out.textContent = "Paired as " + (body.session.label || "this device") + ". This browser now has access.";
-  } catch (e) { out.textContent = "Pairing failed: " + e; }
-})();
-</script>
+<script src="/pair.js"></script>

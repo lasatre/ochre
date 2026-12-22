@@ -632,3 +632,31 @@ async fn sec_a_name_pointed_at_this_machine_is_refused() {
         assert_eq!(from(name, &format!("https://{name}")).await, 400, "{name}");
     }
 }
+
+#[tokio::test]
+async fn sec_no_page_can_be_framed_or_run_inline_script() {
+    let (_home, ochre) = engine().await;
+    let port = serve_network(&ochre).await;
+    // `/` without a browser client is a page too.
+    for path in ["/pair", "/"] {
+        let host = [("Host", "desk.tail1.ts.net")];
+        let (_, page) = http(port, "GET", path, &host, "").await;
+        let (head, body) = page.split_once("\r\n\r\n").unwrap();
+        let head = head.to_ascii_lowercase();
+        for part in [
+            "frame-ancestors 'none'",
+            "script-src 'self' 'wasm-unsafe-eval';",
+            "connect-src 'self' ws://desk.tail1.ts.net wss://desk.tail1.ts.net;",
+            "x-content-type-options: nosniff",
+        ] {
+            assert!(head.contains(part), "{path} {part}: {head}");
+        }
+        assert!(!body.contains("<script>"), "{path}");
+    }
+    let (status, script) = http(port, "GET", "/pair.js", &[], "").await;
+    assert!(status == 200 && script.contains("text/javascript"));
+    // A host that would add to the policy is left out of it.
+    let odd = [("Host", "a; script-src *")];
+    let (_, page) = http(port, "GET", "/pair", &odd, "").await;
+    assert!(!page.contains("script-src *"));
+}
