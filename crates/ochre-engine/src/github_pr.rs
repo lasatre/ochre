@@ -71,16 +71,23 @@ pub struct PrView {
 
 /// Counts of a pull request's checks (T3's `checksSummary`).
 pub fn checks_summary(checks: &[WatchCheck], incomplete: bool) -> Value {
-    let (mut passed, mut pending) = (0, 0);
+    let (mut passed, mut pending, mut skipped, mut neutral) = (0, 0, 0, 0);
     let mut failed = vec![];
     for c in checks {
         match c.status {
             CheckStatus::Failure | CheckStatus::Cancelled => failed.push(c.name.clone()),
             CheckStatus::Pending | CheckStatus::ActionRequired => pending += 1,
-            _ => passed += 1,
+            CheckStatus::Skipped => skipped += 1,
+            CheckStatus::Neutral => neutral += 1,
+            CheckStatus::Success => passed += 1,
         }
     }
     let mut v = json!({ "passed": passed, "pending": pending, "failed": failed });
+    for (key, count) in [("skipped", skipped), ("neutral", neutral)] {
+        if count > 0 {
+            v[key] = json!(count);
+        }
+    }
     if incomplete {
         v["incomplete"] = json!(true);
     }
@@ -1888,6 +1895,31 @@ pub fn iso(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_successful_checks_count_as_passed() {
+        let check = |name: &str, status| WatchCheck {
+            name: name.into(),
+            status,
+            url: None,
+            required: false,
+            description: None,
+        };
+        let checks = [
+            check("a", CheckStatus::Success),
+            check("b", CheckStatus::Skipped),
+            check("c", CheckStatus::Skipped),
+            check("d", CheckStatus::Neutral),
+        ];
+        assert_eq!(
+            checks_summary(&checks, false),
+            json!({ "passed": 1, "pending": 0, "failed": [], "skipped": 2, "neutral": 1 })
+        );
+        assert_eq!(
+            checks_summary(&checks[..1], false),
+            json!({ "passed": 1, "pending": 0, "failed": [] })
+        );
+    }
 
     #[test]
     fn head_shas_match_by_hex_prefix() {

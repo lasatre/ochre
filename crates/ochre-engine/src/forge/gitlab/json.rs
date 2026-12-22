@@ -133,7 +133,8 @@ pub(crate) fn pull_request(v: &Value) -> Option<PullRequest> {
 pub(crate) fn check_status(status: &str, allow_failure: bool) -> CheckStatus {
     match status {
         "success" => CheckStatus::Success,
-        "failed" if allow_failure => CheckStatus::Neutral,
+        // GitLab passes a pipeline "with warnings" when such a job failed or was cancelled.
+        "failed" | "canceled" | "canceling" if allow_failure => CheckStatus::Neutral,
         "failed" => CheckStatus::Failure,
         "canceled" | "canceling" => CheckStatus::Cancelled,
         "manual" => CheckStatus::ActionRequired,
@@ -323,6 +324,15 @@ mod tests {
         assert_eq!(state_of(&mr(json!({ "state": "locked" }))), PrState::Closed);
         assert!(is_draft(&mr(json!({ "work_in_progress": true }))));
         assert_eq!(pull_request(&v).unwrap().closed_at, Some(1_783_036_800_000));
+    }
+
+    #[test]
+    fn a_job_allowed_to_fail_does_not_fail_the_checks() {
+        for status in ["failed", "canceled", "canceling"] {
+            assert_eq!(check_status(status, true), CheckStatus::Neutral, "{status}");
+        }
+        assert_eq!(check_status("canceled", false), CheckStatus::Cancelled);
+        assert_eq!(check_status("success", true), CheckStatus::Success);
     }
 
     #[test]
