@@ -112,6 +112,37 @@ pub fn is_repo(path: &Path) -> bool {
     .unwrap_or(false)
 }
 
+/// Why Git has no work tree in `dir` ([is_repo] says no): there is no repository, or there is one
+/// Git cannot use there, as with a stray `core.worktree` (T3 #48809).
+pub fn no_work_tree(dir: &Path) -> CheckpointError {
+    let ask = |what: &str| {
+        git(
+            dir,
+            &crate::process::os_args(&["rev-parse", what]),
+            // The answer is told apart by Git's words.
+            &[("LC_ALL", "C".into())],
+            None,
+            true,
+        )
+    };
+    let unusable = match ask("--is-inside-work-tree") {
+        // A bare repository, or a folder inside `.git`, has no work tree and is not broken.
+        Ok(out) if out.code == 0 => ["--is-bare-repository", "--is-inside-git-dir"]
+            .iter()
+            .all(|q| ask(q).is_ok_and(|o| o.text() == "false")),
+        Ok(out) => !out
+            .stderr_text()
+            .to_lowercase()
+            .contains("not a git repository"),
+        Err(_) => false,
+    };
+    if unusable {
+        CheckpointError::UnusableRepository(dir.to_path_buf())
+    } else {
+        CheckpointError::NotARepository(dir.to_path_buf())
+    }
+}
+
 /// The top of the work tree `dir` sits in; `None` when it is in no repository or git is not
 /// installed. Any other git failure is an error, so a caller does not mistake it for "no
 /// repository".

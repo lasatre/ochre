@@ -7,6 +7,12 @@ pub enum CheckpointError {
     #[error("'{0}' is not inside a Git repository working tree")]
     NotARepository(PathBuf),
 
+    /// A repository whose own configuration keeps Git from working in the folder.
+    #[error(
+        "Git cannot use the repository in '{0}'. Check its Git configuration, such as a core.worktree that points outside the folder."
+    )]
+    UnusableRepository(PathBuf),
+
     #[error("checkpoint ref '{ref_name}' does not resolve to a commit")]
     RefMissing { ref_name: String },
 

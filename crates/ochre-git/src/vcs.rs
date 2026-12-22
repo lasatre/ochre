@@ -1283,7 +1283,12 @@ pub fn fetch_change_request_head(
             out.stderr_text()
         )));
     }
-    run(cwd, &["rev-parse", "--verify", "FETCH_HEAD^{commit}"])
+    let commit = run(
+        cwd,
+        &["rev-parse", "--verify", &format!("{own}^{{commit}}")],
+    );
+    let _ = run(cwd, &["update-ref", "-d", &own]);
+    commit
 }
 
 /// A scratch checkout of a pull request's head for an agent to read (T3's review guide

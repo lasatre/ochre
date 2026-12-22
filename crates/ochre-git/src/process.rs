@@ -155,23 +155,16 @@ pub struct RepoInfo {
 
 impl RepoInfo {
     pub fn resolve(workspace: &Path) -> Result<Self, CheckpointError> {
-        let not_a_repo = || CheckpointError::NotARepository(workspace.to_path_buf());
-        let top_level = {
-            let out = git(
-                workspace,
-                &os_args(&["rev-parse", "--show-toplevel"]),
-                &[],
-                None,
-                true,
-            )?;
-            if out.code != 0 {
-                return Err(not_a_repo());
-            }
-            out.text()
-        };
-        if top_level.is_empty() {
-            // A bare repository has no working tree to checkpoint.
-            return Err(not_a_repo());
+        let inside = git(
+            workspace,
+            &os_args(&["rev-parse", "--is-inside-work-tree"]),
+            &[],
+            None,
+            true,
+        )?;
+        // A bare repository has no working tree to checkpoint.
+        if inside.code != 0 || inside.text() != "true" {
+            return Err(crate::refs::no_work_tree(workspace));
         }
         let prefix = git(
             workspace,

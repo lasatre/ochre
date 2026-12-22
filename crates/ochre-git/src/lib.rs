@@ -48,7 +48,7 @@ pub use capture::{Checkpoint, capture};
 pub use diff::{FileDiff, FileStatus, diff, diff_with};
 pub use error::{CheckpointError, WorktreeError};
 pub use projects::{clone_into, clone_repo, init_repo, repo_name_from_url};
-pub use refs::{delete_refs, head_commit, is_repo, work_tree_root};
+pub use refs::{delete_refs, head_commit, is_repo, no_work_tree, work_tree_root};
 pub use restore::restore;
 pub use review::{
     REVIEW_COMMIT_LIMIT, ReviewCommit, ReviewCommits, ReviewDiff, ReviewSource, review_commits,

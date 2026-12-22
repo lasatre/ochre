@@ -2528,7 +2528,11 @@ impl Ochre {
             let scope = ochre.ref_scope(&project_id, thread_id.as_ref(), draft.as_deref())?;
             let cwd = scope.cwd().to_path_buf();
             if !ochre_git::is_repo(&cwd) {
-                return Err(CommandError::Invalid("not a git repository".into()).into());
+                let why = match ochre_git::no_work_tree(&cwd) {
+                    ochre_git::CheckpointError::NotARepository(_) => "not a git repository".into(),
+                    unusable => unusable.to_string(),
+                };
+                return Err(CommandError::Invalid(why).into());
             }
             ochre_git::list_refs(&cwd).map_err(|e| CommandError::Invalid(e.to_string()).into())
         })
@@ -4803,10 +4807,14 @@ impl Ochre {
         })?;
         let cwd = std::path::PathBuf::from(cwd);
         if !ochre_git::is_repo(&cwd) {
-            return Err(CommandError::Invalid(
-                "Turn diffs are unavailable because this project is not a git repository.".into(),
-            )
-            .into());
+            let why = match ochre_git::no_work_tree(&cwd) {
+                ochre_git::CheckpointError::NotARepository(_) => {
+                    "Turn diffs are unavailable because this project is not a git repository."
+                        .to_owned()
+                }
+                unusable => unusable.to_string(),
+            };
+            return Err(CommandError::Invalid(why).into());
         }
         Ok(cwd)
     }
