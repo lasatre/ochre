@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::capture::Checkpoint;
 use crate::error::CheckpointError;
-use crate::process::{RepoInfo, git, os_args};
+use crate::process::{RepoInfo, config_bool, git, os_args};
 use crate::refs::resolve_commit;
 
 /// Deleting an untracked `.gitignore` exposes the files it hid, so the untracked sweep repeats
@@ -28,6 +28,7 @@ pub fn restore(workspace: &Path, checkpoint: &Checkpoint) -> Result<(), Checkpoi
     let commit = resolve_commit(workspace, &checkpoint.ref_name)?;
 
     let checkpoint_paths = list_checkpoint_paths(workspace, &commit)?;
+    let prefix = info.prefix.as_str();
 
     // Restoring away the last tracked file can remove the workspace directory.
     recreate_workspace(workspace)?;
@@ -41,9 +42,9 @@ pub fn restore(workspace: &Path, checkpoint: &Checkpoint) -> Result<(), Checkpoi
         }
         restore_args.extend(os_args(&["--", "."]));
         git(workspace, &restore_args, &[], None, false)?;
+        rewrite_case_renames(workspace, &commit, &checkpoint_paths, prefix, &info)?;
     }
 
-    let prefix = info.prefix.as_str();
     let mut sweep = list_untracked(workspace, &checkpoint_paths, prefix)?;
     let mut pass = 0;
     while !sweep.is_empty() && pass < SWEEP_PASSES {
@@ -67,7 +68,7 @@ fn list_checkpoint_paths(
 ) -> Result<HashSet<String>, CheckpointError> {
     let tracked = git(
         workspace,
-        &os_args(&["ls-tree", "-r", "-z", "--name-only", commit]),
+        &os_args(&["ls-tree", "-r", "-z", "--name-only", "--full-name", commit]),
         &[],
         None,
         false,
@@ -77,6 +78,53 @@ fn list_checkpoint_paths(
         .filter(|entry| !entry.is_empty())
         .map(|entry| entry.to_owned())
         .collect())
+}
+
+/// `git restore` writes the checkpoint's files and then deletes the tracked ones it doesn't have.
+/// Where names fold, a file renamed only in case is both: the one just written is deleted (T3
+/// #50743). This writes back the ones that went missing. Overlay mode deletes nothing, which
+/// matters because the user's index still tracks the new name.
+fn rewrite_case_renames(
+    workspace: &Path,
+    commit: &str,
+    checkpoint_paths: &HashSet<String>,
+    prefix: &str,
+    info: &RepoInfo,
+) -> Result<(), CheckpointError> {
+    let tracked = git(
+        workspace,
+        &os_args(&["ls-files", "--cached", "--full-name", "-z", "--", "."]),
+        &[],
+        None,
+        false,
+    )?;
+    let renamed: HashSet<String> = String::from_utf8_lossy(&tracked.stdout)
+        .split('\0')
+        .filter(|entry| !entry.is_empty() && !checkpoint_paths.contains(*entry))
+        .map(str::to_lowercase)
+        .collect();
+    if renamed.is_empty() {
+        return Ok(());
+    }
+    let missing: Vec<u8> = checkpoint_paths
+        .iter()
+        .filter(|path| renamed.contains(&path.to_lowercase()))
+        .filter(|path| {
+            workspace_path(workspace, prefix, path)
+                .symlink_metadata()
+                .is_err()
+        })
+        .flat_map(|path| format!(":(top,literal){path}\0").into_bytes())
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut args = os_args(&["restore", "--overlay", "--source", commit, "--worktree"]);
+    if !info.sparse_checkout {
+        args.push(OsString::from("--ignore-skip-worktree-bits"));
+    }
+    args.extend(os_args(&["--pathspec-from-file=-", "--pathspec-file-nul"]));
+    git(workspace, &args, &[], Some(missing), false).map(|_| ())
 }
 
 /// Untracked non-ignored files of the workspace, repository-relative, minus the checkpoint's own.
@@ -100,12 +148,19 @@ fn list_untracked(
         None,
         false,
     )?;
+    // Where names fold, a checkpoint file under a differently cased name is that file.
+    let folded: HashSet<String> = if cfg!(windows) || config_bool(workspace, "core.ignorecase") {
+        checkpoint_paths.iter().map(|p| p.to_lowercase()).collect()
+    } else {
+        HashSet::new()
+    };
     Ok(String::from_utf8_lossy(&listed.stdout)
         .split('\0')
         .filter(|entry| !entry.is_empty())
         .map(|entry| entry.to_owned())
         .filter(|entry| entry.starts_with(prefix))
         .filter(|entry| !checkpoint_paths.contains(entry))
+        .filter(|entry| !folded.contains(&entry.to_lowercase()))
         .collect())
 }
 

@@ -215,7 +215,7 @@ impl RepoInfo {
     }
 }
 
-fn config_bool(workspace: &Path, key: &str) -> bool {
+pub(crate) fn config_bool(workspace: &Path, key: &str) -> bool {
     git(
         workspace,
         &os_args(&["config", "--bool", key]),

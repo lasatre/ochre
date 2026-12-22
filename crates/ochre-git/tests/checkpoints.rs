@@ -423,3 +423,137 @@ fn nested_workspace_captures_its_subtree() {
     assert_eq!(changes.len(), 1, "{changes:?}");
     assert_eq!(changes[0].path, "sub/sub.txt");
 }
+
+/// Whether the volume the tests run on folds case, like Windows and macOS do by default.
+fn folds_case(ws: &Path) -> bool {
+    write_file(ws, "CaseProbe", "");
+    let folds = ws.join("caseprobe").exists();
+    remove_file(ws, "CaseProbe");
+    folds
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("read dir")
+        .map(|e| {
+            e.expect("entry")
+                .file_name()
+                .into_string()
+                .expect("utf-8 name")
+        })
+        .filter(|n| n != ".git")
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn restore_keeps_files_renamed_only_in_case() {
+    let (_dir, ws) = repo();
+    write_file(&ws, "File.txt", "one\n");
+    write_file(&ws, "Components/a.txt", "a\n");
+    write_file(&ws, "keep.txt", "k\n");
+    commit_all(&ws);
+    let before = snap(&ws, "t0");
+
+    run_git(&ws, &["mv", "File.txt", "file.txt"]);
+    run_git(&ws, &["mv", "Components", "tmp"]);
+    run_git(&ws, &["mv", "tmp", "components"]);
+    write_file(&ws, "file.txt", "two\n");
+    restore(&ws, &before).expect("restore");
+
+    assert_eq!(read_file(&ws, "File.txt"), "one\n");
+    assert_eq!(read_file(&ws, "Components/a.txt"), "a\n");
+    assert_eq!(read_file(&ws, "keep.txt"), "k\n");
+    assert!(names_in(&ws).contains(&"File.txt".to_owned()));
+}
+
+#[test]
+fn restore_keeps_an_untracked_folder_renamed_only_in_case() {
+    let (_dir, ws) = repo();
+    write_file(&ws, "tracked.txt", "t\n");
+    commit_all(&ws);
+    write_file(&ws, "Notes/a.txt", "a\n");
+    let before = snap(&ws, "t0");
+
+    fs::rename(ws.join("Notes"), ws.join("n2")).expect("rename");
+    fs::rename(ws.join("n2"), ws.join("notes")).expect("rename");
+    restore(&ws, &before).expect("restore");
+    assert_eq!(read_file(&ws, "Notes/a.txt"), "a\n");
+}
+
+#[test]
+fn restore_still_deletes_a_new_name_that_only_differs_in_case_where_both_can_exist() {
+    let (_dir, ws) = repo();
+    if folds_case(&ws) {
+        return;
+    }
+    write_file(&ws, "File.txt", "one\n");
+    commit_all(&ws);
+    let before = snap(&ws, "t0");
+    write_file(&ws, "file.txt", "two\n");
+    restore(&ws, &before).expect("restore");
+    assert_eq!(names_in(&ws), ["File.txt"]);
+}
+
+#[test]
+fn restore_keeps_ignored_files_added_by_force_before_the_checkpoint() {
+    let (_dir, ws) = repo();
+    write_file(&ws, ".gitignore", "*.env\nbuild/\n");
+    commit_all(&ws);
+    write_file(&ws, "a.env", "staged\n");
+    write_file(&ws, "build/out é.txt", "out\n");
+    write_file(&ws, "plain.env", "never added\n");
+    run_git(&ws, &["add", "-f", "a.env", "build/out é.txt"]);
+    write_file(&ws, "a.env", "edited since\n");
+    let index_before = run_git(&ws, &["ls-files", "-s"]);
+    let before = snap(&ws, "t0");
+    assert_eq!(run_git(&ws, &["ls-files", "-s"]), index_before);
+
+    assert_eq!(diff(&ws, &before, None).expect("diff"), vec![]);
+    write_file(&ws, "a.env", "the agent's\n");
+    let changes = diff(&ws, &before, None).expect("diff");
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    restore(&ws, &before).expect("restore");
+
+    assert_eq!(read_file(&ws, "a.env"), "edited since\n");
+    assert_eq!(read_file(&ws, "build/out é.txt"), "out\n");
+    assert_eq!(read_file(&ws, "plain.env"), "never added\n");
+}
+
+#[test]
+fn a_force_added_file_renamed_only_in_case_is_captured_once() {
+    let (_dir, ws) = repo();
+    write_file(&ws, ".gitignore", "*.env\n");
+    write_file(&ws, "Local.env", "one\n");
+    run_git(&ws, &["add", "-f", "Local.env", ".gitignore"]);
+    run_git(&ws, &["commit", "-q", "-m", "c"]);
+    run_git(&ws, &["mv", "Local.env", "local.env"]);
+    let before = snap(&ws, "t0");
+    let captured = run_git(&ws, &["ls-tree", "-r", "--name-only", &before.commit]);
+    assert_eq!(captured, ".gitignore\nlocal.env\n");
+    write_file(&ws, "local.env", "two\n");
+    restore(&ws, &before).expect("restore");
+    assert_eq!(read_file(&ws, "local.env"), "one\n");
+}
+
+#[test]
+fn restore_in_a_subfolder_keeps_untracked_files_of_the_checkpoint() {
+    let (_dir, top) = repo();
+    write_file(&top, "outside.txt", "o\n");
+    write_file(&top, "scratch/tracked.txt", "t\n");
+    commit_all(&top);
+    let ws = top.join("scratch");
+    write_file(&ws, "notes/mine.txt", "mine\n");
+    let before = snap(&ws, "t0");
+
+    write_file(&ws, "tracked.txt", "changed\n");
+    write_file(&ws, "new.txt", "the agent's\n");
+    write_file(&top, "outside-new.txt", "not this workspace's\n");
+    restore(&ws, &before).expect("restore");
+
+    assert_eq!(read_file(&ws, "notes/mine.txt"), "mine\n");
+    assert_eq!(read_file(&ws, "tracked.txt"), "t\n");
+    assert!(!ws.join("new.txt").exists());
+    assert!(top.join("outside-new.txt").exists());
+}

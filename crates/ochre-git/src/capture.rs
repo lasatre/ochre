@@ -4,6 +4,7 @@
 //! staged into a temporary index (`GIT_INDEX_FILE`), materialized with `write-tree` and committed
 //! with `commit-tree`, so the user's Git state is only ever read.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -58,6 +59,7 @@ pub fn capture(workspace: &Path, ref_name: &str) -> Result<Checkpoint, Checkpoin
         git(workspace, &read_tree, &index_env, None, false)?;
     }
 
+    seed_forced_additions(workspace, &index_env, &index_args)?;
     stage_working_tree(workspace, &index_env, &index_args, workspace_ignored)?;
 
     let mut write_tree = index_args.clone();
@@ -99,6 +101,82 @@ pub fn capture(workspace: &Path, ref_name: &str) -> Result<Checkpoint, Checkpoin
         commit,
         tree,
     })
+}
+
+/// Adds to the scratch index the ignored files that only the user's index tracks (`git add -f`,
+/// not committed): `add -A` skips them, and a restore would then delete them as files the
+/// checkpoint doesn't have (T3 #60876). Staging afterwards records their content on disk.
+pub fn seed_forced_additions(
+    workspace: &Path,
+    index_env: &[(&'static str, OsString)],
+    index_args: &[OsString],
+) -> Result<(), CheckpointError> {
+    let forced = ignored_entries(workspace, &[], &[])?;
+    if forced.is_empty() {
+        return Ok(());
+    }
+    let seeded = ignored_entries(workspace, index_env, index_args)?;
+    let additions: Vec<_> = forced
+        .iter()
+        .filter(|(path, _)| !seeded.contains_key(*path))
+        .collect();
+    if additions.is_empty() {
+        return Ok(());
+    }
+    let mut lines = Vec::new();
+    // A committed file the user renamed only in case would otherwise be recorded under both names.
+    let names: HashSet<String> = additions.iter().map(|(p, _)| p.to_lowercase()).collect();
+    for (path, entry) in seeded.iter().filter(|(p, _)| !forced.contains_key(*p)) {
+        if names.contains(&path.to_lowercase()) {
+            let oid = entry.split(' ').next_back().unwrap_or_default();
+            lines.extend(format!("0 {oid}\t{path}\0").into_bytes());
+        }
+    }
+    for (path, entry) in additions {
+        lines.extend(format!("{entry}\t{path}\0").into_bytes());
+    }
+    let mut update = index_args.to_vec();
+    update.extend(os_args(&[
+        "-c",
+        "index.sparse=false",
+        "update-index",
+        "-z",
+        "--index-info",
+    ]));
+    git(workspace, &update, index_env, Some(lines), false).map(|_| ())
+}
+
+/// The tracked files under `workspace` that the ignore rules match: repository-relative path to
+/// `<mode> <oid>`.
+fn ignored_entries(
+    workspace: &Path,
+    index_env: &[(&'static str, OsString)],
+    index_args: &[OsString],
+) -> Result<HashMap<String, String>, CheckpointError> {
+    let mut list = index_args.to_vec();
+    list.extend(os_args(&[
+        "ls-files",
+        "--cached",
+        "--ignored",
+        "--exclude-standard",
+        "--stage",
+        "--full-name",
+        "-z",
+        "--",
+        ".",
+    ]));
+    let out = git(workspace, &list, index_env, None, false)?;
+    // A name that is not UTF-8 cannot be written back, so it stays out.
+    Ok(out
+        .stdout
+        .split(|b| *b == 0)
+        .filter_map(|entry| std::str::from_utf8(entry).ok())
+        .filter_map(|entry| {
+            let (meta, path) = entry.split_once('\t')?;
+            let (entry, _stage) = meta.rsplit_once(' ')?;
+            Some((path.to_owned(), entry.to_owned()))
+        })
+        .collect())
 }
 
 /// Stages the workspace's working tree into the scratch index, including untracked non-ignored

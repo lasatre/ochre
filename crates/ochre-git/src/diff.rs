@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use crate::capture::{Checkpoint, ensure_cone_sparse, stage_working_tree};
+use crate::capture::{Checkpoint, ensure_cone_sparse, seed_forced_additions, stage_working_tree};
 use crate::error::CheckpointError;
 use crate::process::{RepoInfo, TempIndex, git, index_config_args, os_args};
 
@@ -290,6 +290,7 @@ pub(crate) fn working_tree_tree(
     git(workspace, &read_tree, &index_env, None, false)?;
 
     let workspace_ignored = crate::process::workspace_is_ignored(workspace, info)?;
+    seed_forced_additions(workspace, &index_env, &index_args)?;
     stage_working_tree(workspace, &index_env, &index_args, workspace_ignored)?;
 
     let mut write_tree = index_args.clone();
