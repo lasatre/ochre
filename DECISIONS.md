@@ -376,6 +376,12 @@ Amendment 2026-12-21, reconnects (branch `fix/reliability`):
   another window that took the role meanwhile (a first claim still takes it from anyone). A change of window drops the engine's page links, so the next tool call attaches anew.
 - An answer names a seq only when this socket was sent every event up to it. It used to be named after a 2 s wait too, and the client then skipped those events when they came.
 
+Amendment 2026-12-22, the browser page (branch `feat/web-block-c`):
+- **What a page keeps belongs to one pairing.** The ticket and `/api/auth/session` answers name the home and the session, and the page's copy (lists, 5 threads, drafts) is read and written only for that pair. A cookie is HttpOnly and is replaced without the page knowing, so the identity comes from the host's answer, and the pairing page drops the mark itself. While the host is away the last accepted identity counts.
+- **A copy is discarded, not migrated**, whenever the build differs: a resume never sends again what an older decoder dropped.
+- **Calls made while the link is down still fail at once** (above), except a person's message in a page, which waits up to 15 s before it leaves. The wait is the page's (`ochre_ui::outage`), before the call, so a keyed request is still made once.
+- **Attachments of a page travel over HTTP**, not the socket.
+
 How it differed from the plan, and why (history):
 - Replica-backed reads (S28). Opening a thread waited at most 2 s for its snapshot at first (the ws link made it a spinner row, S31); `has_live_session` is a wire method asked
   only when the thread's running state, approvals or children change, because a summary field would go stale (the engine's session map is not event-driven); the engine read path

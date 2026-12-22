@@ -641,6 +641,16 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Toasts, sound and PATH through `Platform`: finish a thread while the window is in the background (system toast, sound, click opens the thread); Settings > About > Add to PATH from a zip or build copy (not the installed one) adds its folder to the user PATH.
 - Two windows on two machines against one host: the Preview and HTML capture roles are claimed by one window only; open a browser tab in one and check the other does not fight for it (browser roles are not re-claimed after a reconnect, see HANDOFF 7.3 gaps).
 
+## Phase 7.4 browser client, files and offline (W10-W12)
+- Files from a real desktop: in Chrome, Edge, Firefox and Safari pick, paste (a screenshot, and files copied in Explorer or Finder) and drop files on the page, a 40 MB one too, on a slow connection. Expect tiles or rows in the composer, the drop overlay while files are held over the page, and the page staying responsive during the upload. The smoke run only used a file chooser answered by the test and a synthetic drop.
+- A photo from a phone (HEIC, or one with no extension): expect it attached; HEIC is not an image agents accept, so it arrives as a file.
+- Notifications and sounds: Settings > Thread notifications on "Notifications with sound", send a message, answer the browser's question with Allow, switch to another tab. Expect a sound, a system notification that opens the thread, and "(1) Ochre" in the tab's title. Headless Chromium shows none of these.
+- Offline over HTTPS (Tailscale Serve): open a thread, stop Ochre, reload. Expect the lists and the thread within about 4 s with "Showing what was last loaded". Then on Safari, which deletes a site's storage after 7 days without a visit: expect a normal load, not an error.
+- Revoke a browser from the desktop (Settings > Sharing & access) while its laptop sleeps, wake it. Expect "This browser was signed out" and, in the developer tools, an empty `ochre` database.
+- After updating Ochre with a tab open: expect "Ochre was updated" with Reload when the protocol changed, and the new version after one reload.
+- A message sent while a laptop switches from Wi-Fi to a phone's hotspot: expect it to appear once.
+- Plan and theme downloads and "Save file" from a page: Chrome asks where, Firefox and Safari download.
+
 ## Phase 7.4 browser client (W5-W9)
 - Real GPU rendering: `dev/web-build.sh`, `ochre serve --web-dir <folder>`, open the pairing link in desktop Chrome or Edge over `localhost`. Expect the same UI as the smoke screenshots, drawn by WebGPU after the first CPU frames, no flicker at the hand-over, smooth scrolling in a long thread and a smooth sidebar resize. The headless run never leaves rune's CPU canvas (SwiftShader is rejected), so the GPU path and the hand-over are untested.
 - WebGL2 fallback: in Chrome open `chrome://flags`, disable "Unsafe WebGPU", reload the page over `http://localhost`. Expect the app to draw (rune's `webgl` feature) and the same screens as with WebGPU. Then the same from another machine over plain HTTP after `ochre auth insecure on` (degraded: no clipboard, no notifications).
