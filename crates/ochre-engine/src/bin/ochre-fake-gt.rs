@@ -28,10 +28,7 @@ fn state_path() -> std::path::PathBuf {
 }
 
 fn load() -> Value {
-    std::fs::read_to_string(state_path())
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| json!({}))
+    ochre_engine::forge::fakes::load_state(&state_path()).unwrap_or_else(|| json!({}))
 }
 
 fn main() {

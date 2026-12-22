@@ -45,11 +45,30 @@ fn matches(route: &Value, method: &str, target: &str) -> bool {
     target == path || (!path.contains('?') && target.split('?').next() == Some(path))
 }
 
+/// Reads a fake's state file; `None` when there is none. Windows can refuse while another fake
+/// puts a new one in place.
+pub fn load_state(path: &std::path::Path) -> Option<Value> {
+    for _ in 0..100 {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                if let Ok(state) = serde_json::from_str(&text) {
+                    return Some(state);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => {}
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    None
+}
+
 /// Writes a fake's state file in one step: Ochre runs several fakes at once, and one that read a
 /// half-written file would answer as if it knew no routes.
 pub fn save_state(path: &std::path::Path, state: &Value) {
     let mut own = path.as_os_str().to_owned();
-    own.push(format!(".{}", std::process::id()));
+    let thread = std::thread::current().id();
+    own.push(format!(".{}-{thread:?}", std::process::id()));
     let own = std::path::PathBuf::from(own);
     if std::fs::write(
         &own,
@@ -265,5 +284,23 @@ mod tests {
         let gone = http.request("GET", "missing", None, "").unwrap();
         assert_eq!(gone.status, 404);
         assert_eq!(server.log()[0].authorization.as_deref(), Some("Bearer tok"));
+    }
+
+    #[test]
+    fn fakes_that_run_together_never_read_an_empty_state() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("state.json");
+        let state = serde_json::json!({ "pulls": vec!["x".repeat(50); 2_000] });
+        save_state(&path, &state);
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| (0..40).for_each(|_| save_state(&path, &state)));
+            }
+            for _ in 0..4 {
+                s.spawn(|| {
+                    (0..100).for_each(|_| assert_eq!(load_state(&path).as_ref(), Some(&state)));
+                });
+            }
+        });
     }
 }
