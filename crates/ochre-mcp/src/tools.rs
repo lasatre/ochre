@@ -70,6 +70,7 @@ fn hints(name: &str) -> Option<Hints> {
         "thread_interrupt" => h(Some("Interrupt an Ochre thread"), None, t, None, None),
         "thread_force_stop" => h(Some("Force stop an Ochre thread"), None, t, None, None),
         "thread_shelve" => h(Some("Organize a thread"), None, t, None, None),
+        "thread_group" => h(Some("Group a thread"), None, t, None, None),
         "submit_output" | "background_wait" => h(None, t, f, None, None),
         "worktree_status" => h(Some("Get thread worktree status"), t, f, t, f),
         "worktree_handoff" => h(Some("Hand off thread to a git worktree"), f, t, f, t),
@@ -481,6 +482,35 @@ fn core_definitions() -> Vec<Value> {
                 "snoozed_until": { "type": "string", "description": "ISO time; with snooze." }
             }),
             &["thread_id", "action"],
+        ),
+        tool(
+            "thread_group",
+            "Put a thread in a group, or take it out. Omit `thread_id` for this thread. `group` needs `group` {id, name, icon?}: threads that share an id form one group across projects. Reuse a group by passing its id, name and icon exactly as `thread_list` shows them, or use a new UUID and a short topic name. For a new group, set `icon` {kind: \"lucide\", name, color}: the Lucide name that best fits the work (any name on lucide.dev, such as credit-card, flask-conical or rocket) and a color other groups do not use. Changing a group's name or icon updates one thread: apply it to every member. To organize loose threads, list with `all_projects` and group only threads that have no group. A thread in another group needs `ungroup` first.",
+            false,
+            json!({
+                "thread_id": thread,
+                "action": { "type": "string", "enum": ["group", "ungroup"] },
+                "group": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+                        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                        "icon": {
+                            "type": "object",
+                            "properties": {
+                                "kind": { "type": "string", "enum": ["lucide", "emoji", "monogram"] },
+                                "name": { "type": "string", "description": "With lucide." },
+                                "emoji": { "type": "string", "description": "With emoji." },
+                                "text": { "type": "string", "description": "With monogram: one or two characters." },
+                                "color": { "type": "string", "enum": ochre_core::PROJECT_ICON_COLORS }
+                            },
+                            "required": ["kind"]
+                        }
+                    },
+                    "required": ["id", "name"]
+                }
+            }),
+            &["action"],
         ),
         tool(
             "git_refs",
@@ -1615,6 +1645,9 @@ pub async fn call_as(
             unavailable.push("background_wait");
         }
         unavailable.extend(crate::workflow_tools::NAMES);
+        if !ochre.thread_groups_enabled() {
+            unavailable.extend(GROUP_TOOLS);
+        }
         return Ok(tool_search(
             args["query"].as_str().unwrap_or_default(),
             subagent,
@@ -1843,6 +1876,9 @@ pub async fn call_as(
                         return Err(ToolError(format!("{} No thread was created.", e.0)));
                     }
                 }
+            }
+            for (id, _) in &made {
+                ochre.join_spawned_thread(me, id).await;
             }
             let threads: Vec<Value> = made
                 .iter()
@@ -2425,6 +2461,59 @@ fn thread_list_rows_within_budget(envelope: &Value, rows: &[Value]) -> usize {
 }
 
 /// T3's `thread_read`: a page of the thread's items by position, with its newest runs.
+/// Tools that exist only while Labs, Thread groups is on, so agents see nothing of groups.
+pub const GROUP_TOOLS: [&str; 1] = ["thread_group"];
+
+/// A thread as the tools show it: its group only while Thread groups is on.
+fn thread_value(ochre: &Ochre, summary: &ochre_engine::ThreadSummary) -> Value {
+    let mut v = serde_json::to_value(summary).unwrap_or_default();
+    if !ochre.thread_groups_enabled()
+        && let Some(v) = v.as_object_mut()
+    {
+        v.remove("group");
+    }
+    v
+}
+
+async fn thread_group(ochre: &Ochre, args: &Value) -> Result<Value, ToolError> {
+    if !ochre.thread_groups_enabled() {
+        return Err(ToolError(
+            "Thread groups is off on this machine. The user can turn it on in its Settings → Labs."
+                .into(),
+        ));
+    }
+    let thread: ThreadId = str_arg(args, "thread_id")?.into();
+    let current = ochre
+        .read(|s| s.threads.get(&thread).map(|t| t.group.clone()))
+        .ok_or_else(|| ToolError(format!("not found: thread {thread}")))?;
+    let (group, expected) = match str_arg(args, "action")? {
+        "ungroup" => (None, None),
+        "group" => {
+            let given = args
+                .get("group")
+                .filter(|v| !v.is_null())
+                .ok_or_else(|| ToolError("group requires `group` with an id and name.".into()))?;
+            let mut group: ochre_core::ThreadGroup = serde_json::from_value(given.clone())
+                .map_err(|e| ToolError(format!("`group`: {e}")))?;
+            // Repeating a call, or renaming the thread's own group, is safe. Moving is the
+            // user's call.
+            if let Some(current) = &current {
+                if current.id != group.id {
+                    return Err(ToolError(format!(
+                        "Thread is already in the group \"{}\" ({}). Use ungroup first to move it.",
+                        current.name, current.id
+                    )));
+                }
+                group.icon = group.icon.or_else(|| current.icon.clone());
+            }
+            (Some(group), Some(current))
+        }
+        other => return Err(ToolError(format!("unknown action `{other}`"))),
+    };
+    ochre.set_thread_group(&thread, group, expected).await?;
+    Ok(json!({ "group": ochre.read(|s| s.threads.get(&thread).and_then(|t| t.group.clone())) }))
+}
+
 fn thread_read(ochre: &Ochre, args: &Value) -> Result<Value, ToolError> {
     let thread: ThreadId = str_arg(args, "thread_id")?.into();
     let view = ochre
@@ -2501,7 +2590,7 @@ fn thread_read(ochre: &Ochre, args: &Value) -> Result<Value, ToolError> {
             })
         })
         .collect();
-    let mut thread_json = serde_json::to_value(&view.summary).unwrap_or_default();
+    let mut thread_json = thread_value(ochre, &view.summary);
     thread_json["thread_id"] = json!(thread);
     thread_json["link"] = json!(thread_link(&thread));
     thread_json["pending_request_count"] = json!(
@@ -2961,7 +3050,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 .skip(cursor)
                 .take(limit)
                 .map(|t| {
-                    let mut v = serde_json::to_value(&t).unwrap_or_default();
+                    let mut v = thread_value(ochre, &t);
                     v["thread_id"] = json!(t.thread.id);
                     v["link"] = json!(thread_link(&t.thread.id));
                     v
@@ -3112,6 +3201,9 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                     let _ = ochre.regenerate_title(&thread).await;
                 });
             }
+            if let Some(caller) = args["current_thread_id"].as_str() {
+                ochre.join_spawned_thread(&caller.into(), &thread_id).await;
+            }
             if args["notify_on_completion"].as_bool() == Some(true)
                 && let (Some(caller), Some(run)) = (args["current_thread_id"].as_str(), &turn_id)
             {
@@ -3225,6 +3317,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             let shelf = ochre.shelve(&thread, action).await?;
             serde_json::to_value(shelf).unwrap_or_default()
         }
+        "thread_group" => thread_group(ochre, args).await?,
         "git_refs" => {
             let thread = args["thread_id"].as_str().map(ThreadId::from);
             let project: ProjectId = match args["project_id"].as_str() {

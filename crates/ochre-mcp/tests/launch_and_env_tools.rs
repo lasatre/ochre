@@ -771,3 +771,82 @@ async fn project_create_takes_a_title_and_a_root_and_clone_a_repository_name() {
         );
     }
 }
+
+#[tokio::test]
+async fn thread_group_exists_only_while_groups_are_on_and_started_threads_join() {
+    let e = env().await;
+    let me = e.hang(PermissionMode::Supervised).await;
+    let caller = Caller::Thread(me.clone());
+    let offered = |caller: Caller| {
+        let ochre = e.ochre.clone();
+        async move {
+            let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+            let answer = ochre_mcp::handle_as(&ochre, &list, &caller).await.unwrap();
+            answer["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "thread_group")
+        }
+    };
+    let join = json!({ "action": "group", "group": { "id": "g", "name": "Billing", "icon": { "kind": "lucide", "name": "rocket", "color": "blue" } } });
+    assert!(!offered(caller.clone()).await);
+    let off = call_as(&e.ochre, "thread_group", &join, &caller).await;
+    assert!(off.unwrap_err().0.contains("Thread groups is off"));
+
+    let mut settings = e.ochre.settings();
+    settings.thread_groups_enabled = true;
+    e.ochre.update_settings(settings.clone()).unwrap();
+    assert!(offered(caller.clone()).await && offered(Caller::Outside).await);
+
+    // An ungrouped thread and the one it starts share a new group named after it.
+    let launch = json!({ "title": "Helper", "client_request_id": "one" });
+    let child = ok(call_as(&e.ochre, "thread_launch", &launch, &caller).await);
+    let child: ThreadId = child["thread_id"].as_str().unwrap().into();
+    let group = |t: &ThreadId| e.ochre.read(|s| s.threads[t].group.clone());
+    let made = group(&me).unwrap();
+    assert_eq!(made.name, "hang");
+    assert_eq!(group(&child), Some(made.clone()));
+
+    let moving = call_as(&e.ochre, "thread_group", &join, &caller).await;
+    assert!(
+        moving
+            .unwrap_err()
+            .0
+            .contains("Use ungroup first to move it.")
+    );
+    ok(call_as(
+        &e.ochre,
+        "thread_group",
+        &json!({ "action": "ungroup" }),
+        &caller,
+    )
+    .await);
+    ok(call_as(&e.ochre, "thread_group", &join, &caller).await);
+    // A retried launch leaves the user's choice alone.
+    ok(call_as(&e.ochre, "thread_launch", &launch, &caller).await);
+    assert_eq!(group(&child), Some(made));
+    // Renaming without the icon keeps it.
+    let rename = json!({ "action": "group", "group": { "id": "g", "name": "Payments" } });
+    ok(call_as(&e.ochre, "thread_group", &rename, &caller).await);
+    let mine = group(&me).unwrap();
+    assert!(mine.name == "Payments" && mine.icon.is_some());
+    let threads = json!({ "threads": [{ "title": "a" }, { "title": "b" }] });
+    let made = ok(call_as(&e.ochre, "create_threads", &threads, &caller).await);
+    for t in made["threads"].as_array().unwrap() {
+        assert_eq!(
+            group(&t["thread_id"].as_str().unwrap().into()).unwrap().id,
+            "g"
+        );
+    }
+
+    let list = json!({ "all_projects": true });
+    let seen = ok(call(&e.ochre, "thread_list", &list).await).to_string();
+    assert!(seen.contains("Payments"));
+    settings.thread_groups_enabled = false;
+    e.ochre.update_settings(settings).unwrap();
+    let hidden = ok(call(&e.ochre, "thread_list", &list).await).to_string();
+    let read = ok(call(&e.ochre, "thread_read", &json!({ "thread_id": me })).await);
+    assert!(!hidden.contains("Payments") && read["thread"].get("group").is_none());
+    assert!(group(&me).is_some(), "the thread keeps it");
+}

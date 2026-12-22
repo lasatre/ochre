@@ -104,6 +104,9 @@ pub async fn handle_as(ochre: &Ochre, msg: &Value, caller: &tools::Caller) -> Op
             if matches!(caller, tools::Caller::Thread(_)) || !ochre.settings().workflows_enabled {
                 defs.retain(|d| !workflow_tools::NAMES.iter().any(|n| d["name"] == *n));
             }
+            if !ochre.thread_groups_enabled() {
+                defs.retain(|d| !tools::GROUP_TOOLS.iter().any(|n| d["name"] == *n));
+            }
             if let tools::Caller::Thread(me) = caller
                 && ochre.read(|s| {
                     s.threads

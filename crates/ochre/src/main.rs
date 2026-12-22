@@ -1063,6 +1063,24 @@ enum ThreadCmd {
         #[arg(long)]
         until: Option<i64>,
     },
+    /// Put a thread in a group, across projects (Settings, Labs, Thread groups must be on).
+    Group {
+        thread: String,
+        /// The group's id as `thread list` shows it, to join a group; a new group when absent.
+        #[arg(long)]
+        id: Option<String>,
+        /// The group's name.
+        #[arg(long)]
+        name: String,
+        /// A Lucide icon name, e.g. rocket.
+        #[arg(long, requires = "color")]
+        icon: Option<String>,
+        /// The icon's color, e.g. blue.
+        #[arg(long, requires = "icon")]
+        color: Option<String>,
+    },
+    /// Take a thread out of its group.
+    Ungroup { thread: String },
     /// Start a new thread from a turn of this one (default: its latest completed turn).
     Fork {
         thread: String,
@@ -2361,6 +2379,37 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 None,
             )
         }
+        Cmd::Thread(ThreadCmd::Group {
+            thread,
+            id,
+            name,
+            icon,
+            color,
+        }) => {
+            let mut group = json!({
+                "id": id.unwrap_or_else(|| ochre_core::ThreadGroup::new(&name).id),
+                "name": name,
+            });
+            if let Some(icon) = icon {
+                group["icon"] = json!({ "kind": "lucide", "name": icon, "color": color });
+            }
+            (
+                call(
+                    "thread_group",
+                    json!({ "action": "group", "thread_id": thread, "group": group }),
+                )
+                .await?,
+                None,
+            )
+        }
+        Cmd::Thread(ThreadCmd::Ungroup { thread }) => (
+            call(
+                "thread_group",
+                json!({ "action": "ungroup", "thread_id": thread }),
+            )
+            .await?,
+            None,
+        ),
         Cmd::Thread(ThreadCmd::Retitle { thread }) => (
             call("thread_regenerate_title", json!({ "thread_id": thread })).await?,
             None,
