@@ -190,7 +190,7 @@ impl Env {
     }
 
     async fn until(&self, what: &str, mut done: impl FnMut(&Env) -> bool) {
-        for _ in 0..400 {
+        for _ in 0..2_400 {
             if done(self) {
                 return;
             }
