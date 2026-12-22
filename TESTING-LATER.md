@@ -727,3 +727,13 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - (R2) Commit selected files with a real formatter hook (husky with lint-staged): the checkout is clean afterwards and other staged files are still staged.
 - (R3) Delete a thread with its worktree while an editor or a dev server runs in the folder: it is refused, and the folder, `git status` in it and `git worktree list` are as before. After closing the program it works.
 - (R3) Cleanup of a merged pull request from a fork that was squash-merged, on a real host, with "on merge" on.
+
+## T3 delta U3 and U4, the UI (branch `t3delta/u3-u4-ui`)
+Needs a real mouse, real agents or real accounts; everything else was looked at headless with fakes.
+- Force stop: a real agent that hangs (a tool that ignores Ctrl+C). Press Stop, wait 10 seconds: "Force stop" appears, ends the process, and the next message starts a new session.
+- Thread groups with a real mouse: drag a thread onto a heading, out of a group, and a pinned heading between pinned rows. The gap opens where it will land and Escape cancels. Autoscroll while dragging in a long list.
+- Drop a thread on a project folder in the boring sidebar: the move dialog opens for that project.
+- Drop files from Explorer on a thread row that is not open: the thread opens with the files attached.
+- MCP import with your real configs (Claude Code, Codex, Cursor and others): the servers are listed, no secret is shown, the files keep their time stamps, and an added server works after you fill in its values.
+- "Only when a thread needs you": a finished turn stays silent and a question notifies.
+- Usage limits, folded and counted from used, with real accounts.
