@@ -248,11 +248,25 @@ fn branches(repo: &Path) -> Result<Vec<String>, String> {
     ochre_git::local_branch_names(repo).map_err(|e| e.to_string())
 }
 
-/// Git stores branches as files, so a name also collides with one it nests under or contains.
+/// Git stores branches as files, so a name also collides with one it nests under or contains,
+/// and where file names fold, with one that differs only in case.
 fn collides(existing: &str, candidate: &str) -> bool {
+    let (existing, candidate) = (&existing.to_lowercase(), &candidate.to_lowercase());
     existing == candidate
         || existing.starts_with(&format!("{candidate}/"))
         || candidate.starts_with(&format!("{existing}/"))
+}
+
+fn nests_under(branch: &str, existing: &str) -> bool {
+    branch
+        .to_lowercase()
+        .starts_with(&format!("{}/", existing.to_lowercase()))
+}
+
+/// Whether the names listed hold `branch`, or the file it would be where names fold.
+fn holds_branch(names: &[String], branch: &str) -> bool {
+    let branch = branch.to_lowercase();
+    names.iter().any(|n| n.to_lowercase() == branch)
 }
 
 fn free_branch_name(branch: &str, names: &[Vec<String>]) -> Result<String, String> {
@@ -1047,7 +1061,7 @@ pub fn create(input: &CreateInput) -> Result<Created, String> {
         && names
             .iter()
             .chain([&project_names])
-            .any(|l| l.iter().any(|e| input.branch.starts_with(&format!("{e}/"))))
+            .any(|l| l.iter().any(|e| nests_under(input.branch, e)))
     {
         ochre_git::flatten_temporary_branch_name(input.branch)
     } else {
@@ -1150,10 +1164,10 @@ fn create_inside(
         .repositories
         .iter()
         .zip(names)
-        .filter(|(_, n)| !n.iter().any(|b| b == branch))
+        .filter(|(_, n)| !holds_branch(n, branch))
         .map(|(r, _)| PathBuf::from(&r.path))
         .chain(
-            (plan.project_is_repository && !project_names.iter().any(|b| b == branch))
+            (plan.project_is_repository && !holds_branch(project_names, branch))
                 .then(|| plan.project_root.clone()),
         )
         .collect();
@@ -1198,7 +1212,7 @@ fn create_inside(
             );
             if started.get() {
                 for (index, repo) in from.iter().enumerate() {
-                    if before.borrow()[index].iter().any(|b| b == branch) {
+                    if holds_branch(&before.borrow()[index], branch) {
                         state.had_branch.insert(repo.clone());
                     }
                 }

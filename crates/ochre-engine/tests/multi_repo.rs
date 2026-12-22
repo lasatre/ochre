@@ -529,3 +529,53 @@ async fn the_managed_policy_turns_layout_commands_off() {
         "{error}"
     );
 }
+
+/// T3 #61279. Refs are files, so where names fold `feature` is the existing `Feature`.
+#[tokio::test]
+async fn a_branch_that_differs_only_in_case_is_left_alone() {
+    let e = env().await;
+    let api = e.shop.join("api");
+    git(&api, &["checkout", "-q", "-b", "Feature"]);
+    std::fs::write(api.join("work.txt"), "unmerged\n").unwrap();
+    git(&api, &["add", "."]);
+    git(&api, &["commit", "-qm", "work"]);
+    let work = git(&api, &["rev-parse", "HEAD"]);
+    git(&api, &["checkout", "-q", "main"]);
+
+    let thread = worktree_thread(
+        &e,
+        NewWorktree {
+            branch: Some("feature".into()),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(worktree(&e, &thread).branch, "feature-2");
+    assert_eq!(git(&api, &["rev-parse", "refs/heads/Feature"]), work);
+}
+
+/// The branch is only this launch's to delete when no name it folds to was there before.
+#[tokio::test]
+async fn a_failed_launch_keeps_a_project_branch_that_differs_only_in_case() {
+    let e = env().await;
+    git(&e.shop, &["init", "-q", "-b", "main"]);
+    std::fs::write(e.shop.join(".gitignore"), "api/\nweb/\n").unwrap();
+    git(&e.shop, &["add", "."]);
+    git(&e.shop, &["commit", "-qm", "init"]);
+    git(&e.shop, &["branch", "Feature"]);
+    let launched = e
+        .ochre
+        .launch_thread_in(
+            launch(&e, None, PermissionMode::Supervised),
+            Some(NewWorktree {
+                branch: Some("feature".into()),
+                ..Default::default()
+            }),
+        )
+        .await;
+    let branches = git(&e.shop, &["branch", "--format=%(refname:short)"]);
+    assert!(
+        branches.lines().any(|b| b == "Feature"),
+        "{branches} after {launched:?}"
+    );
+}
