@@ -747,3 +747,12 @@ Needs a real mouse, real agents or real accounts; everything else was looked at 
 - Notifications on, "Only when a thread needs you" on, window in the background: a finished turn makes no sound or notice; an approval, a question and a failure do.
 - On GitHub, approve a pull request of a repository you can only read: "Review submitted", and the note under the form while Approve is chosen.
 - In the pull request list, hold Shift: Close and Merge show on every row; let go outside the window and come back: a click on a row must not merge.
+
+## R4 and Codex: turns, steers and delegated tasks (2026-12-22)
+- Codex steers: with a real Codex 0.166 or later, steer a running turn and look in the frames (`OCHRE_CODEX_BIN` wrapper, or a trace) for a `userMessage` item whose `clientId` is the steer's `clientUserMessageId`. Steer right as the turn ends: the message should be answered once, in the same turn or in one of its own. If Codex names the prompt but not steers, every steer would be answered twice; report that at once.
+- Codex goal counters: set a `/goal`, let it work, and look at the thread's `goal` in the event log (`tokens_used`, `time_used_seconds` should grow), or at the banner once it shows them.
+- Claude steers and Stop: from one thread have an agent `thread_send` into a busy thread, then press Stop there at once. The sender should get "Your steer to thread ... may not have been delivered".
+- A secret card: while an agent waits on `request_secret`, steer it. The card should close and the agent should act on the message, not on the closed card first.
+- `delegate_task` with `role` and a task like `/code-review`: a real Claude should run the command.
+- A delegated task that fails with a follow-up queued: the parent should hear of the failure, and of the follow-up after "Resume" in the task's thread.
+- `pull_request_merge` by an agent on a pull request it watches: no wake about the merge.

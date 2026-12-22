@@ -216,8 +216,8 @@ threads; `provider/mod.rs` and `ochre.rs` check Claude Code's sign-in with `clau
 --json`; MCP `agent_sessions_scan` / `agent_sessions_import`; CLI `ochre sessions scan|import`.
 Ochre additions: Settings → About (T3 has the row in its About section) and the "Bring in your T3
 Code projects" row on Welcome. Not ported: the Phone band (T3 Connect, out of scope); the telemetry
-notice (no telemetry); the Codex setup card and the Codex / Pi history sources (Codex deferred, Pi
-unsupported); the "Still connecting" / settings-read recovery screen (settings are local and
+notice (no telemetry); the Codex / Pi history sources (open for Codex, see "R4 and Codex"; the setup card
+and sign-in came with "Codex"); the "Still connecting" / settings-read recovery screen (settings are local and
 synchronous); the route-leave blocker (the buttons are disabled while importing instead);
 managed-policy filtering; "Start without a project" in the empty home (built in 4.7);
 Settings search terms (built later, see "Misc audit fixes"); the CLI "Add to PATH" row (built later, see "Misc audit fixes"); the broken-CLI "Update" action (no compatibility advisory in Ochre);
@@ -347,7 +347,7 @@ Not ported, with reasons.
   model keeps its options, which the picker's Reasoning column and speed toggles now edit in a multiple-model send; the others use defaults);
   Shift+Enter toggles the first listed model, since Ochre's list has no
   highlighted row.
-- Triage: the Codex agent; OpenCode `--model`; T3-only paths. The repo `lasatre/ochre` does not
+- Triage: OpenCode `--model`; T3-only paths (the Codex agent came with "Gaps batch F"). The repo `lasatre/ochre` does not
   exist yet: `ls-remote` falls back to `main` and the clone fails until it does;
   `OCHRE_TRIAGE_REPO` overrides it. The "Starting triage..." toast is untested headlessly.
 
@@ -807,7 +807,7 @@ the dialog says "left its page and was stopped".
   as the app.
 - The dialog forwards no shortcuts: T3's MCP App frame does not either (only HTML replies carry T3's shortcut
   bridge); Escape and Close leave it.
-- Codex and ACP agents: not applicable (Codex is deferred; T3's ACP path has no MCP Apps). Non-Claude threads give
+- ACP agents: not applicable (T3's ACP path has no MCP Apps; Codex has them since "Codex"). Threads of other providers give
   "This thread's provider cannot run MCP app requests."
 - An agent-reachable tool for any of this: none, as T3 has none.
 
@@ -836,8 +836,8 @@ files before they show, so nothing is in flight); the ` (text extracted to: ...)
 extraction; the agent reads the saved path); `allowCustomAnswer: false` questions (Ochre has no such flag).
 
 ### Suggested next prompt
-Settings > Labs (a new page) > Beta > "Suggest next prompt", default off (`Settings.prompt_suggestions`). The description drops
-T3's Codex parts (Ochre has no Codex), an Ochre-only string with machine translations. On: Claude starts with
+Settings > Labs (a new page) > Beta > "Suggest next prompt", default off (`Settings.prompt_suggestions`). The description still
+drops T3's Codex parts, an Ochre-only string with machine translations, though Codex threads get suggestions too (open, see "R4 and Codex"). On: Claude starts with
 `--prompt-suggestions=true` (the flag's value is optional, so it is joined with `=`; checked against `claude --help` and the
 CLI's own choice validation, no turn run). `Translator` turns a `prompt_suggestion` message after `result` into
 `SessionOutput::PromptSuggestion`, only for a finished turn that is not a continuation and when no turn runs; the facade keeps
@@ -958,8 +958,7 @@ with its reason, completion when a turn ends after the goal was checked with no 
 goal into the turn; Claude's pause and resume are refused with T3's message. The banner above the composer (`goal_ui.rs`)
 has T3's titles, the check count, the objective on hover and Resume/Clear; the sidebar says "Goal" for work a goal drives.
 The fake Claude answers `/goal <objective>` (an objective containing `unmet` fails its Stop hook once), `/goal` and
-`/goal clear`. Not ported: Codex and OpenCode goals (Codex is deferred; OpenCode's goals are native RPC in T3, not ACP),
-Codex's token and time counters, pause and resume (Claude has none), and the "slash commands wait until the turn ends"
+`/goal clear`. Codex goals came with "Codex", pause and resume included. Not ported: OpenCode goals (native RPC in T3, not ACP), and the "slash commands wait until the turn ends"
 exemption, since Ochre has no such rule.
 
 ## Small batch 3 (2026-12-10, branch `feat/small-batch-3`, on top of `feat/small-batch-1`)
@@ -1272,9 +1271,9 @@ because the Labs switch and store live on main (`feat` small batch 2): after mer
   turns Codex starts on its own (their items are dropped when no Ochre turn is open), subagent threads (`collabAgentToolCall` shows
   as a plain `agent.<tool>` row), the `ochre-direct` second registration of wait/delegate tools, `$skill` mention rewriting and
   re-sending additional context after a compaction.
-- Triage (`ochre triage`) has no Codex agent; `codex exec` text generation (titles, commit messages) is not wired: those use the
+- (Done since, see "Gaps batch F".) Triage (`ochre triage`) has no Codex agent; `codex exec` text generation (titles, commit messages) is not wired: those use the
   writer model setting as before.
-- Live command output deltas are not shown (the row gets the whole output when the command ends).
+- (Done since, see "Gaps batch F".) Live command output deltas are not shown (the row gets the whole output when the command ends).
 
 ## Pi and SnapShots (branch `feat/pi-snapshots`, stacked on `feat/codex`, 2026-12-10)
 
@@ -2134,7 +2133,7 @@ Skipped, with reasons:
   which does not block the app (Ochre's way is better); it does not tell the user, which is a known gap.
 - Item 14 "Create private repository" while adding a project, and item 15 "Open WSL folder": publishing is in the Git panel after creation
   (more than T3's one toggle, same result); WSL needs agents spawned inside WSL (far more complex than its value here).
-- Item 34 reset credits and pooled accounts: Codex/ChatGPT, deferred. Items 24, 29, 30: updater and star prompt are T3 services; the
+- Item 34 reset credits and pooled accounts: need a ChatGPT account to test, so still open. Items 24, 29, 30: updater and star prompt are T3 services; the
   eyedropper was already recorded; per-theme custom CSS cannot apply to a native renderer. Items 13, 23, 40, 41: not applicable.
 - Verified present, no change: item 12 was missing (done above); item 35 (per-agent usage access lines, `Provider::reads`); item 32.
 
@@ -2489,3 +2488,27 @@ was proposed instead of after the text that followed it (`save-plan`, `plan-read
 `fork@forked` shows the fork, which opens; `pr-page-edit@hover` has no quick actions without Shift. On a busy machine a seeded thread's checkpoint or branch name can come too late for its tree
 (a missing `diff-<turn>` row, "Select ref"): each tree that did was clean but for the change above when run again, except `diff-turns@row`, which
 kept showing "Reading changed files…" and does so with the binary from before this branch as well.
+
+## R4 and Codex: turns, the queue, delegated tasks and agent tools (branch `fix/r4`, 2026-12-22)
+The survey's R4 rows and the Codex work notes had skipped. Tests: `ochre-core/src/turn_tests.rs`, `ochre-engine/tests/turns.rs` (orders forced by the fakes: `ask` holds a turn until it is answered, `ochre-fake-gh` waits while `<state>.hold` exists), `codex.rs`, `ochre-mcp/tests/thread_run_tools.rs`.
+
+**Who gets what, once.**
+- A delegated task's result comes from the running turn, else the next queued one, else the last that ended; messages in a *held* queue are passed over (T3's `delegatedTaskResultRun`). So a failed or stopped task reports that, and a follow-up an agent sent reports its own result when the queue is resumed. `Thread.track.task` keeps both facts: `follow_ups` (turns that still owe a result) and `wakes` (the parent's turns that carried the latest one).
+- `Command::WakeParent` sends the result and notes it as handed over in one commit. A wake whose agent never started is sent again after 5 and 30 s, not when the folder is gone (Resume sends that turn) or the provider is off. At start-up, and when the event channel overflowed, `sweep_tasks` hands over what ended in the last 24 hours and was missed.
+- `steers.rs` knows who wrote into a running turn. A session reports steers its agent never read (`SessionOutput::SteersUnread`, ahead of `TurnFinished`; with `ended: None` when the steer crossed with the end of its turn, which every provider reports and which used to lose the message). After a normal end or a restart by `thread_send`, the message moves to a turn of its own ahead of the queue. Stop drops a person's steer, as before, and tells an agent that sent one. Ochre's own notices are kept, held, after a Stop or a crash. A steer in a turn that broke stays in the transcript (the R1 rule).
+- Codex (T3 95b847df7): it can take a steer and drop it, so only its recorded user message (`clientUserMessageId`, Codex 0.166 and later) proves a read. Ochre sends an unproven steer again only after this Codex has echoed a name at least once; otherwise it would risk sending it twice. A refused steer is always sent again. Unlike T3 the restart prompt does not carry the steers: they are the next turn.
+- Launch notices join the caller's running turn; pull request news does so only while a goal keeps the turn going. As steers they show as plain messages, not as T3's notice row: `ochre-ui` has no row for a notice inside a turn. An engine restart before the agent read one loses it.
+
+**Scheduled runs in a fresh session.** A queued one is marked with its `NewSession` item (`Command::QueueFreshRun`), goes on after the run before it failed (not after a usage limit or a Stop), and now really starts a fresh session; before, a queued one continued the old conversation.
+
+**Sessions.** A parked session is not resumed when another provider compacted the thread after it last ran. A rewind past the turn whose handoff began the session starts over with the kept turns: the kept cursors belong to another conversation (portable forks, recovered threads). A side chat rewound to its first message is handed its parent's history again.
+
+**Not a bug any more:** 089d7b931f9 (resuming at once after a usage limit) was fixed in R1.
+
+**Different from T3:** whose queued message an agent's automatic one waits behind is in memory, so after a restart only the five-minute rule holds. An unread steer that waits for a user stop is not offered for resending in the UI. The settle asked for by an agent is checked and applied in two steps, a moment apart. T3's note that Stop also stopped delegated tasks (`stoppedDelegatedTasksNote`) is not ported.
+
+**Codex notes corrected** (each was already done): Codex goals, MCP apps, prompt suggestions, the setup card, triage, `codex exec` text, live command output. Built now: unread steers, and a goal's tokens, token limit and time on `ProviderGoal`, which clients get with the thread.
+**Codex, still open:**
+- Small, in `ochre-ui`: the goal banner should show the counters (T3's `presentProviderGoal`: "61k / 200k tokens", the time from a minute on), and Labs' "Suggest next prompt" should use T3's text again, Codex named (`settings_view.rs`).
+- Larger: importing Codex's own sessions (T3's `AgentSessionScanner`/`AgentSessionImporter` read its rollout files; needs a source column on Welcome and in Settings); approvals and questions of a Codex subagent, which are still refused; a subagent that outlives its parent's turn; async questions; MCP OAuth sign-in notices; background terminals; background compaction (Labs, #52992); Fast-tier prices in Usage from the tier a thread ran on.
+- Needs a ChatGPT account to test, so not built: reset credits, pooled accounts, T3's managed sign-in.
