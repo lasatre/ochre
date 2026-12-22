@@ -2191,7 +2191,13 @@ impl Translator {
             {
                 self.asides.insert(native.to_owned());
                 if done {
-                    out.extend(self.async_question(native, item, now));
+                    // A subagent whose parent has no turn to ask on: at least what it says.
+                    let asked = self.async_question(native, item, now).unwrap_or_else(|| {
+                        let text = item["text"].as_str().unwrap_or_default().to_owned();
+                        let (id, at) = self.slot(native, now);
+                        self.item(ItemKind::AssistantText { text }, id, at)
+                    });
+                    out.push(asked);
                 }
             }
             "agentMessage" if done => {
@@ -2802,7 +2808,12 @@ impl Translator {
                         .push_str(delta);
                 }
             }
-            "turn/completed" => {
+            // Not the end of an earlier turn, told late.
+            "turn/completed"
+                if self.children.get(thread).is_some_and(|c| {
+                    c.turn.is_none() || c.turn.as_deref() == p["turn"]["id"].as_str()
+                }) =>
+            {
                 let status = match p["turn"]["status"].as_str() {
                     Some("interrupted") => TurnStatus::Interrupted,
                     Some("failed") => TurnStatus::Failed {
