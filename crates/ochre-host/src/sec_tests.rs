@@ -660,3 +660,55 @@ async fn sec_no_page_can_be_framed_or_run_inline_script() {
     let (_, page) = http(port, "GET", "/pair", &odd, "").await;
     assert!(!page.contains("script-src *"));
 }
+
+/// A client that sends and never reads fills everything between it and the host, which then waits
+/// for it. A revoke must end the socket all the same, not once the client reads again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sec_a_revoke_ends_a_socket_the_host_waits_for() {
+    use futures_util::SinkExt;
+    let (home, ochre) = engine().await;
+    // Something large to answer with, so a few answers fill the way back.
+    for i in 0..20 {
+        let root = home.path().join(format!("p{i}"));
+        std::fs::create_dir(&root).unwrap();
+        let name = "long name ".repeat(2_000);
+        ochre
+            .create_project(&name, root.to_str().unwrap())
+            .await
+            .unwrap();
+    }
+    let port = serve_network(&ochre).await;
+    let now = crate::methods::now_ms();
+    let link = ochre
+        .access()
+        .create_grant(now, &Scopes::owner(), None, &[Scope::Read])
+        .unwrap();
+    let s = ochre
+        .access()
+        .exchange(now, &link.secret, None, None)
+        .unwrap();
+    let bearer = format!("Bearer {}", s.token);
+    let auth = [("Authorization", bearer.as_str())];
+    let (_, minted) = http(port, "POST", "/api/ws-ticket", &auth, "").await;
+    let ticket = minted.split("\"ticket\":\"").nth(1).unwrap();
+    let ticket = ticket.split('"').next().unwrap();
+    let url = format!("ws://127.0.0.1:{port}/rpc?ticket={ticket}");
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let ask = serde_json::to_string(&ClientMessage::Subscribe { since: None }).unwrap();
+    for _ in 0..600 {
+        socket.send(ask.clone().into()).await.unwrap();
+    }
+    // Well past the point where the answers no longer fit.
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    // The client goes on sending, and so learns that the socket is gone, but never reads.
+    let client = tokio::spawn(async move {
+        while socket.send(ask.clone().into()).await.is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!client.is_finished(), "still open");
+    ochre.access().revoke_session(now, &s.session.id).unwrap();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), client).await;
+    assert!(ended.is_ok(), "the socket outlived the revoke");
+}
