@@ -14,8 +14,10 @@ pub const MAX_PAGE_BYTES: u64 = 25 * MIB;
 /// The most characters inline HTML may have (the tool's schema).
 pub const MAX_INLINE_CHARS: usize = 512_000;
 
+/// Rounded up, so a size just over a limit never reads as the limit itself.
 fn mib(bytes: u64) -> String {
-    format!("{:.1} MiB", bytes as f64 / MIB as f64)
+    let tenths = (bytes * 10).div_ceil(MIB);
+    format!("{}.{} MiB", tenths / 10, tenths % 10)
 }
 
 /// Why a page cannot be published; the messages are T3's.
@@ -529,23 +531,9 @@ fn decode_attribute(value: &str) -> String {
     out
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ContextKind {
-    Comment,
-    /// A raw text element (`script`, `style`...): its content is not markup.
-    Raw,
-    Plaintext,
-    Tag,
-}
-
-struct Context {
-    start: usize,
-    end: usize,
-    kind: ContextKind,
-}
-
-const RAW_TEXT_ELEMENTS: [&str; 8] = [
-    "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes",
+/// Elements whose body the browser shows as text, so a path in it names no image.
+const TEXT_ELEMENTS: [&str; 7] = [
+    "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript",
 ];
 
 /// The end of a tag whose name ends at `from` (through `>`, quotes respected), or none when a
@@ -567,93 +555,105 @@ fn tag_end(text: &str, from: usize) -> Option<usize> {
     Some(bytes.len())
 }
 
-/// Where markup is: comments, raw text elements, tags. Text between them is visible text.
-fn contexts(html: &str) -> Vec<Context> {
-    let bytes = html.as_bytes();
-    let mut out = Vec::new();
-    let mut at = 0;
-    let delimited = |i: usize| {
-        bytes
-            .get(i)
-            .is_some_and(|b| is_space(*b) || matches!(b, b'/' | b'>'))
-    };
+/// The end of the comment that starts at `at`.
+fn comment_end(html: &str, at: usize) -> usize {
+    let rest = &html[at + 4..];
+    if rest.starts_with('>') {
+        return at + 5;
+    }
+    if rest.starts_with("->") {
+        return at + 6;
+    }
+    let ends = [("--!>", 4), ("-->", 3)];
+    let end = ends
+        .iter()
+        .filter_map(|(mark, len)| rest.find(mark).map(|p| p + len))
+        .min();
+    at + 4 + end.unwrap_or(rest.len())
+}
+
+/// Attributes whose value is only text (T3's `PLAIN_TEXT_ATTR`).
+const PLAIN_TEXT_ATTRS: [&str; 5] = [
+    "title",
+    "alt",
+    "placeholder",
+    "aria-label",
+    "aria-description",
+];
+
+/// A start tag with the values of its plain text attributes blanked in place, and whether it
+/// closes itself: an unquoted value keeps its trailing `/` (`data-base=/assets/>`).
+fn read_tag(tag: &str) -> (String, bool) {
+    let bytes = tag.as_bytes();
+    let name_byte = |b: u8| !is_space(b) && !matches!(b, b'"' | b'\'' | b'<' | b'>' | b'/' | b'=');
+    let mut out = tag.to_owned();
+    let mut slash = false;
+    let mut at = 1;
     while at < bytes.len() {
-        if bytes[at] != b'<' {
+        if !name_byte(bytes[at]) {
+            if bytes[at] != b'>' {
+                slash = bytes[at] == b'/';
+            }
             at += 1;
             continue;
         }
-        if html[at..].starts_with("<!--") {
-            let rest = &html[at + 4..];
-            let end = if rest.starts_with('>') {
-                at + 5
-            } else if rest.starts_with("->") {
-                at + 6
-            } else {
-                let close = rest.find("--!>").map(|p| p + 4);
-                let plain = rest.find("-->").map(|p| p + 3);
-                at + 4
-                    + match (close, plain) {
-                        (Some(a), Some(b)) => a.min(b),
-                        (Some(a), None) | (None, Some(a)) => a,
-                        (None, None) => rest.len(),
-                    }
-            };
-            out.push(Context {
-                start: at,
-                end,
-                kind: ContextKind::Comment,
-            });
-            at = end;
+        slash = false;
+        let name = at;
+        while at < bytes.len() && name_byte(bytes[at]) {
+            at += 1;
+        }
+        let name = &tag[name..at];
+        let mut value = at;
+        let skip = |from: &mut usize| {
+            while bytes.get(*from).is_some_and(|b| is_space(*b)) {
+                *from += 1;
+            }
+        };
+        skip(&mut value);
+        if bytes.get(value) != Some(&b'=') {
             continue;
         }
-        if let Some(name) = RAW_TEXT_ELEMENTS
+        value += 1;
+        skip(&mut value);
+        at = match bytes.get(value) {
+            Some(quote @ (b'"' | b'\'')) => tag[value + 1..]
+                .find(*quote as char)
+                .map_or(tag.len(), |end| value + end + 2),
+            _ => tag[value..]
+                .find(|c: char| c.is_whitespace() || c == '>')
+                .map_or(tag.len(), |end| value + end),
+        };
+        if PLAIN_TEXT_ATTRS
             .iter()
-            .find(|n| at_ci(bytes, at + 1, n) && delimited(at + 1 + n.len()))
-            && let Some(open_end) = tag_end(html, at + 1 + name.len())
+            .any(|p| p.eq_ignore_ascii_case(name))
         {
-            let mut from = open_end;
-            let end = loop {
-                let Some(offset) = html.get(from..).and_then(|r| r.find("</")) else {
-                    break bytes.len();
-                };
-                let close = from + offset;
-                if at_ci(bytes, close + 2, name) && delimited(close + 2 + name.len()) {
-                    break tag_end(html, close + 2 + name.len()).unwrap_or(close + 2);
-                }
-                from = close + 2;
-            };
-            out.push(Context {
-                start: at,
-                end,
-                kind: ContextKind::Raw,
-            });
-            at = end.max(at + 1);
-            continue;
+            out.replace_range(value..at, &" ".repeat(at - value));
         }
-        if at_ci(bytes, at + 1, "plaintext") && delimited(at + 10) {
-            out.push(Context {
-                start: at,
-                end: bytes.len(),
-                kind: ContextKind::Plaintext,
-            });
-            break;
-        }
-        if bytes
-            .get(at + 1)
-            .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'!' | b'/'))
-            && let Some(end) = tag_end(html, at + 2)
-        {
-            out.push(Context {
-                start: at,
-                end,
-                kind: ContextKind::Tag,
-            });
-            at = end;
-            continue;
-        }
-        at += 1;
     }
-    out
+    (out, slash && tag.ends_with('>'))
+}
+
+/// Where the body of a raw text element ends: the start of its end tag and what follows that.
+/// Inside a drawing the end of the drawing closes an open `title` too.
+fn raw_body_end(html: &str, body: usize, names: &[&str]) -> (usize, usize) {
+    let bytes = html.as_bytes();
+    let mut from = body;
+    while let Some(offset) = html[from..].find("</") {
+        let close = from + offset;
+        for (i, name) in names.iter().enumerate() {
+            let after = close + 2 + name.len();
+            if at_ci(bytes, close + 2, name)
+                && bytes
+                    .get(after)
+                    .is_some_and(|b| is_space(*b) || matches!(b, b'/' | b'>'))
+                && let Some(end) = tag_end(html, after)
+            {
+                return (close, if i == 0 { end } else { close });
+            }
+        }
+        from = close + 2;
+    }
+    (html.len(), html.len())
 }
 
 struct LocalImage {
@@ -766,33 +766,86 @@ fn local_image_candidates(html: &str) -> Vec<LocalImage> {
     out
 }
 
-/// The local images a page names: where each path sits, so a path in visible text is never an
-/// image. T3's `findLocalImages`.
+/// The local images a page names: in a tag's attributes, a script or a style. Text, comments
+/// and attributes like `title` are visible text, never an image. T3's `findLocalImages`.
 fn find_local_images(html: &str) -> Vec<LocalImage> {
-    let contexts = contexts(html);
+    let bytes = html.as_bytes();
     let mut found = Vec::new();
-    for image in local_image_candidates(html) {
-        let after = contexts.partition_point(|c| c.start <= image.start);
-        let Some(context) = after
-            .checked_sub(1)
-            .map(|i| &contexts[i])
-            .filter(|c| image.start < c.end)
-        else {
-            continue;
-        };
-        if context.kind == ContextKind::Comment {
+    let mut scan = |offset: usize, source: &str, in_tag: bool| {
+        for image in local_image_candidates(source) {
+            let path = if in_tag {
+                decode_attribute(&image.path)
+            } else {
+                image.path.clone()
+            };
+            if path == image.path || !is_network_path(&path) {
+                found.push(LocalImage {
+                    start: offset + image.start,
+                    end: offset + image.end,
+                    path,
+                });
+            }
+        }
+    };
+    // Inside SVG and MathML `<x/>` closes itself. Script and style still end only at their own
+    // end tag, since an SVG script may quote markup in CDATA.
+    let mut foreign = 0_usize;
+    let mut at = 0;
+    while let Some(offset) = html[at..].find('<') {
+        at += offset;
+        if html[at..].starts_with("<!--") {
+            at = comment_end(html, at);
             continue;
         }
-        let in_tag = context.kind == ContextKind::Tag && image.end <= context.end;
-        let path = if in_tag {
-            decode_attribute(&image.path)
+        let closing = bytes.get(at + 1) == Some(&b'/');
+        let name_start = at + 1 + usize::from(closing);
+        if !bytes.get(name_start).is_some_and(u8::is_ascii_alphabetic) {
+            let other = matches!(bytes.get(at + 1), Some(b'!' | b'/' | b'?'));
+            at = other
+                .then(|| tag_end(html, at + 2))
+                .flatten()
+                .unwrap_or(at + 1);
+            continue;
+        }
+        let name_end = html[name_start..]
+            .find(|c: char| c.is_whitespace() || "\"'<>/=".contains(c))
+            .map_or(html.len(), |end| name_start + end);
+        let Some(end) = tag_end(html, name_end) else {
+            at += 1;
+            continue;
+        };
+        let name = html[name_start..name_end].to_ascii_lowercase();
+        let drawing = matches!(name.as_str(), "svg" | "math");
+        let start = std::mem::replace(&mut at, end);
+        if closing {
+            if drawing {
+                foreign = foreign.saturating_sub(1);
+            }
+            continue;
+        }
+        let (tag, self_closing) = read_tag(&html[start..end]);
+        scan(start, &tag, true);
+        if drawing {
+            foreign += usize::from(!self_closing);
+            continue;
+        }
+        if foreign == 0 && name == "plaintext" {
+            break;
+        }
+        let code = matches!(name.as_str(), "script" | "style");
+        if (!code && !TEXT_ELEMENTS.contains(&name.as_str())) || (foreign > 0 && self_closing) {
+            continue;
+        }
+        let names: &[&str] = if foreign > 0 && !code {
+            &[&name, "svg", "math"]
         } else {
-            image.path.clone()
+            &[&name]
         };
-        if path != image.path && is_network_path(&path) {
-            continue;
+        let (body_end, next) = raw_body_end(html, end, names);
+        if code {
+            scan(end, &html[end..body_end], false);
         }
-        found.push(LocalImage { path, ..image });
+        at = next;
     }
     found
 }
@@ -1299,7 +1352,7 @@ mod tests {
         assert_eq!(
             error.map(|e| e.to_string()),
             Some(format!(
-                "{path} is 10.0 MiB; each local image must be at most 10.0 MiB."
+                "{path} is 10.1 MiB; each local image must be at most 10.0 MiB."
             ))
         );
     }
@@ -1398,7 +1451,38 @@ mod tests {
         let error = read_page_file(&path, home.path()).expect_err("an error");
         assert_eq!(
             error.to_string(),
-            format!("{path} is 25.0 MiB; a page must be at most 25.0 MiB.")
+            format!("{path} is 25.1 MiB; a page must be at most 25.0 MiB.")
         );
+    }
+
+    #[test]
+    fn a_path_in_a_text_body_is_not_an_image() {
+        let paths = |html: &str| -> Vec<String> {
+            find_local_images(html)
+                .into_iter()
+                .map(|i| i.path)
+                .collect()
+        };
+        for html in [
+            "<title>\"/tmp/a.png\"</title>",
+            "<textarea>'/tmp/a.png'</textarea>",
+            "<TextArea rows=\"2\">url(/tmp/a.png)</TEXTAREA>",
+            "<xmp>\"/tmp/a.png\"</xmp><plaintext><img src=\"/tmp/b.png\">",
+            "<textarea>\"/tmp/a.png\"",
+        ] {
+            assert!(paths(html).is_empty(), "{html}");
+        }
+        for html in [
+            "<title>\"/tmp/a.png\"</title><img src=\"/tmp/b.png\">",
+            "<style>a{background:url(/tmp/b.png)}</style>",
+            "<script>const a = '/tmp/b.png'</script>",
+            // Inside SVG an empty title closes itself, and the end of the drawing closes one.
+            "<svg><title/><image href=\"/tmp/b.png\"/></svg>",
+            "<svg><title>\"/tmp/a.png\"</svg><img src=\"/tmp/b.png\">",
+            "<title/>\"/tmp/a.png\"</title><img src=\"/tmp/b.png\">",
+            "<img alt=\"/tmp/a.png\" title='/tmp/a.png' src=\"/tmp/b.png\">",
+        ] {
+            assert_eq!(paths(html), ["/tmp/b.png"], "{html}");
+        }
     }
 }
