@@ -2484,3 +2484,8 @@ shows its chip in the composer below rather than in the question; a sent key is 
 Quick actions show and act only while Shift is held; they used to show on hover and merge on one click.
 **A pairing link for this machine only** keeps the link (it works in another app here) but shows no QR code; T3 drops both.
 Not done: masking sensitive details while screen sharing (N2 item 9, Labs).
+**Harness trees this changes on purpose** (101 of 169; baselines not re-recorded here): every tree with a composer (the attach button says "Attach" now that it also adds a secret, as T3's); a plan shows where it
+was proposed instead of after the text that followed it (`save-plan`, `plan-ready@end`, `sidebar-drag@mid`/`@end`, `thread-switch@second`/`@history`, `recent-threads@list`/`@next`/`@cancelled`, `project-add@sources`/`@browse`/`@typed`);
+`fork@forked` shows the fork, which opens; `pr-page-edit@hover` has no quick actions without Shift. On a busy machine a seeded thread's checkpoint or branch name can come too late for its tree
+(a missing `diff-<turn>` row, "Select ref"): each tree that did was clean but for the change above when run again, except `diff-turns@row`, which
+kept showing "Reading changed files…" and does so with the binary from before this branch as well.
