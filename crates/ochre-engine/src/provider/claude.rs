@@ -2214,7 +2214,7 @@ async fn run(
         tokio::select! {
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
-                Some(SessionInput::InterruptSubagent { .. }) => {}
+                Some(SessionInput::InterruptSubagent { .. } | SessionInput::StopBackground) => {}
                 Some(SessionInput::Tools(tools)) => wanted_tools = Some(*tools),
                 Some(SessionInput::Turn { turn_id, text, suggest }) => {
                     if !suggest {
@@ -3370,6 +3370,7 @@ mod tests {
             app_context: Default::default(),
             prompt_suggestions: false,
             subagents: Default::default(),
+            background_compaction: false,
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),
@@ -3421,6 +3422,7 @@ mod tests {
             app_context: Default::default(),
             prompt_suggestions: false,
             subagents: Default::default(),
+            background_compaction: false,
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),
@@ -3513,6 +3515,7 @@ mod tests {
             app_context: Default::default(),
             prompt_suggestions: false,
             subagents: Default::default(),
+            background_compaction: false,
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),

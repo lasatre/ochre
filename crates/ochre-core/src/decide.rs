@@ -1150,6 +1150,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             item_id,
             text,
             by_user,
+            notification,
         } => {
             let mut t = thread(state, thread_id)?.clone();
             if text.trim().is_empty() {
@@ -1176,7 +1177,13 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     id: item_id.clone(),
                     thread_id: thread_id.clone(),
                     turn_id: running.id.clone(),
-                    kind: ItemKind::UserMessage { text: text.clone() },
+                    kind: match notification {
+                        Some(notification) => ItemKind::NoticeMessage {
+                            text: text.clone(),
+                            notification: notification.clone(),
+                        },
+                        None => ItemKind::UserMessage { text: text.clone() },
+                    },
                     created_at: now,
                 },
             });
@@ -1514,6 +1521,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                         item_id: ItemId::new(),
                         text,
                         by_user: true,
+                        notification: None,
                     }
                 } else {
                     Command::SendMessage {
@@ -2209,6 +2217,14 @@ const CONTINUATION_WINDOW_MS: Millis = 5 * 60 * 1000;
 /// when its conversation can be resumed, a continuation turn picks the work back up.
 pub fn recovery(state: &State, now: Millis) -> Vec<Command> {
     let mut commands = vec![];
+    // Commands that went on after their turn ended with the agent's process.
+    for item in state.items.values().filter(|i| i.kind.runs_in_background()) {
+        let mut item = item.clone();
+        if let ItemKind::ToolCall { output, .. } = &mut item.kind {
+            *output = Some("Ended when Ochre stopped.".into());
+        }
+        commands.push(Command::RecordItem { item });
+    }
     for t in state.turns.values().filter(|t| t.status.is_open()) {
         if t.status == TurnStatus::Queued {
             commands.push(Command::RequeueTurn {

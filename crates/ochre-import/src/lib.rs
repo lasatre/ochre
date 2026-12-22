@@ -777,6 +777,7 @@ fn item_kind_name(kind: &ItemKind) -> &'static str {
         ItemKind::ProviderRetry { .. } => "provider-retry",
         ItemKind::NewSession => "new-session",
         ItemKind::Notice { .. } => "notice",
+        ItemKind::NoticeMessage { .. } => "notice-message",
         ItemKind::McpSignIn { .. } => "mcp-sign-in",
         ItemKind::Interrupt { .. } => "interrupt",
         ItemKind::Handoff { .. } => "handoff",

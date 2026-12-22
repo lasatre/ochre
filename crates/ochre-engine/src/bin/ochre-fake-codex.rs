@@ -30,6 +30,9 @@
 //!   process.
 //! - `aside`: asks a question it does not wait on (an `agentMessage` with `delivery: "async"`,
 //!   T3's `asynchronous Codex question` test), then goes on. `aside-hang`: and waits for a steer.
+//! - `bg:<command>`: a command that keeps running after the turn (`thread/backgroundTerminals/list`
+//!   names it, `/terminate` ends it) until a turn's prompt is `release`, which ends it once that
+//!   turn is over. `bg-gone:<command>`: one whose shell is gone, which Codex never reports.
 //! - `wake`: the turn completes, then Codex starts a turn of its own with a message (as after a
 //!   subagent finished). `imagegen`: an `imageGeneration` item that saves `generated.png`.
 //! - `tail`: a command that has printed a line and keeps running until interrupted.
@@ -164,6 +167,8 @@ struct Fake {
     agent: Option<(String, String)>,
     /// A subagent that waits may end.
     released: bool,
+    /// Commands that outlive their turn: thread, turn, process and item.
+    terminals: Vec<(String, String, String, Value)>,
     /// The user signed in to the MCP server that wanted it.
     signed_in: bool,
 }
@@ -511,6 +516,37 @@ impl Fake {
                 );
                 self.end_turn(&tid, &turn, "completed", None);
             }
+            "thread/backgroundTerminals/list" => {
+                // A page at a time, as Codex may.
+                let at = p["cursor"]
+                    .as_str()
+                    .and_then(|c| c.parse().ok())
+                    .unwrap_or(0_usize);
+                let mine: Vec<&String> = self
+                    .terminals
+                    .iter()
+                    .filter(|t| json!(t.0) == p["threadId"])
+                    .map(|t| &t.2)
+                    .collect();
+                let page: Vec<Value> = mine
+                    .iter()
+                    .skip(at)
+                    .take(1)
+                    .map(|process| json!({ "processId": process }))
+                    .collect();
+                let next = (at + 1 < mine.len()).then(|| (at + 1).to_string());
+                respond(&id, json!({ "data": page, "nextCursor": next }));
+            }
+            "thread/backgroundTerminals/terminate" => {
+                let found = self
+                    .terminals
+                    .iter()
+                    .position(|t| json!(t.2) == p["processId"]);
+                respond(&id, json!({ "terminated": found.is_some() }));
+                if let Some(found) = found {
+                    self.end_terminal(found, None, "cut off\n");
+                }
+            }
             "turn/start" => self.turn(&id, p),
             "turn/steer" => respond(&id, json!({ "turnId": p["expectedTurnId"] })),
             "turn/interrupt" => respond(&id, json!({})),
@@ -602,6 +638,21 @@ impl Fake {
                 }
             }
         }
+    }
+
+    fn end_terminal(&mut self, at: usize, exit: Option<i64>, output: &str) {
+        let (tid, turn, _, mut item) = self.terminals.remove(at);
+        item["status"] = json!(if exit == Some(0) {
+            "completed"
+        } else {
+            "failed"
+        });
+        item["exitCode"] = json!(exit);
+        item["aggregatedOutput"] = json!(output);
+        notify(
+            "item/completed",
+            json!({ "threadId": tid, "turnId": turn, "completedAtMs": now_secs() * 1000, "item": item }),
+        );
     }
 
     fn begin_turn(&mut self, tid: &str) -> String {
@@ -1120,6 +1171,28 @@ impl Fake {
             let agent = self.spawn_agent(&tid, &turn);
             self.message(&tid, &turn, "started it");
             self.later = Some((inner.to_owned(), agent));
+        } else if let Some(command) = prompt
+            .strip_prefix("bg:")
+            .or_else(|| prompt.strip_prefix("bg-gone:"))
+        {
+            let id = self.item_id();
+            let process = format!("{}", 40_000 + self.next_item);
+            let item = json!({ "type": "commandExecution", "id": id, "command": command, "cwd": cwd,
+                "commandActions": [], "status": "inProgress", "source": "unifiedExecStartup",
+                "processId": process, "aggregatedOutput": null, "exitCode": null, "durationMs": null });
+            notify(
+                "item/started",
+                json!({ "threadId": tid, "turnId": turn, "startedAtMs": at, "item": item }),
+            );
+            notify(
+                "item/commandExecution/outputDelta",
+                json!({ "threadId": tid, "turnId": turn, "itemId": id, "delta": "listening\n" }),
+            );
+            if prompt.starts_with("bg:") {
+                self.terminals
+                    .push((tid.clone(), turn.clone(), process, item));
+            }
+            self.message(&tid, &turn, "it runs on");
         } else if prompt == "release" {
             self.message(&tid, &turn, "released");
             self.released = true;
@@ -1285,6 +1358,11 @@ impl Fake {
             self.interrupted = false;
             return;
         }
+        if prompt == "release" {
+            while !self.terminals.is_empty() {
+                self.end_terminal(0, Some(0), "listening\nserved 3 requests\n");
+            }
+        }
         // The client's next requests (a goal's activation) are answered before the turn goes on.
         self.serve_for(100);
         if std::mem::take(&mut self.wake) {
@@ -1396,6 +1474,7 @@ fn main() {
         later: None,
         agent: None,
         released: false,
+        terminals: vec![],
         signed_in: false,
     };
     let _ = &fake.steered;

@@ -1057,6 +1057,12 @@ pub enum ItemKind {
         title: String,
         message: String,
     },
+    /// Ochre's own news for the agent, written into its running turn. What starts a turn is a
+    /// `UserMessage` whose turn carries the notification.
+    NoticeMessage {
+        text: String,
+        notification: Notification,
+    },
     /// An MCP server the agent could not use without a sign-in (T3's `mcpSignIn` notice).
     McpSignIn {
         server: String,
@@ -1212,6 +1218,16 @@ pub struct Request {
     pub kind: RequestKind,
     pub decision: Option<RequestDecision>,
     pub created_at: Millis,
+}
+
+impl ItemKind {
+    /// The output of a command's row while it goes on after its turn (Codex).
+    pub const RUNS_IN_BACKGROUND: &'static str = "Running in the background.";
+
+    pub fn runs_in_background(&self) -> bool {
+        matches!(self, ItemKind::ToolCall { output: Some(text), input, .. }
+            if text == Self::RUNS_IN_BACKGROUND && input["run_in_background"] == true)
+    }
 }
 
 impl Request {

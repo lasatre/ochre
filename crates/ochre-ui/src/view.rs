@@ -1849,7 +1849,7 @@ impl TurnRows<'_> {
                 }
             };
             match &item.kind {
-                ItemKind::UserMessage { text } => {
+                ItemKind::UserMessage { text } | ItemKind::NoticeMessage { text, .. } => {
                     // T3 shows the compaction row in place of a bare "/compact".
                     if compacted && text.trim() == "/compact" {
                         continue;
@@ -2043,6 +2043,10 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
+        // The same news, written into the running turn.
+        ItemKind::NoticeMessage { text, notification } => {
+            crate::pr_watch_ui::notification_row(item.id.as_str(), text, notification, state, kit)
+        }
         // T3's "Automation" row: the message a scheduled run sent, folded under its task.
         // T3's monitor row: a pull request watch's wake, its message folded under it.
         ItemKind::UserMessage { text: source }

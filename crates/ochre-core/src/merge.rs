@@ -328,6 +328,7 @@ pub fn is_untouched_import(state: &State, thread: &ThreadId) -> bool {
                     | ItemKind::AssistantText { .. }
                     | ItemKind::Notice { .. }
                     | ItemKind::McpSignIn { .. }
+                    | ItemKind::NoticeMessage { .. }
             )
         })
         && state.pending_requests(Some(thread)).next().is_none()

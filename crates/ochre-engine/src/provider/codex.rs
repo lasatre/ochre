@@ -78,6 +78,12 @@ enum Pending {
     Limits,
     Sample(TurnId),
     Control(i64),
+    /// The commands still alive, asked page by page after `native_turn` completed with some
+    /// running.
+    Terminals {
+        native_turn: String,
+        live: HashSet<String>,
+    },
     Ignore,
 }
 
@@ -135,6 +141,21 @@ enum Sent {
 struct Slot {
     id: ItemId,
     at: Millis,
+}
+
+/// A command that has not ended yet.
+struct Running {
+    item: Value,
+    id: ItemId,
+    at: Millis,
+    turn_id: TurnId,
+    native_turn: String,
+    /// The subagent thread that runs it.
+    child: Option<String>,
+    process: Option<String>,
+    /// Its turn completed and it goes on.
+    over: bool,
+    stopped: bool,
 }
 
 /// A context compaction in progress: its row, the context size before it and, once Codex counts
@@ -222,6 +243,19 @@ pub struct Translator {
     children: HashMap<String, Subagent>,
     /// Notifications and requests of threads no item has named yet.
     strays: HashMap<String, Vec<Value>>,
+    /// The commands Codex started and did not end, by the key of their row.
+    commands: HashMap<String, Running>,
+    compaction_config: CompactionConfig,
+}
+
+/// How Codex is told to compact beside the turn.
+#[derive(Clone, Copy, Default)]
+struct CompactionConfig {
+    wanted: bool,
+    /// This Codex takes a threshold.
+    threshold: bool,
+    /// The user set no limit of their own.
+    default_limit: bool,
 }
 
 /// A subagent thread of a `collabAgentToolCall`.
@@ -316,6 +350,11 @@ impl Translator {
                 })
                 .collect(),
             strays: HashMap::new(),
+            commands: HashMap::new(),
+            compaction_config: CompactionConfig {
+                wanted: config.background_compaction,
+                ..Default::default()
+            },
         }
     }
 
@@ -472,6 +511,9 @@ impl Translator {
                 self.names_messages = result["userAgent"]
                     .as_str()
                     .is_some_and(wire::names_messages);
+                self.compaction_config.threshold = result["userAgent"]
+                    .as_str()
+                    .is_some_and(wire::takes_compaction_threshold);
                 out.push(Action::Write(json!({ "method": "initialized" })));
                 out.push(self.call(
                     "config/read",
@@ -484,6 +526,16 @@ impl Translator {
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
+                let compaction = &mut self.compaction_config;
+                compaction.default_limit = error.is_none()
+                    && result["config"].is_object()
+                    && result["config"]["model_auto_compact_token_limit"].is_null();
+                if compaction.wanted {
+                    wire::compact_in_background(
+                        &mut self.config,
+                        compaction.threshold && compaction.default_limit,
+                    );
+                }
                 let open = self.open();
                 out.push(open);
             }
@@ -728,6 +780,26 @@ impl Translator {
                         turn_id,
                         text: text.to_owned(),
                     }));
+                }
+            }
+            Pending::Terminals {
+                native_turn,
+                mut live,
+            } => {
+                // Codex builds without the method keep their rows as they are.
+                if error.is_some() {
+                    return out;
+                }
+                live.extend(
+                    result["data"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|t| t["processId"].as_str().map(str::to_owned)),
+                );
+                match result["nextCursor"].as_str() {
+                    Some(cursor) => out.push(self.list_terminals(native_turn, live, Some(cursor))),
+                    None => out.extend(self.settle_exited(&native_turn, &live)),
                 }
             }
             Pending::Control(key) => out.push(Action::ControlReply {
@@ -1090,7 +1162,179 @@ impl Translator {
             )),
             None => self.interrupt_early = true,
         }
+        out.extend(self.stop_commands(None));
         out
+    }
+
+    /// Stops what goes on after the thread's turns: its commands, and those of the subagents
+    /// `of` alone when given.
+    pub fn stop_commands(&mut self, of: Option<&[String]>) -> Vec<Action> {
+        let own = self.native_thread.clone().unwrap_or_default();
+        let mut writes = Vec::new();
+        let mut rows = Vec::new();
+        for command in self.commands.values_mut().filter(|c| !c.stopped) {
+            let wanted = of.is_none_or(|of| command.child.as_ref().is_some_and(|c| of.contains(c)));
+            if !wanted {
+                continue;
+            }
+            command.stopped = true;
+            if let Some(process) = &command.process {
+                let thread = command.child.as_ref().unwrap_or(&own);
+                writes.push(json!({ "threadId": thread, "processId": process }));
+            }
+            if command.over {
+                rows.push(self::command_row_of(command, Some("Stopped.")));
+            }
+        }
+        let mut out: Vec<Action> = writes
+            .into_iter()
+            .map(|params| {
+                self.call(
+                    "thread/backgroundTerminals/terminate",
+                    params,
+                    Pending::Ignore,
+                )
+            })
+            .collect();
+        out.extend(rows.into_iter().map(|row| self.row(row)));
+        out
+    }
+
+    fn row(&self, (id, at, turn_id, kind): Row) -> Action {
+        Action::Out(SessionOutput::Item(Item {
+            id,
+            thread_id: self.thread_id.clone(),
+            turn_id,
+            kind,
+            created_at: at,
+        }))
+    }
+
+    /// Follows a command from its first report to its last.
+    fn track_command(
+        &mut self,
+        item: &Value,
+        native_turn: &Value,
+        child: Option<&str>,
+        done: bool,
+    ) {
+        if item["type"] != "commandExecution" {
+            return;
+        }
+        let Some(key) = item["id"].as_str() else {
+            return;
+        };
+        if done || item["status"] != "inProgress" {
+            self.commands.remove(key);
+            return;
+        }
+        let Some(slot) = self.items.get(key) else {
+            return;
+        };
+        let command = Running {
+            item: item.clone(),
+            id: slot.id.clone(),
+            at: slot.at,
+            turn_id: self.turn.clone().unwrap_or_default(),
+            native_turn: native_turn.as_str().unwrap_or_default().to_owned(),
+            child: child.map(str::to_owned),
+            process: item["processId"].as_str().map(str::to_owned),
+            over: false,
+            stopped: false,
+        };
+        self.commands.insert(key.to_owned(), command);
+    }
+
+    /// The commands a completed turn leaves running: their rows say so, and Codex is asked which
+    /// are really alive, since it can end a turn without ending a command whose shell exited
+    /// (openai/codex#53488).
+    fn leave_running(&mut self, native_turn: &str) -> Vec<Action> {
+        let mut rows = Vec::new();
+        for command in self.commands.values_mut() {
+            if command.child.is_none() && !command.over && command.native_turn == native_turn {
+                command.over = true;
+                rows.push(command_row_of(command, Some(ItemKind::RUNS_IN_BACKGROUND)));
+            }
+        }
+        if rows.is_empty() {
+            return vec![];
+        }
+        let mut out: Vec<Action> = rows.into_iter().map(|row| self.row(row)).collect();
+        out.push(self.list_terminals(native_turn.to_owned(), HashSet::new(), None));
+        out
+    }
+
+    fn list_terminals(
+        &mut self,
+        native_turn: String,
+        live: HashSet<String>,
+        cursor: Option<&str>,
+    ) -> Action {
+        let mut params = json!({ "threadId": self.native_thread });
+        if let Some(cursor) = cursor {
+            params["cursor"] = json!(cursor);
+        }
+        self.call(
+            "thread/backgroundTerminals/list",
+            params,
+            Pending::Terminals { native_turn, live },
+        )
+    }
+
+    /// The commands of `native_turn` that are not alive ended without a word on how. A late
+    /// report still counts.
+    fn settle_exited(&self, native_turn: &str, live: &HashSet<String>) -> Vec<Action> {
+        // A command whose process Codex never named may own any terminal nobody claims.
+        let claimed: HashSet<&String> = self
+            .commands
+            .values()
+            .filter_map(|c| c.process.as_ref())
+            .collect();
+        let unclaimed = live.iter().any(|p| !claimed.contains(p));
+        self.commands
+            .values()
+            .filter(|c| c.over && !c.stopped && c.native_turn == native_turn)
+            .filter(|c| match &c.process {
+                Some(process) => !live.contains(process),
+                None => !unclaimed,
+            })
+            .map(|c| {
+                self.row(command_row_of(
+                    c,
+                    Some("Ended. Codex did not report a result."),
+                ))
+            })
+            .collect()
+    }
+
+    /// News of a command whose turn is over. `true` when `p` was about one.
+    fn late_command(&mut self, p: &Value, done: bool, out: &mut Vec<Action>) -> bool {
+        let Some(key) = p["item"]["id"].as_str() else {
+            return false;
+        };
+        if !self.commands.get(key).is_some_and(|c| c.over) {
+            return false;
+        }
+        if !done && p["item"]["status"] == "inProgress" {
+            return true;
+        }
+        if let Some(mut command) = self.commands.remove(key) {
+            command.item = p["item"].clone();
+            out.push(self.row(command_row_of(&command, None)));
+            if !command.stopped {
+                out.push(Action::Out(command_news(&command.item)));
+            }
+        }
+        true
+    }
+
+    /// The process is gone, and the commands that went on in it.
+    fn end_commands(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.commands)
+            .into_values()
+            .filter(|c| c.over && !c.stopped)
+            .map(|c| self.row(command_row_of(&c, Some("Ended when Codex stopped."))))
+            .collect()
     }
 
     /// Stops one subagent, by the call that runs it, with the subagents it started.
@@ -1117,6 +1361,7 @@ impl Translator {
         }
         let mut out = self.settle_requests(Some(&family));
         out.extend(self.stop_children(&family));
+        out.extend(self.stop_commands(Some(&family)));
         out
     }
 
@@ -1153,6 +1398,7 @@ impl Translator {
             }
             self.finish_child(&thread, status.clone(), None, &mut out);
         }
+        out.extend(self.end_commands());
         out
     }
 
@@ -1466,6 +1712,12 @@ impl Translator {
                     }));
                     return out;
                 }
+                if status == TurnStatus::Completed {
+                    out.extend(self.leave_running(id));
+                } else {
+                    self.commands
+                        .retain(|_, c| c.over || c.child.is_some() || c.native_turn != id);
+                }
                 // A turn that ends while its goal is still being activated may be continued too.
                 if status == TurnStatus::Completed && (self.goal_active() || self.goal_busy) {
                     // Codex may start the goal's next turn: wait for it.
@@ -1489,11 +1741,12 @@ impl Translator {
                 }
             }
             "item/started" | "item/completed" => {
-                if !self.mine(p) {
+                let done = method == "item/completed";
+                if self.late_command(p, done, &mut out) || !self.mine(p) {
                     return out;
                 }
-                let done = method == "item/completed";
                 self.on_item(&p["item"], done, None, now, &mut out);
+                self.track_command(&p["item"], &p["turnId"], None, done);
             }
             "item/agentMessage/delta" => {
                 if !self.mine(p) {
@@ -1520,6 +1773,18 @@ impl Translator {
                 }
             }
             "item/commandExecution/outputDelta" => {
+                if let Some(command) = p["itemId"]
+                    .as_str()
+                    .and_then(|id| self.commands.get(id))
+                    .filter(|c| c.over)
+                {
+                    out.push(Action::Out(SessionOutput::OutputDelta {
+                        turn_id: command.turn_id.clone(),
+                        item_id: command.id.clone(),
+                        text: p["delta"].as_str().unwrap_or_default().to_owned(),
+                    }));
+                    return out;
+                }
                 if !self.mine(p) {
                     return out;
                 }
@@ -1673,6 +1938,84 @@ impl Translator {
                     "prompt": wire::SUGGESTION_PROMPT, "effort": "low" }),
             Pending::Sample(turn_id),
         )]
+    }
+}
+
+/// An item's id, time, turn and content.
+type Row = (ItemId, Millis, TurnId, ItemKind);
+
+/// A command as its row; without an output while it runs.
+fn command_kind(item: &Value, done: bool) -> ItemKind {
+    let status = item["status"].as_str().unwrap_or_default();
+    let exit = item["exitCode"].as_i64();
+    let finished = done || status != "inProgress";
+    ItemKind::ToolCall {
+        call_id: item["id"].as_str().unwrap_or_default().to_owned(),
+        name: "Bash".into(),
+        input: json!({ "command": item["command"], "cwd": item["cwd"] }),
+        output: finished.then(|| {
+            let text = item["aggregatedOutput"].as_str().unwrap_or_default();
+            if text.is_empty() && status == "declined" {
+                "Declined.".to_owned()
+            } else {
+                text.to_owned()
+            }
+        }),
+        is_error: matches!(status, "failed" | "declined") || exit.is_some_and(|c| c != 0),
+    }
+}
+
+/// The row of a command that outlived its turn, saying `instead` where it has no output.
+fn command_row_of(command: &Running, instead: Option<&str>) -> Row {
+    let mut kind = command_kind(&command.item, instead.is_none());
+    if let ItemKind::ToolCall { input, output, .. } = &mut kind {
+        input["run_in_background"] = json!(true);
+        if let Some(text) = instead {
+            *output = Some(text.to_owned());
+        }
+    }
+    (
+        command.id.clone(),
+        command.at,
+        command.turn_id.clone(),
+        kind,
+    )
+}
+
+/// What a thread is told of a command that ended after its turn (T3's
+/// `codexBackgroundCommandDetail`).
+fn command_news(item: &Value) -> SessionOutput {
+    let command = item["command"].as_str().unwrap_or_default();
+    let exit = item["exitCode"].as_i64();
+    let code = exit.map_or_else(String::new, |c| format!(" (exit {c})"));
+    let mut shown: String = command.chars().take(200).collect();
+    if shown.len() < command.len() {
+        shown.push_str("...");
+    }
+    let mut text = format!("Background command completed{code}: {shown}");
+    let output = item["aggregatedOutput"]
+        .as_str()
+        .unwrap_or_default()
+        .trim_end();
+    if !output.is_empty() {
+        let skip = output.chars().count().saturating_sub(1_000);
+        let tail: String = output.chars().skip(skip).collect();
+        let more = if skip > 0 { "..." } else { "" };
+        text.push_str(&format!("\n\nOutput tail:\n{more}{tail}"));
+    }
+    let (outcome, verb) = match exit {
+        Some(0) => ("completed", "finished"),
+        Some(_) => ("failed", "failed"),
+        None => ("updated", "finished"),
+    };
+    let label = report_label(command).map_or_else(String::new, |l| format!(" \"{l}\""));
+    SessionOutput::BackgroundResult {
+        text,
+        notification: Notification {
+            outcome: outcome.into(),
+            summary: format!("Command{label} {verb}{code}"),
+            pull_requests: Vec::new(),
+        },
     }
 }
 
@@ -1933,30 +2276,8 @@ impl Translator {
                 ));
             }
             "commandExecution" => {
-                let finished = done || status != "inProgress";
-                let exit = item["exitCode"].as_i64();
-                let failed =
-                    matches!(status, "failed" | "declined") || exit.is_some_and(|c| c != 0);
-                let output = finished.then(|| {
-                    let text = item["aggregatedOutput"].as_str().unwrap_or_default();
-                    if text.is_empty() && status == "declined" {
-                        "Declined.".to_owned()
-                    } else {
-                        text.to_owned()
-                    }
-                });
                 let (id, at) = self.slot(native, now);
-                out.push(self.item(
-                    ItemKind::ToolCall {
-                        call_id: native.to_owned(),
-                        name: "Bash".into(),
-                        input: json!({ "command": item["command"], "cwd": item["cwd"] }),
-                        output,
-                        is_error: failed,
-                    },
-                    id,
-                    at,
-                ));
+                out.push(self.item(command_kind(item, done), id, at));
             }
             "fileChange" => {
                 let finished = done || status != "inProgress";
@@ -2360,6 +2681,12 @@ impl Translator {
         now: Millis,
         out: &mut Vec<Action>,
     ) {
+        // Its commands can end after it; only Stop still needs to know them.
+        if method == "item/completed"
+            && let Some(native) = p["item"]["id"].as_str()
+        {
+            self.commands.remove(&format!("{thread}/{native}"));
+        }
         if method == "turn/started" {
             let Some(child) = self.children.get_mut(thread) else {
                 return;
@@ -2429,6 +2756,12 @@ impl Translator {
                     Some(thread),
                     now,
                     &mut inner,
+                );
+                self.track_command(
+                    &item,
+                    &p["turnId"],
+                    Some(thread),
+                    method == "item/completed",
                 );
                 for action in inner {
                     let made = match action {
@@ -3204,6 +3537,10 @@ async fn run(
                         s.apply(actions).await;
                     }
                 }
+                Some(SessionInput::StopBackground) => {
+                    let actions = s.tr.stop_commands(None);
+                    s.apply(actions).await;
+                }
                 Some(SessionInput::InterruptSubagent { tool_use_id }) => {
                     let actions = s.tr.interrupt_child(&tool_use_id);
                     s.apply(actions).await;
@@ -3327,6 +3664,7 @@ mod tests {
             folders: Default::default(),
             prompt_suggestions: true,
             subagents: Default::default(),
+            background_compaction: false,
         }
     }
 

@@ -45,7 +45,7 @@ pub(crate) fn requeue_steer(
         .items
         .get(item_id)
         .ok_or_else(|| CommandError::NotFound(format!("item {item_id}")))?;
-    let ItemKind::UserMessage { text } = &item.kind else {
+    let (ItemKind::UserMessage { text } | ItemKind::NoticeMessage { text, .. }) = &item.kind else {
         return Err(CommandError::Invalid(format!(
             "item {item_id} is no message"
         )));

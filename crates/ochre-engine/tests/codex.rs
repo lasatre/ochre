@@ -1217,6 +1217,21 @@ impl Env {
         found
     }
 
+    /// A second engine over the same data, as after a restart.
+    async fn reopen(self) -> Env {
+        let ochre = Ochre::open(Config {
+            home: self._dirs.0.path().to_path_buf(),
+            claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+            opencode_binary: None,
+            gh_binary: None,
+            glab_binary: None,
+            mcp_port: 0,
+        })
+        .await
+        .unwrap();
+        Env { ochre, ..self }
+    }
+
     async fn request_of(&self, thread: &ThreadId) -> Request {
         self.until("a request", |e| {
             !e.ochre.pending_requests(Some(thread)).is_empty()
@@ -1449,21 +1464,7 @@ async fn a_restart_ends_a_working_subagent_and_the_next_session_takes_it_up_agai
     let e = env().await;
     let (thread, _) = e.launch("background:wait").await;
     let child = e.subagents(&thread).pop().unwrap().id;
-    let home = e._dirs.0.path().to_path_buf();
-    let reopened = Ochre::open(Config {
-        home,
-        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
-        opencode_binary: None,
-        gh_binary: None,
-        glab_binary: None,
-        mcp_port: 0,
-    })
-    .await
-    .unwrap();
-    let e = Env {
-        ochre: reopened,
-        ..e
-    };
+    let e = e.reopen().await;
     assert!(matches!(
         e.last_turn(&child).status,
         TurnStatus::Failed { .. }
@@ -1512,21 +1513,7 @@ async fn a_question_codex_does_not_wait_on_is_answered_with_a_message() {
     assert_eq!(activity, ThreadActivity::Idle);
     assert_eq!(e.texts(&thread), ["going on meanwhile"]);
     aside(&e, &thread);
-    let home = e._dirs.0.path().to_path_buf();
-    let reopened = Ochre::open(Config {
-        home,
-        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
-        opencode_binary: None,
-        gh_binary: None,
-        glab_binary: None,
-        mcp_port: 0,
-    })
-    .await
-    .unwrap();
-    let e = Env {
-        ochre: reopened,
-        ..e
-    };
+    let e = e.reopen().await;
     let request = aside(&e, &thread);
     answer(&e, &request, "dev").await;
     e.ochre.wait(&thread, WAIT).await.unwrap();
@@ -1608,4 +1595,124 @@ async fn an_mcp_server_that_needs_a_sign_in_says_so_and_can_be_signed_in() {
     e.ochre.disconnect_session(&thread).await.unwrap();
     let refused = e.ochre.mcp_sign_in(&thread, "linear").await.unwrap_err();
     assert!(refused.to_string().contains("Codex is not running"));
+}
+
+#[tokio::test]
+async fn a_command_that_outlives_its_turn_reports_when_it_ends() {
+    let e = env().await;
+    let mut rx = e.ochre.subscribe();
+    let (thread, activity) = e.launch("bg:npm run dev").await;
+    assert_eq!(activity, ThreadActivity::Idle);
+    let row = e.tools(&thread).pop().unwrap();
+    assert_eq!(row.1["command"], "npm run dev");
+    assert_eq!(row.2.as_deref(), Some(ItemKind::RUNS_IN_BACKGROUND));
+    assert!(!row.3);
+    e.until("Codex names what is alive", |e| {
+        e.sends("thread/backgroundTerminals/list") == 1
+    })
+    .await;
+    // A second one: Codex names them a page at a time, and both stay.
+    e.send(&thread, "bg:cargo watch").await;
+    e.until("both pages", |e| {
+        e.sends("thread/backgroundTerminals/list") == 3
+    })
+    .await;
+    e.send(&thread, "release").await;
+    let told = |e: &Env, command: &str| {
+        let news = format!("Background command completed (exit 0): {command}");
+        e.ochre.read(|s| {
+            s.items_of(&thread)
+                .filter(|i| {
+                    matches!(&i.kind, ItemKind::UserMessage { text } if text.starts_with(&news))
+                })
+                .count()
+        })
+    };
+    e.until("both are told", |e| {
+        told(e, "npm run dev") == 1
+            && told(e, "cargo watch") == 1
+            && e.ochre.read(|s| s.activity(&thread)) == ThreadActivity::Idle
+    })
+    .await;
+    for (_, _, output, failed) in e.tools(&thread) {
+        assert_eq!(output.as_deref(), Some("listening\nserved 3 requests\n"));
+        assert!(!failed);
+    }
+    let notices: Vec<String> = e.ochre.read(|s| {
+        s.turns_of(&thread)
+            .filter_map(|t| Some(t.notification.as_ref()?.summary.clone()))
+            .collect()
+    });
+    assert!(
+        notices.contains(&"Command \"npm run dev\" finished (exit 0)".to_owned()),
+        "{notices:?}"
+    );
+    let mut streamed = 0;
+    while let Ok(update) = rx.try_recv() {
+        streamed += usize::from(matches!(update, ochre_engine::Update::OutputDelta { .. }));
+    }
+    assert_eq!(streamed, 2);
+}
+
+#[tokio::test]
+async fn a_stop_ends_background_commands_and_a_lost_one_is_not_left_running() {
+    let e = env().await;
+    // Codex ended the turn without saying that this one's shell had exited.
+    let (thread, _) = e.launch("bg-gone:sleep 1").await;
+    e.until("the row settles", |e| {
+        e.tools(&thread)[0].2.as_deref() == Some("Ended. Codex did not report a result.")
+    })
+    .await;
+    // Stop on the idle thread reaches the command, and nobody is woken by its end.
+    e.send(&thread, "bg:npm run dev").await;
+    e.ochre.interrupt(&thread).await.unwrap();
+    e.until("Codex ends it", |e| {
+        e.tools(&thread)[1].2.as_deref() == Some("cut off\n")
+    })
+    .await;
+    e.send(&thread, "hello").await;
+    assert_eq!(e.ochre.read(|s| s.turns_of(&thread).count()), 3);
+}
+
+#[tokio::test]
+async fn a_background_command_ends_with_codex_and_with_ochre() {
+    let e = env().await;
+    let (thread, _) = e.launch("bg:npm run dev").await;
+    e.ochre.disconnect_session(&thread).await.unwrap();
+    e.until("the row says so", |e| {
+        e.tools(&thread)[0].2.as_deref() == Some("Ended when Codex stopped.")
+    })
+    .await;
+    e.send(&thread, "bg:npm start").await;
+    let e = e.reopen().await;
+    assert_eq!(
+        e.tools(&thread)[1].2.as_deref(),
+        Some("Ended when Ochre stopped.")
+    );
+}
+
+#[tokio::test]
+async fn background_compaction_is_asked_for_when_the_lab_is_on() {
+    for (version, wanted) in [
+        ("0.162.0", serde_json::json!(true)),
+        (
+            "0.170.0",
+            serde_json::json!({ "enabled": true, "model_async_compact_threshold_percent": 85 }),
+        ),
+    ] {
+        let e = env_with(&[("OCHRE_FAKE_CODEX_VERSION", version)]).await;
+        e.launch("hi").await;
+        let opened = |e: &Env| {
+            let sent = e.sent();
+            let last = sent.iter().rev().find(|(m, _)| m == "thread/start");
+            last.unwrap().1["config"].clone()
+        };
+        assert!(opened(&e).get("features.async_compaction").is_none());
+        let mut settings = e.ochre.settings();
+        settings.background_compaction = true;
+        e.ochre.update_settings(settings).unwrap();
+        e.launch("hi").await;
+        assert_eq!(opened(&e)["features.async_compaction"], wanted);
+        assert_eq!(opened(&e)["suppress_unstable_features_warning"], true);
+    }
 }

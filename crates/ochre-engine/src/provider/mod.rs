@@ -70,6 +70,8 @@ pub struct SessionConfig {
     pub goal: Option<ochre_core::ProviderGoal>,
     /// The subagents earlier sessions of the thread started (Codex).
     pub subagents: Vec<codex::KnownSubagent>,
+    /// Compact beside the turn instead of stopping it (Codex; T3's Labs setting).
+    pub background_compaction: bool,
 }
 
 /// The notes MCP apps left for the agent (`ui/update-model-context`), read by the session each
@@ -147,6 +149,8 @@ pub enum SessionInput {
         native_id: String,
         decision: RequestDecision,
     },
+    /// Stops the commands that went on after the thread's turns (Codex).
+    StopBackground,
     /// Stops one of the provider's own subagents, by the call that runs it (Codex).
     InterruptSubagent {
         tool_use_id: String,
@@ -594,6 +598,7 @@ mod checkpoint_tests {
             attachments: std::env::temp_dir(),
             skills: Vec::new(),
             subagents: Default::default(),
+            background_compaction: false,
             tools: Default::default(),
             checkpoints,
             app_context: Default::default(),

@@ -363,6 +363,9 @@ fn run_status_text(status: &TurnStatus) -> Option<String> {
 /// items as text; reasoning, compactions and secret cards are not history.
 pub fn historical_message(item: &Item, turn: &Turn) -> Option<HistoricalMessage> {
     let (role, kind, status, text) = match &item.kind {
+        ItemKind::NoticeMessage { text, .. } => {
+            (MessageRole::User, "user_message", "completed", text.clone())
+        }
         ItemKind::UserMessage { text } => (
             MessageRole::User,
             "user_message",
@@ -1360,6 +1363,7 @@ pub fn read_item_text(item: &Item, offset: usize, max_chars: usize) -> (Item, Op
     let mut item = item.clone();
     let next = match &mut item.kind {
         ItemKind::UserMessage { text }
+        | ItemKind::NoticeMessage { text, .. }
         | ItemKind::AssistantText { text }
         | ItemKind::Reasoning { text } => {
             let (part, next) = cut(text);

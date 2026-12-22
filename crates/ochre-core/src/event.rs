@@ -84,6 +84,9 @@ pub enum Command {
         /// A person steers: it closes the secret card the agent waits on. An agent or a
         /// schedule leaves the card open, and is refused while the turn waits on a question.
         by_user: bool,
+        /// Ochre's own news, shown as such.
+        #[serde(default)]
+        notification: Option<Notification>,
     },
     /// Sends a steer the agent never read as a message of its own, ahead of the queue. `held`
     /// leaves it for the user to resume.

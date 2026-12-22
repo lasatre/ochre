@@ -272,6 +272,7 @@ impl Ochre {
                     .map(|c| c.id.clone())
                     .collect()
             });
+            self.stop_background(&thread);
             pending.extend(self.working_subagents(&thread));
             for child in children {
                 if self.read(|s| s.open_turn(&child).is_some()) {

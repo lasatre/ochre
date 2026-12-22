@@ -130,6 +130,7 @@ fn claude(v: &Value, out: &mut Vec<Record>) {
         speed,
         model_calls: 1,
         dedupe: key.clone(),
+        tier_turn: None,
     });
     for (i, it) in usage["iterations"]
         .as_array()
@@ -155,6 +156,7 @@ fn claude(v: &Value, out: &mut Vec<Record>) {
             speed,
             model_calls: 1,
             dedupe: key.as_ref().map(|k| format!("{k}:advisor:{i}")),
+            tier_turn: None,
         });
     }
 }
@@ -233,6 +235,7 @@ fn pi(s: &mut PiState, v: &Value, out: &mut Vec<Record>) {
         reported_cost: cost,
         speed: Speed::Standard,
         model_calls: 1,
+        tier_turn: None,
     });
 }
 
@@ -313,6 +316,7 @@ fn muse(v: &Value, out: &mut Vec<Record>) {
             ])
             .to_string(),
         ),
+        tier_turn: None,
     });
 }
 
@@ -386,8 +390,14 @@ impl Tok {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CodexState {
     session: String,
+    /// The turn the requests belong to, and whether OpenAI serves it.
+    turn: String,
+    openai: bool,
+    /// The log says its service tier; older Codex versions did not.
+    says_tier: bool,
     model: String,
     speed: Speed,
     started: bool,
@@ -420,6 +430,8 @@ fn codex(s: &mut CodexState, v: &Value, out: &mut Vec<Record>, malformed: &mut u
             speed: s.speed,
             model_calls: 1,
             dedupe: key,
+            tier_turn: (!s.says_tier && s.openai && !s.session.is_empty() && !s.turn.is_empty())
+                .then(|| s.turn.clone()),
         });
     };
     match v["type"].as_str().unwrap_or_default() {
@@ -430,12 +442,16 @@ fn codex(s: &mut CodexState, v: &Value, out: &mut Vec<Record>, malformed: &mut u
                 .or(p["session_id"].as_str())
                 .unwrap_or_default()
                 .to_owned();
+            s.openai = p["model_provider"] == "openai";
             s.forked = p["forked_from_id"].is_string()
                 || p["source"]["subagent"]["thread_spawn"]["parent_thread_id"].is_string();
         }
         "turn_context" => {
+            // A context that names no model does not say which turn the carried one is for.
+            s.turn.clear();
             if let Some(m) = p["model"].as_str().filter(|m| !m.is_empty()) {
                 s.model = m.to_owned();
+                s.turn = p["turn_id"].as_str().unwrap_or_default().to_owned();
             }
             s.ledger = false;
             s.unreported.clear();
@@ -462,6 +478,7 @@ fn codex(s: &mut CodexState, v: &Value, out: &mut Vec<Record>, malformed: &mut u
         }
         "event_msg" => match p["type"].as_str().unwrap_or_default() {
             "thread_settings_applied" => {
+                s.says_tier = true;
                 s.speed = match p["thread_settings"]["service_tier"].as_str() {
                     Some("priority" | "fast") => Speed::Fast,
                     Some("ultrafast") => Speed::Ultrafast,
@@ -630,6 +647,7 @@ fn grok(v: &Value, out: &mut Vec<Record>) {
             speed: Speed::Standard,
             model_calls: calls.max(1) as u32,
             dedupe: prompt.map(|p| format!("{session}:{p}:{ts}:{model}")),
+            tier_turn: None,
         });
     }
 }
@@ -801,6 +819,7 @@ pub fn opencode_db(path: &std::path::Path, since_ms: i64) -> Result<Vec<Record>,
                 speed: Speed::Standard,
                 model_calls: 1,
                 dedupe: Some(format!("opencode:{key}")),
+                tier_turn: None,
             });
         }
     }

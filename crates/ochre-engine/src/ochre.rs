@@ -1849,6 +1849,7 @@ impl Ochre {
                 } else {
                     Vec::new()
                 },
+                background_compaction: self.settings().background_compaction,
             },
             self.inner.outputs.clone(),
         )
@@ -3549,7 +3550,15 @@ impl Ochre {
         for thread_id in subagents {
             self.dispatch(Command::Interrupt { thread_id }).await?;
         }
+        self.stop_background(thread_id);
         Ok(())
+    }
+
+    /// Stops the commands a thread's agent left running after its turns (Codex).
+    pub(crate) fn stop_background(&self, thread_id: &ThreadId) {
+        if let Some(tx) = self.session_sender(thread_id) {
+            let _ = tx.send(SessionInput::StopBackground);
+        }
     }
 
     pub fn pending_requests(&self, thread_id: Option<&ThreadId>) -> Vec<Request> {

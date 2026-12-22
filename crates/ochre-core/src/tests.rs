@@ -899,6 +899,7 @@ fn queued_messages_steer_start_or_cancel() {
             item_id: ItemId::new(),
             text: "also".into(),
             by_user: true,
+            notification: None,
         },
     );
     assert!(matches!(&d.effects[..], [Effect::SteerTurn { .. }]));
@@ -917,6 +918,7 @@ fn queued_messages_steer_start_or_cancel() {
                 item_id: ItemId::new(),
                 text: "late".into(),
                 by_user: true,
+                notification: None,
             },
             0
         )

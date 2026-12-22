@@ -612,6 +612,7 @@ mod tests {
             speed,
             model_calls: 1,
             dedupe: None,
+            tier_turn: None,
         }
     }
 
