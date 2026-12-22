@@ -33,10 +33,14 @@ if not os.path.exists(base):
     sys.exit(0)
 tree = open(base, encoding="utf-8").read()
 keys = [k for k, shown in KEYS.items() if f'"key": "{shown}"' in tree]
-if not keys:
-    sys.exit(0)
+# A branch button has its key only once the host named the branch (`OCHRE_UI_SETTLE_MARKS`).
+keys += [k for k in ("branch-trigger", "details-branch") if f'"key": "{k}"' in tree]
 data = json.load(open(script, encoding="utf-8"))
 events = data["events"]
+# A tap on a branch button waits for it too.
+for e in events:
+    if e.get("type") == "tap" and e.get("key") in ("branch-trigger", "details-branch"):
+        e.setdefault("wait_s", 30)
 at = None
 for i, e in enumerate(events):
     if e.get("type") == "mark" and e.get("name") == mark and mark:

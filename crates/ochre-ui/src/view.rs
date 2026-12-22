@@ -18,18 +18,35 @@ use crate::app::AppState;
 use crate::composer::{Pane, act, act_key, act_tx};
 use crate::{diff_view, icons, terminal_view, theme};
 
-static SETTLE_MARKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Settle {
+    #[default]
+    Off,
+    Keys,
+    Rows,
+}
+
+static SETTLE_MARKS: std::sync::OnceLock<Settle> = std::sync::OnceLock::new();
 
 /// `OCHRE_UI_SETTLE_MARKS=1` gives the latest turn's empty changed-files row a child keyed
 /// `diff-settled`. A headless script can wait on a key but not on a row that stays empty, so it
 /// cannot otherwise tell "the host said nothing changed" from "the host has not answered yet" (the
-/// row, and its diff, arrive a moment after the turn is over). The first call decides.
+/// row, and its diff, arrive a moment after the turn is over). `1` and `keys` also hold back a
+/// branch button's key until the host has named the branch. The first call decides.
 pub(crate) fn pin_settle_marks(text: Option<String>) {
-    let _ = SETTLE_MARKS.get_or_init(|| text.as_deref() == Some("1"));
+    let _ = SETTLE_MARKS.get_or_init(|| match text.as_deref() {
+        Some("1") => Settle::Rows,
+        Some("keys") => Settle::Keys,
+        _ => Settle::Off,
+    });
 }
 
 fn settle_marks() -> bool {
-    SETTLE_MARKS.get().copied().unwrap_or(false)
+    SETTLE_MARKS.get() == Some(&Settle::Rows)
+}
+
+pub(crate) fn settle_keys() -> bool {
+    !matches!(SETTLE_MARKS.get(), None | Some(Settle::Off))
 }
 
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {

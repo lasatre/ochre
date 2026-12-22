@@ -255,6 +255,19 @@ impl AppState {
         )
     }
 
+    /// The key of a branch button. A script that waits for its answer (`OCHRE_UI_SETTLE_MARKS`)
+    /// finds the button only once it names the branch.
+    fn branch_button_key(&self, anchor: Anchor) -> &'static str {
+        let answered = self
+            .refs
+            .as_ref()
+            .is_some_and(|r| !matches!(r.load, RefLoad::Loading));
+        if crate::view::settle_keys() && !answered {
+            return "branch-loading";
+        }
+        anchor.key()
+    }
+
     pub(crate) fn ref_scope(&self) -> Option<RefScope> {
         match (&self.thread, &self.draft_project) {
             (Some(t), _) => Some(RefScope {
@@ -649,26 +662,31 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
         }
         let branch = state.branch_label();
         strip = strip.child(
-            strip_control(kit, "branch-trigger", branch.clone(), &icons::GIT_BRANCH)
-                .label(t!("Branch: {branch}", branch = branch))
-                .fill(
-                    if state
-                        .branch_picker
-                        .as_ref()
-                        .is_some_and(|p| p.anchor == Anchor::Strip)
-                    {
-                        kit.c.hover
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                )
-                .opacity(if state.branch_busy { 0.64 } else { 1.0 })
-                .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
-                    if !state.branch_busy {
-                        state.open_branch_picker(Anchor::Strip, tx);
-                    }
-                })
-                .on_secondary_press(copy_branch_menu(state.listed_branch())),
+            strip_control(
+                kit,
+                state.branch_button_key(Anchor::Strip),
+                branch.clone(),
+                &icons::GIT_BRANCH,
+            )
+            .label(t!("Branch: {branch}", branch = branch))
+            .fill(
+                if state
+                    .branch_picker
+                    .as_ref()
+                    .is_some_and(|p| p.anchor == Anchor::Strip)
+                {
+                    kit.c.hover
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
+            .opacity(if state.branch_busy { 0.64 } else { 1.0 })
+            .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+                if !state.branch_busy {
+                    state.open_branch_picker(Anchor::Strip, tx);
+                }
+            })
+            .on_secondary_press(copy_branch_menu(state.listed_branch())),
         );
     }
     Some(strip)
@@ -701,15 +719,20 @@ fn started_strip(state: &AppState, thread: &ochre_wire::ThreadView, kit: &Kit) -
             )
             .child(el().grow(1.0))
             .child(
-                strip_control(kit, "branch-trigger", branch.clone(), &icons::GIT_BRANCH)
-                    .label(t!("Branch: {branch}", branch = branch))
-                    .opacity(if state.branch_busy { 0.64 } else { 1.0 })
-                    .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
-                        if !state.branch_busy {
-                            state.open_branch_picker(Anchor::Strip, tx);
-                        }
-                    })
-                    .on_secondary_press(copy_branch_menu(state.listed_branch())),
+                strip_control(
+                    kit,
+                    state.branch_button_key(Anchor::Strip),
+                    branch.clone(),
+                    &icons::GIT_BRANCH,
+                )
+                .label(t!("Branch: {branch}", branch = branch))
+                .opacity(if state.branch_busy { 0.64 } else { 1.0 })
+                .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+                    if !state.branch_busy {
+                        state.open_branch_picker(Anchor::Strip, tx);
+                    }
+                })
+                .on_secondary_press(copy_branch_menu(state.listed_branch())),
             ),
     )
 }
@@ -784,7 +807,7 @@ fn details_part(state: &AppState, kit: &Kit, workspace_part: bool) -> Option<El>
         );
     }
     Some(
-        card_row("details-branch")
+        card_row(state.branch_button_key(Anchor::Card))
             .role("button")
             .focusable(true)
             .label(t!("Branch: {branch}", branch = branch))
