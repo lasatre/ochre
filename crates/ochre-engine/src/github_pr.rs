@@ -1227,18 +1227,26 @@ impl Gh {
             "request-changes" => "REQUEST_CHANGES",
             _ => "COMMENT",
         };
-        let comments: Vec<Value> = comments
-            .iter()
-            .map(|c| {
-                // GitHub refuses a range whose start is its end, so a one-line range is one line.
-                let ranged = c.start_line.is_some_and(|s| s != c.line);
-                let mut v =
-                    json!({ "path": c.path, "line": c.line, "side": c.side, "body": c.body });
-                if ranged && let Some(start) = c.start_line {
-                    v["start_line"] = json!(start);
-                    v["start_side"] = json!(c.side);
-                }
-                v
+        // GitHub answers 500 when one review holds two comments at the same position, so those
+        // are sent as one comment.
+        let mut placed: Vec<(Value, String)> = vec![];
+        for c in comments {
+            let mut at = json!({ "path": c.path, "line": c.line, "side": c.side });
+            // GitHub refuses a range whose start is its end, so a one-line range is one line.
+            if let Some(start) = c.start_line.filter(|s| *s != c.line) {
+                at["start_line"] = json!(start);
+                at["start_side"] = json!(c.side);
+            }
+            match placed.iter_mut().find(|(other, _)| *other == at) {
+                Some((_, body)) => *body = format!("{body}\n\n{}", c.body),
+                None => placed.push((at, c.body.clone())),
+            }
+        }
+        let comments: Vec<Value> = placed
+            .into_iter()
+            .map(|(mut at, body)| {
+                at["body"] = json!(body);
+                at
             })
             .collect();
         let mut payload = json!({ "event": event, "body": body, "comments": comments });

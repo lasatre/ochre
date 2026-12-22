@@ -743,3 +743,39 @@ fn checks_are_kept_per_workflow_and_name_with_the_newest_run_winning() {
         ochre_engine::github::CheckStatus::Success
     );
 }
+
+#[test]
+fn comments_on_one_line_are_sent_as_one() {
+    let f = Fake::new(json!({ "pulls": [pr(1, "Review")] }));
+    let at = |line, start_line, body: &str| LineComment {
+        path: "a.rs".into(),
+        line,
+        start_line,
+        side: "RIGHT",
+        old_path: None,
+        other_line: None,
+        body: body.into(),
+    };
+    f.gh.submit_review(
+        "github.com",
+        "o/r",
+        1,
+        "comment",
+        "",
+        &[
+            at(9, None, "One"),
+            at(9, Some(9), "Two"),
+            at(9, Some(7), "Range"),
+        ],
+        None,
+    )
+    .unwrap();
+    let sent = f.state()["submitted_reviews"][0]["review"]["comments"].clone();
+    assert_eq!(
+        sent,
+        json!([
+            { "path": "a.rs", "line": 9, "side": "RIGHT", "body": "One\n\nTwo" },
+            { "path": "a.rs", "line": 9, "side": "RIGHT", "start_line": 7, "start_side": "RIGHT", "body": "Range" },
+        ])
+    );
+}
