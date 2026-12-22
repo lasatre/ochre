@@ -184,6 +184,9 @@ pub struct Translator {
     held_result: Option<String>,
     /// Subagents' own open tool calls: call id to (item, parent tool use id, name, input, time).
     subagent_tools: HashMap<String, (ItemId, String, String, Value, Millis)>,
+    /// The turn is one a background agent's permission request opened: the main agent is idle,
+    /// so no `result` would answer a stop.
+    only_asked: bool,
     /// Claude Code said the conversation to resume is gone.
     missing: bool,
     /// What the session's `init` said Claude Code can do (`capabilities`).
@@ -307,6 +310,14 @@ fn next_goal(current: Option<&ProviderGoal>, v: &Value) -> Option<Option<Provide
     Some(Some(goal))
 }
 
+/// Whether a message is the main agent answering: a turn is running. What Claude Code makes up
+/// itself (`<synthetic>`) does not count.
+fn main_agent_speaks(v: &Value) -> bool {
+    v["parent_tool_use_id"].is_null()
+        && ((v["type"] == "stream_event" && v["event"]["type"] == "message_start")
+            || (v["type"] == "assistant" && v["message"]["model"] != "<synthetic>"))
+}
+
 /// Claude Code's subagent tool (`Agent`, `Task` in older versions).
 fn is_agent_tool(name: &str) -> bool {
     matches!(name, "Agent" | "Task")
@@ -408,6 +419,7 @@ impl Translator {
             awaited: Default::default(),
             held_result: None,
             subagent_tools: HashMap::new(),
+            only_asked: false,
             missing: false,
             capabilities: Default::default(),
             continuation: false,
@@ -537,6 +549,7 @@ impl Translator {
         self.steers.clear();
         self.awaited.clear();
         self.held_result = None;
+        self.only_asked = false;
         self.settled = None;
         self.continuation = false;
         self.turn = Some(turn_id);
@@ -597,6 +610,21 @@ impl Translator {
             return vec![];
         };
         let mut out = vec![];
+        let speaks = main_agent_speaks(&v);
+        if self.turn.is_none()
+            && (speaks
+                || (v["type"] == "control_request" && v["request"]["subtype"] == "can_use_tool"))
+        {
+            // Claude Code goes on by itself: a background command finished, a cron job fired. It
+            // becomes a turn of the thread, without a message.
+            let turn_id = TurnId::new();
+            self.begin_turn(turn_id.clone());
+            self.continuation = true;
+            self.only_asked = !speaks;
+            out.push(Action::Out(SessionOutput::WakeTurn(turn_id)));
+        } else if speaks {
+            self.only_asked = false;
+        }
         match v["type"].as_str().unwrap_or_default() {
             "system" if v["subtype"] == "init" => {
                 if let Some(id) = v["session_id"].as_str() {
@@ -680,6 +708,17 @@ impl Translator {
             self.awaited.clear();
         }
         self.track_goal(&v, &mut out);
+        // Tasks start and finish between turns too.
+        if v["type"] == "system"
+            && let Some(task) = v["task_id"].as_str()
+        {
+            if v["subtype"] == "task_started" {
+                self.background.insert(task.to_owned());
+            } else if v["subtype"] == "task_notification" {
+                self.background.remove(task);
+                self.awaited.remove(task);
+            }
+        }
         let Some(turn_id) = self.turn.clone() else {
             return out;
         };
@@ -687,9 +726,6 @@ impl Translator {
             // T3: a subagent's thread starts with `task_started`; its outcome comes with
             // `task_notification` or its `Agent` call's result.
             "system" if v["subtype"] == "task_started" => {
-                if let Some(task) = v["task_id"].as_str() {
-                    self.background.insert(task.to_owned());
-                }
                 if let Some(call) = v["tool_use_id"].as_str() {
                     if let Some(task) = v["task_id"].as_str() {
                         self.task_calls.insert(task.to_owned(), call.to_owned());
@@ -703,10 +739,6 @@ impl Translator {
                 }
             }
             "system" if v["subtype"] == "task_notification" => {
-                if let Some(task) = v["task_id"].as_str() {
-                    self.background.remove(task);
-                    self.awaited.remove(task);
-                }
                 if let Some(call) = v["task_id"]
                     .as_str()
                     .and_then(|t| self.task_calls.get(t))
@@ -1100,6 +1132,14 @@ impl Translator {
                     }
                 }
             }
+            // T3's `isClaudeEmptyTaskNotificationSuccess`: Claude Code took note of a finished
+            // task. It may come before the turn that answers the task, and ends none.
+            "result"
+                if v["origin"]["kind"] == "task-notification"
+                    && v["subtype"] == "success"
+                    && v["is_error"] != true
+                    && v["num_turns"] == 0
+                    && v["result"] == "" => {}
             // A result before a steer landed is not the end: Claude Code takes the steer as its
             // next turn, which stays part of this one.
             "result" if !self.steers.is_empty() => {
@@ -1409,7 +1449,7 @@ impl Translator {
     }
 
     /// The user stopped the turn: what to tell Claude Code, and the turn when no `result` will
-    /// come to end it, because Claude Code already sent the one that was held.
+    /// come to end it: Claude Code already sent the one that was held, or its main agent is idle.
     pub fn interrupt(&mut self) -> (Vec<Value>, Option<TurnId>) {
         // A steer Claude never read would keep the turn open past its result, and run as a turn
         // of its own after the stop.
@@ -1421,12 +1461,14 @@ impl Translator {
             })
             .collect();
         writes.push(control_request(json!({ "subtype": "interrupt" })));
-        let ended = self
-            .held_result
-            .take()
-            .is_some()
-            .then(|| self.turn.take())
-            .flatten();
+        let answered = self.held_result.take().is_some();
+        let only_asked = std::mem::take(&mut self.only_asked);
+        if only_asked {
+            writes.extend(self.approvals.drain().map(|(id, approval)| {
+                answer(&id, &RequestDecision::Deny { message: None }, approval)
+            }));
+        }
+        let ended = (answered || only_asked).then(|| self.turn.take()).flatten();
         self.awaited.clear();
         (writes, ended)
     }
@@ -1452,7 +1494,7 @@ fn content(
     notes: &[String],
 ) -> Value {
     let expanded = super::attachments::expand(text, attachments, true);
-    let notes = if text.trim_start().starts_with('/') {
+    let notes = if ochre_core::handoff::is_slash_command(text) {
         &[]
     } else {
         notes
@@ -1821,7 +1863,7 @@ async fn run(
                 tr.begin_turn(turn_id.clone());
                 tr.continuation(text.starts_with(crate::RESUME_PROMPT));
                 let (notes, now_offered) = app_notes(&config, &delivered);
-                offered = now_offered.filter(|_| !text.trim_start().starts_with('/'));
+                offered = now_offered.filter(|_| !ochre_core::handoff::is_slash_command(&text));
                 let prompt = crate::models::apply_prompt_effort_prefix(
                     &text,
                     config.model.as_deref(),
@@ -1883,7 +1925,7 @@ async fn run(
                         && write(&mut p.stdin, &steer_message(&text, &uuid, &config.attachments, &skills_now(&tr, &config), &notes)).await.is_err()
                     {
                         hang_up(p);
-                    } else if now_offered.is_some() && !text.trim_start().starts_with('/') {
+                    } else if now_offered.is_some() && !ochre_core::handoff::is_slash_command(&text) {
                         offered = now_offered;
                     }
                 }
@@ -1986,6 +2028,22 @@ async fn run(
                                 config.resume_at = None;
                                 config.fork = false;
                                 send(SessionOutput::SessionId(id));
+                            }
+                            Action::Out(SessionOutput::WakeTurn(turn_id)) => {
+                                send(SessionOutput::WakeTurn(turn_id.clone()));
+                                if let Some(checkpoint) = config
+                                    .checkpoint(&thread_id, &turn_id, CheckpointPhase::Before)
+                                    .await
+                                {
+                                    send(SessionOutput::Checkpoint {
+                                        turn_id: turn_id.clone(),
+                                        phase: CheckpointPhase::Before,
+                                        checkpoint,
+                                    });
+                                }
+                                config
+                                    .folder_checkpoints(&thread_id, &turn_id, CheckpointPhase::Before, &send)
+                                    .await;
                             }
                             Action::Out(o) => send(o),
                             Action::Write(v) => {

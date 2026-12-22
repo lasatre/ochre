@@ -245,6 +245,84 @@ async fn a_thread_whose_conversation_is_gone_goes_on_with_its_history() {
 }
 
 #[tokio::test]
+async fn what_claude_does_by_itself_after_a_turn_is_a_turn() {
+    let e = env().await;
+    let thread = e.launch("later:300").await;
+    assert_eq!(e.last_text(&thread), "started it");
+    let wake = e
+        .until("the turn Claude started", |s| {
+            let turn = s.turns_of(&thread).nth(1)?;
+            (!turn.status.is_open() && turn.checkpoint_after.is_some()).then(|| turn.clone())
+        })
+        .await;
+    assert_eq!(wake.status, TurnStatus::Completed);
+    assert!(wake.continuation && wake.checkpoint_before.is_some());
+    assert_eq!(e.last_text(&thread), "the build finished");
+    e.send(&thread, "thanks").await;
+    assert_eq!(e.last_text(&thread), "echo: thanks [resume-at=none]");
+    assert_eq!(e.turns(&thread).len(), 3);
+}
+
+async fn until_wake(e: &Env, thread: &ThreadId) {
+    e.until("the turn Claude started", |s| {
+        s.turns_of(thread)
+            .nth(1)
+            .filter(|t| t.status == TurnStatus::Running)
+            .map(|_| ())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_message_sent_while_claude_works_by_itself_is_answered() {
+    let e = env().await;
+    let thread = e.launch("later:300:1500").await;
+    until_wake(&e, &thread).await;
+    e.send(&thread, "thanks").await;
+    assert_eq!(e.last_text(&thread), "echo: thanks [resume-at=none]");
+    let turns = e.turns(&thread);
+    assert_eq!(turns.len(), 3);
+    assert!(turns.iter().all(|t| t.status == TurnStatus::Completed));
+
+    let thread = e.launch("later:300:hang").await;
+    until_wake(&e, &thread).await;
+    e.ochre.interrupt(&thread).await.unwrap();
+    e.send(&thread, "after").await;
+    assert_eq!(e.last_text(&thread), "echo: after [resume-at=none]");
+}
+
+fn pending(s: &State, thread: &ThreadId) -> Option<Request> {
+    s.pending_requests(Some(thread)).next().cloned()
+}
+
+#[tokio::test]
+async fn a_background_agents_question_after_the_turn_is_asked() {
+    let e = env().await;
+    let thread = e.launch("later-ask").await;
+    let request = e.until("the request", |s| pending(s, &thread)).await;
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    e.idle(&thread).await;
+    assert_eq!(e.last_text(&thread), "the agent was allowed");
+
+    // Stopping it answers the agent, and the next message is not left waiting for a result.
+    let thread = e.launch("later-ask").await;
+    e.until("the request", |s| pending(s, &thread)).await;
+    e.ochre.interrupt(&thread).await.unwrap();
+    e.until("the refusal", |s| {
+        s.items_of(&thread)
+            .any(|i| matches!(&i.kind, ItemKind::AssistantText { text } if text == "the agent was denied"))
+            .then_some(())
+    })
+    .await;
+    e.idle(&thread).await;
+    e.send(&thread, "after").await;
+    assert_eq!(e.last_text(&thread), "echo: after [resume-at=none]");
+}
+
+#[tokio::test]
 async fn claude_installed_as_an_npm_launcher_starts() {
     let e = env().await;
     let log = e.log_args();
