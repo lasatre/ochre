@@ -1317,6 +1317,8 @@ impl AppState {
         self.host_fs.tell(self.sender.clone(), wake.clone());
         #[cfg(target_arch = "wasm32")]
         crate::page::listen_for_drops(self.sender.clone(), wake.clone());
+        // The thread the window opens on: later ones are asked about when they are picked.
+        self.sync_refs(false);
         self.load_source_secrets();
         self.workflows_refresh();
         self.refresh_usage_requests(|_| {});
