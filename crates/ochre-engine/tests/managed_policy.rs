@@ -227,3 +227,20 @@ async fn workflow_hooks_are_blocked_by_the_webhook_limit() {
     assert_eq!(answer.status, 403);
     assert_eq!(answer.body, json!({ "error": "blocked_by_policy" }));
 }
+
+#[tokio::test]
+async fn a_policy_that_turns_update_checks_off_also_stops_the_model_list() {
+    use ochre_engine::model_manifest::{Refresh, Source};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/m.json", listener.local_addr().unwrap());
+    let (ochre, _p, _h, _f) = open(doc(json!({
+        "settings": { "provider_update_checks": { "value": false, "locked": true } }
+    })))
+    .await;
+    ochre.use_model_manifest(Source::Url(url));
+    assert!(!ochre.refresh_models(Refresh::Now).await);
+    ochre.provider_status(ProviderKind::ClaudeCode, true).await;
+    assert!(!ochre.refresh_models(Refresh::Due).await);
+    assert!(listener.accept().is_err(), "nobody connected");
+}

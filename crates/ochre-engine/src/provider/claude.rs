@@ -51,10 +51,11 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
     if let Some(model) = &config.model {
         a.extend([
             "--model".into(),
-            crate::models::claude_model_arg(model, &config.model_options),
+            crate::models::claude_model_arg(&config.manifest, model, &config.model_options),
         ]);
     }
     a.extend(crate::models::claude_option_args(
+        &config.manifest,
         running_model(config).as_deref(),
         &config.model_options,
     ));
@@ -2064,6 +2065,7 @@ async fn run(
     let mut tr = Translator::new(thread_id.clone());
     tr.goal = config.goal.clone();
     tr.window = crate::models::claude_context_window(
+        &config.manifest,
         running_model(&config).as_deref(),
         &config.model_options,
     );
@@ -2175,6 +2177,7 @@ async fn run(
                 let (notes, now_offered) = app_notes(&config, &delivered);
                 offered = now_offered.filter(|_| !ochre_core::handoff::is_slash_command(&text));
                 let prompt = crate::models::apply_prompt_effort_prefix(
+                    &config.manifest,
                     &text,
                     running_model(&config).as_deref(),
                     &config.model_options,
@@ -2372,22 +2375,23 @@ async fn run(
                             }
                             Action::Out(SessionOutput::ModelChanged { from, to }) => {
                                 use crate::models::{claude_context_window, claude_slug};
-                                let slug = claude_slug(Some(&to));
+                                let slug = claude_slug(&config.manifest, Some(&to));
                                 // The thread's options do not say which window it had.
-                                let window = claude_context_window(Some(&slug), &config.model_options);
+                                let window = claude_context_window(&config.manifest, Some(&slug), &config.model_options);
                                 let adopted = from.is_none();
                                 let to = if adopted && to.ends_with("[1m]") && window != Some(1_000_000) {
                                     to
                                 } else {
                                     slug
                                 };
-                                let current = claude_slug(running_model(&config).as_deref());
+                                let current = claude_slug(&config.manifest, running_model(&config).as_deref());
                                 // A process started later uses the model Claude Code settled on.
                                 if adopted
-                                    || claude_slug(from.as_deref()) == current && to != current
+                                    || claude_slug(&config.manifest, from.as_deref()) == current && to != current
                                 {
                                     let from = config.model.replace(to.clone());
                                     tr.window = crate::models::claude_context_window(
+                                        &config.manifest,
                                         Some(&to),
                                         &config.model_options,
                                     );
@@ -3334,6 +3338,7 @@ mod tests {
             cwd: ".".into(),
             model: None,
             model_options: Default::default(),
+            manifest: crate::model_manifest::bundled(),
             permission_mode: PermissionMode::Supervised,
             resume: None,
             resume_at: None,
@@ -3383,6 +3388,7 @@ mod tests {
             cwd: ".".into(),
             model: None,
             model_options: Default::default(),
+            manifest: crate::model_manifest::bundled(),
             permission_mode: PermissionMode::Supervised,
             resume: None,
             resume_at: None,
@@ -3487,6 +3493,7 @@ mod tests {
             cwd: ".".into(),
             model: Some("haiku".into()),
             model_options: Default::default(),
+            manifest: crate::model_manifest::bundled(),
             permission_mode: PermissionMode::FullAccess,
             resume: Some("s1".into()),
             resume_at: None,

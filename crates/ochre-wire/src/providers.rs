@@ -217,3 +217,39 @@ pub fn provider_env_secret(kind: ProviderKind, name: &str) -> String {
         crate::secret_providers::encode(name)
     )
 }
+
+/// T3's `parseSemver`: missing parts are 0, build metadata is ignored.
+pub fn parse_version(version: &str) -> Option<([u64; 3], Vec<&str>)> {
+    let version = version.trim().split('+').next()?;
+    let (main, pre) = version.split_once('-').unwrap_or((version, ""));
+    let main = main.strip_prefix('v').unwrap_or(main);
+    let mut parts = [0; 3];
+    for (index, part) in main.split('.').enumerate() {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *parts.get_mut(index)? = part.parse().ok()?;
+    }
+    Some((parts, pre.split('.').filter(|p| !p.is_empty()).collect()))
+}
+
+/// Semver order; `None` when either does not read as a version.
+pub fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+    let (left, left_pre) = parse_version(left)?;
+    let (right, right_pre) = parse_version(right)?;
+    // A release comes after its prereleases; numbers come before words.
+    let key = |p: &str| match p.parse::<u64>() {
+        Ok(n) => (0, n, String::new()),
+        Err(_) => (1, 0, p.to_owned()),
+    };
+    Some(
+        left.cmp(&right)
+            .then_with(|| left_pre.is_empty().cmp(&right_pre.is_empty()))
+            .then_with(|| {
+                left_pre
+                    .iter()
+                    .map(|p| key(p))
+                    .cmp(right_pre.iter().map(|p| key(p)))
+            }),
+    )
+}

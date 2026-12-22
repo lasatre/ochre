@@ -33,7 +33,9 @@ pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
     // Bound before the engine opens, so a turn it resumes at once gets Ochre's server too.
     let listener = ochre_mcp::bind(port).await?;
     config.mcp_port = listener.local_addr()?.port();
+    let manifest = ochre_engine::model_manifest::Source::from_env(config.claude_binary.as_deref());
     let ochre = Ochre::open(config).await?;
+    ochre.use_model_manifest(manifest);
     ochre.start_keep_awake();
     // The host routes ride on MCP's loopback port and are also served on their own listeners
     // (loopback for Tailscale and the tunnel, and the private networks when the user turns Network

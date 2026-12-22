@@ -33,6 +33,8 @@ pub struct SessionConfig {
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub model_options: std::collections::BTreeMap<String, String>,
+    /// What the options and aliases of a Claude model mean, for as long as the session runs.
+    pub manifest: std::sync::Arc<crate::model_manifest::Manifest>,
     pub permission_mode: PermissionMode,
     /// The provider's conversation id to resume.
     pub resume: Option<String>,
@@ -556,6 +558,7 @@ mod checkpoint_tests {
             cwd: cwd.to_path_buf(),
             model: None,
             model_options: Default::default(),
+            manifest: crate::model_manifest::bundled(),
             permission_mode: PermissionMode::Supervised,
             resume: None,
             resume_at: None,

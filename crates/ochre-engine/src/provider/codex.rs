@@ -2722,6 +2722,7 @@ mod tests {
             cwd: "C:\\repo".into(),
             model: Some("gpt-x".into()),
             model_options: Default::default(),
+            manifest: crate::model_manifest::bundled(),
             permission_mode: PermissionMode::Supervised,
             resume: resume.map(str::to_owned),
             resume_at: resume_at.map(str::to_owned),

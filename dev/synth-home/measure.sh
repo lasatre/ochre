@@ -18,7 +18,7 @@ run="$dir/run"; mkdir -p "$run/bin" "$run/out" "$run/iso/home" "$run/iso/appdata
 cp "$target"/ochre.exe "$target"/ochre-fake-*.exe "$run/bin/"
 winpath() { cygpath -w "$1"; }
 exe="$run/bin/ochre.exe"
-export OCHRE_HOME="$(winpath "$dir/home")" OCHRE_CLAUDE_BIN="$(winpath "$run/bin/ochre-fake-claude.exe")"
+export OCHRE_MODEL_MANIFEST_URL=off OCHRE_HOME="$(winpath "$dir/home")" OCHRE_CLAUDE_BIN="$(winpath "$run/bin/ochre-fake-claude.exe")"
 export OCHRE_GH_BIN="$(winpath "$run/bin/ochre-fake-gh.exe")" OCHRE_GLAB_BIN="$(winpath "$run/bin/ochre-fake-glab.exe")"
 export OCHRE_GT_BIN="$(winpath "$run/bin/ochre-fake-gt.exe")" OCHRE_AZ_BIN="$(winpath "$run/bin/ochre-fake-az.exe")"
 export OCHRE_OPENCODE_BIN="$(winpath "$run/bin/ochre-fake-acp.exe")" OCHRE_FAKE_WEBVIEW=ok OCHRE_NO_CLI_PATH_ROW=1

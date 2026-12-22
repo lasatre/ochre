@@ -47,6 +47,8 @@ pub mod keep_awake;
 pub mod keybinding_service;
 #[path = "mcp_app/facade.rs"]
 mod mcp_app_facade;
+#[path = "model_refresh.rs"]
+mod model_refresh;
 #[path = "multi_repo.rs"]
 pub mod multi_repo;
 #[path = "pr_page_ops.rs"]
@@ -310,6 +312,7 @@ struct Inner {
     /// Workspace file indexes for quick open and `@` mentions.
     files: crate::workspace::Indexes,
     provider_status: Mutex<HashMap<ProviderKind, ProviderStatus>>,
+    model_manifest: crate::model_manifest::Service,
     outputs: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
     /// What the engine runs on: the user's settings with the managed policy laid over them.
     settings: RwLock<crate::settings::Settings>,
@@ -513,6 +516,7 @@ impl Ochre {
                 terminals,
                 files: Default::default(),
                 provider_status: Mutex::new(HashMap::new()),
+                model_manifest: crate::model_manifest::Service::open(&config_home),
                 outputs,
                 catalog: Mutex::new(None),
                 prompt_suggestions: Mutex::new(Vec::new()),
@@ -1796,6 +1800,7 @@ impl Ochre {
                 cwd: root.into(),
                 model: thread.model.clone(),
                 model_options: thread.model_options.clone(),
+                manifest: self.model_manifest(),
                 permission_mode,
                 resume: thread.provider_session_id.clone(),
                 resume_at: thread.provider_resume_at.clone(),
@@ -3890,7 +3895,7 @@ impl Ochre {
         known
     }
 
-    /// The models a provider offers with their options: Claude's bundled catalog, an ACP
+    /// The models a provider offers with their options: Claude's from the model manifest, an ACP
     /// agent's probed one (every model with the session's options; the agent's current one is
     /// the default).
     pub fn models(&self, kind: ProviderKind) -> Vec<crate::models::ModelInfo> {
@@ -3932,8 +3937,8 @@ impl Ochre {
                     slug: custom.slug.clone(),
                     name: custom.name.clone(),
                     current: true,
-                    default: false,
                     options: options.clone(),
+                    ..Default::default()
                 });
             }
         }
@@ -3965,11 +3970,12 @@ impl Ochre {
         probe: bool,
     ) -> Vec<crate::models::ModelInfo> {
         let Some(catalog) = self.acp_catalog_with(kind, instance, probe) else {
-            let mut models = crate::models::catalog(kind);
-            if kind == ProviderKind::ClaudeCode
-                && let Some(model) = self.claude_env_model()
-            {
-                crate::models::set_claude_default(&mut models, &model);
+            if kind != ProviderKind::ClaudeCode {
+                return vec![];
+            }
+            let mut models = self.claude_models();
+            if let Some(model) = self.claude_env_model() {
+                crate::models::set_claude_default(&self.model_manifest(), &mut models, &model);
             }
             return models;
         };
@@ -3981,6 +3987,7 @@ impl Ochre {
                 current: true,
                 default: true,
                 options: catalog.options.clone(),
+                ..Default::default()
             }]
         } else {
             catalog
@@ -3992,9 +3999,13 @@ impl Ochre {
                     current: true,
                     default: catalog.current_model.as_deref() == Some(slug.as_str()),
                     options: catalog.options_for(slug),
+                    ..Default::default()
                 })
                 .collect()
         };
+        if let Some(known) = self.model_manifest().catalog(kind) {
+            crate::models::classify(known, &mut models, provider::now_ms());
+        }
         // The user's own model ids follow, always shown.
         if let Some(agent) = instance.and_then(|id| self.acp_agent(id)) {
             for custom in agent.custom_models {
@@ -4003,8 +4014,8 @@ impl Ochre {
                         name: custom.clone(),
                         slug: custom,
                         current: true,
-                        default: false,
                         options: catalog.options.clone(),
+                        ..Default::default()
                     });
                 }
             }
@@ -4034,11 +4045,14 @@ impl Ochre {
     ) -> std::sync::Arc<Vec<crate::models::ModelName>> {
         let Some(catalog) = self.acp_catalog_with(kind, instance, probe) else {
             return std::sync::Arc::new(
-                crate::models::catalog(kind)
-                    .into_iter()
+                self.model_manifest()
+                    .claude()
+                    .models
+                    .iter()
+                    .filter(|_| kind == ProviderKind::ClaudeCode)
                     .map(|m| crate::models::ModelName {
-                        slug: m.slug,
-                        name: m.name,
+                        slug: m.slug.clone(),
+                        name: m.name.clone(),
                         sub_provider: None,
                     })
                     .collect(),
@@ -4070,10 +4084,12 @@ impl Ochre {
         keys.into_iter()
             .map(|(kind, instance)| {
                 let instance_ref = instance.as_deref();
+                let unfiltered = self.models_unfiltered_with(kind, instance_ref, false);
                 ochre_wire::models::ModelList {
                     kind,
                     models: self.models_for_with(kind, instance_ref, false),
-                    unfiltered: self.models_unfiltered_with(kind, instance_ref, false),
+                    update_required: self.update_required(kind, &unfiltered),
+                    unfiltered,
                     names: (*self.model_names_with(kind, instance_ref, false)).clone(),
                     known: self.model_list_known(kind, instance_ref),
                     default_from_env: kind == ProviderKind::ClaudeCode
@@ -5951,6 +5967,7 @@ impl Ochre {
         {
             return s.clone();
         }
+        self.refresh_models_in_background(kind);
         if refresh {
             self.inner
                 .acp_catalogs
@@ -6081,11 +6098,22 @@ impl Ochre {
                 .message
                 .get_or_insert_with(|| "Turned off in Settings.".into());
         }
+        let offered = |ochre: &Self| {
+            (
+                ochre.model_manifest_version(kind),
+                ochre.claude_models().len(),
+            )
+        };
+        let before = offered(self);
         self.inner
             .provider_status
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(kind, status.clone());
+        // Another version of the CLI has other models.
+        if before != offered(self) {
+            let _ = self.inner.updates.send(Update::Catalog);
+        }
         status
     }
 
@@ -6359,6 +6387,8 @@ impl Ochre {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        // A new model usually ships with the CLI release that has it.
+        self.refresh_models_soon(crate::model_manifest::Refresh::Now);
         let after = self.provider_status(kind, true).await.version;
         if after == before {
             return Err("Provider update did not finish.".into());

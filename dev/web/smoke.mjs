@@ -53,6 +53,7 @@ const ownerEnv = {
     OCHRE_OPENCODE_BIN: fake('acp'),
     OCHRE_TERMINAL_SHELL: fake('shell'),
     OCHRE_NO_CLI_PATH_ROW: '1',
+    OCHRE_MODEL_MANIFEST_URL: 'off',
     USERPROFILE: join(iso, 'home'),
     HOME: join(iso, 'home'),
     APPDATA: join(iso, 'appdata'),

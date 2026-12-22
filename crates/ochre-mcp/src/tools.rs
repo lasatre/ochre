@@ -3793,6 +3793,11 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "provider_status" => {
             let refresh = args["refresh"].as_bool().unwrap_or(false);
+            if refresh {
+                ochre
+                    .refresh_models(ochre_engine::model_manifest::Refresh::Now)
+                    .await;
+            }
             let mut providers = vec![];
             for kind in ProviderKind::SUPPORTED {
                 providers.push(ochre.provider_status(kind, refresh).await);
@@ -3809,7 +3814,11 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             let kind: ProviderKind = serde_json::from_value(args["provider"].clone())
                 .map_err(|e| ToolError(format!("`provider`: {e}")))?;
             json!({
-                "models": ochre_engine::models::catalog(kind),
+                "models": if kind == ProviderKind::ClaudeCode {
+                    ochre.models_unfiltered(kind)
+                } else {
+                    vec![]
+                },
                 "names": *ochre.model_names(kind),
             })
         }

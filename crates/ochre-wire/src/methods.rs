@@ -19,7 +19,7 @@ use crate::git::{
 };
 use crate::github::PrDetail;
 use crate::keybindings::{Keybindings, Rule, Upsert};
-use crate::models::LoadModels;
+use crate::models::{LoadModels, RefreshModels};
 use crate::multi_repo::{
     AddRepository, ApproveParams, Folders, LayoutCommands, Repositories, ThreadFolders,
     TrackParams, Tracked, UntrackParams,
@@ -213,6 +213,7 @@ macro_rules! method_table {
             workflow_signal: WorkflowSignal(Signal) -> Empty, Operate;
             workflow_withdraw: WorkflowWithdraw(Withdraw) -> Empty, Operate;
             models_load: ModelsLoad(LoadModels) -> Empty, Operate;
+            models_refresh: ModelsRefresh(RefreshModels) -> Empty, Operate;
             provider_status: ProviderStatusMethod(StatusParams) -> ProviderStatus, Operate;
             provider_update_check: ProviderUpdateCheck(UpdateCheck) -> UpdateFound, Operate;
             provider_update_run: ProviderUpdateRun(UpdateRun) -> Empty, Admin;

@@ -1,11 +1,11 @@
 //! Model catalogs for the picker, and turning a thread's model options into launch flags.
-//! Claude's catalog is T3's bundled manifest (`resources/claude-models.json`); other providers
-//! have none yet and take a free-text model.
+//! Claude's catalog is T3's model manifest ([`crate::model_manifest`]); other providers list their
+//! own models.
 
-use ochre_core::ProviderKind;
-use ochre_wire::claude_models::{Descriptor, claude, find};
-pub use ochre_wire::claude_models::{is_ultrathink_prompt, prompt_injected_efforts};
-pub use ochre_wire::models::{Choice, ModelInfo, ModelName, ModelOption, display_name};
+use crate::model_manifest::{Catalog, Descriptor, Manifest};
+pub use ochre_wire::models::{
+    Choice, ModelInfo, ModelName, ModelOption, UpdateRequired, display_name, is_ultrathink_prompt,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -211,56 +211,106 @@ pub fn acp_catalog(result: &serde_json::Value) -> AcpCatalog {
 }
 
 /// Options Ochre passes through faithfully. Prompt-injected efforts (Ultrathink) are not
-/// offered as choices: they work when the prompt says so (see [`prompt_injected_efforts`]).
+/// offered as choices: they work when the prompt says so ([`ModelInfo::prompt_injected`]).
 const SUPPORTED_OPTIONS: [&str; 4] = ["effort", "fastMode", "thinking", "contextWindow"];
 
-/// The models a provider offers, current ones first.
-pub fn catalog(kind: ProviderKind) -> Vec<ModelInfo> {
-    if kind != ProviderKind::ClaudeCode {
-        return vec![];
-    }
-    let m = claude();
-    let mut out: Vec<ModelInfo> = m
+/// Claude's models for the installed CLI `version` (T3's `resolveClaudeModelsForVersion`; an
+/// unknown one hides nothing), current ones first.
+pub fn claude_catalog(manifest: &Manifest, version: Option<&str>, now: i64) -> Vec<ModelInfo> {
+    let claude = manifest.claude();
+    let mut out: Vec<ModelInfo> = claude
         .models
         .iter()
-        .map(|x| {
-            let profile = m.profiles.get(&x.profile);
-            let options = profile
-                .map(|p| {
-                    p.options
+        .filter(|m| m.runs_on(version))
+        .map(|m| ModelInfo {
+            slug: m.slug.clone(),
+            name: m.name.clone(),
+            current: !m.legacy,
+            default: claude.default == m.slug,
+            new: m.is_new(now),
+            options: m
+                .profile
+                .options
+                .iter()
+                .filter(|d| SUPPORTED_OPTIONS.contains(&d.id.as_str()))
+                .map(|d| ModelOption {
+                    role: (d.id == "effort").then(|| "reasoning".into()),
+                    id: d.id.clone(),
+                    label: d.label.clone(),
+                    kind: d.kind.to_owned(),
+                    choices: d
+                        .options
                         .iter()
-                        .filter(|d| SUPPORTED_OPTIONS.contains(&d.id.as_str()))
-                        .map(|d| ModelOption {
-                            role: (d.id == "effort").then(|| "reasoning".into()),
-                            id: d.id.clone(),
-                            label: d.label.clone(),
-                            kind: d.kind.clone(),
-                            choices: d
-                                .options
-                                .iter()
-                                .filter(|c| !p.prompt_injected.contains(&c.id))
-                                .cloned()
-                                .collect(),
-                        })
-                        .collect()
+                        .filter(|c| !m.profile.prompt_injected.contains(&c.id))
+                        .cloned()
+                        .collect(),
                 })
-                .unwrap_or_default();
-            ModelInfo {
-                slug: x.slug.clone(),
-                name: x.name.clone(),
-                current: m.current.contains(&x.slug),
-                default: m.default == x.slug,
-                options,
-            }
+                .collect(),
+            prompt_injected: m.profile.prompt_injected.clone(),
         })
         .collect();
     out.sort_by_key(|x| !x.current);
+    // The CLI is too old for the default: the first model it has (T3's `getDefaultServerModel`).
+    if !out.iter().any(|m| m.default)
+        && let Some(first) = out.first_mut()
+    {
+        first.default = true;
+    }
     out
 }
+
+/// What the manifest adds to the models a provider lists itself (T3's `applyModelCatalog`): the
+/// ones it calls legacy, and the "New" mark. Its default is not taken over: a thread without a
+/// model runs the provider's own, which is what the picker must show.
+pub fn classify(catalog: &Catalog, models: &mut [ModelInfo], now: i64) {
+    for model in models {
+        if let Some(entry) = catalog.find(model_family(&model.slug)) {
+            model.current = !entry.legacy;
+            model.new = entry.is_new(now);
+        }
+    }
+}
+
+/// T3's `codexModelFamily`: Bedrock's `openai.gpt-*` is `gpt-*`.
+fn model_family(slug: &str) -> &str {
+    slug.strip_prefix("openai.")
+        .filter(|rest| rest.starts_with("gpt-"))
+        .unwrap_or(slug)
+}
+
+/// The current models the installed CLI is too old for, less those it lists anyway.
+pub fn update_required(
+    catalog: &Catalog,
+    version: Option<&str>,
+    listed: &[ModelInfo],
+) -> Vec<UpdateRequired> {
+    catalog
+        .models
+        .iter()
+        .filter(|m| !listed.iter().any(|l| model_family(&l.slug) == m.slug))
+        .filter_map(|m| {
+            Some(UpdateRequired {
+                slug: m.slug.clone(),
+                name: m.name.clone(),
+                min_version: m.update_needed(version)?.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The effort levels a Claude model takes from its prompt rather than a flag.
+fn prompt_injected<'a>(manifest: &'a Manifest, model: Option<&str>) -> &'a [String] {
+    let claude = manifest.claude();
+    claude
+        .find(model.unwrap_or(&claude.default))
+        .map_or(&[], |m| m.profile.prompt_injected.as_slice())
+}
+
 /// T3's `applyClaudePromptEffortPrefix`: a thread whose effort is the prompt-injected
 /// Ultrathink sends `Ultrathink:\n<prompt>`, except for a slash command or a prompt that
 /// already starts so.
 pub fn apply_prompt_effort_prefix(
+    manifest: &Manifest,
     text: &str,
     model: Option<&str>,
     options: &BTreeMap<String, String>,
@@ -268,7 +318,7 @@ pub fn apply_prompt_effort_prefix(
     let trimmed = text.trim();
     let injected = options
         .get("effort")
-        .is_some_and(|effort| prompt_injected_efforts(model).contains(effort));
+        .is_some_and(|effort| prompt_injected(manifest, model).contains(effort));
     if trimmed.is_empty()
         || !injected
         || options.get("effort").map(String::as_str) != Some("ultrathink")
@@ -288,16 +338,17 @@ pub fn apply_prompt_effort_prefix(
 
 /// The catalog's id of a Claude model as Claude Code names it, which can be an alias, carry a
 /// date or the 1M window's suffix (T3's `resolveClaudeReportedModelSlug`). `None` is the default.
-pub fn claude_slug(reported: Option<&str>) -> String {
-    let m = claude();
-    let id = reported.unwrap_or(m.default.as_str()).trim();
+pub fn claude_slug(manifest: &Manifest, reported: Option<&str>) -> String {
+    let claude = manifest.claude();
+    let id = reported.unwrap_or(&claude.default).trim();
     let id = id.strip_suffix("[1m]").unwrap_or(id);
     let undated = id
         .rsplit_once('-')
         .filter(|(_, date)| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
         .map(|(id, _)| id);
-    find(m, id)
-        .or_else(|| find(m, undated?))
+    claude
+        .find(id)
+        .or_else(|| claude.find(undated?))
         .map_or_else(|| id.to_owned(), |x| x.slug.clone())
 }
 
@@ -315,8 +366,8 @@ pub fn env_model<'a>(mut env: impl Iterator<Item = (&'a str, &'a str)>) -> Optio
 }
 
 /// Marks the model the environment names as the default, and lists one the catalog lacks.
-pub fn set_claude_default(models: &mut Vec<ModelInfo>, model: &str) {
-    let slug = claude_slug(Some(model));
+pub fn set_claude_default(manifest: &Manifest, models: &mut Vec<ModelInfo>, model: &str) {
+    let slug = claude_slug(manifest, Some(model));
     let listed = models.iter().any(|m| m.slug == slug);
     for m in models.iter_mut() {
         m.default = m.slug == slug;
@@ -327,7 +378,7 @@ pub fn set_claude_default(models: &mut Vec<ModelInfo>, model: &str) {
             name: if model.is_empty() { "Default" } else { model }.to_owned(),
             current: true,
             default: true,
-            options: vec![],
+            ..Default::default()
         };
         models.insert(0, default);
     }
@@ -335,9 +386,12 @@ pub fn set_claude_default(models: &mut Vec<ModelInfo>, model: &str) {
 
 /// The model id Claude Code is started with: the model plus the suffix its chosen options add
 /// (T3's `resolveClaudeCatalogApiModelId`: Opus 4.6's 1M context window is `[1m]`).
-pub fn claude_model_arg(model: &str, options: &BTreeMap<String, String>) -> String {
-    let m = claude();
-    let Some(profile) = find(m, model).and_then(|x| m.profiles.get(&x.profile)) else {
+pub fn claude_model_arg(
+    manifest: &Manifest,
+    model: &str,
+    options: &BTreeMap<String, String>,
+) -> String {
+    let Some(profile) = manifest.claude().find(model).map(|m| &m.profile) else {
         return model.to_owned();
     };
     for (option, suffixes) in &profile.model_suffixes {
@@ -361,11 +415,11 @@ pub fn claude_model_arg(model: &str, options: &BTreeMap<String, String>) -> Stri
 /// The context window the catalog gives a model, which wins over the one Claude Code reports: a
 /// Claude Code older than the model guesses (T3's `resolveClaudeCatalogContextWindowTokens`).
 pub fn claude_context_window(
+    manifest: &Manifest,
     model: Option<&str>,
     options: &BTreeMap<String, String>,
 ) -> Option<u64> {
-    let m = claude();
-    let profile = m.profiles.get(&find(m, model?)?.profile)?;
+    let profile = &manifest.claude().find(model?)?.profile;
     if profile.fixed_context_window_tokens.is_some() {
         return profile.fixed_context_window_tokens;
     }
@@ -384,11 +438,16 @@ pub fn claude_context_window(
 /// Claude Code flags for a model's options: `--effort` (through the profile's effort map) and
 /// `--settings` for boolean toggles, as T3's `claudeModelOptions.ts` does. Unknown options and
 /// values the model does not offer are dropped.
-pub fn claude_option_args(model: Option<&str>, options: &BTreeMap<String, String>) -> Vec<String> {
-    let m = claude();
+pub fn claude_option_args(
+    manifest: &Manifest,
+    model: Option<&str>,
+    options: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let claude = manifest.claude();
     // No model means the provider default, which is the manifest's default chat model.
-    let model = model.unwrap_or(m.default.as_str());
-    let profile = find(m, model).and_then(|x| m.profiles.get(&x.profile));
+    let profile = claude
+        .find(model.unwrap_or(&claude.default))
+        .map(|m| &m.profile);
     let offered = |id: &str| -> Option<&Descriptor> {
         profile?
             .options
@@ -396,6 +455,14 @@ pub fn claude_option_args(model: Option<&str>, options: &BTreeMap<String, String
             .find(|d| d.id == id && SUPPORTED_OPTIONS.contains(&d.id.as_str()))
     };
     let mut args = vec![];
+    // The user's own model, or one a newer manifest dropped: Claude's own levels still apply (T3's
+    // `resolveClaudeCatalogEffort`).
+    if profile.is_none()
+        && let Some(effort) = options.get("effort")
+        && ["low", "medium", "high", "xhigh", "max"].contains(&effort.as_str())
+    {
+        args.extend(["--effort".to_owned(), effort.clone()]);
+    }
     let mut settings = serde_json::Map::new();
     if let Some(effort) = options.get("effort")
         && let Some(d) = offered("effort")
@@ -437,10 +504,15 @@ pub fn claude_option_args(model: Option<&str>, options: &BTreeMap<String, String
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
     use super::*;
+    use crate::model_manifest::bundled;
+
+    fn catalog() -> Vec<ModelInfo> {
+        claude_catalog(&bundled(), None, 0)
+    }
 
     #[test]
     fn catalog_loads_with_current_models_first() {
-        let c = catalog(ProviderKind::ClaudeCode);
+        let c = catalog();
         assert!(c.len() > 5);
         assert!(c[0].current);
         assert!(c.iter().any(|m| m.default));
@@ -459,28 +531,25 @@ mod tests {
             [
                 "claude-opus-5-6",
                 "claude-sonnet-5-6",
+                "claude-opus-5-5",
+                "claude-sonnet-5-5",
                 "claude-fable-5-2",
                 "claude-haiku-5-5"
             ]
         );
-        assert!(catalog(ProviderKind::OpenCode).is_empty());
     }
 
     /// T3 4c102a8ba20.
     #[test]
     fn opus_and_sonnet_mean_version_5_6() {
-        let m = claude();
-        assert_eq!(m.default, "claude-opus-5-6");
+        assert_eq!(bundled().claude().default, "claude-opus-5-6");
         let none = BTreeMap::new();
         for (alias, slug, name) in [
             ("opus", "claude-opus-5-6", "Claude Opus 5.6"),
             ("sonnet", "claude-sonnet-5-6", "Claude Sonnet 5.6"),
         ] {
-            assert_eq!(claude_slug(Some(alias)), slug);
-            let info = catalog(ProviderKind::ClaudeCode)
-                .into_iter()
-                .find(|x| x.slug == slug)
-                .unwrap();
+            assert_eq!(claude_slug(&bundled(), Some(alias)), slug);
+            let info = catalog().into_iter().find(|x| x.slug == slug).unwrap();
             assert_eq!(info.name, name);
             assert_eq!(info.default, alias == "opus");
             // No fast mode, unlike Opus 5.5.
@@ -501,9 +570,13 @@ mod tests {
                     ("ultracode", false)
                 ]
             );
-            assert_eq!(claude_context_window(Some(slug), &none), Some(1_000_000));
+            assert_eq!(
+                claude_context_window(&bundled(), Some(slug), &none),
+                Some(1_000_000)
+            );
             assert_eq!(
                 claude_option_args(
+                    &bundled(),
                     Some(slug),
                     &[("effort".to_owned(), "ultracode".to_owned())].into()
                 ),
@@ -511,8 +584,11 @@ mod tests {
             );
         }
         // The earlier names keep their models.
-        assert_eq!(claude_slug(Some("opus-5.5")), "claude-opus-5-5");
-        assert_eq!(claude_slug(Some("sonnet-5.5")), "claude-sonnet-5-5");
+        assert_eq!(claude_slug(&bundled(), Some("opus-5.5")), "claude-opus-5-5");
+        assert_eq!(
+            claude_slug(&bundled(), Some("sonnet-5.5")),
+            "claude-sonnet-5-5"
+        );
     }
 
     #[test]
@@ -522,14 +598,17 @@ mod tests {
                 .map(|c| ("contextWindow".to_owned(), c.to_owned()))
                 .into_iter()
                 .collect();
-            claude_context_window(Some(model), &options)
+            claude_context_window(&bundled(), Some(model), &options)
         };
         assert_eq!(window("claude-opus-4-6", None), Some(1_000_000));
         assert_eq!(window("claude-opus-4-6", Some("200k")), Some(200_000));
         assert_eq!(window("claude-sonnet-4-6", None), Some(200_000));
         assert_eq!(window("claude-haiku-4-5", None), Some(200_000));
         assert_eq!(window("my-custom-model", None), None);
-        assert_eq!(claude_context_window(None, &BTreeMap::new()), None);
+        assert_eq!(
+            claude_context_window(&bundled(), None, &BTreeMap::new()),
+            None
+        );
     }
 
     #[test]
@@ -541,20 +620,41 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            claude_option_args(Some("opus"), &opts(&[("effort", "high")])),
+            claude_option_args(&bundled(), Some("opus"), &opts(&[("effort", "high")])),
             ["--effort", "high"]
         );
-        assert!(claude_option_args(Some("opus"), &opts(&[("effort", "nonsense")])).is_empty());
+        assert!(
+            claude_option_args(&bundled(), Some("opus"), &opts(&[("effort", "nonsense")]))
+                .is_empty()
+        );
         assert_eq!(
-            claude_option_args(None, &opts(&[("effort", "low")])),
+            claude_option_args(&bundled(), None, &opts(&[("effort", "low")])),
             ["--effort", "low"],
             "default model"
         );
-        assert!(
-            claude_option_args(Some("my-custom-model"), &opts(&[("effort", "high")])).is_empty(),
-            "unknown model: no flags"
+        assert_eq!(
+            claude_option_args(
+                &bundled(),
+                Some("my-custom-model"),
+                &opts(&[("effort", "high")])
+            ),
+            ["--effort", "high"],
+            "unknown model: Claude's own levels"
         );
-        let fast = claude_option_args(Some("claude-opus-5-5"), &opts(&[("fastMode", "true")]));
+        assert!(
+            claude_option_args(
+                &bundled(),
+                Some("my-custom-model"),
+                &opts(&[("effort", "ultracode"), ("fastMode", "true")])
+            )
+            .is_empty(),
+            "unknown model: nothing else"
+        );
+        let fast = claude_option_args(
+            &bundled(),
+            Some("claude-opus-5-5"),
+            &opts(&[("fastMode", "true")]),
+        );
         assert_eq!(fast, ["--settings", r#"{"fastMode":true}"#]);
     }
 
@@ -568,23 +668,34 @@ mod tests {
         };
         // 1M is Opus 4.6's default; 200k adds nothing; other models have no such option.
         assert_eq!(
-            claude_model_arg("claude-opus-4-6", &BTreeMap::new()),
+            claude_model_arg(&bundled(), "claude-opus-4-6", &BTreeMap::new()),
             "claude-opus-4-6[1m]"
         );
         assert_eq!(
-            claude_model_arg("claude-opus-4-6", &opts(&[("contextWindow", "200k")])),
+            claude_model_arg(
+                &bundled(),
+                "claude-opus-4-6",
+                &opts(&[("contextWindow", "200k")])
+            ),
             "claude-opus-4-6"
         );
         assert_eq!(
-            claude_model_arg("claude-sonnet-4-6", &opts(&[("contextWindow", "1m")])),
+            claude_model_arg(
+                &bundled(),
+                "claude-sonnet-4-6",
+                &opts(&[("contextWindow", "1m")])
+            ),
             "claude-sonnet-4-6[1m]"
         );
         assert_eq!(
-            claude_model_arg("claude-opus-5-5", &BTreeMap::new()),
+            claude_model_arg(&bundled(), "claude-opus-5-5", &BTreeMap::new()),
             "claude-opus-5-5"
         );
-        assert_eq!(claude_model_arg("custom", &BTreeMap::new()), "custom");
-        let has_window = catalog(ProviderKind::ClaudeCode)
+        assert_eq!(
+            claude_model_arg(&bundled(), "custom", &BTreeMap::new()),
+            "custom"
+        );
+        let has_window = catalog()
             .iter()
             .find(|m| m.slug == "claude-opus-4-6")
             .is_some_and(|m| m.options.iter().any(|o| o.id == "contextWindow"));
@@ -598,30 +709,33 @@ mod tests {
         assert!(!is_ultrathink_prompt("ultrathinking is not it"));
         assert!(!is_ultrathink_prompt("no such word"));
         assert_eq!(
-            prompt_injected_efforts(Some("claude-opus-5-5")),
+            prompt_injected(&bundled(), Some("claude-opus-5-5")),
             ["ultrathink"]
         );
-        assert!(prompt_injected_efforts(Some("claude-opus-4-5")).is_empty());
+        assert!(prompt_injected(&bundled(), Some("claude-opus-4-5")).is_empty());
         let ultra: BTreeMap<String, String> =
             [("effort".to_owned(), "ultrathink".to_owned())].into();
         let model = Some("claude-opus-5-5");
         assert_eq!(
-            apply_prompt_effort_prefix("fix it", model, &ultra),
+            apply_prompt_effort_prefix(&bundled(), "fix it", model, &ultra),
             "Ultrathink:\nfix it"
         );
         // Not twice, not before a slash command, not for another effort.
         assert_eq!(
-            apply_prompt_effort_prefix("Ultrathink:\nfix it", model, &ultra),
+            apply_prompt_effort_prefix(&bundled(), "Ultrathink:\nfix it", model, &ultra),
             "Ultrathink:\nfix it"
         );
         assert_eq!(
-            apply_prompt_effort_prefix("/compact", model, &ultra),
+            apply_prompt_effort_prefix(&bundled(), "/compact", model, &ultra),
             "/compact"
         );
         let high: BTreeMap<String, String> = [("effort".to_owned(), "high".to_owned())].into();
-        assert_eq!(apply_prompt_effort_prefix("fix it", model, &high), "fix it");
+        assert_eq!(
+            apply_prompt_effort_prefix(&bundled(), "fix it", model, &high),
+            "fix it"
+        );
         // The flag path still leaves the prompt-injected level out.
-        assert!(claude_option_args(model, &ultra).is_empty());
+        assert!(claude_option_args(&bundled(), model, &ultra).is_empty());
     }
 }
 

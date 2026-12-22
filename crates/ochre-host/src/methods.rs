@@ -2765,6 +2765,20 @@ mod handlers {
         Ok(Empty {})
     }
 
+    pub async fn models_refresh(
+        ctx: &Ctx,
+        p: ochre_wire::models::RefreshModels,
+    ) -> Result<Empty, WireError> {
+        use ochre_engine::model_manifest::Refresh;
+        // The answer to a change is the catalog push every client gets.
+        ctx.ochre.refresh_models_soon(if p.now {
+            Refresh::Now
+        } else {
+            Refresh::OnDemand
+        });
+        Ok(Empty {})
+    }
+
     pub async fn provider_status(
         ctx: &Ctx,
         p: ochre_wire::providers::StatusParams,

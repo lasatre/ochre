@@ -25,6 +25,7 @@ pub mod keybindings;
 pub mod mcp_app;
 pub mod merge_message;
 pub mod milestones;
+pub mod model_manifest;
 pub mod models;
 mod notify;
 mod ochre;

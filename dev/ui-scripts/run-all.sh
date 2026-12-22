@@ -58,6 +58,8 @@ exe="$run/bin/ochre"; [ -f "$exe.exe" ] && exe="$exe.exe"
 fake() { local f="$run/bin/ochre-fake-$1"; [ -f "$f.exe" ] && f="$f.exe"; winpath "$f"; }
 export OCHRE_HOME="$(winpath "$run/home")"
 export OCHRE_CLAUDE_BIN="$(fake claude)" OCHRE_GH_BIN="$(fake gh)" OCHRE_GLAB_BIN="$(fake glab)"
+# Models come from the built-in manifest: no run asks GitHub for a newer one.
+export OCHRE_MODEL_MANIFEST_URL=off
 export OCHRE_GT_BIN="$(fake gt)" OCHRE_AZ_BIN="$(fake az)" OCHRE_FAKE_WEBVIEW=ok
 # Isolation: a headless run never reads this machine's agent data or finds its real CLIs
 # (the OpenCode model catalog comes from the real `opencode` on PATH). Every home and config

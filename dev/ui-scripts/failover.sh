@@ -24,7 +24,7 @@ exe="$run/bin/ochre.exe"
 export OCHRE_CLAUDE_BIN="$(winpath "$run/bin/ochre-fake-claude.exe")" OCHRE_GH_BIN="$(winpath "$run/bin/ochre-fake-gh.exe")"
 export OCHRE_GLAB_BIN="$(winpath "$run/bin/ochre-fake-glab.exe")" OCHRE_GT_BIN="$(winpath "$run/bin/ochre-fake-gt.exe")"
 export OCHRE_AZ_BIN="$(winpath "$run/bin/ochre-fake-az.exe")" OCHRE_OPENCODE_BIN="$(winpath "$run/bin/ochre-fake-acp.exe")"
-export OCHRE_FAKE_WEBVIEW=ok OCHRE_NO_CLI_PATH_ROW=1
+export OCHRE_FAKE_WEBVIEW=ok OCHRE_NO_CLI_PATH_ROW=1 OCHRE_MODEL_MANIFEST_URL=off
 iso=(USERPROFILE="$(winpath "$run/iso/home")" HOME="$(winpath "$run/iso/home")"
   APPDATA="$(winpath "$run/iso/appdata")" LOCALAPPDATA="$(winpath "$run/iso/localappdata")"
   PATH="$run/bin:/usr/bin:/c/Windows/system32:/c/Windows:/c/Windows/System32/WindowsPowerShell/v1.0")

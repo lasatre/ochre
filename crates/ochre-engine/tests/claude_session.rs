@@ -775,3 +775,115 @@ async fn a_stop_stays_unanswered_until_the_agent_confirms_it_or_is_let_go() {
     assert_eq!(e.ochre.unanswered_stop(&deaf), None);
     assert!(!e.ochre.has_live_session(&deaf));
 }
+
+/// Serves T3's manifest as built in, but dated later, with a Claude Opus 9 that is the default
+/// and what `opus` means, and a model Claude Code 2.9.0 is too old for. Counts the requests.
+fn newer_manifest() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read as _, Write as _};
+    let mut json: serde_json::Value =
+        serde_json::from_str(include_str!("../resources/model-manifest.json")).unwrap();
+    json["updatedAt"] = "2099-01-01T00:00:00Z".into();
+    let claude = &mut json["providers"]["claudeAgent"];
+    claude["defaults"]["chat"] = "claude-opus-9".into();
+    let models = claude["models"].as_array_mut().unwrap();
+    models[0]["aliases"] = serde_json::json!([]);
+    for (slug, aliases, min) in [
+        ("claude-opus-9", &["opus"][..], "2.1.0"),
+        ("claude-opus-10", &[][..], "3.0.0"),
+    ] {
+        models.push(serde_json::json!({
+            "slug": slug, "name": slug, "aliases": aliases, "status": "current",
+            "profile": "opus-5-6", "adapter": { "claudeCode": { "minVersion": min } }
+        }));
+    }
+    let body = json.to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/m.json", listener.local_addr().unwrap());
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = hits.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0u8; 4096]);
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (url, hits)
+}
+
+#[tokio::test]
+async fn a_new_model_list_reaches_the_pickers_and_moves_no_conversation() {
+    use ochre_engine::model_manifest::{Refresh, Source};
+    use std::sync::atomic::Ordering::SeqCst;
+    let e = env().await;
+    let log = e.log_args();
+    let chosen = e.launch("hello").await;
+    let alias = e.start("hello", Some("opus")).await;
+    e.idle(&alias).await;
+    assert_eq!(
+        models(&log),
+        [Some(DEFAULT.to_owned()), Some("opus".to_owned())]
+    );
+
+    // Off with the update checks, for a check asked for by hand too.
+    let (url, hits) = newer_manifest();
+    let mut settings = e.ochre.settings();
+    settings.provider_update_checks = false;
+    e.ochre.update_settings(settings.clone()).unwrap();
+    e.ochre.use_model_manifest(Source::Url(url));
+    assert!(!e.ochre.refresh_models(Refresh::Now).await);
+    assert_eq!(hits.load(SeqCst), 0);
+    settings.provider_update_checks = true;
+    e.ochre.update_settings(settings).unwrap();
+
+    // A provider check looks for a new list in the background, and every client hears of it.
+    let mut updates = e.ochre.subscribe();
+    e.ochre
+        .provider_status(ProviderKind::ClaudeCode, true)
+        .await;
+    tokio::time::timeout(WAIT, async {
+        while !matches!(updates.recv().await, Ok(ochre_engine::Update::Catalog)) {}
+    })
+    .await
+    .unwrap();
+    assert_eq!(hits.load(SeqCst), 1);
+    let list = e
+        .ochre
+        .model_lists()
+        .into_iter()
+        .find(|l| l.kind == ProviderKind::ClaudeCode)
+        .unwrap();
+    let default: Vec<_> = list.models.iter().filter(|m| m.default).collect();
+    assert_eq!(default.len(), 1);
+    assert_eq!(default[0].slug, "claude-opus-9");
+    assert!(list.models.iter().all(|m| m.slug != "claude-opus-10"));
+    let missing: Vec<_> = list
+        .update_required
+        .iter()
+        .map(|m| (m.slug.as_str(), m.min_version.as_str()))
+        .collect();
+    assert_eq!(missing, [("claude-opus-10", "3.0.0")]);
+
+    // The next processes of both conversations are told what the first ones were.
+    for thread in [&chosen, &alias] {
+        let model = e.thread(thread).model;
+        e.ochre
+            .set_thread_settings(thread, model, Default::default(), PermissionMode::Plan)
+            .await
+            .unwrap();
+        e.send(thread, "again").await;
+    }
+    e.launch("a new thread").await;
+    assert_eq!(
+        models(&log)[2..],
+        [
+            Some(DEFAULT.to_owned()),
+            Some("opus".to_owned()),
+            Some("claude-opus-9".to_owned())
+        ]
+    );
+}

@@ -23,6 +23,16 @@ impl Ochre {
         env_model(claude.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
     }
 
+    /// The catalog's default, or what the picker shows for it when the installed Claude Code is too
+    /// old to run that one.
+    fn default_claude_model(&self) -> String {
+        self.claude_models()
+            .into_iter()
+            .find(|m| m.default)
+            .map(|m| m.slug)
+            .unwrap_or_else(|| self.model_manifest().claude().default.clone())
+    }
+
     /// Whether the thread already talked to Claude Code without a model of its own.
     fn runs_on_unknown_model(&self, thread: &Thread) -> bool {
         thread.provider == ProviderKind::ClaudeCode
@@ -73,7 +83,7 @@ impl Ochre {
                     return Some(Box::new(Command::RecordModelChange {
                         thread_id: t.id,
                         from: t.model,
-                        to: crate::models::claude_slug(None),
+                        to: self.default_claude_model(),
                     }));
                 }
                 return None;
@@ -81,7 +91,7 @@ impl Ochre {
             _ => return None,
         };
         if unset(model) && self.claude_env_model().is_none() {
-            *model = Some(crate::models::claude_slug(None));
+            *model = Some(self.default_claude_model());
         }
         None
     }

@@ -15,7 +15,6 @@ pub mod auth;
 pub mod background;
 pub mod browser_profile;
 pub mod cdp;
-pub mod claude_models;
 pub mod cleanup;
 mod dto;
 pub mod editors;

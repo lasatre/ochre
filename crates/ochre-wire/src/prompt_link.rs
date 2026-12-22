@@ -519,8 +519,7 @@ mod tests {
             slug: slug.into(),
             name: name.into(),
             current: true,
-            default: false,
-            options: vec![],
+            ..Default::default()
         };
         let models = vec![
             model("claude-opus-4-7", "Opus 4.7"),

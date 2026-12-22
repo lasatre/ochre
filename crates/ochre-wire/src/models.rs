@@ -4,14 +4,29 @@ use ochre_core::ProviderKind;
 use serde::{Deserialize, Serialize};
 
 /// One model the picker offers.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub slug: String,
     pub name: String,
     /// In the provider's current lineup (older ones are still selectable).
     pub current: bool,
     pub default: bool,
+    /// Released in the last week: T3's "New" mark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new: bool,
     pub options: Vec<ModelOption>,
+    /// The effort levels the model takes from its prompt rather than a flag (T3's
+    /// `promptInjectedValues`: Ultrathink). They are not among `options`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt_injected: Vec<String>,
+}
+
+/// A model the installed CLI is too old to run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateRequired {
+    pub slug: String,
+    pub name: String,
+    pub min_version: String,
 }
 
 /// A per-model setting, e.g. Reasoning (select) or Fast Mode (boolean).
@@ -27,7 +42,7 @@ pub struct ModelOption {
     pub role: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     pub id: String,
     pub label: String,
@@ -97,6 +112,15 @@ pub struct ModelList {
     pub known: bool,
     #[serde(default)]
     pub default_from_env: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub update_required: Vec<UpdateRequired>,
+}
+
+/// `models_refresh`: look for a newer model manifest. `now` skips the wait between looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshModels {
+    #[serde(default)]
+    pub now: bool,
 }
 
 /// `models_load`: which list to start the probe of.
@@ -104,4 +128,16 @@ pub struct ModelList {
 pub struct LoadModels {
     pub kind: ProviderKind,
     pub instance: Option<String>,
+}
+
+/// The word that makes Claude think harder when it is in the prompt (T3's
+/// `isClaudeUltrathinkPrompt`).
+pub fn is_ultrathink_prompt(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.match_indices("ultrathink").any(|(at, word)| {
+        let before = lower[..at].chars().next_back();
+        let after = lower[at + word.len()..].chars().next();
+        let boundary = |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        boundary(before) && boundary(after)
+    })
 }

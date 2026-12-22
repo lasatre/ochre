@@ -2501,6 +2501,7 @@ mod tests {
             cwd: "C:/work/acp-demo".into(),
             model: Some("ignored-by-acp".into()),
             model_options: Default::default(),
+            manifest: crate::model_manifest::bundled(),
             permission_mode: PermissionMode::Supervised,
             resume,
             resume_at: None,
