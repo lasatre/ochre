@@ -26,13 +26,13 @@ async fn open(home: &Path) -> Ochre {
 struct Env {
     ochre: Ochre,
     project: ProjectId,
-    home: tempfile::TempDir,
-    _root: tempfile::TempDir,
+    home: ochre_testdir::TempDir,
+    _root: ochre_testdir::TempDir,
 }
 
 async fn env() -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let root = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let root = ochre_testdir::tempdir().unwrap();
     let ochre = open(home.path()).await;
     let project = ochre
         .create_project("", root.path().to_str().unwrap())
@@ -75,8 +75,8 @@ impl Env {
     async fn after_crash(
         &self,
         f: impl FnOnce(&mut serde_json::Value),
-    ) -> (tempfile::TempDir, Ochre) {
-        let copy = tempfile::tempdir().unwrap();
+    ) -> (ochre_testdir::TempDir, Ochre) {
+        let copy = ochre_testdir::tempdir().unwrap();
         for entry in std::fs::read_dir(self.home.path()).unwrap().flatten() {
             if entry.file_type().unwrap().is_file() {
                 let _ = std::fs::copy(entry.path(), copy.path().join(entry.file_name()));

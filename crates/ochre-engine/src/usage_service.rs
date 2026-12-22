@@ -513,6 +513,12 @@ fn summary_report(report: UsageReport, summary: &Summary) -> serde_json::Value {
             .map(|b| b.cache_savings_usd)
             .sum::<f64>()
             .into();
+        let sum = |of: fn(&ochre_wire::usage::Bucket) -> u64| buckets.iter().map(of).sum();
+        out["cacheSavingsStatus"] = serde_json::json!(ochre_wire::usage::Savings::of(
+            sum(|b| b.records),
+            sum(|b| b.totals.cached_input),
+            sum(|b| b.priced_cached_input),
+        ));
         out["unpricedRecords"] = buckets
             .iter()
             .map(|b| b.unpriced_records)
@@ -623,6 +629,8 @@ mod report_tests {
             },
             cost_usd: cost,
             unpriced_records: unpriced,
+            records: 1,
+            priced_cached_input: if unpriced == 0 { 5 } else { 0 },
             ..Default::default()
         };
         let summary = Summary {
@@ -636,6 +644,7 @@ mod report_tests {
         let cost = summary_report(UsageReport::Cost, &summary);
         assert_eq!(cost["costUsd"], 1.75);
         assert_eq!(cost["unpricedRecords"], 2);
+        assert_eq!(cost["cacheSavingsStatus"], "partial");
         assert_eq!(cost["costKind"], "api-equivalent");
     }
 }

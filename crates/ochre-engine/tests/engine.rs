@@ -1835,6 +1835,75 @@ async fn a_restart_resumes_the_cut_short_turn() {
     assert_eq!(files.unwrap(), []);
 }
 
+/// The next turn's opening checkpoint bounds a turn that was cut off, but not once the thread
+/// has moved: that one is of another repository.
+#[tokio::test]
+async fn a_turn_cut_off_before_a_move_is_not_compared_with_the_new_folder() {
+    use ochre_wire::threads::WorkspaceTarget;
+    let home = ochre_testdir::tempdir().unwrap();
+    let dirs = ochre_testdir::tempdir().unwrap();
+    let config = Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        glab_binary: None,
+        mcp_port: 0,
+    };
+    let repo = |name: &str| {
+        let path = dirs.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join(format!("{name}.txt")), name).unwrap();
+        for args in [
+            "init -q",
+            "add .",
+            "-c user.name=o -c user.email=o@o commit -qm x",
+        ] {
+            let git = std::process::Command::new("git")
+                .current_dir(&path)
+                .args(args.split(' '))
+                .status();
+            assert!(git.unwrap().success());
+        }
+        path
+    };
+    let (old, new) = (repo("old"), repo("new"));
+    let (thread, cut) = {
+        let ochre = Ochre::open(config.clone()).await.unwrap();
+        let mut settings = ochre.settings();
+        settings.continue_threads_after_restart = false;
+        ochre.update_settings(settings).unwrap();
+        let project = ochre
+            .create_project("", old.to_str().unwrap())
+            .await
+            .unwrap();
+        let (thread, turn) = ochre
+            .launch_thread(scratch_launch(&project, Some("write:x.txt")))
+            .await
+            .unwrap();
+        ochre.wait(&thread, WAIT).await.unwrap();
+        (thread, turn.unwrap())
+    };
+    let ochre = Ochre::open(config).await.unwrap();
+    ochre.wait(&thread, WAIT).await.unwrap();
+    assert!(ochre.read(|s| s.turns[&cut].checkpoint_after.is_none()));
+    let to = WorkspaceTarget::Directory {
+        path: new.to_string_lossy().into_owned(),
+    };
+    ochre.move_thread_workspace(&thread, to).await.unwrap();
+    ochre.send(&thread, "hello").await.unwrap();
+    ochre.wait(&thread, WAIT).await.unwrap();
+    assert!(ochre.read(|s| {
+        s.turns_of(&thread)
+            .last()
+            .unwrap()
+            .checkpoint_before
+            .is_some()
+    }));
+    let files = ochre.diff(&thread, Some(&cut), false).await.unwrap();
+    assert_eq!(files, []);
+}
+
 /// T3 #60931: a turn that failed is a turn with changes of its own.
 #[tokio::test]
 async fn a_turn_whose_process_died_shows_only_its_own_changes() {

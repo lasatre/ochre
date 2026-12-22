@@ -230,6 +230,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     thread_id: t.id.clone(),
                     root: root.clone(),
                 });
+                delete_left_checkpoints(state, &t.id, &mut d);
                 if let Some(w) = &t.worktree {
                     d.effects.push(Effect::RemoveWorktree {
                         repo: root.clone(),
@@ -2106,18 +2107,22 @@ fn delete_with_cascade(state: &State, thread_id: &ThreadId, d: &mut Decision) {
                 root: p.root.clone(),
             });
         }
-        // A moved thread left snapshots in the repositories it worked in before.
-        let left: std::collections::BTreeSet<&String> = state
-            .turns_of(&id)
-            .filter_map(|t| t.checkpoint_root.as_ref())
-            .collect();
-        for root in left {
-            d.effects.push(Effect::DeleteCheckpoints {
-                thread_id: id.clone(),
-                root: root.clone(),
-            });
-        }
+        delete_left_checkpoints(state, &id, d);
         d.events.push(Event::ThreadDeleted { thread_id: id });
+    }
+}
+
+/// A moved thread left snapshots in the repositories it worked in before.
+fn delete_left_checkpoints(state: &State, thread_id: &ThreadId, d: &mut Decision) {
+    let left: std::collections::BTreeSet<&String> = state
+        .turns_of(thread_id)
+        .filter_map(|t| t.checkpoint_root.as_ref())
+        .collect();
+    for root in left {
+        d.effects.push(Effect::DeleteCheckpoints {
+            thread_id: thread_id.clone(),
+            root: root.clone(),
+        });
     }
 }
 

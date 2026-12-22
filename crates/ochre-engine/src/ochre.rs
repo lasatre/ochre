@@ -1445,11 +1445,15 @@ impl Ochre {
                 }
                 let project = self.project_of_folder(std::path::Path::new(&repo));
                 let gate = project.map(|p| self.layout_gate(&p, None));
-                let _ = path;
+                let ochre = self.clone();
                 tokio::task::spawn_blocking(move || {
                     let Some(gate) = gate else {
                         return;
                     };
+                    if ochre.still_used(&path, Some(&folder)) {
+                        tracing::info!(root = %folder.root, "kept a task folder others use");
+                        return;
+                    }
                     let inspect =
                         |checkout: &crate::task_folders::Checkout| crate::task_folders::Verdict {
                             keep: ochre_git::cleanup::local_changes_reason(
@@ -1490,7 +1494,12 @@ impl Ochre {
                     tracing::info!(%path, "kept a worktree outside the worktrees folder");
                     return;
                 }
+                let ochre = self.clone();
                 tokio::task::spawn_blocking(move || {
+                    if ochre.still_used(&path, None) {
+                        tracing::info!(%path, "kept a worktree others use");
+                        return;
+                    }
                     let r = ochre_git::remove_worktree(
                         std::path::Path::new(&repo),
                         std::path::Path::new(&path),

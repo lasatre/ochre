@@ -426,8 +426,11 @@ async fn an_outside_client_names_the_project_and_the_thread() {
 
 #[tokio::test]
 async fn an_issue_only_another_projects_tracker_can_read_is_not_linked() {
-    let home = tempfile::tempdir().unwrap();
-    let (web, lab) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let home = ochre_testdir::tempdir().unwrap();
+    let (web, lab) = (
+        ochre_testdir::tempdir().unwrap(),
+        ochre_testdir::tempdir().unwrap(),
+    );
     for (dir, url) in [
         (&web, "https://github.com/o/r.git"),
         (&lab, "https://gitlab.com/acme/web.git"),

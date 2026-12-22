@@ -722,6 +722,7 @@ impl Ochre {
                 self.project_in(&c.path, None)
                     .map(|_| "contains a project checkout".to_owned())
             })
+            .or_else(|| self.joined_since(c))
             .or_else(|| {
                 self.has_terminal(&c.thread_ids)
                     .then(|| "open terminal".to_owned())
@@ -823,6 +824,17 @@ impl Ochre {
                 .map(|t| t.id.clone())
                 .collect()
         })
+    }
+
+    /// Whether a thread or a project is in what would go with a worktree. A thread of another
+    /// project can have moved there.
+    pub(crate) fn still_used(
+        &self,
+        path: &str,
+        task_folder: Option<&ochre_core::TaskFolder>,
+    ) -> bool {
+        self.project_in(path, task_folder).is_some()
+            || !self.threads_in(path, task_folder).is_empty()
     }
 
     /// Why a candidate stays when threads came to it after the sweep listed it.

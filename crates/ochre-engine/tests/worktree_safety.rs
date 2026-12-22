@@ -5,6 +5,7 @@ use ochre_core::*;
 use ochre_engine::cleanup::CleanupOutcome;
 use ochre_engine::source_control::{StackedAction, StackedRequest};
 use ochre_engine::{Config, LaunchThread, NewWorktree, Ochre};
+use ochre_wire::threads::WorkspaceTarget;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ struct Env {
     ochre: Ochre,
     project: ProjectId,
     repo: PathBuf,
-    _dirs: (tempfile::TempDir, tempfile::TempDir),
+    _dirs: (ochre_testdir::TempDir, ochre_testdir::TempDir),
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
@@ -29,8 +30,8 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 }
 
 async fn env() -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let work = ochre_testdir::tempdir().unwrap();
     let repo = work.path().join("repo");
     std::fs::create_dir_all(repo.join("sub")).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -231,6 +232,67 @@ async fn a_worktree_someone_still_uses_is_not_deleted() {
         .await
         .unwrap();
     assert!(!path.exists());
+}
+
+/// A thread of another project can move into a worktree; the project it came from does not take
+/// it along when it goes.
+#[tokio::test]
+async fn deleting_a_project_keeps_a_worktree_a_thread_of_another_project_moved_to() {
+    let e = env().await;
+    let (_, shared) = e.worktree("Shared").await;
+    let (_, unused) = e.worktree("Unused").await;
+    let (_, linked) = e.worktree("Linked").await;
+    // What an agent linked into a worktree is not the worktree's.
+    let outside = ochre_testdir::tempdir().unwrap();
+    std::fs::write(outside.path().join("mine.txt"), "mine").unwrap();
+    std::fs::write(
+        e.repo.join(".git/info/exclude"),
+        "link
+",
+    )
+    .unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(Path::new(&linked.path).join("link"))
+            .arg(outside.path())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.path(), Path::new(&linked.path).join("link")).unwrap();
+
+    let other = ochre_testdir::tempdir().unwrap();
+    let other = e
+        .ochre
+        .create_project("Other", other.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let args = e.thread(&other, "Guest", None);
+    let (guest, _) = e.ochre.launch_thread(args).await.unwrap();
+    let target = WorkspaceTarget::Directory {
+        path: shared.path.clone(),
+    };
+    e.ochre.move_thread_workspace(&guest, target).await.unwrap();
+
+    e.ochre.delete_project(&e.project).await.unwrap();
+    for gone in [&unused.path, &linked.path] {
+        for _ in 0..400 {
+            if !Path::new(gone).exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!Path::new(gone).exists(), "{gone}");
+    }
+    assert!(Path::new(&shared.path).join("sub/a.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(outside.path().join("mine.txt")).unwrap(),
+        "mine"
+    );
 }
 
 /// T3 #50790.

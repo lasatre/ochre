@@ -15,12 +15,12 @@ const PATH: &str = "/src/app.ts crashes on startup.";
 struct Env {
     ochre: Ochre,
     project: ProjectId,
-    _dirs: (tempfile::TempDir, tempfile::TempDir),
+    _dirs: (ochre_testdir::TempDir, ochre_testdir::TempDir),
 }
 
 async fn env(vars: &[(&str, &str)]) -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let root = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let root = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),

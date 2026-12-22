@@ -351,12 +351,28 @@ pub struct PeriodRow {
 }
 
 /// How much of the cache savings is known (T3's `cacheSavingsStatus`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Savings {
     #[default]
     Unavailable,
     Partial,
     Complete,
+}
+
+impl Savings {
+    /// `cached` input tokens in `records`, `priced` of them with a known price.
+    pub fn of(records: u64, cached: u64, priced: u64) -> Self {
+        if records == 0 {
+            Savings::Unavailable
+        } else if priced >= cached {
+            Savings::Complete
+        } else if priced > 0 {
+            Savings::Partial
+        } else {
+            Savings::Unavailable
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -468,15 +484,7 @@ impl View {
             e.0 += b.cost_usd;
             e.1 += tokens;
         }
-        v.cache_savings = if v.records == 0 {
-            Savings::Unavailable
-        } else if priced_cached >= v.totals.cached_input {
-            Savings::Complete
-        } else if priced_cached > 0 {
-            Savings::Partial
-        } else {
-            Savings::Unavailable
-        };
+        v.cache_savings = Savings::of(v.records, v.totals.cached_input, priced_cached);
         // Sessions per provider count each folder's distinct sessions (with a model filter,
         // the buckets' instead).
         for s in &summary.sources {
