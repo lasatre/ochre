@@ -147,6 +147,7 @@
   "4242c58cab6be30e": "Kommenterad",
   "42aa5307ad96ccc4": "Kör en installerad ACP-körbar fil på den här datorn.",
   "431ae3a62308466c": "Byt tema: {theme}",
+  "43f2a397f398f1b2": "Andra enheter behöver HTTPS: slå på Tailscale HTTPS eller en Cloudflare-tunnel. På ett nätverk du litar på tillåter {command} okrypterad HTTP.",
   "4450cedeb1e687cd": "Visar ett förutsagt nästa meddelande i det tomma meddelandefältet efter en Claude-tur. Tab använder det. Varje förslag är en extra cachad förfrågan på din plan. Claude-trådar uppdateras vid omstart.",
   "44e7419b381420f1": "17:30 eller 2026-12-01 09:00",
   "44f0a0878591a819": "Begär granskare",

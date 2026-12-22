@@ -147,6 +147,7 @@
   "4242c58cab6be30e": "Commenté",
   "42aa5307ad96ccc4": "Exécuter un exécutable ACP installé sur cet ordinateur.",
   "431ae3a62308466c": "Changer de thème : {theme}",
+  "43f2a397f398f1b2": "Les autres appareils ont besoin de HTTPS : activez Tailscale HTTPS ou un tunnel Cloudflare. Sur un réseau de confiance, {command} autorise le HTTP non chiffré.",
   "4450cedeb1e687cd": "Affiche un prochain message prédit dans le compositeur vide après un tour de Claude. Tab l’utilise. Chacun est une requête mise en cache supplémentaire sur votre forfait. Les fils Claude se mettent à jour au redémarrage.",
   "44e7419b381420f1": "17:30 ou 2026-12-01 09:00",
   "44f0a0878591a819": "Demander des relecteurs",

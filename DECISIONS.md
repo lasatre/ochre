@@ -283,12 +283,27 @@ same port. MCP and the hooks are never on them. A listener beyond loopback close
 closes its connections when it is switched off. (2) Network settings change through the owner token from loopback only (`/api/network`), never
 through a paired session, even an admin one: T3 says exposure is controlled where the server process runs. (3) A route is offered for pairing
 only after something answered on it as this Ochre; a pairing link never falls back to loopback (the CLI refuses, the dialog says "this machine
-only"). (4) Plain-HTTP pairing is allowed from loopback and private-network peers, as T3 does for a LAN (Phase 7.2 refused every other machine);
-a proxy that says `http`, or a public peer, still needs `ochre auth insecure on`. (5) Failed pairing attempts are braked per client (10 a minute,
-100 in all, 429 with `Retry-After`).
+only"). (4) HTTPS (Tailscale Serve or a tunnel) is the supported route. Plain HTTP from another machine, pairing and paired sessions alike, is refused
+until the owner allows it with `ochre auth insecure on` (decision D5; this item first allowed it on private networks, as T3 does). A private
+or Tailscale address makes no exception. (5) Failed pairing attempts are braked per client (10 a minute, 100 in all, 429 with `Retry-After`); a good
+link always pairs.
 Consequences: Turning things on and off needs no restart. Tailscale's route and the named tunnel's service must point at the same host port,
 which is why it is remembered. `cloudflared` and `tailscale` are found on PATH (`OCHRE_CLOUDFLARED_BIN`, `OCHRE_TAILSCALE_BIN`) and never installed.
 
+Amendment 2026-12-22, the remote-access security review (branch `fix/remote-security`; each rule has a `sec_` test in `ochre-host/src/sec_tests.rs`):
+- **The owner is told by the listener.** The owner token exists only on `endpoint.json`'s loopback port (`router_with_web`). The listeners a tunnel, Tailscale and the
+  network reach, the loopback one included, run `network_router`, which has no owner token and its own tickets. So a token read from `endpoint.json` opens nothing
+  remotely, before or after a Revoke. A proxy connects from loopback, so the peer's address proves nothing and is not asked. As a second line, the owner's port and
+  `/mcp` refuse a request whose `Host` is not this machine's or that carries a proxy header (`access::came_directly`): a header can only take trust away. What still
+  gets past: a raw TCP forward that somebody points at the owner's port, and any program that already runs as the user. The token is not replaced on Revoke: it works
+  only here, where whoever could use it can read the new one, and a change would break every configured agent.
+- **A paired session names no path of its own choosing.** Known folders (projects, tracked folders, worktrees) are compared as text before the disk is touched; opening
+  a network share signs the user in to its server. Git runs only in a known folder itself, and the commit probe allows it no transport, whatever `safe.directory` says.
+- **Keys are for admins.** Command lines, MCP server arguments and addresses, sign-in links and codes, and policy variables are left out for a session without `admin`.
+  A saved key or a forge sign-in goes only to the host it is for.
+- **A browser proves itself with two halves**, the HttpOnly cookie and a key in its origin's `localStorage` (`x-ochre-page`), because a cookie goes to every port of a host.
+- **Revoke** acts at once even when it cannot be saved, and then says so. It cancels every unused link the session could have made (all of them for "Revoke others").
+- **Nothing outlives Ochre.** The Serve route is taken down on a clean exit. With a named tunnel on, a taken host port is waited for, not moved away from.
 
 ## ADR-033: The window talks to the engine through a `Client`; one typed method table, a link, a replica and a Platform
 Status: accepted (2026-12-15), final text 2026-12-17 (7.3 done); implements ADR-031's "7.3's `Client` interface is the seam"; plan and step log in HANDOFF 7.3

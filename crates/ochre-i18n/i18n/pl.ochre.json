@@ -147,6 +147,7 @@
   "4242c58cab6be30e": "Skomentowano",
   "42aa5307ad96ccc4": "Uruchom zainstalowany plik wykonywalny ACP na tym komputerze.",
   "431ae3a62308466c": "Zmień motyw: {theme}",
+  "43f2a397f398f1b2": "Inne urządzenia wymagają HTTPS: włącz Tailscale HTTPS lub tunel Cloudflare. W zaufanej sieci {command} zezwala na nieszyfrowany HTTP.",
   "4450cedeb1e687cd": "Po turze Claude pokazuje przewidywaną następną wiadomość w pustym polu wiadomości. Tab ją wstawia. Każda to dodatkowe żądanie z pamięci podręcznej w Twoim planie. Wątki Claude aktualizują się po ponownym uruchomieniu.",
   "44e7419b381420f1": "17:30 lub 2026-12-01 09:00",
   "44f0a0878591a819": "Poproś o recenzję",

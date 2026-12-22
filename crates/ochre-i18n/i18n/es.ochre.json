@@ -147,6 +147,7 @@
   "4242c58cab6be30e": "Comentado",
   "42aa5307ad96ccc4": "Ejecuta un ejecutable ACP instalado en este equipo.",
   "431ae3a62308466c": "Cambiar tema: {theme}",
+  "43f2a397f398f1b2": "Los demás dispositivos necesitan HTTPS: activa Tailscale HTTPS o un túnel de Cloudflare. En una red de confianza, {command} permite HTTP sin cifrar.",
   "4450cedeb1e687cd": "Muestra un mensaje siguiente previsto en el compositor vacío después de un turno de Claude. Tab lo usa. Cada uno es una solicitud en caché adicional en tu plan. Los hilos de Claude se actualizan al reiniciar.",
   "44e7419b381420f1": "17:30 o 2026-12-01 09:00",
   "44f0a0878591a819": "Solicitar revisores",

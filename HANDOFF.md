@@ -1552,17 +1552,16 @@ The harness (`dev/ui-scripts/README.md`) is isolated: every home and config dir 
 - **Store.** `ochre-engine/src/access.rs`, behind `Ochre::access()`; `<home>/auth.json` holds `grants` and `sessions` with SHA-256 hashes of
   the secret and the token, never the values; an unreadable file is moved to `auth.json.bad` and nobody is let in on it. `last_seen`
   reaches the disk at most once a minute per session. Spent and revoked records are dropped after 30 days. Tokens are `ochs_` plus 32
-  random bytes; link secrets are 24 random bytes (192 bits, so there is no throttle on `/api/auth/pair`; add one with a LAN bind in 7.5).
+  random bytes; link secrets are 24 random bytes (192 bits).
 - **Rules, each with a test** (`access.rs`, `ochre-host/src/auth_tests.rs`): links work once and for 10 minutes; unknown and expired look alike; pairing narrows
   and never widens, and a request with nothing in common fails without spending the link; only an `admin` creates links and only for scopes it
   holds; a session ends when revoked or after 30 idle days; revoke closes live sockets and refuses unspent tickets; revoke others keeps the
   caller; nothing under `/api/auth` or `/api/ws-ticket` answers without a credential (`/pair`, the page that exchanges a fragment secret, is open);
   the file holds no secrets; plain-HTTP pairing from other machines; the cookie flags; `access_*` wire methods need `admin`.
 - **Principals.** The owner is `endpoint.json`'s token (all scopes, no session, cannot be revoked; the window, CLI and MCP use it). A paired session is
-  its bearer token or cookie `ochre_session`. MCP at `/mcp` still takes only the owner token: sessions are for `/rpc` and `/api/auth`.
-- **Transport rule.** `pairing_allowed(peer_is_loopback, x-forwarded-proto, opted_in)`: another machine is refused unless `allow_insecure_pairing`
-  (`ochre auth insecure on`, kept in `auth.json`); this machine, including a reverse proxy, is fine unless the proxy reports `http`. The host
-  never terminates TLS, so until 7.5 binds beyond loopback every peer is this machine.
+  its bearer token, or in a browser the cookie `ochre_session` with the page's key (see "Remote security" below). MCP at `/mcp` still takes only the owner token: sessions are for `/rpc` and `/api/auth`.
+- **Transport rule.** `transport_allowed(peer, x-forwarded-proto, opted_in)`, on every `/api` route and `/rpc`: another machine is refused unless
+  `ochre auth insecure on` (kept in `auth.json`); this machine, including a reverse proxy, is fine unless the proxy reports `http`.
 - **UI.** `ochre-ui/src/access_ui.rs`: Network access row (disabled switch, "Limited to this machine."), Authorized clients card with links and sessions, Create
   pairing link dialog, the link dialog with a QR drawn from `qrcode` modules. The window calls `Ochre::access()` directly as the owner. Ten languages:
   six Ochre-only strings were machine translated (`.ochre.json`). Snapshots: `dev/ui-scripts/sharing-access.json` (page, dialog, link).
@@ -1583,6 +1582,30 @@ The harness (`dev/ui-scripts/README.md`) is isolated: every home and config dir 
   so Tailscale and the tunnel keep working across restarts. Adapters are re-read every 15 s. The tunnel is also restarted when the adapter addresses change while it is unready.
 - **Not ported, with reasons.** QUIC to HTTP/2 fallback and pinned relay-client install (T3's relay machinery; `cloudflared` is the user's own install). Cloud/VM detection (T3's service default listens everywhere; Ochre listens only when asked). IPv6 and the `--host` flag (private IPv4 is what T3 advertises). Desktop restart dialogs (nothing restarts). The environment map and route reordering UI of Settings > Environments (one environment). Hosted-app (`app.t3.codes`) pairing links (no hosted client). A polite SIGTERM before the kill is Unix only; on Windows the connector is terminated, and a connector dropped by a settings change is killed at once.
 - **Windows Firewall.** Ochre adds no rule. The first time something listens on a private address Windows asks; see TESTING-LATER.
+
+### Remote security (branch `fix/remote-security`, 2026-12-22; ADR-032's amendment has the rules)
+**What changed for links and clients that exist.**
+- A paired browser must pair again: its old cookie has no page key. Bearer tokens keep working.
+- A LAN or plain HTTP Tailscale address answers only after `ochre auth insecure on`; until then no link is pointed at one.
+- `folder_list` needs `operate` (was `files`): only "Add project" uses it, which needs it too. It refuses network folders for a paired session; the owner's window lists them.
+- `endpoint_info` needs the owner (was `admin`): "Connect an agent" is empty in a paired window. The insecure switch is the owner's too (was `admin`).
+- Without `admin`: Diagnostics shows program names, not command lines; the Tools page shows an MCP server's program or host only; a provider sign-in's link and terminal are hidden.
+- `link_probe` says "missing" for a path outside the known folders, so such a link in a chat is not clickable in a remote window.
+- A pull request page's host must be github.com, gitlab.com or a host some project is on.
+- "Revoke others", and revoking one client that has `operate` or `admin`, cancels open pairing links: make the new phone's link after revoking the old one.
+- MCP refuses a request with a foreign `Host` or a proxy header; `127.0.0.1`, `localhost` and `host.docker.internal` work. Webhooks (`/api/hooks/...`) still answer through a proxy.
+
+**Merging with `feat/web-block-c`.** The pairing script is `pair.js` now, so that branch's `ochre-cache` line goes there. Its fetches of `/api/auth/session`, `/api/auth/sign-out` and
+`/api/attachments` need the `x-ochre-page` header (`page_key_header` in `ochre-web/src/transport.rs`), and so do its cookie tests. `GET /api/attachments/{file}` is opened as a
+plain link and cannot send a header: give that one route a cookie-only check (`Access` would need one; the file names are random), and no other.
+
+**Looked at and left.**
+- `project_create` and the other `operate` methods take any path, shares included: `operate` types in terminals, so refusing there guards nothing, and projects under `\\wsl.localhost` need it.
+- Claude Code still gets its MCP configuration on the command line. A file would put the keys on disk instead, and only this user and administrators can read either.
+- After an `operate` or `admin` session was stolen, Revoke alone is not a full cleanup: it could have left a program behind on the PC.
+- A page in Preview can still claim a key press it did not get (the web view's message channel is the page's too); it can only open and close Ochre's own panels with it.
+- An unclean exit leaves the Serve route until the next start. A connection cap is per listener, so one device on the network can still use it up.
+- The owner's port has no connection limits; it is loopback only.
 
 ### Left for Phase 7
 - **7.1 rest (small).** The method table covers everything the window calls. Request keys and claiming the host roles again after a reconnect are built (2026-12-21, ADR-033 amendment).
