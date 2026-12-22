@@ -56,6 +56,7 @@ mod fuzzy;
 mod git_actions;
 mod goal_ui;
 mod host_fs;
+mod groups_ui;
 mod host_runner;
 mod html_capture;
 mod html_dialog;

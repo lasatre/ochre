@@ -187,7 +187,8 @@ impl AppState {
         if self.draft_project.as_ref() == Some(&project_id) {
             return;
         }
-        let old_key = self.draft_project.as_ref().map(|p| format!("draft:{p}"));
+        let old_key = self.draft_key();
+        self.extra.groups.next = self.extra.groups.draft.clone();
         let prompt = crate::commands::serialize(&self.cs().edit);
         self.new_thread(project_id);
         if !prompt.is_empty() {

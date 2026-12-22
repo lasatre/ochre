@@ -3209,6 +3209,32 @@ fn labs_page(state: &AppState, kit: &Kit) -> El {
     let on = state.settings.prompt_suggestions;
     let mut rows = vec![
         boring_sidebar_row(state, kit),
+        crate::settings_rows::switch_setting(
+            state,
+            kit,
+            None,
+            &t!("Thread groups"),
+            &t!(
+                "In the sidebar, choose Add to group… or Move to group… (under Organize if shown). Forks and agent-started threads join automatically. Subagents stay separate."
+            ),
+            &t!("Thread groups"),
+            &t!("Reset thread groups to default"),
+            state.settings.thread_groups_enabled,
+            false,
+            |s, on| s.thread_groups_enabled = on,
+        ),
+        crate::settings_rows::switch_setting(
+            state,
+            kit,
+            None,
+            &t!("Group color background"),
+            &t!("Tint a thread group and its threads with the group's icon color."),
+            &t!("Group color background"),
+            &t!("Reset group color background to default"),
+            state.settings.thread_group_tint,
+            false,
+            |s, on| s.thread_group_tint = on,
+        ),
         settings_row(
             kit,
             &t!("Suggest next prompt"),

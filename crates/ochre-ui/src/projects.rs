@@ -234,7 +234,7 @@ pub(crate) fn project_icon(state: &AppState, kit: &Kit, project: &Project, size:
     }
 }
 
-fn custom_icon(kit: &Kit, icon: &ProjectIcon, size: f32) -> El {
+pub(crate) fn custom_icon(kit: &Kit, icon: &ProjectIcon, size: f32) -> El {
     match icon {
         ProjectIcon::Lucide { name, color } => col().size(size, size).center().child(glyph(
             lucide_icon(name).unwrap_or(&icons::FOLDER),
@@ -313,7 +313,8 @@ impl AppState {
 // ---- The icon picker dialog (T3's `ProjectIconPickerDialog`) ----
 
 pub(crate) struct IconPicker {
-    project: ProjectId,
+    /// `None` for a thread group's icon.
+    project: Option<ProjectId>,
     project_name: String,
     /// 0 Icons, 1 Emoji, 2 Monogram.
     tab: usize,
@@ -323,26 +324,27 @@ pub(crate) struct IconPicker {
     pub(crate) search: TextEdit,
     pub(crate) custom_emoji: TextEdit,
     pub(crate) letters: TextEdit,
+    /// Something was picked since it opened.
+    pub(crate) touched: bool,
 }
 
 impl IconPicker {
     fn new(project: &Project) -> Self {
-        let auto = auto_color(&project.name).to_owned();
-        let (tab, icon, color, emoji, letters) = match &project.icon {
-            Some(ProjectIcon::Lucide { name, color }) => (
-                0,
-                name.clone(),
-                color.clone(),
-                "💻".into(),
-                monogram(&project.name),
-            ),
-            Some(ProjectIcon::Emoji { emoji }) => (
-                1,
-                "folder-code".into(),
-                auto,
-                emoji.clone(),
-                monogram(&project.name),
-            ),
+        Self {
+            project: Some(project.id.clone()),
+            ..Self::for_name(&project.name, project.icon.as_ref())
+        }
+    }
+
+    pub(crate) fn for_name(name: &str, icon: Option<&ProjectIcon>) -> Self {
+        let auto = auto_color(name).to_owned();
+        let (tab, icon, color, emoji, letters) = match icon {
+            Some(ProjectIcon::Lucide { name, color }) => {
+                (0, name.clone(), color.clone(), "💻".into(), monogram(name))
+            }
+            Some(ProjectIcon::Emoji { emoji }) => {
+                (1, "folder-code".into(), auto, emoji.clone(), monogram(name))
+            }
             Some(ProjectIcon::Monogram { text, color }) => (
                 2,
                 "folder-code".into(),
@@ -350,19 +352,13 @@ impl IconPicker {
                 "💻".into(),
                 text.clone(),
             ),
-            None => (
-                0,
-                "folder-code".into(),
-                auto,
-                "💻".into(),
-                monogram(&project.name),
-            ),
+            None => (0, "folder-code".into(), auto, "💻".into(), monogram(name)),
         };
         let mut edit = TextEdit::default();
         edit.replace_text(&letters);
         IconPicker {
-            project: project.id.clone(),
-            project_name: project.name.clone(),
+            project: None,
+            project_name: name.to_owned(),
             tab,
             icon,
             color,
@@ -370,6 +366,7 @@ impl IconPicker {
             search: TextEdit::default(),
             custom_emoji: TextEdit::default(),
             letters: edit,
+            touched: false,
         }
     }
 
@@ -380,7 +377,7 @@ impl IconPicker {
         ((1..=2).contains(&n) && t.chars().all(char::is_alphanumeric)).then_some(t)
     }
 
-    fn chosen(&self) -> Option<ProjectIcon> {
+    pub(crate) fn chosen(&self) -> Option<ProjectIcon> {
         match self.tab {
             0 => Some(ProjectIcon::Lucide {
                 name: self.icon.clone(),
@@ -474,14 +471,58 @@ fn cell(kit: &Kit, key: String, label: String, selected: bool, child: El) -> El 
         .child(child)
 }
 
+/// The icon fields on screen: a thread group's while its dialog is open, else a project's.
+fn open_picker(state: &mut AppState) -> Option<&mut IconPicker> {
+    match state.extra.groups.dialog.as_mut() {
+        Some(dialog) => dialog.picker.as_mut(),
+        None => state.icon_picker.as_mut(),
+    }
+}
+
+/// [`open_picker`] for a pick, which makes the fields count.
 fn picker_mut(state: &mut AppState) -> Option<&mut IconPicker> {
-    state.icon_picker.as_mut()
+    let picker = open_picker(state)?;
+    picker.touched = true;
+    Some(picker)
 }
 
 pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let Some(p) = &state.icon_picker else {
         return;
     };
+    let body = icon_fields(kit, p).px(16.0);
+    let can_save = p.chosen().is_some();
+    let actions = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .justify_end()
+        .child(
+            Button::new(t!("Cancel"))
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut AppState| state.icon_picker = None)
+                .build(kit),
+        )
+        .child(
+            Button::new(jsx!("Save icon"))
+                .disabled(!can_save)
+                .on_press(|state: &mut AppState| state.save_project_icon())
+                .build(kit)
+                .key("icon-save"),
+        );
+    Dialog::new("project-icon-picker", t!("Choose project icon"))
+        .description(jsx!("Choose an icon, emoji, or monogram."))
+        .width(512.0)
+        .fit()
+        .open(true)
+        .on_close(|state: &mut AppState| state.icon_picker = None)
+        .child(body)
+        .child(actions)
+        .build(kit, overlays);
+}
+
+/// The icon type, color and choices, for a project's icon and a thread group's.
+pub(crate) fn icon_fields(kit: &Kit, p: &IconPicker) -> El {
     let tabs = SegmentedControl::new(
         &[&jsx!("Icons"), &jsx!("Emoji"), &jsx!("Monogram")],
         Some(p.tab),
@@ -494,7 +535,7 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
         }
     })
     .build(kit);
-    let mut body = col().w_full().gap(12.0).px(16.0).child(tabs);
+    let mut body = col().w_full().gap(12.0).child(tabs);
     if p.tab != 1 {
         let swatches: Vec<El> = PROJECT_ICON_COLORS
             .iter()
@@ -598,7 +639,7 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
                         .placeholder(t!("Search all Lucide icons"))
                         .width(None)
                         .on_edit(|state: &mut AppState| {
-                            &mut state.icon_picker.as_mut().expect("icon picker").search
+                            &mut open_picker(state).expect("icon picker").search
                         })
                         .build(kit)
                         .key("icon-search"),
@@ -638,11 +679,7 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
                             .placeholder(t!("Paste an emoji"))
                             .width(None)
                             .on_edit(|state: &mut AppState| {
-                                &mut state
-                                    .icon_picker
-                                    .as_mut()
-                                    .expect("icon picker")
-                                    .custom_emoji
+                                &mut open_picker(state).expect("icon picker").custom_emoji
                             })
                             .on_change(|state: &mut AppState, _| {
                                 if let Some(p) = picker_mut(state)
@@ -679,11 +716,10 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
                                     .label(jsx!("Letters"))
                                     .width(None)
                                     .on_edit(|state: &mut AppState| {
-                                        &mut state
-                                            .icon_picker
-                                            .as_mut()
-                                            .expect("icon picker")
-                                            .letters
+                                        &mut open_picker(state).expect("icon picker").letters
+                                    })
+                                    .on_change(|state: &mut AppState, _| {
+                                        picker_mut(state);
                                     })
                                     .build(kit)
                                     .key("icon-letters"),
@@ -702,34 +738,7 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
             );
         }
     }
-    let can_save = p.chosen().is_some();
-    let actions = row()
-        .w_full()
-        .padding(16.0)
-        .gap(8.0)
-        .justify_end()
-        .child(
-            Button::new(t!("Cancel"))
-                .variant(ButtonVariant::Outline)
-                .on_press(|state: &mut AppState| state.icon_picker = None)
-                .build(kit),
-        )
-        .child(
-            Button::new(jsx!("Save icon"))
-                .disabled(!can_save)
-                .on_press(|state: &mut AppState| state.save_project_icon())
-                .build(kit)
-                .key("icon-save"),
-        );
-    Dialog::new("project-icon-picker", t!("Choose project icon"))
-        .description(jsx!("Choose an icon, emoji, or monogram."))
-        .width(512.0)
-        .fit()
-        .open(true)
-        .on_close(|state: &mut AppState| state.icon_picker = None)
-        .child(body)
-        .child(actions)
-        .build(kit, overlays);
+    body
 }
 
 // ---- The image picker (T3's `ProjectFaviconPickerDialog`) ----
@@ -1416,12 +1425,12 @@ impl AppState {
         let Some(picker) = self.icon_picker.take() else {
             return;
         };
-        let Some(icon) = picker.chosen() else {
+        let (Some(project), Some(icon)) = (picker.project.clone(), picker.chosen()) else {
             self.icon_picker = Some(picker);
             return;
         };
         self.patch_project(
-            picker.project,
+            project,
             ProjectPatch {
                 icon: Some(Some(icon)),
                 favicon_path: Some(None),

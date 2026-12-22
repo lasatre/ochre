@@ -4623,6 +4623,7 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
                 crate::shelf::snooze_menu(now),
             )
         };
+        menu = crate::groups_ui::menu_items(menu, state, &[summary]);
         menu = menu.separator();
     }
     let can_fork = state.fork_point(id).is_some();

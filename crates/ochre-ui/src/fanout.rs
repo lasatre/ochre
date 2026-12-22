@@ -580,6 +580,7 @@ impl AppState {
         let client = self.client.clone();
         let pick = target.pick.clone();
         let permission_mode = mode_for(pick.kind, self.permission_mode);
+        let group = self.draft_group();
         let args = LaunchThread {
             provider_instance: (pick.kind == ProviderKind::Acp)
                 .then(|| pick.instance.clone())
@@ -595,7 +596,7 @@ impl AppState {
         };
         self.spawn_message(async move {
             let outcome = client
-                .launch_thread(args, Some(worktree), Some(thread.clone()))
+                .launch_thread_in_group(args, Some(worktree), Some(thread.clone()), group)
                 .await;
             let (may_have_started, error) = match outcome {
                 Ok(_) => (false, None),

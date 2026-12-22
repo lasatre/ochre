@@ -2,16 +2,18 @@
 //! `components/sidebar/*`): card rows for recent and working threads, slim rows on the Settled
 //! and Archived shelves, and rows that recede (dim) when nothing about them needs attention.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use ochre_core::{Millis, Project, ProjectId, ThreadActivity, ThreadId};
+use ochre_core::{Millis, Project, ProjectId, ThreadActivity, ThreadGroup, ThreadId};
 use ochre_wire::ThreadSummary;
+use ochre_wire::thread_groups::{self, Row, Section};
 use rune::{Color, El, GrowthSpec, Icon, Key, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{ScrollBar as _, Spinner, TextArea, TextInput};
 
 use crate::app::AppState;
 use crate::boring_sidebar::{self, Dot, Listing};
+use crate::groups_ui::Lists;
 use crate::icons;
 use crate::theme::{Look, Side};
 use crate::view::{
@@ -23,9 +25,15 @@ use ochre_i18n::{jsx, t};
 /// T3's drag boundary label row.
 const MARKER_HEIGHT: f32 = 20.0;
 
-/// A thread being dragged in the sidebar (T3's drag between Pinned, Active and Settled).
+/// A thread, or a group's heading, being dragged in the sidebar (T3's drag between Pinned,
+/// Active and Settled, into and out of groups, and onto a project's folder).
 pub(crate) struct Drag {
+    /// The row's key.
+    pub(crate) key: String,
+    /// The thread; the first one under a heading.
     pub(crate) thread: ThreadId,
+    /// Set when a heading is dragged.
+    pub(crate) group: Option<String>,
     /// Where the pointer grabbed the row, from its top.
     pub(crate) grab_y: f32,
     /// The pointer's window y at the press, and now.
@@ -34,77 +42,202 @@ pub(crate) struct Drag {
 }
 
 /// Where a dragged thread lands (T3's `SidebarDropTarget`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Drop {
     /// Pinned, before the n-th pinned row shown.
     Pinned(usize),
     Active,
     Settled,
+    /// A boring-sidebar folder: "Move to project…" opens with it picked.
+    Project(ProjectId),
+}
+
+/// What a drop does to the thread's group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GroupSlot {
+    Keep,
+    Leave,
+    Join(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Landing {
+    pub(crate) drop: Drop,
+    pub(crate) group: GroupSlot,
+}
+
+/// What Alt+Up and Alt+Down move.
+pub(crate) enum Moved<'a> {
+    Thread(&'a ThreadId),
+    Group(&'a str),
 }
 
 /// What a sidebar row means to a drop over it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Hit {
-    PinnedRow(usize),
+    /// A row in Pinned; `None` for an unpinned thread that a pinned group keeps there.
+    PinnedRow(Option<usize>),
     PinnedMarker,
     Active,
     Settled,
+    Folder(ProjectId),
     Nothing,
 }
 
+/// Where a row stands in a group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GroupHit {
+    id: String,
+    heading: bool,
+    last: bool,
+    /// In Pinned: the group's first pinned row, and the one after its last.
+    span: (usize, usize),
+}
+
+/// A row's key, what it is to a drop, and where it stands in a group.
+pub(crate) type RowHit = (String, Hit, Option<GroupHit>);
+
+/// The drop for a pointer over the upper or lower half of a row. `own` is the dragged thread's
+/// group; a dragged heading (`heading`) never lands inside another group.
+fn resolve(
+    hit: &Hit,
+    row: Option<&GroupHit>,
+    upper: bool,
+    own: Option<&str>,
+    heading: bool,
+) -> Option<Landing> {
+    if heading {
+        let index = match (hit, row) {
+            (Hit::PinnedMarker, _) => 0,
+            (Hit::PinnedRow(_), Some(g)) if own == Some(&g.id) => return None,
+            (Hit::PinnedRow(_), Some(g)) if upper => g.span.0,
+            (Hit::PinnedRow(_), Some(g)) => g.span.1,
+            (Hit::PinnedRow(Some(i)), None) => i + usize::from(!upper),
+            _ => return None,
+        };
+        return Some(Landing {
+            drop: Drop::Pinned(index),
+            group: GroupSlot::Keep,
+        });
+    }
+    // Between two of a group's threads, or right under its heading, is in the group; under its
+    // last thread only a member stays in.
+    let into = row.filter(|g| g.heading || upper || !g.last || own == Some(&g.id));
+    let group = match (into, own) {
+        (Some(g), own) if own == Some(g.id.as_str()) => GroupSlot::Keep,
+        (Some(g), _) => GroupSlot::Join(g.id.clone()),
+        (None, Some(_)) => GroupSlot::Leave,
+        (None, None) => GroupSlot::Keep,
+    };
+    let drop = match hit {
+        Hit::PinnedMarker => Drop::Pinned(0),
+        Hit::PinnedRow(at) => Drop::Pinned(match (row, at) {
+            (Some(g), _) if g.heading => g.span.0,
+            (_, Some(i)) => i + usize::from(!upper),
+            (Some(g), None) => g.span.1,
+            (None, None) => return None,
+        }),
+        Hit::Active => Drop::Active,
+        Hit::Settled => {
+            return Some(Landing {
+                drop: Drop::Settled,
+                group: GroupSlot::Keep,
+            });
+        }
+        Hit::Folder(_) | Hit::Nothing => return None,
+    };
+    Some(Landing { drop, group })
+}
+
 /// T3's sortable list while dragging into Pinned: the rows between the dragged row and where
-/// it would land step aside by its height, opening a gap there.
+/// it would land step aside by its height, opening a gap there. A dragged heading takes the
+/// rows under it along.
 fn drag_shifts(
     state: &AppState,
     rows: &[SidebarRow],
-    drop: Option<Drop>,
-) -> std::collections::HashMap<String, f32> {
+    landing: Option<&Landing>,
+) -> (
+    std::collections::HashMap<String, f32>,
+    std::collections::HashSet<String>,
+) {
     let mut out = std::collections::HashMap::new();
-    let (Some(drag), Some(Drop::Pinned(target))) = (state.drag.as_ref(), drop) else {
-        return out;
+    let mut follow = std::collections::HashSet::new();
+    let Some(drag) = state.drag.as_ref() else {
+        return (out, follow);
     };
-    let dragged = format!("thread-{}", drag.thread);
-    let Some(from) = rows.iter().position(|r| r.key() == dragged) else {
-        return out;
+    let Some(from) = rows.iter().position(|r| r.key() == drag.key) else {
+        return (out, follow);
     };
-    let height = state.row_rects.get(&dragged).map_or(62.0, |r| r[3]);
-    let pinned: Vec<usize> = rows
+    let height = |r: &SidebarRow| state.row_rects.get(&r.key()).map_or(r.height(), |b| b[3]);
+    let mut end = from + 1;
+    let mut block = height(&rows[from]);
+    if drag.group.is_some() {
+        let top = state.row_rects.get(&drag.key).map_or(0.0, |r| r[1]);
+        while let Some(SidebarRow::Thread(t)) = rows.get(end).filter(|r| r.group_row().is_some()) {
+            let key = format!("thread-{}", t.summary.thread.id);
+            out.insert(key.clone(), drag.pointer_y - drag.grab_y - top);
+            follow.insert(key);
+            block += height(&rows[end]);
+            end += 1;
+        }
+    }
+    let Some(Landing {
+        drop: Drop::Pinned(target),
+        group,
+    }) = landing
+    else {
+        return (out, follow);
+    };
+    let pinned = |r: &SidebarRow| match r {
+        SidebarRow::Thread(t) => t.pin_index,
+        _ => None,
+    };
+    let to = match rows
         .iter()
-        .enumerate()
-        .filter(|(_, r)| matches!(r, SidebarRow::Thread(t) if t.pin_index.is_some()))
-        .map(|(i, _)| i)
-        .collect();
-    let to = match (pinned.get(target), pinned.last()) {
-        (Some(&i), _) => i,
-        (None, Some(&last)) => last + 1,
-        (None, None) => rows
+        .position(|r| pinned(r).is_some_and(|i| i >= *target))
+    {
+        // Above a group, not under its heading.
+        Some(i)
+            if !matches!(group, GroupSlot::Join(_))
+                && i > 0
+                && matches!(rows[i - 1], SidebarRow::Group(_)) =>
+        {
+            i - 1
+        }
+        Some(i) => i,
+        None => rows
             .iter()
-            .position(|r| matches!(r, SidebarRow::Marker(Marker::Pinned)))
+            .rposition(|r| pinned(r).is_some())
+            .or_else(|| {
+                rows.iter()
+                    .position(|r| matches!(r, SidebarRow::Marker(Marker::Pinned)))
+            })
             .map_or(0, |i| i + 1),
     };
-    if from + 1 < to {
-        for row in &rows[from + 1..to] {
-            out.insert(row.key(), -height);
+    if end < to {
+        for row in &rows[end..to] {
+            out.insert(row.key(), -block);
         }
     } else if to < from {
         for row in &rows[to..from] {
-            out.insert(row.key(), height);
+            out.insert(row.key(), block);
         }
     }
-    out
+    (out, follow)
 }
 
 /// The drop under the pointer: the nearest row shown in the list decides.
-pub(crate) fn drop_target(state: &AppState, pointer_y: f32) -> Option<Drop> {
+pub(crate) fn drop_target(state: &AppState, drag: &Drag) -> Option<Landing> {
+    let pointer_y = drag.pointer_y;
     let viewport = state.row_rects.get("sidebar-scroll")?;
     let (top, bottom) = (viewport[1], viewport[1] + viewport[3]);
     if pointer_y < top || pointer_y > bottom {
         return None;
     }
     let hits = state.sidebar_hits.borrow();
-    let (distance, rect, hit) = hits
+    let (distance, rect, hit, group) = hits
         .iter()
-        .filter_map(|(key, hit)| {
+        .filter_map(|(key, hit, group)| {
             let r = state.row_rects.get(key)?;
             if r[1] + r[3] < top || r[1] > bottom {
                 return None;
@@ -114,24 +247,106 @@ pub(crate) fn drop_target(state: &AppState, pointer_y: f32) -> Option<Drop> {
             } else {
                 (pointer_y - (r[1] + r[3])).max(0.0)
             };
-            Some((d, *r, *hit))
+            Some((d, *r, hit, group))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))?;
     if distance > 24.0 {
         return None;
     }
-    match hit {
-        Hit::PinnedRow(i) => Some(Drop::Pinned(if pointer_y > rect[1] + rect[3] / 2.0 {
-            i + 1
-        } else {
-            i
-        })),
-        Hit::PinnedMarker => Some(Drop::Pinned(0)),
-        Hit::Active => Some(Drop::Active),
-        Hit::Settled => Some(Drop::Settled),
-        Hit::Nothing => None,
+    let summary = state.threads.iter().find(|s| s.thread.id == drag.thread)?;
+    if state.settings.boring_sidebar {
+        // Folders own their order; a thread only drags onto another project's.
+        return match hit {
+            Hit::Folder(id) if *id != summary.thread.project_id && !state.is_scratch(id) => {
+                Some(Landing {
+                    drop: Drop::Project(id.clone()),
+                    group: GroupSlot::Keep,
+                })
+            }
+            _ => None,
+        };
     }
+    let own = summary.thread.group.as_ref().map(|g| g.id.as_str());
+    resolve(
+        hit,
+        group.as_ref(),
+        pointer_y <= rect[1] + rect[3] / 2.0,
+        own.filter(|_| group.is_some() || state.client.thread_groups_enabled()),
+        drag.group.is_some(),
+    )
 }
+
+/// Alt+Up (`true`) and Alt+Down move a pinned row.
+pub(crate) fn move_key(event: &rune::KeyEvent) -> Option<bool> {
+    let m = &event.mods;
+    (m.alt && !m.ctrl && !m.shift && !m.cmd)
+        .then_some(match event.key {
+            Key::Up => Some(true),
+            Key::Down => Some(false),
+            _ => None,
+        })
+        .flatten()
+}
+
+/// Makes a row draggable and draws it under the pointer while it is.
+pub(crate) fn draggable(
+    mut surface: El,
+    state: &AppState,
+    key: &str,
+    thread: &ThreadId,
+    group: Option<&str>,
+    look: &Look,
+) -> El {
+    if let Some(drag) = state.drag.as_ref().filter(|d| d.key == key) {
+        let laid_out = state
+            .row_rects
+            .get(key)
+            .map_or(drag.start_y - drag.grab_y, |r| r[1]);
+        surface = surface
+            .offset(0.0, drag.pointer_y - drag.grab_y - laid_out)
+            .fill(look.side.row_active)
+            .shadow(4.0, 12.0, Color::BLACK.alpha(0.25))
+            .offset_motion(rune::Anim::INSTANT)
+            .raise();
+    }
+    let (key, thread, group) = (key.to_owned(), thread.clone(), group.map(str::to_owned));
+    surface.on_drag(
+        move |state: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| match drag.phase {
+            rune::Phase::Down => {}
+            // Rows the dragged one passes slide aside on their springs.
+            rune::Phase::Move => {
+                tx.animated();
+                match &mut state.drag {
+                    Some(d) => d.pointer_y = d.start_y + drag.dy,
+                    None if drag.dy.abs() > 4.0 => {
+                        let top = state.row_rects.get(&key).map_or(0.0, |r| r[1]);
+                        state.drag = Some(Drag {
+                            key: key.clone(),
+                            thread: thread.clone(),
+                            group: group.clone(),
+                            grab_y: drag.start_y,
+                            start_y: top + drag.start_y,
+                            pointer_y: top + drag.start_y + drag.dy,
+                        });
+                    }
+                    None => {}
+                }
+            }
+            rune::Phase::Up => {
+                if let Some(d) = state.drag.take()
+                    && !drag.cancelled()
+                {
+                    let target = drop_target(state, &d);
+                    match d.group {
+                        Some(group) => state.drop_group(&group, target),
+                        None => state.drop_thread(d.thread, target, tx),
+                    }
+                }
+            }
+        },
+    )
+}
+
 /// T3's default sidebar width (`threadSidebarWidth.ts`).
 const WIDTH: f32 = 256.0;
 /// `--sidebar-content-inset` and `--sidebar-row-content-inset`.
@@ -190,19 +405,23 @@ pub(crate) fn running_subagents(state: &AppState, parent: &ThreadId) -> usize {
         .count()
 }
 
-pub(crate) fn thread_order(state: &AppState) -> Vec<ThreadId> {
+/// The threads of each section in list order: Pinned, Active, Working, Snoozed, Settled. Group
+/// members stand together, and a pinned one keeps its group's active threads in Pinned.
+fn sections<'a>(
+    state: &AppState,
+    groups: &Lists,
+    threads: impl Iterator<Item = &'a ThreadSummary>,
+    now: Millis,
+) -> [Vec<&'a ThreadSummary>; 5] {
     use crate::shelf::Place;
-    let now = now_millis();
-    let scope = state.scope();
-    let scope = scope.as_slice();
     let mut shelves: [Vec<&ThreadSummary>; 5] = Default::default();
-    for summary in state.threads.iter().filter(|s| {
-        (scope.is_empty() || scope.contains(&s.thread.project_id))
-            && listed(s)
-            && state.projects.iter().any(|p| p.id == s.thread.project_id)
-    }) {
+    // Folders already separate the work, so the Working section goes (T3's boring mode); a
+    // grouped thread stays with its group.
+    let boring = state.settings.boring_sidebar;
+    for summary in threads {
         let index = match crate::shelf::place(summary, now) {
             Place::Pinned => 0,
+            Place::Working if boring || (groups.on() && summary.thread.group.is_some()) => 1,
             Place::Active => 1,
             Place::Working => 2,
             Place::Snoozed => 3,
@@ -210,40 +429,89 @@ pub(crate) fn thread_order(state: &AppState) -> Vec<ThreadId> {
         };
         shelves[index].push(summary);
     }
-    let boring = state.settings.boring_sidebar;
-    if boring {
-        let working = std::mem::take(&mut shelves[2]);
-        shelves[1].extend(working);
+    for (place, list) in PLACES.into_iter().zip(&mut shelves) {
+        crate::shelf::sort(place, list, |s| s);
     }
-    let places = [
+    if groups.on() {
+        let [pinned, active, ..] = &mut shelves;
+        thread_groups::place_pinned(pinned, active);
+        for (at, list) in shelves.iter_mut().enumerate() {
+            // Folders list the active threads their own way.
+            if !(boring && at == 1) {
+                *list = thread_groups::adjacent(std::mem::take(list), !matches!(at, 0 | 4));
+            }
+        }
+    }
+    shelves
+}
+
+const PLACES: [crate::shelf::Place; 5] = {
+    use crate::shelf::Place;
+    [
         Place::Pinned,
         Place::Active,
         Place::Working,
         Place::Snoozed,
         Place::Settled,
-    ];
+    ]
+};
+const SECTIONS: [Section; 5] = [
+    Section::Pinned,
+    Section::Active,
+    Section::Working,
+    Section::Snoozed,
+    Section::Settled,
+];
+
+pub(crate) fn thread_order(state: &AppState) -> Vec<ThreadId> {
+    let now = now_millis();
+    let scope = state.scope();
+    let scope = scope.as_slice();
+    let projects: HashSet<&ProjectId> = state.projects.iter().map(|p| &p.id).collect();
+    let groups = Lists::new(state);
+    let shelves = sections(
+        state,
+        &groups,
+        state.threads.iter().filter(|s| {
+            (scope.is_empty() || scope.contains(&s.thread.project_id))
+                && listed(s)
+                && projects.contains(&s.thread.project_id)
+        }),
+        now,
+    );
+    let open = state.selected.clone().map(|id| listed_ancestor(state, id));
     let mut out = Vec::new();
-    for (index, (place, mut list)) in places.into_iter().zip(shelves).enumerate() {
-        if index >= 2 {
-            let kind = match place {
-                Place::Working => SectionKind::Working,
-                Place::Snoozed => SectionKind::Snoozed,
-                _ => SectionKind::Settled,
-            };
-            let key = SidebarRow::Section { kind, count: 0 }.key();
-            if !state.expanded.contains(&key) {
+    for (section, list) in SECTIONS.into_iter().zip(shelves) {
+        let kind = match section {
+            Section::Pinned => None,
+            Section::Active if state.settings.boring_sidebar => {
+                let active = list.into_iter().cloned().collect();
+                for folder in folder_views(state, active, scope) {
+                    out.extend(folder.listing.shown.into_iter().map(|s| s.thread.id));
+                }
                 continue;
             }
-        }
-        if boring && place == Place::Active {
-            let active = list.into_iter().cloned().collect();
-            for folder in folder_views(state, active, scope) {
-                out.extend(folder.listing.shown.into_iter().map(|s| s.thread.id));
-            }
+            Section::Active => None,
+            Section::Working => Some(SectionKind::Working),
+            Section::Snoozed => Some(SectionKind::Snoozed),
+            Section::Settled => Some(SectionKind::Settled),
+        };
+        if kind.is_some_and(|kind| {
+            !state
+                .expanded
+                .contains(&SidebarRow::Section { kind, count: 0 }.key())
+        }) {
             continue;
         }
-        crate::shelf::sort(place, &mut list, |s| s);
-        out.extend(list.into_iter().map(|s| s.thread.id.clone()));
+        out.extend(
+            groups
+                .rows(section, &list, open.as_ref())
+                .into_iter()
+                .filter_map(|row| match row {
+                    Row::Thread { summary, .. } => Some(summary.thread.id.clone()),
+                    Row::Heading(_) => None,
+                }),
+        );
     }
     out
 }
@@ -345,6 +613,8 @@ fn folder_rows(
                 project: project.clone(),
                 slim: false,
                 pin_index: None,
+                in_pinned: false,
+                group: None,
                 meta: false,
                 folder: Some(multiline),
                 found: None,
@@ -375,14 +645,12 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     let in_scope = |summary: &ThreadSummary| {
         (scope.is_empty() || scope.contains(&summary.thread.project_id)) && listed(summary)
     };
-    let mut visible = Vec::new();
+    let projects: HashMap<&ProjectId, &Project> =
+        state.projects.iter().map(|p| (&p.id, p)).collect();
+    let mut visible: Vec<&ThreadSummary> = Vec::new();
     let mut hints = std::collections::HashMap::new();
     for summary in state.threads.iter().filter(|s| in_scope(s)) {
-        let Some(project) = state
-            .projects
-            .iter()
-            .find(|project| project.id == summary.thread.project_id)
-        else {
+        let Some(project) = projects.get(&summary.thread.project_id) else {
             continue;
         };
         if !query.is_empty() {
@@ -402,71 +670,103 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
                 hints.insert(summary.thread.id.clone(), hint);
             }
         }
-        visible.push((summary.clone(), project.clone()));
+        visible.push(summary);
     }
+    // An open subagent highlights the thread it belongs to (T3's listed ancestor).
+    let selected = state.selected.clone().map(|id| listed_ancestor(state, id));
 
     let mut rows = Vec::new();
     if query.is_empty() {
-        use crate::shelf::Place;
-        let mut shelves: [Vec<(ThreadSummary, Project)>; 5] = Default::default();
-        for entry in visible {
-            let index = match crate::shelf::place(&entry.0, now) {
-                Place::Pinned => 0,
-                Place::Active => 1,
-                Place::Working => 2,
-                Place::Snoozed => 3,
-                Place::Settled => 4,
-            };
-            shelves[index].push(entry);
-        }
-        let [pinned, mut active, mut working, snoozed, settled] = shelves;
+        let groups = Lists::new(state);
+        let shelves = sections(state, &groups, visible.into_iter(), now);
         let boring = state.settings.boring_sidebar;
-        // Folders already separate the work, so the Working section goes (T3's boring mode).
-        if boring {
-            active.append(&mut working);
-        }
-        let sorted = |place, mut list: Vec<(ThreadSummary, Project)>| {
-            crate::shelf::sort(place, &mut list, |(s, _)| s);
-            list
+        // Pinned rows count in the order of every pinned thread, also of those the project
+        // filter hides.
+        let pins: HashMap<ThreadId, usize> = state
+            .pinned_shown()
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect();
+        let project_of =
+            |s: &ThreadSummary| projects.get(&s.thread.project_id).map(|p| (*p).clone());
+        let push = |rows: &mut Vec<SidebarRow>, section: Section, list: &[&ThreadSummary]| {
+            let slim = matches!(section, Section::Snoozed | Section::Settled);
+            let mut under: Option<InGroup> = None;
+            for row in groups.rows(section, list, selected.as_ref()) {
+                match row {
+                    Row::Heading(heading) => {
+                        under = Some(InGroup {
+                            id: heading.group.id.clone(),
+                            last: false,
+                            active: heading.active,
+                            tint: crate::groups_ui::tint(state, &heading.group, kit),
+                        });
+                        let mut span = heading.threads.iter().filter_map(|id| pins.get(id));
+                        let first = span.next().copied().unwrap_or(0);
+                        let end = span.next_back().copied().unwrap_or(first) + 1;
+                        rows.push(SidebarRow::Group(Box::new(GroupHead {
+                            heading: *heading,
+                            span: (first, end),
+                        })));
+                    }
+                    Row::Thread { summary, grouped } => {
+                        let Some(project) = project_of(summary) else {
+                            continue;
+                        };
+                        let mut row = if slim && !grouped {
+                            SidebarRow::slim(summary.clone(), project)
+                        } else {
+                            SidebarRow::card(summary.clone(), project)
+                        };
+                        if let SidebarRow::Thread(thread) = &mut row {
+                            thread.in_pinned = section == Section::Pinned;
+                            thread.pin_index = pins
+                                .get(&summary.thread.id)
+                                .copied()
+                                .filter(|_| section == Section::Pinned);
+                            thread.group = under.clone().filter(|_| grouped);
+                        }
+                        rows.push(row);
+                    }
+                }
+            }
+            // The last thread of a group ends its connector.
+            for i in 0..rows.len() {
+                let ends = rows
+                    .get(i + 1)
+                    .is_none_or(|next| next.group_row().is_none());
+                if let SidebarRow::Thread(t) = &mut rows[i]
+                    && let Some(group) = &mut t.group
+                {
+                    group.last = ends;
+                }
+            }
         };
-        let (pinned, snoozed, settled) = (
-            sorted(Place::Pinned, pinned),
-            sorted(Place::Snoozed, snoozed),
-            sorted(Place::Settled, settled),
-        );
-        let dragging = state.drag.is_some();
+        let dragging = state.drag.as_ref().is_some_and(|d| d.group.is_none()) && !boring;
         rows.extend(draft_rows(state, scope));
         if dragging {
             rows.push(SidebarRow::Marker(Marker::Pinned));
         }
-        for (index, (summary, project)) in pinned.into_iter().enumerate() {
-            let mut row = SidebarRow::card(summary, project);
-            if let SidebarRow::Thread(thread) = &mut row {
-                thread.pin_index = Some(index);
-            }
-            rows.push(row);
-        }
+        push(&mut rows, Section::Pinned, &shelves[0]);
         if dragging {
             rows.push(SidebarRow::Marker(Marker::Active));
         }
         if boring {
             rows.extend(folder_rows(
                 state,
-                active.into_iter().map(|(summary, _)| summary).collect(),
+                shelves[1].iter().map(|s| (*s).clone()).collect(),
                 scope,
             ));
         } else {
-            rows.extend(
-                active
-                    .into_iter()
-                    .map(|(summary, project)| SidebarRow::card(summary, project)),
-            );
+            push(&mut rows, Section::Active, &shelves[1]);
         }
-        for (kind, list, slim) in [
-            (SectionKind::Working, working, false),
-            (SectionKind::Snoozed, snoozed, true),
-            (SectionKind::Settled, settled, true),
+        for (kind, at) in [
+            (SectionKind::Working, 2),
+            (SectionKind::Snoozed, 3),
+            (SectionKind::Settled, 4),
         ] {
+            let list = &shelves[at];
             if list.is_empty() {
                 continue;
             }
@@ -477,23 +777,20 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
             let open = state.expanded.contains(&section.key());
             rows.push(section);
             if open {
-                rows.extend(list.into_iter().map(|(summary, project)| {
-                    if slim {
-                        SidebarRow::slim(summary, project)
-                    } else {
-                        SidebarRow::card(summary, project)
-                    }
-                }));
+                push(&mut rows, SECTIONS[at], list);
             }
         }
     } else {
         let raw = state.search.text.trim();
         let scope_ids: Vec<ProjectId> = scope.to_vec();
         let mut listed_ids = BTreeSet::new();
-        for (summary, project) in visible {
+        for summary in visible {
+            let Some(project) = projects.get(&summary.thread.project_id) else {
+                continue;
+            };
             listed_ids.insert(summary.thread.id.clone());
             let found = hints.remove(&summary.thread.id);
-            let mut row = SidebarRow::card(summary, project);
+            let mut row = SidebarRow::card(summary.clone(), (*project).clone());
             if let SidebarRow::Thread(thread) = &mut row {
                 thread.found = found;
             }
@@ -577,16 +874,11 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         }
     }
     let rows_empty = rows.is_empty();
-    *state.sidebar_hits.borrow_mut() = rows.iter().map(|r| (r.key(), r.hit(now))).collect();
-    let drop = state
-        .drag
-        .as_ref()
-        .and_then(|d| drop_target(state, d.pointer_y));
-    let shifts = drag_shifts(state, &rows, drop);
+    *state.sidebar_hits.borrow_mut() = hits(&rows, now);
+    let drop = state.drag.as_ref().and_then(|d| drop_target(state, d));
+    let (shifts, follow) = drag_shifts(state, &rows, drop.as_ref());
     let rows = Rc::new(rows);
     let key_rows = rows.clone();
-    // An open subagent highlights the thread it belongs to (T3's listed ancestor).
-    let selected = state.selected.clone().map(|id| listed_ancestor(state, id));
     let expanded = state.expanded.clone();
     let row_look = look.clone();
     let list = col().w_full().growth(GrowthSpec::default()).virtual_rows(
@@ -595,13 +887,23 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         move |_: &AppState, index| key_rows[index].key().into(),
         move |state: &AppState, index| {
             let key = rows[index].key();
-            rows[index]
-                .render(state, selected.as_ref(), &expanded, now, drop, &row_look)
-                .offset(0.0, shifts.get(&key).copied().unwrap_or(0.0))
-                .on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
-                    state.row_rects.insert(key.clone(), rect);
-                    tx.live_only();
-                })
+            let mut row = rows[index]
+                .render(
+                    state,
+                    selected.as_ref(),
+                    &expanded,
+                    now,
+                    drop.as_ref(),
+                    &row_look,
+                )
+                .offset(0.0, shifts.get(&key).copied().unwrap_or(0.0));
+            if follow.contains(&key) {
+                row = row.offset_motion(rune::Anim::INSTANT).raise();
+            }
+            row.on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
+                state.row_rects.insert(key.clone(), rect);
+                tx.live_only();
+            })
         },
     );
     let viewport = col()
@@ -937,6 +1239,9 @@ struct SidebarThread {
     folder: Option<bool>,
     /// Why a search found the thread, shown under its row.
     found: Option<Found>,
+    /// It lists in Pinned, pinned itself or with its group.
+    in_pinned: bool,
+    group: Option<InGroup>,
 }
 
 /// What a sidebar search says about a hit (T3's `ThreadSearchMatchExcerpt` and
@@ -969,6 +1274,8 @@ enum SidebarRow {
     /// Empty space that keeps the shelves at the bottom of a short list.
     Spacer(f32),
     Thread(Box<SidebarThread>),
+    /// A thread group's heading.
+    Group(Box<GroupHead>),
     /// A boring-sidebar project folder's header.
     Folder(Box<FolderHead>),
     /// An unsent draft (T3's `SidebarDraftBlock`).
@@ -984,32 +1291,83 @@ enum SidebarRow {
 /// An unsent draft listed above the threads.
 struct DraftRow {
     project: Project,
+    /// The group its thread will start in.
+    group: Option<ThreadGroup>,
     /// The first line of the prompt.
     preview: String,
     active: bool,
 }
 
-/// The drafts to list: a project's unsent text, in the projects' order, within the scope.
+impl DraftRow {
+    /// Where its text is kept (`AppState::draft_key`).
+    fn memory_key(&self) -> String {
+        match &self.group {
+            Some(group) => format!("draft:{}:group:{}", self.project.id, group.id),
+            None => format!("draft:{}", self.project.id),
+        }
+    }
+
+    fn key(&self) -> String {
+        match &self.group {
+            Some(group) => format!("draft-{}-{}", self.project.id, group.id),
+            None => format!("draft-{}", self.project.id),
+        }
+    }
+}
+
+/// The drafts to list: a project's unsent text, and its groups' ones, in the projects' order,
+/// within the scope.
 fn draft_rows(state: &AppState, scope: &[ProjectId]) -> Vec<SidebarRow> {
-    state
+    let here = state
+        .selected
+        .is_none()
+        .then(|| state.draft_key())
+        .flatten();
+    let mut rows = Vec::new();
+    for project in state
         .projects
         .iter()
         .filter(|p| p.archived_at.is_none() && (scope.is_empty() || scope.contains(&p.id)))
-        .filter_map(|project| {
-            let text = state.memory.draft(&format!("draft:{}", project.id));
-            let preview = text
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())?
-                .to_owned();
-            Some(SidebarRow::Draft(Box::new(DraftRow {
-                active: state.selected.is_none()
-                    && state.draft_project.as_ref() == Some(&project.id),
+    {
+        let plain = format!("draft:{}", project.id);
+        let grouped = format!("{plain}:group:");
+        let groups = state
+            .memory
+            .draft_keys()
+            .filter_map(|key| key.strip_prefix(&grouped))
+            .map(|id| Some(known_group(state, id)));
+        for group in std::iter::once(None).chain(groups) {
+            let mut draft = DraftRow {
                 project: project.clone(),
-                preview,
-            })))
+                group,
+                preview: String::new(),
+                active: false,
+            };
+            let key = draft.memory_key();
+            let text = state.memory.draft(&key);
+            let Some(preview) = text.lines().map(str::trim).find(|l| !l.is_empty()) else {
+                continue;
+            };
+            draft.preview = preview.to_owned();
+            draft.active = here.as_ref() == Some(&key);
+            rows.push(SidebarRow::Draft(Box::new(draft)));
+        }
+    }
+    rows
+}
+
+/// A draft's group as its threads carry it now; one with no threads left keeps its id.
+fn known_group(state: &AppState, id: &str) -> ThreadGroup {
+    state
+        .threads
+        .iter()
+        .filter_map(|s| s.thread.group.as_ref())
+        .find(|g| g.id == id)
+        .cloned()
+        .unwrap_or_else(|| ThreadGroup {
+            id: id.to_owned(),
+            ..ThreadGroup::new("")
         })
-        .collect()
 }
 
 /// What a boring-sidebar folder header says.
@@ -1030,6 +1388,45 @@ const FOLDER_GAP: f32 = 8.0;
 const FOLDER_HEIGHT: f32 = 32.0;
 const FOLDER_ROW_HEIGHT: f32 = 36.0;
 
+/// A thread group's heading, and where its pinned threads stand.
+struct GroupHead {
+    heading: thread_groups::Heading,
+    span: (usize, usize),
+}
+
+/// How a thread row stands under its group's heading.
+#[derive(Clone)]
+struct InGroup {
+    id: String,
+    last: bool,
+    /// The group holds the open thread.
+    active: bool,
+    tint: Option<Color>,
+}
+
+/// Every row's meaning to a drop, for the drag to read.
+fn hits(rows: &[SidebarRow], now: Millis) -> Vec<RowHit> {
+    let mut span = (0, 0);
+    rows.iter()
+        .map(|row| {
+            let group = match row {
+                SidebarRow::Group(head) => {
+                    span = head.span;
+                    Some((head.heading.group.id.clone(), true, false))
+                }
+                _ => row.group_row().map(|g| (g.id.clone(), false, g.last)),
+            };
+            let group = group.map(|(id, heading, last)| GroupHit {
+                id,
+                heading,
+                last,
+                span,
+            });
+            (row.key(), row.hit(now), group)
+        })
+        .collect()
+}
+
 impl SidebarRow {
     fn card(summary: ThreadSummary, project: Project) -> Self {
         Self::Thread(Box::new(SidebarThread {
@@ -1037,6 +1434,8 @@ impl SidebarRow {
             project,
             slim: false,
             pin_index: None,
+            in_pinned: false,
+            group: None,
             meta: false,
             folder: None,
             found: None,
@@ -1049,6 +1448,8 @@ impl SidebarRow {
             project,
             slim: true,
             pin_index: None,
+            in_pinned: false,
+            group: None,
             meta: false,
             folder: None,
             found: None,
@@ -1067,9 +1468,10 @@ impl SidebarRow {
             Self::Marker(Marker::Pinned) => "sidebar-marker-pinned".into(),
             Self::Marker(Marker::Active) => "sidebar-marker-active".into(),
             Self::Folder(head) => format!("folder-{}", head.project.id),
-            Self::Draft(draft) => format!("draft-{}", draft.project.id),
+            Self::Draft(draft) => draft.key(),
             Self::More { project, .. } => format!("folder-more-{project}"),
             Self::Thread(thread) => format!("thread-{}", thread.summary.thread.id),
+            Self::Group(head) => head.heading.key(),
         }
     }
 
@@ -1082,6 +1484,8 @@ impl SidebarRow {
             Self::Folder(head) => FOLDER_HEIGHT + if head.first { 0.0 } else { FOLDER_GAP },
             Self::More { .. } => FOLDER_ROW_HEIGHT,
             Self::Draft(_) => 62.0,
+            Self::Group(_) => crate::groups_ui::HEADING_HEIGHT,
+            Self::Thread(thread) if thread.group.is_some() => 56.0,
             Self::Thread(thread) if thread.folder == Some(false) => FOLDER_ROW_HEIGHT,
             Self::Thread(thread) if thread.folder == Some(true) => 54.0,
             Self::Thread(thread) if thread.slim => 38.0,
@@ -1097,25 +1501,40 @@ impl SidebarRow {
                 kind: SectionKind::Settled,
                 ..
             } => Hit::Settled,
-            Self::Section { .. }
-            | Self::Spacer(_)
-            | Self::Folder(_)
-            | Self::More { .. }
-            | Self::Draft(_) => Hit::Nothing,
+            Self::Section { .. } | Self::Spacer(_) | Self::More { .. } | Self::Draft(_) => {
+                Hit::Nothing
+            }
+            Self::Folder(head) if head.project.archived_at.is_none() => {
+                Hit::Folder(head.project.id.clone())
+            }
+            Self::Folder(_) => Hit::Nothing,
             Self::Marker(Marker::Pinned) => Hit::PinnedMarker,
             Self::Marker(Marker::Active) => Hit::Active,
+            Self::Group(head) => match head.heading.section {
+                Section::Pinned => Hit::PinnedRow(Some(head.span.0)),
+                Section::Active => Hit::Active,
+                Section::Settled => Hit::Settled,
+                Section::Working | Section::Snoozed => Hit::Nothing,
+            },
             // Folders own their order, so nothing drops among their rows.
             Self::Thread(thread) if thread.summary.thread.archived || thread.folder.is_some() => {
                 Hit::Nothing
             }
-            Self::Thread(thread) => {
-                match (thread.pin_index, crate::shelf::place(&thread.summary, now)) {
-                    (Some(i), _) => Hit::PinnedRow(i),
-                    (None, Place::Active) => Hit::Active,
-                    (None, Place::Settled) => Hit::Settled,
-                    _ => Hit::Nothing,
-                }
-            }
+            Self::Thread(thread) if thread.in_pinned => Hit::PinnedRow(thread.pin_index),
+            Self::Thread(thread) => match crate::shelf::place(&thread.summary, now) {
+                Place::Active => Hit::Active,
+                Place::Working if thread.group.is_some() => Hit::Active,
+                Place::Settled => Hit::Settled,
+                _ => Hit::Nothing,
+            },
+        }
+    }
+
+    /// The group a thread row lists under.
+    fn group_row(&self) -> Option<&InGroup> {
+        match self {
+            Self::Thread(thread) => thread.group.as_ref(),
+            _ => None,
         }
     }
 
@@ -1125,22 +1544,32 @@ impl SidebarRow {
         selected: Option<&ThreadId>,
         expanded: &BTreeSet<String>,
         now: Millis,
-        drop: Option<Drop>,
+        landing: Option<&Landing>,
         look: &Look,
     ) -> El {
+        let drop = landing.map(|l| &l.drop);
         match self {
             Self::Section { kind, count } => section_row(
                 self.key(),
                 *kind,
                 *count,
                 expanded,
-                matches!(kind, SectionKind::Settled) && drop == Some(Drop::Settled),
+                matches!(kind, SectionKind::Settled) && drop == Some(&Drop::Settled),
                 look,
             ),
             Self::Marker(marker) => marker_row(*marker, drop, look),
             Self::Spacer(height) => el().w_full().h(*height),
             Self::Thread(thread) => thread_row(state, thread, selected, now, look),
-            Self::Folder(head) => folder_header(state, head, look),
+            Self::Folder(head) => {
+                let lit = drop == Some(&Drop::Project(head.project.id.clone()));
+                folder_header(state, head, lit, look)
+            }
+            Self::Group(head) => {
+                let joins = landing.is_some_and(
+                    |l| matches!(&l.group, GroupSlot::Join(id) if *id == head.heading.group.id),
+                );
+                crate::groups_ui::heading_row(state, &head.heading, joins, look)
+            }
             Self::Draft(draft) => draft_row(state, draft, look),
             Self::More { project, hidden } => more_row(project, *hidden, look),
         }
@@ -1149,7 +1578,7 @@ impl SidebarRow {
 
 /// A shelf header (`SidebarListMarkers.tsx`): xs medium muted label, count, chevron.
 /// T3's "Pinned" / "Active" boundary while dragging; lit when the drop would land there.
-fn marker_row(marker: Marker, drop: Option<Drop>, look: &Look) -> El {
+fn marker_row(marker: Marker, drop: Option<&Drop>, look: &Look) -> El {
     let kit = &look.kit;
     let side = &look.side;
     let (label, lit) = match marker {
@@ -1159,7 +1588,7 @@ fn marker_row(marker: Marker, drop: Option<Drop>, look: &Look) -> El {
         ),
         Marker::Active => (
             t!("Active", context = "sidebar section"),
-            drop == Some(Drop::Active),
+            drop == Some(&Drop::Active),
         ),
     };
     let accent = kit.c.text_accent;
@@ -1339,6 +1768,8 @@ pub(crate) fn preview_rows(state: &AppState) -> Vec<El> {
                 project: project.clone(),
                 slim: false,
                 pin_index: None,
+                in_pinned: false,
+                group: None,
                 meta: true,
                 folder: None,
                 found: None,
@@ -1368,7 +1799,14 @@ fn thread_row(
         && summary.activity != ThreadActivity::WaitingOnRequest
         && !summary.plan_ready
         && rolled.is_none();
-    let (status_text, status_color) = status(summary, now, look, rolled);
+    let (mut status_text, status_color) = status(summary, now, look, rolled);
+    // T3's rows under a heading name a status, never a plain time.
+    if thread.group.is_some()
+        && status_color == look.secondary_label
+        && !summary.thread.shelf.sleeping(now)
+    {
+        status_text.clear();
+    }
     let title = non_empty_title(summary);
 
     let renaming = state.rename.as_ref() == Some(&thread_id);
@@ -1412,6 +1850,7 @@ fn thread_row(
             .min_w(0.0);
         let wraps = !thread.slim
             && thread.folder.is_none()
+            && thread.group.is_none()
             && state
                 .row_layout()
                 .lines
@@ -1767,6 +2206,22 @@ fn thread_row(
                             .children(crate::row_layout::compose(&layout, parts)),
                     )
             }
+            // T3's outline rows: the project's icon leads the title, under the heading's
+            // connector.
+            None if thread.group.is_some() => {
+                let base = state.row_layout();
+                let mut layout = crate::row_layout::folder_layout(&base, true);
+                if let Some(icon) = base.lines.iter().flatten().find(|e| e.id == "projectIcon") {
+                    layout.lines[1].insert(0, icon.clone());
+                }
+                col()
+                    .w_full()
+                    .pl(12.0)
+                    .pr(ROW_INSET)
+                    .py(6.0)
+                    .gap(2.0)
+                    .children(crate::row_layout::compose(&layout, parts))
+            }
             None => col()
                 .w_full()
                 .px(ROW_INSET)
@@ -1819,6 +2274,7 @@ fn thread_row(
         // T3: F2 on a focused row, or a double-click, renames the thread in place.
         .on_key({
             let thread_id = thread_id.clone();
+            let pinned = thread.pin_index.is_some() && !state.settings.boring_sidebar;
             move |state: &mut AppState, event, tx| {
                 if matches!(event.key, Key::Function(2))
                     && !(event.mods.ctrl || event.mods.cmd || event.mods.alt || event.mods.shift)
@@ -1826,6 +2282,9 @@ fn thread_row(
                 {
                     state.start_rename(thread_id.clone(), tx);
                     return true;
+                }
+                if pinned && let Some(up) = move_key(event) {
+                    return state.move_pinned(Moved::Thread(&thread_id), up);
                 }
                 false
             }
@@ -1840,85 +2299,64 @@ fn thread_row(
         })
         .on_secondary_press({
             let thread_id = thread_id.clone();
-            let bulk = state.is_selected(&thread_id).then(|| state.bulk_menu());
-            let menu = thread_popup_menu(state, summary);
-            move |_: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+            move |state: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
                 let thread_id = thread_id.clone();
-                if let Some(bulk) = bulk.clone() {
-                    tx.popup_menu(bulk, press, move |state: &mut AppState, picked, tx| {
-                        state.bulk_pick(picked, tx)
-                    });
+                if state.is_selected(&thread_id) {
+                    tx.popup_menu(
+                        state.bulk_menu(),
+                        press,
+                        move |state: &mut AppState, picked, tx| state.bulk_pick(picked, tx),
+                    );
                     return;
                 }
-                tx.popup_menu(
-                    menu.clone(),
-                    press,
-                    move |state: &mut AppState, picked, tx| {
-                        state.thread_menu_pick(thread_id.clone(), picked, tx)
-                    },
-                );
+                let Some(menu) = state
+                    .summary_of(&thread_id)
+                    .map(|summary| thread_popup_menu(state, summary))
+                else {
+                    return;
+                };
+                tx.popup_menu(menu, press, move |state: &mut AppState, picked, tx| {
+                    state.thread_menu_pick(thread_id.clone(), picked, tx)
+                });
             }
         });
     // T3 drags any row but a working one: between Pinned, Active and Settled, or out of Snoozed.
-    let draggable = !summary.thread.archived
-        && thread.folder.is_none()
-        && !state.settings.boring_sidebar
-        && crate::shelf::place(summary, now) != crate::shelf::Place::Working;
-    if draggable {
-        if let Some(drag) = state.drag.as_ref().filter(|d| d.thread == thread_id) {
-            let key = format!("thread-{thread_id}");
-            let laid_out = state
-                .row_rects
-                .get(&key)
-                .map_or(drag.start_y - drag.grab_y, |r| r[1]);
-            surface = surface
-                .offset(0.0, drag.pointer_y - drag.grab_y - laid_out)
-                .fill(side.row_active)
-                .shadow(4.0, 12.0, Color::BLACK.alpha(0.25))
-                .offset_motion(rune::Anim::INSTANT)
-                .raise();
-        }
-        surface = surface.on_drag({
-            let thread_id = thread_id.clone();
-            move |state: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| match drag.phase {
-                rune::Phase::Down => {}
-                // Rows the dragged one passes slide aside on their springs.
-                rune::Phase::Move => {
-                    tx.animated();
-                    match &mut state.drag {
-                        Some(d) => d.pointer_y = d.start_y + drag.dy,
-                        None if drag.dy.abs() > 4.0 => {
-                            let top = state
-                                .row_rects
-                                .get(&format!("thread-{thread_id}"))
-                                .map_or(0.0, |r| r[1]);
-                            state.drag = Some(Drag {
-                                thread: thread_id.clone(),
-                                grab_y: drag.start_y,
-                                start_y: top + drag.start_y,
-                                pointer_y: top + drag.start_y + drag.dy,
-                            });
-                        }
-                        None => {}
-                    }
-                }
-                rune::Phase::Up => {
-                    if let Some(d) = state.drag.take()
-                        && !drag.cancelled()
-                    {
-                        let target = drop_target(state, d.pointer_y);
-                        state.drop_thread(d.thread, target);
-                    }
-                }
-            }
-        });
+    // With the boring sidebar a thread only drags onto another project's folder.
+    let can_drag = if state.settings.boring_sidebar {
+        summary.activity == ThreadActivity::Idle && crate::workspace_ui::can_move(summary)
+    } else {
+        !summary.thread.archived
+            && thread.folder.is_none()
+            && crate::shelf::place(summary, now) != crate::shelf::Place::Working
+    };
+    if can_drag && thread.found.is_none() {
+        let key = format!("thread-{thread_id}");
+        surface = draggable(surface, state, &key, &thread_id, None, look);
     }
     // Receded working rows sit at 70% until hovered (T3 lifts them on hover; rune has no
     // hover opacity, so they stay at 70%).
     if receded && summary.activity == ThreadActivity::Running {
         surface = surface.opacity(0.7);
     }
-    col().w_full().py(1.0).child(surface)
+    let Some(group) = &thread.group else {
+        return col().w_full().py(1.0).child(surface);
+    };
+    let radius = if group.last { kit.radius.md } else { 0.0 };
+    col()
+        .w_full()
+        .py(1.0)
+        .pl(20.0)
+        .children(group.tint.map(|tint| {
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .corners([0.0, 0.0, radius, radius])
+                .fill(tint)
+        }))
+        .child(
+            row()
+                .pin(Some(12.0), Some(0.0), None, Some(0.0))
+                .child(crate::groups_ui::connector(group.last, group.active, look)),
+        )
+        .child(surface)
 }
 
 /// The line that says why a search found the row: "You:" or "Agent:" and the message's words,
@@ -1950,17 +2388,16 @@ fn draft_row(state: &AppState, draft: &DraftRow, look: &Look) -> El {
     let kit = &look.kit;
     let side = &look.side;
     let project = &draft.project;
-    let id = project.id.clone();
+    let id = draft.key();
+    let name = match &draft.group {
+        Some(group) => format!("{} \u{b7} {}", project.name, group.name),
+        None => project.name.clone(),
+    };
     let hovered = state.hovered_draft.as_ref() == Some(&id);
     let discard = t!("Discard draft");
-    let said = format!(
-        "{}, {}, {}",
-        draft.preview,
-        t!("Unsent draft"),
-        project.name
-    );
+    let said = format!("{}, {}, {}", draft.preview, t!("Unsent draft"), name);
     let surface = col()
-        .key(format!("draft-{id}"))
+        .key(id.clone())
         .role("button")
         .label(said)
         .focusable(true)
@@ -1990,10 +2427,11 @@ fn draft_row(state: &AppState, draft: &DraftRow, look: &Look) -> El {
             }
         })
         .on_press_tx({
-            let id = id.clone();
+            let (project, group) = (project.id.clone(), draft.group.clone());
             move |state: &mut AppState, _: &mut Tx| {
                 state.clear_selection();
-                state.new_thread(id.clone());
+                state.extra.groups.next = group.clone();
+                state.new_thread(project.clone());
             }
         })
         .child(
@@ -2005,7 +2443,7 @@ fn draft_row(state: &AppState, draft: &DraftRow, look: &Look) -> El {
                 .child(glyph(&icons::COMPOSE, 12.0, side.muted))
                 .child(project_chip(state, kit, project, 16.0))
                 .child(
-                    text(project.name.clone())
+                    text(name.clone())
                         .font(kit.ty.small_medium)
                         .color(look.secondary_label)
                         .grow(1.0)
@@ -2014,18 +2452,21 @@ fn draft_row(state: &AppState, draft: &DraftRow, look: &Look) -> El {
                         .truncate(),
                 )
                 .children(hovered.then(|| {
-                    let id = id.clone();
-                    el().key(format!("draft-discard-{id}"))
-                        .role("button")
-                        .label(discard.clone())
-                        .help(discard.clone())
-                        .size(20.0, 20.0)
-                        .center()
-                        .radius(6.0)
-                        .focusable(true)
-                        .hover(side.row_hover)
-                        .on_press(move |state: &mut AppState| state.discard_draft(&id))
-                        .child(glyph(&icons::CLOSE, 12.0, side.muted))
+                    let memory = draft.memory_key();
+                    el().key(match &draft.group {
+                        Some(group) => format!("draft-discard-{}-{}", project.id, group.id),
+                        None => format!("draft-discard-{}", project.id),
+                    })
+                    .role("button")
+                    .label(discard.clone())
+                    .help(discard.clone())
+                    .size(20.0, 20.0)
+                    .center()
+                    .radius(6.0)
+                    .focusable(true)
+                    .hover(side.row_hover)
+                    .on_press(move |state: &mut AppState| state.discard_draft(&memory))
+                    .child(glyph(&icons::CLOSE, 12.0, side.muted))
                 })),
         )
         .child(
@@ -2042,7 +2483,7 @@ fn draft_row(state: &AppState, draft: &DraftRow, look: &Look) -> El {
 /// T3's `SidebarProjectFolderHeader`: the project's icon and name, a dot for the most urgent
 /// hidden thread, the count of hidden threads while closed, a chevron, and on hover (or focus)
 /// "New thread in {project}".
-fn folder_header(state: &AppState, head: &FolderHead, look: &Look) -> El {
+fn folder_header(state: &AppState, head: &FolderHead, lit: bool, look: &Look) -> El {
     let kit = &look.kit;
     let side = &look.side;
     let project = &head.project;
@@ -2094,7 +2535,7 @@ fn folder_header(state: &AppState, head: &FolderHead, look: &Look) -> El {
     };
     let root = project.root.clone();
     let key = format!("folder-{id}");
-    let header = row()
+    let mut header = row()
         .key(key.clone())
         .role("button")
         .label(format!("{name}{suffix}"))
@@ -2160,6 +2601,11 @@ fn folder_header(state: &AppState, head: &FolderHead, look: &Look) -> El {
             12.0,
             side.muted,
         ));
+    if lit {
+        header = header
+            .fill(side.row_hover)
+            .border(1.0, kit.c.text_accent.alpha(0.7));
+    }
     let top = if head.first { 0.0 } else { FOLDER_GAP };
     let new_thread = t!("New thread in {project}", project = name);
     col()
@@ -2246,10 +2692,10 @@ impl AppState {
     }
 
     /// T3's "Discard draft": the project's unsent prompt is forgotten.
-    pub(crate) fn discard_draft(&mut self, project: &ProjectId) {
-        self.memory.set_draft(&format!("draft:{project}"), "");
+    pub(crate) fn discard_draft(&mut self, key: &str) {
+        self.memory.set_draft(key, "");
         self.hovered_draft = None;
-        if self.selected.is_none() && self.draft_project.as_ref() == Some(project) {
+        if self.selected.is_none() && self.draft_key().as_deref() == Some(key) {
             crate::commands::restore(&mut self.cs_mut().edit, "");
         }
     }
@@ -2288,5 +2734,83 @@ impl AppState {
             self.settings_page = index;
         }
         self.set_settings_project(Some(project));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(heading: bool, last: bool) -> GroupHit {
+        GroupHit {
+            id: "g".into(),
+            heading,
+            last,
+            span: (2, 5),
+        }
+    }
+
+    #[test]
+    fn a_drop_joins_stays_in_or_leaves_a_group_by_where_it_falls() {
+        let land = |row: Option<&GroupHit>, upper, own| {
+            resolve(&Hit::Active, row, upper, own, false)
+                .expect("lands")
+                .group
+        };
+        let (head, middle, last) = (at(true, false), at(false, false), at(false, true));
+        let join = || GroupSlot::Join("g".into());
+        // On the heading, or between two of its threads.
+        assert_eq!(land(Some(&head), true, None), join());
+        assert_eq!(land(Some(&head), false, Some("other")), join());
+        assert_eq!(land(Some(&middle), false, None), join());
+        assert_eq!(land(Some(&last), true, None), join());
+        // Under its last thread is outside it, but a member stays in.
+        assert_eq!(land(Some(&last), false, None), GroupSlot::Keep);
+        assert_eq!(land(Some(&last), false, Some("other")), GroupSlot::Leave);
+        assert_eq!(land(Some(&last), false, Some("g")), GroupSlot::Keep);
+        assert_eq!(land(None, true, Some("g")), GroupSlot::Leave);
+        assert_eq!(land(None, true, None), GroupSlot::Keep);
+        // Settling keeps the group.
+        let settled = resolve(&Hit::Settled, None, true, Some("g"), false).expect("lands");
+        assert_eq!(settled.group, GroupSlot::Keep);
+    }
+
+    #[test]
+    fn a_dragged_heading_lands_around_groups_and_only_in_pinned() {
+        let place = |hit: Hit, row: Option<&GroupHit>, upper| {
+            resolve(&hit, row, upper, Some("mine"), true).map(|l| l.drop)
+        };
+        let row = at(false, false);
+        assert_eq!(
+            place(Hit::PinnedRow(Some(3)), Some(&row), true),
+            Some(Drop::Pinned(2))
+        );
+        assert_eq!(
+            place(Hit::PinnedRow(Some(3)), Some(&row), false),
+            Some(Drop::Pinned(5))
+        );
+        assert_eq!(
+            place(Hit::PinnedRow(Some(6)), None, false),
+            Some(Drop::Pinned(7))
+        );
+        assert_eq!(place(Hit::Active, None, true), None);
+        assert_eq!(place(Hit::Settled, None, true), None);
+        let own = GroupHit {
+            id: "mine".into(),
+            ..row
+        };
+        assert_eq!(place(Hit::PinnedRow(Some(2)), Some(&own), true), None);
+    }
+
+    #[test]
+    fn a_thread_dropped_on_an_unpinned_member_pins_after_the_group() {
+        let landing = resolve(
+            &Hit::PinnedRow(None),
+            Some(&at(false, false)),
+            true,
+            None,
+            false,
+        );
+        assert_eq!(landing.expect("lands").drop, Drop::Pinned(5));
     }
 }

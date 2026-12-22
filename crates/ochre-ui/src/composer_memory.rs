@@ -154,6 +154,10 @@ impl ComposerMemory {
         true
     }
 
+    pub(crate) fn draft_keys(&self) -> impl Iterator<Item = &str> {
+        self.drafts.keys().map(String::as_str)
+    }
+
     pub(crate) fn draft(&self, key: &str) -> String {
         self.drafts.get(key).cloned().unwrap_or_default()
     }

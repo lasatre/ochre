@@ -638,7 +638,7 @@ pub(crate) struct AppState {
     /// Laid-out sidebar rows in window points, by key, for drops.
     pub(crate) row_rects: std::collections::HashMap<String, [f32; 4]>,
     /// What each sidebar row shown means to a drop, in order.
-    pub(crate) sidebar_hits: std::cell::RefCell<Vec<(String, crate::sidebar::Hit)>>,
+    pub(crate) sidebar_hits: std::cell::RefCell<Vec<crate::sidebar::RowHit>>,
     /// T3's find bar, while open.
     pub(crate) find: Option<crate::find::Find>,
     /// Matches for the find query, cached against the query and the shown items.
@@ -740,7 +740,7 @@ pub(crate) struct AppState {
     pub(crate) outage: Box<crate::outage::Outage>,
 
     /// The sidebar draft row under the pointer.
-    pub(crate) hovered_draft: Option<ProjectId>,
+    pub(crate) hovered_draft: Option<String>,
     /// The "Link pull request" dialog, while open.
     pub(crate) link_pr: Option<Box<crate::link_pr_ui::LinkPr>>,
     /// Files are being dragged over the sidebar (T3's "Drop folders to add projects").
@@ -2522,7 +2522,7 @@ impl AppState {
     }
 
     /// The pinned threads the sidebar shows, in order.
-    fn pinned_shown(&self) -> Vec<ThreadId> {
+    pub(crate) fn pinned_shown(&self) -> Vec<ThreadId> {
         let now = now_millis();
         let mut pinned: Vec<&ThreadSummary> = self
             .threads
@@ -2530,6 +2530,10 @@ impl AppState {
             .filter(|s| crate::shelf::place(s, now) == crate::shelf::Place::Pinned)
             .collect();
         pinned.sort_by_key(|s| s.thread.shelf.pin);
+        // As listed: a group's threads together, where its first one stands.
+        if self.client.thread_groups_enabled() {
+            pinned = ochre_wire::thread_groups::adjacent(pinned, false);
+        }
         pinned.into_iter().map(|s| s.thread.id.clone()).collect()
     }
 
@@ -2571,18 +2575,38 @@ impl AppState {
     pub(crate) fn drop_thread(
         &mut self,
         thread_id: ThreadId,
-        target: Option<crate::sidebar::Drop>,
+        target: Option<crate::sidebar::Landing>,
+        tx: &mut Tx,
     ) {
         use crate::shelf::{Place, UndoKind};
-        use crate::sidebar::Drop;
+        use crate::sidebar::{Drop, GroupSlot};
         let now = now_millis();
+        let Some(target) = target else {
+            return;
+        };
         let Some(summary) = self.threads.iter().find(|s| s.thread.id == thread_id) else {
             return;
         };
         let from = crate::shelf::place(summary, now);
         let before = summary.thread.shelf.clone();
-        match target {
-            Some(Drop::Pinned(index)) => {
+        // A thread that comes back from Snoozed or Settled keeps its group wherever it lands.
+        if matches!(from, Place::Pinned | Place::Active) {
+            match target.group {
+                GroupSlot::Keep => {}
+                GroupSlot::Leave => self.set_groups(vec![thread_id.clone()], None),
+                GroupSlot::Join(id) => {
+                    let group = ochre_wire::thread_groups::listed(&self.threads)
+                        .into_iter()
+                        .find(|g| g.id == id);
+                    if group.is_some() {
+                        self.set_groups(vec![thread_id.clone()], group);
+                    }
+                }
+            }
+        }
+        match target.drop {
+            Drop::Project(project) => self.open_move_dialog(thread_id, Some(project), tx),
+            Drop::Pinned(index) => {
                 let mut order = self.pinned_shown();
                 let mut index = index.min(order.len());
                 if let Some(old) = order.iter().position(|id| id == &thread_id) {
@@ -2594,7 +2618,7 @@ impl AppState {
                 order.insert(index, thread_id.clone());
                 self.set_pin_order(order, Some(&thread_id));
             }
-            Some(Drop::Active) if from != Place::Active => {
+            Drop::Active if from != Place::Active => {
                 let mut shelf = before.woken().unpinned();
                 if from == Place::Settled {
                     shelf = shelf.unsettled(now);
@@ -2610,11 +2634,88 @@ impl AppState {
                         .map_err(|e| crate::client_calls::engine_text(&e))
                 });
             }
-            Some(Drop::Settled) if from != Place::Settled => {
+            Drop::Settled if from != Place::Settled => {
                 self.shelve(thread_id, ochre_wire::threads::ShelfAction::Settle);
             }
             _ => {}
         }
+    }
+
+    /// Moves a pinned thread, or a group with its pinned threads, before the `index`-th pinned
+    /// row.
+    fn place_pinned(&mut self, moving: &[ThreadId], index: usize) {
+        let order = self.pinned_shown();
+        let index = index.min(order.len());
+        let stays = |ids: &[ThreadId]| -> Vec<ThreadId> {
+            ids.iter()
+                .filter(|id| !moving.contains(id))
+                .cloned()
+                .collect()
+        };
+        let mut next = stays(&order[..index]);
+        next.extend(order.iter().filter(|id| moving.contains(id)).cloned());
+        next.extend(stays(&order[index..]));
+        if next != order {
+            self.set_pin_order(next, None);
+        }
+    }
+
+    fn pinned_group(&self, group: &str) -> Vec<ThreadId> {
+        self.pinned_shown()
+            .into_iter()
+            .filter(|id| self.group_of(id) == Some(group))
+            .collect()
+    }
+
+    /// A dragged heading's drop: the whole group moves among the pinned rows.
+    pub(crate) fn drop_group(&mut self, group: &str, target: Option<crate::sidebar::Landing>) {
+        if let Some(crate::sidebar::Drop::Pinned(index)) = target.map(|t| t.drop) {
+            let moving = self.pinned_group(group);
+            self.place_pinned(&moving, index);
+        }
+    }
+
+    /// Alt+Up and Alt+Down on a pinned row or heading: one place up or down, past a whole group
+    /// or among the threads of its own. `false` when it has nowhere to go.
+    pub(crate) fn move_pinned(&mut self, moved: crate::sidebar::Moved, up: bool) -> bool {
+        let order = self.pinned_shown();
+        let (moving, inside) = match moved {
+            crate::sidebar::Moved::Group(group) => (self.pinned_group(group), None),
+            crate::sidebar::Moved::Thread(id) => (vec![id.clone()], self.group_of(id)),
+        };
+        let Some(first) = order.iter().position(|id| moving.first() == Some(id)) else {
+            return false;
+        };
+        let neighbour = if up {
+            first.checked_sub(1)
+        } else {
+            Some(first + moving.len()).filter(|i| *i < order.len())
+        };
+        let Some(neighbour) = neighbour else {
+            return false;
+        };
+        let theirs = self.group_of(&order[neighbour]);
+        let target = if inside.is_some() {
+            if theirs != inside {
+                return false;
+            }
+            if up { neighbour } else { neighbour + 1 }
+        } else {
+            let same = |id: &&ThreadId| theirs.is_some() && self.group_of(id) == theirs;
+            if up {
+                let run = order[..=neighbour].iter().rev().take_while(same).count();
+                neighbour + 1 - run.max(1)
+            } else {
+                neighbour + order[neighbour..].iter().take_while(same).count().max(1)
+            }
+        };
+        self.place_pinned(&moving, target);
+        true
+    }
+
+    fn group_of(&self, id: &ThreadId) -> Option<&str> {
+        let summary = self.threads.iter().find(|s| &s.thread.id == id)?;
+        summary.thread.group.as_ref().map(|g| g.id.as_str())
     }
 
     pub(crate) fn snooze_custom_commit(&mut self) {
@@ -2723,6 +2824,7 @@ impl AppState {
     }
 
     fn show_draft(&mut self, project_id: ProjectId) {
+        self.extra.groups.draft = self.extra.groups.next.take();
         self.settings_open = false;
         self.close_pr_page();
         self.close_issues_page();
@@ -3104,7 +3206,10 @@ impl AppState {
     pub(crate) fn draft_key(&self) -> Option<String> {
         match (self.subject_id(), &self.draft_project) {
             (Some(thread), _) => Some(thread.to_string()),
-            (None, Some(project)) => Some(format!("draft:{project}")),
+            (None, Some(project)) => Some(match &self.extra.groups.draft {
+                Some(group) => format!("draft:{project}:group:{}", group.id),
+                None => format!("draft:{project}"),
+            }),
             _ => None,
         }
     }
@@ -3937,6 +4042,7 @@ impl AppState {
                     ..Default::default()
                 })
         };
+        let group = self.draft_group();
         self.spawn(async move {
             // A page's launch waits out a short break, as a message does.
             if let Some(ticket) = ticket {
@@ -3948,7 +4054,7 @@ impl AppState {
                 ticket.done(crate::outage::Delivery::Sent);
             }
             let result = client
-                .launch_thread(
+                .launch_thread_in_group(
                     LaunchThread {
                         provider_instance,
                         project_id,
@@ -3962,6 +4068,7 @@ impl AppState {
                     },
                     worktree,
                     None,
+                    group,
                 )
                 .await
                 .map(|launched| launched.thread_id)
@@ -6378,6 +6485,9 @@ impl AppState {
                         ochre_wire::threads::ShelfAction::Snooze(Some(until)),
                     );
                 }
+            }
+            Some(pick) if pick == "group" || pick == "ungroup" || pick.starts_with("group:") => {
+                self.group_pick(&[thread_id], pick, tx);
             }
             Some("find") => {
                 if self.selected.as_ref() != Some(&thread_id) {

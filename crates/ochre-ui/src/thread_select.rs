@@ -128,11 +128,12 @@ impl AppState {
             .submenu(
                 t!("Snooze ({count})", count = count.to_string()),
                 crate::shelf::snooze_menu(now),
-            )
-            .item(PopupItem::new(
-                "retitle",
-                t!("Regenerate titles ({count})", count = count.to_string()),
-            ));
+            );
+        let picked: Vec<&ochre_wire::ThreadSummary> = threads.iter().collect();
+        menu = crate::groups_ui::menu_items(menu, self, &picked).item(PopupItem::new(
+            "retitle",
+            t!("Regenerate titles ({count})", count = count.to_string()),
+        ));
         if unread > 0 {
             menu = menu.item(PopupItem::new(
                 "mark-unread",
@@ -189,11 +190,7 @@ impl AppState {
                 self.delete_selected(ids);
             }
             "snooze-custom" => {
-                if let Some((first, rest)) = ids.split_first() {
-                    self.selection.snooze_also = rest.to_vec();
-                    self.snooze_custom = Some((first.clone(), rune::TextEdit::default()));
-                    tx.focus("snooze-custom-input", false);
-                }
+                self.snooze_custom_for(ids, tx);
                 return;
             }
             "snooze-forever" => {
@@ -201,6 +198,12 @@ impl AppState {
                     self.shelve(id, ShelfAction::Snooze(None));
                 }
             }
+            // The dialog clears the selection once it made the group.
+            "group" => {
+                self.group_pick(&ids, picked, tx);
+                return;
+            }
+            other if self.group_pick(&ids, other, tx) => {}
             other => {
                 if let Some(until) = other.strip_prefix("snooze:").and_then(|u| u.parse().ok()) {
                     for id in ids {
@@ -210,6 +213,15 @@ impl AppState {
             }
         }
         self.clear_selection();
+    }
+
+    /// "Snooze > Custom…" for several threads.
+    pub(crate) fn snooze_custom_for(&mut self, ids: Vec<ThreadId>, tx: &mut Tx) {
+        if let Some((first, rest)) = ids.split_first() {
+            self.selection.snooze_also = rest.to_vec();
+            self.snooze_custom = Some((first.clone(), rune::TextEdit::default()));
+            tx.focus("snooze-custom-input", false);
+        }
     }
 
     /// The rest of a bulk custom snooze, once its first thread has been shelved.
