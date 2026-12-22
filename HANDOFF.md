@@ -2445,7 +2445,9 @@ The warning appears once a turn has failed for the folder, as in T3, not on open
 
 **Thread groups** (`groups_ui.rs`, `sidebar.rs`; Labs, off by default).
 - One drag resolver (`Landing`, `Hit`, `resolve`) decides every drop, from positions worked out once when the drag starts; the unit tests in `sidebar.rs` pin it. Do not add a second path for a new drop target.
-- Rows build their context menu when it is opened. With 2,000 threads a menu per row was measurable.
+- Rows build their context menu when it is opened, not for every row on every frame.
+- Scrolling 2,000 active threads (debug builds, busy machine, four interleaved runs, median frame CPU): main 66-70 ms, this branch 53-58 ms, with 200 groups 60-65 ms. No release build was measured.
+  `synth_home`'s threads are old, so Ochre settles all of them on first start and the sidebar is empty: clear `settled_at` and turn auto-settle off before timing it.
 - Everything a drag does has a menu row; Alt+Up and Alt+Down move a focused pinned row or heading (Ochre only, T3 has the drag alone).
 - Different from T3: Ochre's Active section has no order set by hand, so a heading there cannot be dragged, only one in Pinned. A group in Active takes the place of its first thread and can move when that one settles.
 - A draft carries its group and has its own stored text per group. A draft for several models that comes back after a failed launch has lost its group.
