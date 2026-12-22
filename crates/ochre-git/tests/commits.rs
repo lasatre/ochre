@@ -381,3 +381,16 @@ fn a_pull_request_head_is_not_read_from_fetch_head() {
     );
     assert_eq!(out(p, &["for-each-ref", "refs/ochre"]), "");
 }
+
+/// T3 #53272: an indented first line is code in Markdown.
+#[test]
+fn a_message_body_keeps_the_indentation_of_its_first_line() {
+    let dir = seeded(&["a"]);
+    let p = dir.path();
+    write(p, "a", "two\n");
+    commit(p, "Subject", "\n  \n    code\n\nend\n\n", None, &mut |_| {}).expect("commits");
+    assert_eq!(
+        out(p, &["log", "-1", "--format=%b"]).trim_end(),
+        "    code\n\nend"
+    );
+}
