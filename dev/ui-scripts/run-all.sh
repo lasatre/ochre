@@ -24,20 +24,36 @@ fi
 # project-add types a path from the run dir and the tree holds the caret's column, so the run
 # dir has a fixed name (and length) wherever there is room for it.
 own_run=${OCHRE_RUN_DIR:+}
-if [ -z "${OCHRE_RUN_DIR:-}" ] && [ -d /d/ochre-target ]; then OCHRE_RUN_DIR=/d/ochre-run; rm -rf "$OCHRE_RUN_DIR"; own_run=1; fi
+if [ -z "${OCHRE_RUN_DIR:-}" ] && [ -d /d/ochre-target ]; then OCHRE_RUN_DIR=/d/ochre-run; own_run=1; fi
 run="${OCHRE_RUN_DIR:-$(mktemp -d "${TEMP:-/tmp}/ochre-run-all.XXXXXX")}"
-# A run dir an earlier run used still holds its homes and repos, and the scripts then see an older
-# world (a second thread in the same repo takes the branch ochre/fake-hello-2, and the card's
-# branch row reads differently). Wipe a directory this script made; the marker keeps it from
-# ever emptying one it did not.
+# Windows keeps a folder whose files a process still has open, and `rm` only complains: an owner
+# that outlived an interrupted run keeps its home, the next run seeds that home a second time
+# and every thread is there twice. So a folder that will not go ends the run.
+clear_dir() {
+  local tries=0
+  while rm -rf "$@" 2>/dev/null; [ -n "$(ls -d "$@" 2>/dev/null)" ]; do
+    tries=$((tries + 1))
+    if [ $tries -ge 40 ]; then
+      echo "cannot remove what an earlier run left: $*" >&2
+      echo "processes that still run from $run (stop them by PID):" >&2
+      powershell -NoProfile -Command "Get-Process | Where-Object { \$_.Path -like '$(winpath "$run")\*' } | ForEach-Object { \"\$(\$_.Id) \$(\$_.Path)\" }" >&2
+      exit 1
+    fi
+    sleep 0.5
+  done
+}
+fresh_copy() { clear_dir "$2"; cp -r "$1" "$2"; }
+winpath() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$1"; fi; }
+# Everything goes, or the scripts see an older world (a second thread in the same repo takes the
+# branch ochre/fake-hello-2, and the card's branch row reads differently). Only in a directory
+# this script made: the marker keeps it from ever emptying another.
 if [ -f "$run/.run-all" ] || { [ -d "$run/home" ] && [ -d "$run/out" ] && [ -d "$run/bin" ]; }; then
-  rm -rf "${run:?}"/*
+  clear_dir "${run:?}"/*
 fi
 mkdir -p "$run/bin" "$run/home" "$run/out" "$run/repo" "$here/baseline"
 : > "$run/.run-all"
 cp "$target"/ochre.exe "$target"/ochre-fake-*.exe "$run/bin/" 2>/dev/null || cp "$target"/ochre "$target"/ochre-fake-* "$run/bin/"
 exe="$run/bin/ochre"; [ -f "$exe.exe" ] && exe="$exe.exe"
-winpath() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$1"; fi; }
 fake() { local f="$run/bin/ochre-fake-$1"; [ -f "$f.exe" ] && f="$f.exe"; winpath "$f"; }
 export OCHRE_HOME="$(winpath "$run/home")"
 export OCHRE_CLAUDE_BIN="$(fake claude)" OCHRE_GH_BIN="$(fake gh)" OCHRE_GLAB_BIN="$(fake glab)"
@@ -68,15 +84,18 @@ project="$(env "${iso[@]}" "$exe" project create "$(winpath "$run/repo")" 2>/dev
 thread="$(env "${iso[@]}" "$exe" thread launch --project "$project" --wait "hello" 2>/dev/null | field thread_id)"
 # The background owner those commands started keeps the home; stop exactly that process.
 stop_owner() {
-  local endpoint="$1/endpoint.json" pid path
+  local endpoint="$1/endpoint.json" pid
   if [ -f "$endpoint" ]; then
     pid="$(grep -oE '"pid" *: *[0-9]+' "$endpoint" | grep -oE '[0-9]+')"
-    # Only a process that is this run's own copy of the binary.
-    path="$(powershell -NoProfile -Command "(Get-Process -Id ${pid:-0} -ErrorAction SilentlyContinue).Path" 2>/dev/null | tr -d '\r')"
-    [ -n "$pid" ] && [ "$path" = "$(winpath "$exe")" ] && taskkill //PID "$pid" //F >/dev/null 2>&1
-    sleep 1; rm -f "$endpoint"
+    # Only a process that is this run's own copy of the binary, and not before it is gone.
+    powershell -NoProfile -Command "\$p = Get-Process -Id ${pid:-0} -ErrorAction SilentlyContinue
+      if (\$p -and \$p.Path -eq '$(winpath "$exe")') { \$p.Kill(); [void]\$p.WaitForExit(30000) }" >/dev/null 2>&1
+    rm -f "$endpoint"
   fi
 }
+# An interrupted run must not leave an owner behind.
+trap 'for home in "$run"/home*; do stop_owner "$home"; done' EXIT
+trap 'exit 130' INT TERM
 stop_owner "$run/home"
 # Starts the owner a ws-linked window attaches to, and waits until it answers.
 serve_start() {
@@ -355,14 +374,14 @@ done
 for name in repositories-details repositories-draft repositories-settings actions; do
   for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
     # Each mark starts from the seeded state: imports and picks persist in the home.
-    rm -rf "$run/home4x"; cp -r "$home4" "$run/home4x"
+    fresh_copy "$home4" "$run/home4x"
     run_script "$here/$name.json" "$run/home4x" "$project4" "$thread5" "$mark"
   done
 done
 # Terminals, each mark on a fresh copy of the main home (a run leaves layouts and histories in it).
 for name in terminal-io terminals terminal-menu auth-terminal welcome-terminal; do
   for mark in $(grep -oE '"mark", *"name": *"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
-    rm -rf "$run/home1x"; cp -r "$run/home" "$run/home1x"
+    fresh_copy "$run/home" "$run/home1x"
     run_script "$here/$name.json" "$run/home1x" "$project" "$thread" "$mark"
   done
 done
@@ -373,7 +392,7 @@ done
 for name in pr-page pr-page-edit issues; do
   state="pr-gh"; [ "$name" = issues ] && state="issue-gh"
   for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
-    rm -rf "$run/home5x"; cp -r "$home5" "$run/home5x"
+    fresh_copy "$home5" "$run/home5x"
     cp "$here/seed/$state.json" "$run/gh-state.json"
     OCHRE_FAKE_GH_STATE="$(winpath "$run/gh-state.json")" run_script "$here/$name.json" "$run/home5x" "$project5" "$thread" "$mark"
   done
@@ -384,7 +403,7 @@ done
 for name in pr-line-voice pr-line-voice-clean; do
   voice='{"kind":"local"}'; cleanup=false; [ "$name" = pr-line-voice-clean ] && cleanup=true
   for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
-    rm -rf "$run/home5x"; cp -r "$home5" "$run/home5x"
+    fresh_copy "$home5" "$run/home5x"
     printf '{"voice":{"destination":%s,"cleanup":%s}}' "$voice" "$cleanup" > "$run/home5x/settings.json"
     cp "$here/seed/pr-gh.json" "$run/gh-state.json"
     OCHRE_VOICE_FAKE=1 OCHRE_FAKE_GH_STATE="$(winpath "$run/gh-state.json")" run_script "$here/$name.json" "$run/home5x" "$project5" "$thread" "$mark"
@@ -393,7 +412,7 @@ done
 # The HTML and MCP app rows run against the sixth home, each mark from a fresh copy (the pictures they ask for are saved beside the pages).
 for name in html-rows mcp-app; do
   for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
-    rm -rf "$run/home6x"; cp -r "$home6" "$run/home6x"
+    fresh_copy "$home6" "$run/home6x"
     run_script "$here/$name.json" "$run/home6x" "$project6" "$thread6" "$mark"
   done
 done
@@ -403,7 +422,7 @@ done
 for name in thread-menu diff-turns approval revert fork side-chat; do
   t="$thread7"; [ "$name" = approval ] && t="$thread7b"
   for mark in $(grep -oE '"mark", *"name": *"[a-z-]+"|"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
-    rm -rf "$run/home7x"; cp -r "$home7" "$run/home7x"
+    fresh_copy "$home7" "$run/home7x"
     run_script "$here/$name.json" "$run/home7x" "$project7" "$t" "$mark"
   done
 done
@@ -412,7 +431,7 @@ done
 for name in task-rows subagent-rows family-approval; do
   t="$thread9"; [ "$name" = subagent-rows ] && t="$thread9s"; [ "$name" = family-approval ] && t="$thread9w"
   for mark in $(grep -oE '"mark", *"name": *"[a-z-]+"|"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
-    rm -rf "$run/home9x"; cp -r "$home9" "$run/home9x"
+    fresh_copy "$home9" "$run/home9x"
     run_script "$here/$name.json" "$run/home9x" "$project9" "$t" "$mark"
   done
 done
@@ -420,11 +439,11 @@ done
 # (they pin, settle, send and attach). Prompt suggestions are on for the one script that shows them.
 for name in queue shelves sidebar-drag plan-ready prompt-suggestion question-attachments attachments thread-switch recent-threads stop-key stream-turn new-thread project-add project-remove; do
   for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
-    rm -rf "$run/home8x"; cp -r "$home8" "$run/home8x"
+    fresh_copy "$home8" "$run/home8x"
     [ "$name" = queue ] && printf '{"follow_up":"queue"}' > "$run/home8x/settings.json"
     [ "$name" = prompt-suggestion ] && printf '{"prompt_suggestions":true}' > "$run/home8x/settings.json"
     run_script "$here/$name.json" "$run/home8x" "$project8" "$thread8" "$mark"
   done
 done
-{ [ -z "${OCHRE_RUN_DIR:-}" ] || [ -n "$own_run" ]; } && rm -rf "$run"
+{ [ -z "${OCHRE_RUN_DIR:-}" ] || [ -n "$own_run" ]; } && clear_dir "$run"
 exit $fail

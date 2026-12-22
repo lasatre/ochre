@@ -56,6 +56,7 @@ every answer to `<file>.out.json`. An argument written `aria-ref=@text` becomes 
 `clear-compact.json` picks `/clear`, sends a message, then sends `/compact` (open a thread first).
 `schedules.json` and `workflows.json` run in `run-all.sh` against a second home (`seed/`: Workflows on, `greet.ts`, a run that asks a question, three scheduled tasks with fixed ids); the harness takes one tree per mark (`name@mark`).
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
+`run-all.sh` empties `OCHRE_RUN_DIR` of what it seeds before it starts, so a folder can be used again; it stops with a list of PIDs when a process of an earlier run still holds something there.
 Synthetic Win32 input (SetCursorPos, mouse_event) once made a scrolling page look broken;
 prefer this over driving a real window: it needs no focus, no cursor and is repeatable.
 

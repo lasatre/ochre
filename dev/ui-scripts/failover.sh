@@ -15,7 +15,9 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 target="${OCHRE_TARGET:-/d/ochre-target/debug}"
 run="${OCHRE_FAILOVER_DIR:-/d/ochre-failover}"
-rm -rf "$run"; mkdir -p "$run/bin" "$run/out" "$run/repo" "$run/iso/home" "$run/iso/appdata" "$run/iso/localappdata"
+rm -rf "$run"
+[ ! -e "$run" ] || { echo "cannot remove $run: a process of an earlier run still uses it" >&2; exit 1; }
+mkdir -p "$run/bin" "$run/out" "$run/repo" "$run/iso/home" "$run/iso/appdata" "$run/iso/localappdata"
 cp "$target"/ochre.exe "$target"/ochre-fake-*.exe "$run/bin/"
 winpath() { cygpath -w "$1"; }
 exe="$run/bin/ochre.exe"
