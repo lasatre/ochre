@@ -456,6 +456,28 @@ pub struct ThreadTrack {
     /// unread. `None` (an imported thread) is never unread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visited_at: Option<Millis>,
+    /// On a delegated task's thread: which turns still owe its parent a result.
+    #[serde(default, skip_serializing_if = "TaskTurns::is_empty")]
+    pub task: TaskTurns,
+}
+
+/// The turns behind a delegated task's hand-over, beside its [`Delegation`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskTurns {
+    /// Messages an agent sent to the task. One that waits in a held queue when a result is
+    /// handed over still owes its own, for when the queue goes on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups: Vec<TurnId>,
+    /// The parent's turns that carried the latest result, newest last: more than one when the
+    /// parent's agent did not start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wakes: Vec<TurnId>,
+}
+
+impl TaskTurns {
+    pub fn is_empty(&self) -> bool {
+        self.follow_ups.is_empty() && self.wakes.is_empty()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

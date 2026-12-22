@@ -193,6 +193,20 @@ pub enum Command {
         thread_id: ThreadId,
         delegation: Delegation,
     },
+    /// A delegated task owes its parent a result again: an agent sent it `turn_id`, or a
+    /// message that had waited in a held queue has run.
+    OweTaskResult {
+        thread_id: ThreadId,
+        turn_id: Option<TurnId>,
+    },
+    /// Hands a delegated task's result to its parent as a message, in one commit with the note
+    /// that it was handed over.
+    WakeParent {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        item_id: ItemId,
+        text: String,
+    },
     RenameThread {
         thread_id: ThreadId,
         title: String,

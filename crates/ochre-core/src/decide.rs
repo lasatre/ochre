@@ -608,8 +608,57 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             let mut t = thread(state, thread_id)?.clone();
             if t.delegated_from.as_ref() != Some(delegation) {
                 t.delegated_from = Some(delegation.clone());
+                if delegation.delivered {
+                    keep_waiting_follow_ups(state, &mut t);
+                }
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
+        }
+        Command::OweTaskResult { thread_id, turn_id } => {
+            let mut t = thread(state, thread_id)?.clone();
+            let Some(delegation) = t.delegated_from.as_mut() else {
+                return Err(CommandError::Invalid("the thread is no task".into()));
+            };
+            delegation.wake = true;
+            delegation.delivered = false;
+            t.track.task.wakes.clear();
+            t.track
+                .task
+                .follow_ups
+                .retain(|id| state.turns.contains_key(id));
+            t.track.task.follow_ups.extend(turn_id.clone());
+            d.events.push(Event::ThreadUpserted { thread: t });
+        }
+        Command::WakeParent {
+            thread_id,
+            turn_id,
+            item_id,
+            text,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            let Some(delegation) = t.delegated_from.as_mut() else {
+                return Err(CommandError::Invalid("the thread is no task".into()));
+            };
+            delegation.delivered = true;
+            let parent = delegation.parent_thread_id.clone();
+            keep_waiting_follow_ups(state, &mut t);
+            t.track.task.wakes.push(turn_id.clone());
+            let mut sent = decide(
+                state,
+                &Command::SendMessage {
+                    thread_id: parent,
+                    turn_id: turn_id.clone(),
+                    item_id: item_id.clone(),
+                    text: text.clone(),
+                    scheduled_task_id: None,
+                    notification: None,
+                    selection: None,
+                    output_schema: None,
+                },
+                now,
+            )?;
+            sent.events.push(Event::ThreadUpserted { thread: t });
+            return Ok(sent);
         }
         Command::SetThreadPullRequests {
             thread_id,
@@ -932,21 +981,15 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                         .into(),
                 ));
             }
-            drop_native_session(state, &mut t, &mut d);
             if *clear {
-                // Providers are shown only what follows: the turns so far stay in the
-                // timeline, and no session of another provider may be switched back to.
-                t.context_boundary = state
+                let boundary = state
                     .turns_of(thread_id)
                     .filter(|x| !x.status.is_open())
                     .last()
                     .map(|x| x.id.clone());
-                t.parked_sessions.clear();
-                t.recover_context = false;
-                t.pending_context = None;
-                // The goal lived in the session that was dropped.
-                t.goal = None;
+                clear_session(state, &mut t, boundary, &mut d);
             } else {
+                drop_native_session(state, &mut t, &mut d);
                 t.recover_context = state.turns_of(thread_id).any(|x| !x.status.is_open());
             }
             // A fresh session starts without the parent's context, unless a schedule made it.
@@ -1072,6 +1115,10 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 .turns_of(&queued.thread_id)
                 .find(|t| t.status == TurnStatus::Running)
                 .ok_or_else(|| CommandError::Conflict("no turn is running to steer".into()))?;
+            // A user's message frees an agent that waits on a secret card.
+            if queued.scheduled_task_id.is_none() && queued.notification.is_none() {
+                close_secret_cards(state, &running.id, &mut d);
+            }
             d.events.push(Event::TurnsRemoved {
                 thread_id: queued.thread_id.clone(),
                 turn_ids: vec![turn_id.clone()],
@@ -1511,14 +1558,35 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 }
                 if !busy(state, &turn.thread_id, Some(turn_id)) {
                     if matches!(status, TurnStatus::Failed { .. }) {
-                        // T3 holds the queue when the run before it failed.
+                        // T3 holds the queue when the run before it failed. A fresh run of the
+                        // same schedule goes on: it owes nothing to the conversation that
+                        // failed, and holding it would skip every later one.
+                        let goes_on = |t: &Turn| {
+                            turn.scheduled_task_id.is_some()
+                                && t.scheduled_task_id == turn.scheduled_task_id
+                                && turn.started_at.is_some()
+                                && state
+                                    .threads
+                                    .get(&turn.thread_id)
+                                    .is_none_or(|t| t.usage_limit.is_none())
+                                && starts_fresh(state, t)
+                        };
+                        let mut next: Vec<&Turn> = vec![];
                         for t in state
                             .turns_of(&turn.thread_id)
                             .filter(|t| t.waiting && !t.held)
                         {
+                            if goes_on(t) {
+                                next.push(t);
+                                continue;
+                            }
                             let mut t = t.clone();
                             t.held = true;
                             d.events.push(Event::TurnUpserted { turn: t });
+                        }
+                        next.sort_by_key(|t| (t.queue_order.unwrap_or(i64::MAX), t.id.clone()));
+                        if let Some(next) = next.first() {
+                            dispatch(state, next, now, Some((turn_id, status)), &mut d)?;
                         }
                     } else if let Some(next) = next_waiting(state, &turn.thread_id) {
                         dispatch(state, next, now, Some((turn_id, status)), &mut d)?;
@@ -1889,8 +1957,18 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     .iter()
                     .any(|r| r.provider == Some(s.provider) && r.provider_instance == s.instance)
             });
+            let begun_from = begun_from_history(state, &t, &removed);
             match previous {
-                None => drop_native_session(state, &mut t, &mut d),
+                None => {
+                    drop_native_session(state, &mut t, &mut d);
+                    // A side chat still starts from its parent's conversation.
+                    if let Some(side) = t.side_chat.as_mut()
+                        && side.source_turn_id.is_some()
+                    {
+                        side.context_pending = true;
+                        t.pending_context = Some(PendingContext::Fork);
+                    }
+                }
                 // The running provider never got that far: it starts over and is handed the
                 // thread, as after a switch.
                 Some(p) if !ran_on_active(p, &t) => drop_native_session(state, &mut t, &mut d),
@@ -1898,6 +1976,17 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 // prompt replays the kept turns as a handoff (T3's `ensureRollback`).
                 Some(_) if !t.provider.can_rewind() => {
                     drop_native_session(state, &mut t, &mut d);
+                    t.recover_context = t.pending_context.is_none();
+                }
+                // Its conversation began in a removed turn, from the history it was handed: the
+                // kept turns' cursors belong to another one.
+                Some(_) if begun_from.is_some() => {
+                    drop_native_session(state, &mut t, &mut d);
+                    t.pending_context = match begun_from {
+                        Some(handoff::FORK_TITLE) => Some(PendingContext::Fork),
+                        Some(handoff::IMPORTED_TITLE) => Some(PendingContext::Imported),
+                        _ => t.pending_context,
+                    };
                     t.recover_context = t.pending_context.is_none();
                 }
                 Some(p) => match &p.provider_cursor {
@@ -1909,6 +1998,8 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     }
                 },
             }
+            // It counted the removed turns too.
+            t.context = None;
             t.updated_at = now;
             let turn_ids = state
                 .turns_of(thread_id)
@@ -2137,6 +2228,47 @@ fn working(state: &State, thread_id: &ThreadId) -> bool {
         })
 }
 
+/// The title of the handoff in `removed` that the running provider's session began from.
+fn begun_from_history<'s>(state: &'s State, t: &Thread, removed: &[&Turn]) -> Option<&'s str> {
+    state.items_of(&t.id).find_map(|i| match &i.kind {
+        ItemKind::Handoff { handoff: h }
+            if !h.superseded
+                && h.strategy != handoff::HandoffStrategy::DeltaSinceTargetLastSeen
+                && h.to.provider == t.provider
+                && h.to.instance == t.provider_instance
+                && removed.iter().any(|r| r.id == i.turn_id) =>
+        {
+            Some(h.title.as_str())
+        }
+        _ => None,
+    })
+}
+
+/// Another provider compacted the thread after `session` last ran: resuming it would bring back
+/// what the compaction dropped (T3's `providerThreadsRetiredByCompaction`).
+fn retired_by_compaction(state: &State, t: &Thread, session: &ProviderSession) -> bool {
+    let ran_on = |turn: &Turn| {
+        turn.provider == Some(session.provider) && turn.provider_instance == session.instance
+    };
+    let last = state
+        .turns_of(&t.id)
+        .filter(|turn| !turn.waiting && ran_on(turn))
+        .last()
+        .map(|turn| &turn.id);
+    state.items_of(&t.id).any(|i| {
+        matches!(
+            i.kind,
+            ItemKind::Compaction {
+                running: false,
+                failed: None,
+                stopped: false,
+                ..
+            }
+        ) && last.is_none_or(|last| i.turn_id > *last)
+            && state.turns.get(&i.turn_id).is_some_and(|x| !ran_on(x))
+    })
+}
+
 /// The turn ran on the provider that runs the thread now (turns before providers were recorded
 /// count as having).
 fn ran_on_active(turn: &Turn, thread: &Thread) -> bool {
@@ -2157,6 +2289,26 @@ fn drop_native_session(state: &State, t: &mut Thread, d: &mut Decision) {
         }
         d.events.push(Event::ItemUpserted { item });
     }
+}
+
+/// The next prompt starts a conversation of its own: providers are shown only what follows
+/// `boundary`. Earlier turns stay in the timeline.
+fn clear_session(state: &State, t: &mut Thread, boundary: Option<TurnId>, d: &mut Decision) {
+    drop_native_session(state, t, d);
+    t.context_boundary = boundary;
+    // No session of another provider may be switched back to.
+    t.parked_sessions.clear();
+    t.recover_context = false;
+    t.pending_context = None;
+    // The goal lived in the session that was dropped.
+    t.goal = None;
+}
+
+/// The turn starts a session of its own: `/clear`'s message, or a scheduled task's run.
+fn starts_fresh(state: &State, turn: &Turn) -> bool {
+    state
+        .items_of(&turn.thread_id)
+        .any(|i| i.turn_id == turn.id && matches!(i.kind, ItemKind::NewSession))
 }
 
 /// The handoff item the turn that starts now on `t` needs, with older ones it replaces.
@@ -2256,12 +2408,14 @@ fn switch_provider(
         .position(|s| (s.provider, s.instance.as_deref()) == target)
     {
         let back = t.parked_sessions.remove(at);
-        t.provider_session_id = back.session_id;
-        t.provider_resume_at = back.resume_at;
-        t.provider_fork = back.fork;
-        t.context = back.context;
-        if back.fork && t.pending_context == Some(PendingContext::Fork) {
-            t.pending_context = None;
+        if !retired_by_compaction(state, t, &back) {
+            t.provider_session_id = back.session_id;
+            t.provider_resume_at = back.resume_at;
+            t.provider_fork = back.fork;
+            t.context = back.context;
+            if back.fork && t.pending_context == Some(PendingContext::Fork) {
+                t.pending_context = None;
+            }
         }
     }
     t.provider = to.provider;
@@ -2273,6 +2427,31 @@ fn switch_provider(
         thread_id: t.id.clone(),
     });
     Ok(())
+}
+
+/// Closes the secret cards the turn's agent waits on.
+fn close_secret_cards(state: &State, turn_id: &TurnId, d: &mut Decision) {
+    for item in state.items.values().filter(|i| &i.turn_id == turn_id) {
+        if let ItemKind::SecretRequest {
+            status: SecretStatus::Pending,
+            ..
+        } = &item.kind
+        {
+            let mut item = item.clone();
+            if let ItemKind::SecretRequest { status, .. } = &mut item.kind {
+                *status = SecretStatus::Cancelled;
+            }
+            d.events.push(Event::ItemUpserted { item });
+        }
+    }
+}
+
+/// Once a task's result is handed over, only messages still waiting in its queue owe another.
+fn keep_waiting_follow_ups(state: &State, t: &mut Thread) {
+    t.track
+        .task
+        .follow_ups
+        .retain(|id| state.turns.get(id).is_some_and(|turn| turn.waiting));
 }
 
 /// The thread has a turn the provider has or is about to take, `except` aside.
@@ -2341,7 +2520,22 @@ fn dispatch(
         let planned = state
             .items_of(&turn.thread_id)
             .any(|i| i.turn_id == turn.id && matches!(i.kind, ItemKind::Handoff { .. }));
-        if !planned {
+        if starts_fresh(state, turn) && !thread.provider_fork {
+            let boundary = state
+                .turns_of(&turn.thread_id)
+                .filter(|x| {
+                    x.id < turn.id
+                        && (!x.status.is_open() || ended.is_some_and(|(id, _)| *id == x.id))
+                })
+                .last()
+                .map(|x| x.id.clone());
+            let mut thread = thread.clone();
+            clear_session(state, &mut thread, boundary, d);
+            d.effects.push(Effect::StopSession {
+                thread_id: turn.thread_id.clone(),
+            });
+            d.events.push(Event::ThreadUpserted { thread });
+        } else if !planned {
             let mut thread = thread.clone();
             let waiting = (thread.recover_context, thread.pending_context);
             let item = handoff_item(state, &mut thread, &turn.id, &user_item.id, now, ended, d);
@@ -2415,6 +2609,8 @@ fn finish(state: &State, turn: &Turn, status: TurnStatus, now: Millis, d: &mut D
         });
         d.events.push(Event::RequestUpserted { request: r });
     }
+    // A secret card still open when its run ends closes with it.
+    close_secret_cards(state, &turn.id, d);
     for item in state.items.values().filter(|i| i.turn_id == turn.id) {
         if let ItemKind::ToolCall {
             output: None,
@@ -2432,18 +2628,6 @@ fn finish(state: &State, turn: &Turn, status: TurnStatus, now: Millis, d: &mut D
                 output: Some("The turn ended before this tool finished.".into()),
                 is_error: true,
             };
-            d.events.push(Event::ItemUpserted { item });
-        }
-        // A secret card still open when its run ends closes with it.
-        if let ItemKind::SecretRequest {
-            status: SecretStatus::Pending,
-            ..
-        } = &item.kind
-        {
-            let mut item = item.clone();
-            if let ItemKind::SecretRequest { status, .. } = &mut item.kind {
-                *status = SecretStatus::Cancelled;
-            }
             d.events.push(Event::ItemUpserted { item });
         }
         // T3: a provider retry still running when its turn ends failed it, or was stopped.
