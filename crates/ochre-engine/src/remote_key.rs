@@ -4,8 +4,8 @@
 
 const GIT_WHITESPACE: [char; 6] = [' ', '\t', '\n', '\r', '\u{c}', '\u{b}'];
 
-fn trim_git(value: &str) -> &str {
-    value.trim_matches(|c| GIT_WHITESPACE.contains(&c))
+fn trim_git_start(value: &str) -> &str {
+    value.trim_start_matches(|c| GIT_WHITESPACE.contains(&c))
 }
 
 /// Config lines with continuation lines joined and unterminated quotes dropped.
@@ -49,16 +49,31 @@ fn config_lines(text: &str) -> Vec<String> {
 fn parse_value(raw: &str) -> String {
     let mut out = String::new();
     let mut quoted = false;
+    // Whitespace outside quotes is dropped at the edges and is one space per character between
+    // others, as Git's `parse_value` has it.
+    let mut spaces = 0;
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
+        if !quoted && GIT_WHITESPACE.contains(&c) {
+            spaces += usize::from(!out.is_empty());
+            continue;
+        }
+        if !quoted && matches!(c, '#' | ';') {
+            break;
+        }
+        out.extend(std::iter::repeat_n(' ', std::mem::take(&mut spaces)));
         match c {
-            '\\' if chars.peek().is_some() => out.extend(chars.next()),
+            '\\' if chars.peek().is_some() => out.extend(chars.next().map(|e| match e {
+                't' => '\t',
+                'n' => '\n',
+                'b' => '\u{8}',
+                e => e,
+            })),
             '"' => quoted = !quoted,
-            '#' | ';' if !quoted => break,
             _ => out.push(c),
         }
     }
-    trim_git(&out).to_owned()
+    out
 }
 
 fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
@@ -108,13 +123,13 @@ pub fn parse_origin_url(config: &str) -> Option<String> {
     let mut section: Option<String> = None;
     let (mut origin, mut first): (Option<String>, Option<String>) = (None, None);
     for raw in config_lines(config) {
-        let mut line = trim_git(&raw).to_owned();
+        let mut line = trim_git_start(&raw).to_owned();
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
         if let Some((name, rest)) = remote_header(&line) {
             section = Some(name);
-            line = trim_git(rest).to_owned();
+            line = trim_git_start(rest).to_owned();
         } else if line.starts_with('[') {
             section = None;
             continue;
@@ -136,13 +151,15 @@ pub fn parse_origin_url(config: &str) -> Option<String> {
             first.get_or_insert(url);
         }
     }
-    origin.or(first)
+    // Git keeps a URL of only spaces, but it names no repository.
+    origin.or(first).filter(|u| !trim_git_start(u).is_empty())
 }
 
 fn is_true_value(value: &str) -> bool {
     if matches!(value, "true" | "yes" | "on") {
         return true;
     }
+    let value = trim_git_start(value);
     let (negative, rest) = match value.strip_prefix(['+', '-']) {
         Some(r) => (value.starts_with('-'), r),
         None => (false, value),
@@ -256,6 +273,16 @@ fn strip_git(path: String) -> String {
     }
 }
 
+/// A host beyond ASCII in punycode, as an https URL has it: SCP remotes keep it raw and `ssh://`
+/// ones escape it.
+fn ascii_host(host: String) -> String {
+    percent_decode(&host)
+        .filter(|decoded| !decoded.is_ascii())
+        .and_then(|decoded| url::Url::parse(&format!("https://{decoded}")).ok())
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or(host)
+}
+
 /// The host and repository path a remote names, lower case and without a port; `None` for a
 /// remote that names no host (a local path).
 pub fn parse_remote(value: &str, keep_git_suffix: bool) -> Option<(String, String)> {
@@ -282,7 +309,7 @@ pub fn parse_remote(value: &str, keep_git_suffix: bool) -> Option<(String, Strin
             && segments.len() > 1
         {
             return Some((
-                host,
+                ascii_host(host),
                 drop(segments.join("/")).trim_end_matches('/').to_owned(),
             ));
         }
@@ -325,7 +352,7 @@ pub fn parse_remote(value: &str, keep_git_suffix: bool) -> Option<(String, Strin
     let path = drop(canonical_path(&collapsed))
         .trim_end_matches('/')
         .to_owned();
-    Some((host, path))
+    Some((ascii_host(host), path))
 }
 
 /// `host/path` for a remote that names a host, otherwise the remote itself in lower case.
@@ -461,22 +488,24 @@ pub fn repository_path_from_remote(url: Option<&str>) -> Option<String> {
         let rest = &trimmed[scheme.len()..];
         if let Some(slash) = rest.find('/')
             && slash > 0
+            && !rest[..slash].contains(char::is_whitespace)
         {
             prefixes.push(scheme.len() + slash + 1);
         }
     }
     for end in prefixes {
         let mut rest = &trimmed[end..];
-        if rest.chars().any(char::is_whitespace) {
-            continue;
-        }
         rest = rest.strip_suffix('/').unwrap_or(rest);
         let rest = match rest.strip_suffix(".git") {
             Some(r) if !r.is_empty() && !r.ends_with('/') => r,
             _ => rest,
         };
         let segments: Vec<&str> = rest.split('/').collect();
-        if segments.len() >= 2 && segments.iter().all(|s| !s.is_empty()) {
+        // A name may hold spaces, but not start or end with one.
+        let named = |s: &&str| {
+            !s.is_empty() && s.trim() == *s && !s.contains(|c: char| c != ' ' && c.is_whitespace())
+        };
+        if segments.len() >= 2 && segments.iter().all(named) {
             return Some(rest.trim().to_owned());
         }
     }
@@ -545,5 +574,47 @@ mod tests {
         assert_eq!(p("C:\\src\\app"), None);
         assert_eq!(p(""), None);
         assert_eq!(repository_path_from_remote(None), None);
+    }
+
+    #[test]
+    fn config_values_read_as_git_reads_them() {
+        let url = |v: &str| parse_origin_url(&format!("[remote \"origin\"]\n\turl = {v}\n"));
+        assert_eq!(url(r"/srv/a\tb").as_deref(), Some("/srv/a\tb"));
+        assert_eq!(url("\" /srv/repo \"").as_deref(), Some(" /srv/repo "));
+        assert_eq!(url(r"/srv/repo\  ").as_deref(), Some("/srv/repo "));
+        assert_eq!(
+            url("/srv/my\trepo  # note").as_deref(),
+            Some("/srv/my repo")
+        );
+        assert_eq!(url("\"  \""), None);
+        assert!(is_bare_config("[core]\n\tbare = \" 1\"\n"));
+    }
+
+    #[test]
+    fn a_host_beyond_ascii_has_one_key() {
+        let key = repository_key_from_remote("https://b\u{fc}cher.example/acme/app");
+        assert_eq!(key, "xn--bcher-kva.example/acme/app");
+        for other in [
+            "git@b\u{fc}cher.example:acme/app.git",
+            "ssh://git@b%C3%BCcher.example/acme/app",
+            "https://xn--bcher-kva.example/acme/app",
+        ] {
+            assert_eq!(repository_key_from_remote(other), key, "{other}");
+        }
+    }
+
+    #[test]
+    fn repository_paths_keep_their_spaces() {
+        let p = |u: &str| repository_path_from_remote(Some(u));
+        assert_eq!(
+            p("https://dev.example.com/Acme Inc/Web  App.git").as_deref(),
+            Some("Acme Inc/Web  App")
+        );
+        assert_eq!(
+            p("git@host.org:Acme Inc/app").as_deref(),
+            Some("Acme Inc/app")
+        );
+        assert_eq!(p("https://host.org/a /b"), None);
+        assert_eq!(p("https://host.org/a/b\tc"), None);
     }
 }

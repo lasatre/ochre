@@ -51,6 +51,13 @@ fn is_agent_author(text: &str) -> bool {
         return false;
     }
     let email = text[start + 1..text.len() - 1].to_lowercase();
+    // GitHub writes Copilot's trailer with its bot account's numbered noreply address.
+    if email
+        .strip_suffix("+copilot@users.noreply.github.com")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return true;
+    }
     if !AGENT_EMAILS.contains(&email.as_str()) {
         return false;
     }
@@ -148,19 +155,19 @@ fn fence_marker(line: &str) -> Option<(&str, &str)> {
     (run >= 3).then(|| (&body[..run], &body[run..]))
 }
 
+fn strip_line_end(line: &str) -> &str {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
 pub fn remove_agent_credits(message: &str) -> String {
-    let newline = if message.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
     let mut fence: Option<String> = None;
     let mut removed = false;
     let mut lines: Vec<&str> = Vec::new();
-    for raw in message.split('\n') {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
+    for raw in message.split_inclusive('\n') {
+        let line = strip_line_end(raw);
         if line.starts_with("    ") || line.starts_with('\t') {
-            lines.push(line);
+            lines.push(raw);
             continue;
         }
         if let Some((marker, remainder)) = fence_marker(line) {
@@ -179,11 +186,11 @@ pub fn remove_agent_credits(message: &str) -> String {
                     }
                 }
             }
-            lines.push(line);
+            lines.push(raw);
             continue;
         }
         if fence.is_some() {
-            lines.push(line);
+            lines.push(raw);
             continue;
         }
         let trimmed = line.trim();
@@ -195,7 +202,7 @@ pub fn remove_agent_credits(message: &str) -> String {
             None => trimmed,
         };
         if !is_agent_author(text) && !is_generated_footer(&unlink_agent_sites(text)) {
-            lines.push(line);
+            lines.push(raw);
             continue;
         }
         removed = true;
@@ -206,11 +213,11 @@ pub fn remove_agent_credits(message: &str) -> String {
     while lines.len() > 1
         && lines
             .last()
-            .is_some_and(|l| l.trim_matches([' ', '\t']).is_empty())
+            .is_some_and(|l| strip_line_end(l).trim_matches([' ', '\t']).is_empty())
     {
         lines.pop();
     }
-    lines.join(newline)
+    strip_line_end(&lines.concat()).to_owned()
 }
 
 #[cfg(test)]
@@ -274,5 +281,29 @@ mod tests {
             ),
             "Details\r\n\r\nCo-authored-by: Alice <alice@example.com>"
         );
+    }
+
+    #[test]
+    fn copilots_numbered_address_is_an_agents() {
+        assert_eq!(
+            clean("Fix\n\nCo-authored-by: Copilot <198982749+Copilot@users.noreply.github.com>"),
+            "Fix"
+        );
+        for kept in [
+            "Fix\n\nCo-authored-by: Ann <198982749+ann@users.noreply.github.com>",
+            "Fix\n\nCo-authored-by: Copilot <copilot@users.noreply.github.com>",
+        ] {
+            assert_eq!(clean(kept), kept);
+        }
+    }
+
+    #[test]
+    fn lines_keep_their_own_endings() {
+        let credit = "Co-authored-by: Claude <noreply@anthropic.com>";
+        assert_eq!(
+            clean(&format!("Fix\r\n\r\nunix\nwindows\r\n\n{credit}\r\n")),
+            "Fix\r\n\r\nunix\nwindows"
+        );
+        assert_eq!(clean(&format!("a\n{credit}\nb\r\nc")), "a\nb\r\nc");
     }
 }
