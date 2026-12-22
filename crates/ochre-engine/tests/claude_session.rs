@@ -1,0 +1,212 @@
+//! What can go wrong between a thread and its Claude Code process: a crash, a conversation that
+//! is gone, steers nobody read, turns Claude starts itself, a launcher script, changed settings.
+#![expect(clippy::unwrap_used, reason = "tests")]
+
+use ochre_core::*;
+use ochre_engine::{Config, LaunchThread, Ochre};
+use std::path::PathBuf;
+use std::time::Duration;
+
+const WAIT: Duration = Duration::from_secs(60);
+
+struct Env {
+    ochre: Ochre,
+    project: ProjectId,
+    dirs: (tempfile::TempDir, tempfile::TempDir),
+}
+
+async fn env() -> Env {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(repo.path())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        glab_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let project = ochre
+        .create_project("", repo.path().to_str().unwrap())
+        .await
+        .unwrap();
+    Env {
+        ochre,
+        project,
+        dirs: (home, repo),
+    }
+}
+
+impl Env {
+    /// Changes what the next Claude process is started with.
+    fn claude(&self, change: impl FnOnce(&mut ochre_engine::settings::ProviderSettings)) {
+        let mut settings = self.ochre.settings();
+        let mut claude = settings.provider(ProviderKind::ClaudeCode);
+        change(&mut claude);
+        settings.providers.insert(ProviderKind::ClaudeCode, claude);
+        self.ochre.update_settings(settings).unwrap();
+    }
+
+    async fn start(&self, prompt: &str, model: Option<&str>) -> ThreadId {
+        self.ochre
+            .launch_thread(LaunchThread {
+                project_id: self.project.clone(),
+                title: String::new(),
+                provider: ProviderKind::ClaudeCode,
+                provider_instance: None,
+                model: model.map(str::to_owned),
+                model_options: Default::default(),
+                permission_mode: PermissionMode::Supervised,
+                prompt: Some(prompt.into()),
+                delegated_from: None,
+            })
+            .await
+            .unwrap()
+            .0
+    }
+
+    async fn idle(&self, thread: &ThreadId) {
+        let activity = self.ochre.wait(thread, Duration::from_secs(20)).await;
+        assert!(
+            matches!(activity, Ok(ThreadActivity::Idle)),
+            "{activity:?}: {:?}",
+            self.turns(thread)
+        );
+    }
+
+    async fn launch(&self, prompt: &str) -> ThreadId {
+        let thread = self.start(prompt, None).await;
+        self.idle(&thread).await;
+        thread
+    }
+
+    async fn send(&self, thread: &ThreadId, prompt: &str) {
+        self.ochre.send(thread, prompt).await.unwrap();
+        self.idle(thread).await;
+    }
+
+    async fn until<T>(&self, what: &str, found: impl Fn(&State) -> Option<T>) -> T {
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            if let Some(found) = self.ochre.read(&found) {
+                return found;
+            }
+            assert!(std::time::Instant::now() < deadline, "never: {what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn until_running(&self, thread: &ThreadId) {
+        self.until("a running turn", |s| {
+            s.open_turn(thread)
+                .filter(|t| t.status == TurnStatus::Running)
+                .map(|_| ())
+        })
+        .await;
+        // The prompt is on its way; the fake answers the steer only once it read it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    fn turns(&self, thread: &ThreadId) -> Vec<Turn> {
+        self.ochre.read(|s| s.turns_of(thread).cloned().collect())
+    }
+
+    fn thread(&self, thread: &ThreadId) -> Thread {
+        self.ochre.read(|s| s.threads[thread].clone())
+    }
+
+    fn texts(&self, thread: &ThreadId) -> Vec<String> {
+        self.ochre.read(|s| {
+            s.items_of(thread)
+                .filter_map(|i| match &i.kind {
+                    ItemKind::AssistantText { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    fn last_text(&self, thread: &ThreadId) -> String {
+        self.texts(thread).pop().unwrap_or_default()
+    }
+
+    fn notices(&self, thread: &ThreadId) -> Vec<String> {
+        self.ochre.read(|s| {
+            s.items_of(thread)
+                .filter_map(|i| match &i.kind {
+                    ItemKind::Notice { message, .. } => Some(message.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    /// Records the arguments of every process started from here on.
+    fn log_args(&self) -> PathBuf {
+        let log = self.dirs.0.path().join("claude-args.jsonl");
+        let value = log.to_string_lossy().into_owned();
+        self.claude(|c| {
+            c.env.insert("OCHRE_FAKE_CLAUDE_ARGS_LOG".into(), value);
+        });
+        log
+    }
+}
+
+fn logged(log: &std::path::Path) -> Vec<Vec<String>> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str::<Vec<String>>(l).unwrap())
+        // Not the probe for the slash commands.
+        .filter(|args| args.iter().any(|a| a == "--replay-user-messages"))
+        .collect()
+}
+
+fn value_of(args: &[String], flag: &str) -> Option<String> {
+    let at = args.iter().position(|a| a == flag)?;
+    args.get(at + 1).cloned()
+}
+
+#[tokio::test]
+async fn a_steer_claude_never_read_does_not_outlive_a_stop() {
+    let e = env().await;
+    let thread = e.start("hang", None).await;
+    e.until_running(&thread).await;
+    e.ochre.steer(&thread, "are you there?").await.unwrap();
+    e.ochre.interrupt(&thread).await.unwrap();
+    e.send(&thread, "after").await;
+    assert_eq!(e.last_text(&thread), "echo: after [resume-at=none]");
+    // Withdrawn from Claude Code too, so it is not answered as a turn of its own later.
+    assert!(!e.texts(&thread).iter().any(|t| t.contains("are you there")));
+    assert_eq!(e.turns(&thread).len(), 2);
+}
+
+#[tokio::test]
+async fn a_steer_claude_never_read_does_not_outlive_its_process() {
+    let e = env().await;
+    let thread = e.start("die-steered", None).await;
+    e.until_running(&thread).await;
+    e.ochre.steer(&thread, "are you there?").await.unwrap();
+    e.idle(&thread).await;
+    assert!(matches!(
+        e.turns(&thread)[0].status,
+        TurnStatus::Failed { .. }
+    ));
+    e.send(&thread, "after").await;
+    assert_eq!(e.last_text(&thread), "echo: after [resume-at=none]");
+}

@@ -526,6 +526,7 @@ impl Translator {
     }
 
     pub fn begin_turn(&mut self, turn_id: TurnId) {
+        self.steers.clear();
         self.awaited.clear();
         self.held_result = None;
         self.settled = None;
@@ -1371,6 +1372,44 @@ pub fn steer_message(
 }
 
 impl Translator {
+    /// Lets go of everything the process that ended was running.
+    fn process_gone(&mut self) {
+        self.turn = None;
+        self.text_item = None;
+        self.tools.clear();
+        self.approvals.clear();
+        self.steers.clear();
+        self.subagents.clear();
+        self.subagent_tools.clear();
+        self.background.clear();
+        self.awaited.clear();
+        self.held_result = None;
+        self.compaction = None;
+    }
+
+    /// The user stopped the turn: what to tell Claude Code, and the turn when no `result` will
+    /// come to end it, because Claude Code already sent the one that was held.
+    pub fn interrupt(&mut self) -> (Vec<Value>, Option<TurnId>) {
+        // A steer Claude never read would keep the turn open past its result, and run as a turn
+        // of its own after the stop.
+        let mut writes: Vec<Value> = self
+            .steers
+            .drain()
+            .map(|uuid| {
+                control_request(json!({ "subtype": "cancel_async_message", "message_uuid": uuid }))
+            })
+            .collect();
+        writes.push(control_request(json!({ "subtype": "interrupt" })));
+        let ended = self
+            .held_result
+            .take()
+            .is_some()
+            .then(|| self.turn.take())
+            .flatten();
+        self.awaited.clear();
+        (writes, ended)
+    }
+
     /// Records a steer written into the current turn; `false` when no turn is running.
     pub fn begin_steer(&mut self, turn_id: &TurnId, uuid: &str) -> bool {
         if self.turn.as_ref() != Some(turn_id) {
@@ -1592,6 +1631,12 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
     })
 }
 
+/// Ends a process that no longer reads its input. Its output then ends too, which fails the
+/// turn it was running.
+fn hang_up(p: &mut Proc) {
+    let _ = p.child.start_kill();
+}
+
 /// Skills for `$skill` rewriting: the session's own once known, else the engine's catalog.
 fn skills_now(tr: &Translator, config: &SessionConfig) -> Vec<String> {
     if tr.skills.is_empty() {
@@ -1599,6 +1644,41 @@ fn skills_now(tr: &Translator, config: &SessionConfig) -> Vec<String> {
     } else {
         tr.skills.clone()
     }
+}
+
+fn control_request(request: Value) -> Value {
+    json!({
+        "type": "control_request",
+        "request_id": uuid::Uuid::now_v7().to_string(),
+        "request": request,
+    })
+}
+
+/// Reports a turn's end, then the snapshots of what it left behind.
+async fn end_turn(
+    config: &SessionConfig,
+    turn_id: TurnId,
+    status: TurnStatus,
+    send: &(dyn Fn(SessionOutput) + Sync),
+) {
+    let thread_id = &config.thread_id;
+    send(SessionOutput::TurnFinished {
+        turn_id: turn_id.clone(),
+        status,
+    });
+    if let Some(checkpoint) = config
+        .checkpoint(thread_id, &turn_id, CheckpointPhase::After)
+        .await
+    {
+        send(SessionOutput::Checkpoint {
+            turn_id: turn_id.clone(),
+            phase: CheckpointPhase::After,
+            checkpoint,
+        });
+    }
+    config
+        .folder_checkpoints(thread_id, &turn_id, CheckpointPhase::After, send)
+        .await;
 }
 
 async fn write(stdin: &mut ChildStdin, v: &Value) -> std::io::Result<()> {
@@ -1656,7 +1736,7 @@ async fn run(
                     },
                 });
             }
-            tr.turn = None;
+            tr.process_gone();
         };
 
     loop {
@@ -1747,13 +1827,15 @@ async fn run(
                     if tr.current_turn() == Some(&turn_id)
                         && let Some(p) = proc.as_mut()
                     {
-                        let req = json!({
-                            "type": "control_request",
-                            "request_id": uuid::Uuid::now_v7().to_string(),
-                            "request": { "subtype": "interrupt" },
-                        });
-                        if write(&mut p.stdin, &req).await.is_err() {
-                            proc = None;
+                        let (writes, ended) = tr.interrupt();
+                        for line in &writes {
+                            if write(&mut p.stdin, line).await.is_err() {
+                                hang_up(p);
+                                break;
+                            }
+                        }
+                        if let Some(turn_id) = ended {
+                            end_turn(&config, turn_id, TurnStatus::Interrupted, &send).await;
                         }
                     }
                 }
@@ -1764,7 +1846,7 @@ async fn run(
                         && let Some(p) = proc.as_mut()
                         && write(&mut p.stdin, &steer_message(&text, &uuid, &config.attachments, &skills_now(&tr, &config), &notes)).await.is_err()
                     {
-                        proc = None;
+                        hang_up(p);
                     } else if now_offered.is_some() && !text.trim_start().starts_with('/') {
                         offered = now_offered;
                     }
@@ -1785,15 +1867,7 @@ async fn run(
                     for action in actions {
                         match action {
                             Action::Out(SessionOutput::TurnFinished { turn_id, status }) => {
-                                send(SessionOutput::TurnFinished { turn_id: turn_id.clone(), status });
-                                if let Some(checkpoint) =
-                                    config.checkpoint(&thread_id, &turn_id, CheckpointPhase::After).await
-                                {
-                                    send(SessionOutput::Checkpoint { turn_id: turn_id.clone(), phase: CheckpointPhase::After, checkpoint });
-                                }
-                                config
-                                    .folder_checkpoints(&thread_id, &turn_id, CheckpointPhase::After, &send)
-                                    .await;
+                                end_turn(&config, turn_id, status, &send).await;
                             }
                             Action::Out(o) => send(o),
                             _ => {}
@@ -1807,7 +1881,7 @@ async fn run(
                         if write(&mut p.stdin, &line).await.is_ok() {
                             controls.insert(id, reply);
                         } else {
-                            proc = None;
+                            hang_up(p);
                             let _ = reply.send(Err("Claude Code closed its input.".to_owned()));
                         }
                     }
@@ -1820,7 +1894,7 @@ async fn run(
                     if let Some(p) = proc.as_mut()
                         && write(&mut p.stdin, &answer(&native_id, &decision, approval)).await.is_err()
                     {
-                        proc = None;
+                        hang_up(p);
                     }
                 }
             },
@@ -1854,15 +1928,7 @@ async fn run(
                                 } else {
                                     offered = None;
                                 }
-                                send(SessionOutput::TurnFinished { turn_id: turn_id.clone(), status });
-                                if let Some(checkpoint) =
-                                    config.checkpoint(&thread_id, &turn_id, CheckpointPhase::After).await
-                                {
-                                    send(SessionOutput::Checkpoint { turn_id: turn_id.clone(), phase: CheckpointPhase::After, checkpoint });
-                                }
-                                config
-                                    .folder_checkpoints(&thread_id, &turn_id, CheckpointPhase::After, &send)
-                                    .await;
+                                end_turn(&config, turn_id, status, &send).await;
                             }
                             Action::Out(SessionOutput::SessionId(id)) => {
                                 // A process started later in this session goes on with this
@@ -1898,13 +1964,10 @@ async fn run(
                         message.push('\n');
                         message.push_str(&tail);
                     }
-                    if tr.current_turn().is_some() {
-                        let current = tr.current_turn().cloned();
-                        if let Some(turn_id) = current {
-                            send(SessionOutput::TurnFinished { turn_id, status: TurnStatus::Failed { message } });
-                        }
-                        tr.turn = None;
+                    if let Some(turn_id) = tr.current_turn().cloned() {
+                        send(SessionOutput::TurnFinished { turn_id, status: TurnStatus::Failed { message } });
                     }
+                    tr.process_gone();
                 }
             }
         }

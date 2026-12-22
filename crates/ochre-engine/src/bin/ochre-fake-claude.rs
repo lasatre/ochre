@@ -15,7 +15,17 @@
 //! - `fail`: ends the turn with an error result.
 //! - `OCHRE_FAKE_CLAUDE_FAIL_FORK=1`: `--fork-session` exits at once, the way a missing session does.
 //! - `die`: the process exits in the middle of the turn, as a crash does.
+//! - `die-steered`: the process exits when a steer arrives, without having read it out.
 //! - `hang`: waits until it receives an interrupt.
+//! - `later:<ms>[:<ms>|:hang]`: ends the turn, and `ms` later goes on by itself, as after a background
+//!   command that finished, for the second `ms` or until an interrupt. `later-ask`: a background agent asks for a
+//!   permission after the turn, and the main agent then tells the answer.
+//! - `task:start` and `task:finish`: a background task starts, or finishes, during the turn.
+//! - `fallback[:local|:other]` and `restricted`: Claude Code switches models, for a safeguard or by the
+//!   organization's rules.
+//! - `OCHRE_FAKE_CLAUDE_ARGS_LOG=<file>`: appends each conversation's arguments as a JSON line.
+//! - `OCHRE_FAKE_CLAUDE_LOST=result|stderr`: `--resume` finds no conversation, and says so there.
+//! - `OCHRE_FAKE_CLAUDE_LIMIT_UNTIL=<epoch s>`: every turn is refused by a usage limit with that reset.
 //! - `mcp-script:<file>`: runs the tool calls of a JSON list (`{name, arguments}` or
 //!   `{sleep_ms}`; an argument `"@tab"` is the last tabId an answer carried, `"@auth"` the last `authChallengeId`) on the `ochre` MCP server and writes every answer to `<file>.out.json`. An
 //!   argument written `aria-ref=@text` becomes the ref of the line of the last
@@ -319,8 +329,85 @@ impl Fake {
         }
     }
 
+    fn wait_for_interrupt(&mut self) {
+        while let Some(Ok(line)) = self.lines.next() {
+            let v: Value = serde_json::from_str(&line).unwrap_or_default();
+            if v["type"] == "control_request" && v["request"]["subtype"] == "interrupt" {
+                break;
+            }
+        }
+    }
+
     fn turn(&mut self, prompt: &str) {
-        if let Some(file) = prompt.strip_prefix("write:") {
+        if let Ok(until) = std::env::var("OCHRE_FAKE_CLAUDE_LIMIT_UNTIL") {
+            emit(&json!({ "type": "rate_limit_event", "rate_limit_info": {
+                "status": "rejected", "rateLimitType": "five_hour",
+                "resetsAt": until.parse::<u64>().unwrap_or(0),
+            } }));
+            self.result(Some("You've hit your limit"));
+        } else if let Some(spec) = prompt.trim().strip_prefix("later:") {
+            let (ms, then) = spec.split_once(':').unwrap_or((spec, ""));
+            self.text("started it");
+            self.result(None);
+            std::thread::sleep(std::time::Duration::from_millis(ms.parse().unwrap_or(100)));
+            self.text("the build finished");
+            if then == "hang" {
+                self.wait_for_interrupt();
+                self.result(Some("interrupted"));
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(then.parse().unwrap_or(0)));
+                self.result(None);
+            }
+        } else if prompt.trim() == "later-ask" {
+            self.text("started an agent");
+            self.result(None);
+            let answer = self.ask_host(json!({
+                "subtype": "can_use_tool", "tool_name": "Write", "agent_id": "agent-1",
+                "input": { "file_path": "a.txt", "content": "" },
+            }));
+            let allowed = answer.is_some_and(|a| a["behavior"] == "allow");
+            self.text(if allowed {
+                "the agent was allowed"
+            } else {
+                "the agent was denied"
+            });
+            self.result(None);
+        } else if let Some(what) = prompt.trim().strip_prefix("task:") {
+            emit(&if what == "start" {
+                json!({ "type": "system", "subtype": "task_started", "task_id": "bg1",
+                    "description": "cargo test" })
+            } else {
+                json!({ "type": "system", "subtype": "task_notification", "task_id": "bg1",
+                    "status": "completed", "summary": "ok" })
+            });
+            self.text(what);
+            self.result(None);
+        } else if let Some(which) = prompt.trim().strip_prefix("fallback") {
+            emit(&json!({
+                "type": "system", "subtype": "model_refusal_fallback",
+                "scope": if which == ":local" { "local" } else { "session" },
+                "original_model": if which == ":other" { "claude-haiku-5-5" } else { "claude-opus-5-5-20260901" },
+                "fallback_model": "claude-sonnet-5-5[1m]",
+                "content": "Switched to Sonnet 5.5.",
+            }));
+            self.text("ok");
+            self.result(None);
+        } else if prompt.trim() == "restricted" {
+            emit(&json!({
+                "type": "system", "subtype": "informational", "level": "warning",
+                "model_restriction": { "requested_model": "claude-opus-5-5", "effective_model": "haiku" },
+                "content": "Your organization restricts Opus 5.5.",
+            }));
+            self.text("ok");
+            self.result(None);
+        } else if prompt.trim() == "die-steered" {
+            while let Some(Ok(line)) = self.lines.next() {
+                let v: Value = serde_json::from_str(&line).unwrap_or_default();
+                if v["type"] == "user" {
+                    std::process::exit(3);
+                }
+            }
+        } else if let Some(file) = prompt.strip_prefix("write:") {
             let (file, content) = match file.split_once('=') {
                 Some((file, text)) => (file.trim(), text.replace("\\n", "\n")),
                 None => (file.trim(), "written by the fake\n".to_owned()),
@@ -587,13 +674,7 @@ impl Fake {
             match then {
                 "fail" => self.result(Some("boom")),
                 "hang" => {
-                    while let Some(Ok(line)) = self.lines.next() {
-                        let v: Value = serde_json::from_str(&line).unwrap_or_default();
-                        if v["type"] == "control_request" && v["request"]["subtype"] == "interrupt"
-                        {
-                            break;
-                        }
-                    }
+                    self.wait_for_interrupt();
                     self.result(Some("interrupted"));
                 }
                 _ => {
@@ -607,12 +688,7 @@ impl Fake {
             eprintln!("the fake crashed");
             std::process::exit(3);
         } else if prompt.trim() == "hang" {
-            while let Some(Ok(line)) = self.lines.next() {
-                let v: Value = serde_json::from_str(&line).unwrap_or_default();
-                if v["type"] == "control_request" && v["request"]["subtype"] == "interrupt" {
-                    break;
-                }
-            }
+            self.wait_for_interrupt();
             self.result(Some("interrupted"));
         } else {
             let at = arg("--resume-session-at").unwrap_or_else(|| "none".into());
@@ -913,6 +989,29 @@ fn main() {
         && std::env::var_os("OCHRE_FAKE_CLAUDE_FAIL_FORK").is_some()
     {
         eprintln!("No conversation found with session ID");
+        std::process::exit(1);
+    }
+    if let Ok(file) = std::env::var("OCHRE_FAKE_CLAUDE_ARGS_LOG")
+        && let Ok(mut log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+    {
+        let _ = writeln!(
+            log,
+            "{}",
+            json!(std::env::args().skip(1).collect::<Vec<_>>())
+        );
+    }
+    if let (Ok(how), Some(id)) = (std::env::var("OCHRE_FAKE_CLAUDE_LOST"), arg("--resume")) {
+        let message = format!("No conversation found with session ID: {id}");
+        if how == "result" {
+            emit(
+                &json!({ "type": "result", "subtype": "error_during_execution", "is_error": true,
+                "num_turns": 0, "session_id": uuid(), "errors": [message] }),
+            );
+        }
+        eprintln!("{message}");
         std::process::exit(1);
     }
     let session = if std::env::args().any(|a| a == "--fork-session") {
