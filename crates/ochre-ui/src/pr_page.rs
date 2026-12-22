@@ -167,8 +167,7 @@ pub(crate) struct PrPage {
     pub(crate) active: Option<usize>,
     pub(crate) details: BTreeMap<String, Box<crate::pr_detail::DetailView>>,
     /// The author picker's host search, while its dialog is open.
-    /// The row the pointer is over, and the one whose quick action runs.
-    pub(crate) hovered: Option<String>,
+    /// The row whose quick action runs.
     /// The subject whose reaction picker is open.
     pub(crate) react_menu: Option<String>,
     pub(crate) quick_pending: Option<String>,
@@ -931,7 +930,7 @@ fn list_body(state: &AppState, kit: &Kit) -> El {
             block = block.child(row_view(
                 entry,
                 selected.as_deref() == Some(key.as_str()),
-                state.pr.speed_mode || state.pr.hovered.as_deref() == Some(key.as_str()),
+                state.pr.speed_mode,
                 state.pr.quick_pending.as_deref() == Some(key.as_str()),
                 &prefs.q.clone().unwrap_or_default(),
                 now,
@@ -1136,7 +1135,7 @@ pub(crate) fn label_chip(label: &pr_page::Label, kit: &Kit) -> El {
 fn row_view(
     entry: &ListEntry,
     selected: bool,
-    hovered: bool,
+    speed_mode: bool,
     busy: bool,
     query: &str,
     now: i64,
@@ -1194,21 +1193,10 @@ fn row_view(
     }
     let updated = crate::diff_sources::relative_time(&entry.updated_at, now);
     let label = format!("#{} {}", entry.number, entry.title);
-    let key = entry_key(entry);
-    let quick = (hovered || busy)
+    let quick = (speed_mode || busy)
         .then(|| quick_actions(entry, &target, busy, kit))
         .flatten();
     row()
-        .on_hover_change({
-            let key = key.clone();
-            move |state: &mut AppState, on: bool, _: &mut Tx| {
-                if on {
-                    state.pr.hovered = Some(key.clone());
-                } else if state.pr.hovered.as_deref() == Some(key.as_str()) {
-                    state.pr.hovered = None;
-                }
-            }
-        })
         .key(format!("pr-row-{}", entry_key(entry)))
         .role("button")
         .label(label)
@@ -1324,7 +1312,13 @@ fn quick_actions(entry: &ListEntry, target: &PageRef, busy: bool, kit: &Kit) -> 
             kit,
         );
         if !busy {
-            b = b.on_press(move |state: &mut AppState| state.pr_quick(&t, a, name));
+            // They act at once, so a press counts only while Shift is really down: its release
+            // is missed when another window took it.
+            b = b.on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                if tx.mods().shift {
+                    state.pr_quick(&t, a, name);
+                }
+            });
         }
         group = group.child(b);
     }

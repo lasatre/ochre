@@ -473,6 +473,25 @@ fn create_dialog(dialog: &GrantDialog, kit: &Kit, overlays: &mut Vec<El>) {
         .build(kit, overlays);
 }
 
+/// Whether `url` names the device that opens it (loopback) or none at all (a wildcard address),
+/// so that no other device can open it (T3's `resolveCurrentOriginPairingUrl`).
+fn names_this_device(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    if name == "localhost" || name.ends_with(".localhost") {
+        return true;
+    }
+    name.parse::<std::net::IpAddr>().is_ok_and(|ip| {
+        let ip = ip.to_canonical();
+        ip.is_loopback() || ip.is_unspecified()
+    })
+}
+
 fn link_dialog(created: &Created, kit: &Kit, overlays: &mut Vec<El>) {
     let unit = 4.0;
     let mut grid = col().gap(0.0);
@@ -562,7 +581,8 @@ fn link_dialog(created: &Created, kit: &Kit, overlays: &mut Vec<El>) {
         .gap(12.0)
         .items_center()
         .child(picker)
-        .child(qr)
+        // Nothing to scan when no other device can open the link.
+        .children((!names_this_device(&created.url)).then_some(qr))
         .child(
             text(created.url.clone())
                 .font(kit.ty.mono)
@@ -772,5 +792,32 @@ impl AppState {
         }
         tx.wake_at(self.access.read_at + 1.0);
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_link_no_other_device_can_open_has_no_code_to_scan() {
+        for url in [
+            "http://127.0.0.1:4000/pair#x",
+            "http://127.8.0.1/pair",
+            "http://localhost:80/pair",
+            "http://app.localhost./pair",
+            "http://0.0.0.0:4000/pair",
+            "http://[::1]:4000/pair",
+            "http://[::]/pair",
+            "http://[::ffff:127.0.0.1]:4000/pair",
+        ] {
+            assert!(super::names_this_device(url), "{url}");
+        }
+        for url in [
+            "http://192.168.1.20:4000/pair#x",
+            "https://pc.tail1234.ts.net/pair",
+            "http://[fd7a::1]:4000/pair",
+            "https://localhost.example.com/pair",
+        ] {
+            assert!(!super::names_this_device(url), "{url}");
+        }
     }
 }

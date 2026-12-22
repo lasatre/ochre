@@ -117,6 +117,8 @@ pub(crate) struct Row {
     pub(crate) keywords: String,
     pub(crate) glyph: Glyph,
     pub(crate) shortcut: Option<String>,
+    /// When a thread last did something, shown as "5m ago".
+    pub(crate) at: Option<ochre_core::Millis>,
     pub(crate) target: Target,
     /// A thread found by the words in a message: who wrote it and the text around them.
     pub(crate) found: Option<(ochre_wire::thread_search::Source, String)>,
@@ -134,6 +136,7 @@ fn row_of(title: impl Into<String>, glyph: Glyph, target: Target) -> Row {
         keywords: String::new(),
         glyph,
         shortcut: None,
+        at: None,
         target,
         found: None,
     }
@@ -560,6 +563,15 @@ fn actions(state: &AppState) -> Vec<Row> {
     list
 }
 
+/// T3's `resolveThreadActivityTimestamp`: the later of the last message and the last run.
+fn last_activity(summary: &ochre_wire::ThreadSummary) -> ochre_core::Millis {
+    let run = summary.timing.map(|t| t.end.unwrap_or(t.start));
+    summary
+        .latest_user_message_at
+        .max(run)
+        .unwrap_or(summary.thread.updated_at)
+}
+
 fn thread_rows(state: &AppState) -> Vec<Row> {
     state
         .threads
@@ -571,23 +583,23 @@ fn thread_rows(state: &AppState) -> Vec<Row> {
                 .projects
                 .iter()
                 .find(|p| p.id == summary.thread.project_id)?;
-            Some(
-                row_of(
-                    non_empty_title(summary),
-                    Glyph::Project(Box::new(project.clone())),
-                    Target::Thread(summary.thread.id.clone()),
-                )
-                .detail(project.name.clone())
-                .keywords(format!(
-                    "{} {}",
-                    project.name,
-                    summary
-                        .thread
-                        .worktree
-                        .as_ref()
-                        .map_or("", |w| w.branch.as_str())
-                )),
+            let mut row = row_of(
+                non_empty_title(summary),
+                Glyph::Project(Box::new(project.clone())),
+                Target::Thread(summary.thread.id.clone()),
             )
+            .detail(project.name.clone())
+            .keywords(format!(
+                "{} {}",
+                project.name,
+                summary
+                    .thread
+                    .worktree
+                    .as_ref()
+                    .map_or("", |w| w.branch.as_str())
+            ));
+            row.at = Some(last_activity(summary));
+            Some(row)
         })
         .collect()
 }
@@ -1255,7 +1267,12 @@ fn palette_row(state: &AppState, kit: &Kit, r: &Row, index: usize, active: bool)
                 .font(kit.ty.small)
                 .color(kit.c.text_faint),
         ),
-        _ => None,
+        _ => r.at.map(|at| {
+            text(crate::diff_sources::relative_ms(at, crate::app::now_ms()))
+                .key(format!("palette-time-{index}"))
+                .font(kit.ty.small)
+                .color(kit.c.text_faint)
+        }),
     };
     let found = crate::thread_find::highlights(&r.title, &state.palette_query.text);
     let title = if found.is_empty() {
@@ -1487,6 +1504,7 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
                 &icons::FOLDER
             }),
             shortcut: None,
+            at: None,
             target: Target::LocalFolder,
             found: None,
         };
@@ -1736,6 +1754,27 @@ mod tests {
 
     fn labels(state: &AppState) -> Vec<&'static str> {
         groups(state).iter().map(|g| g.label.source).collect()
+    }
+
+    #[test]
+    fn a_threads_time_is_its_latest_activity() {
+        let mut s = summary("t", "x", &ProjectId::from("p"), 10);
+        assert_eq!(super::last_activity(&s), 10);
+        s.latest_user_message_at = Some(20);
+        s.timing = Some(ochre_wire::Timing {
+            start: 5,
+            end: Some(30),
+        });
+        assert_eq!(
+            super::last_activity(&s),
+            30,
+            "a reply came after the message"
+        );
+        s.timing = Some(ochre_wire::Timing {
+            start: 5,
+            end: None,
+        });
+        assert_eq!(super::last_activity(&s), 20);
     }
 
     #[test]
