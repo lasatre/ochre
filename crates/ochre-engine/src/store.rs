@@ -352,6 +352,7 @@ mod tests {
                 worktree: None,
                 model_options: Default::default(),
                 delegated_from: None,
+                group: None,
             },
             Command::SendMessage {
                 thread_id: t.clone(),
@@ -426,6 +427,7 @@ mod tests {
                 worktree: None,
                 model_options: Default::default(),
                 delegated_from: None,
+                group: None,
             },
             Command::SendMessage {
                 thread_id: thread_id.clone(),
@@ -540,5 +542,54 @@ mod tests {
             "event 2 was trimmed"
         );
         assert_eq!(store.events_since(3, 10).unwrap().unwrap().len(), 2);
+    }
+
+    /// A home written before thread groups and moved checkpoints existed (its rows and event log
+    /// were dumped by that build): the log replays, the rows load to the same state, and reading
+    /// them changes none of them.
+    #[test]
+    fn a_home_from_before_thread_groups_loads_and_replays_unchanged() {
+        let old: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/golden/home-before-thread-groups.json"
+        ))
+        .unwrap();
+        let store = Store::in_memory().unwrap();
+        for event in old["events"].as_array().unwrap() {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO events (at, body) VALUES (1, ?1)",
+                    params![event.to_string()],
+                )
+                .unwrap();
+        }
+        for row in old["entities"].as_array().unwrap() {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO entities (kind, id, body) VALUES (?1, ?2, ?3)",
+                    params![row[0].as_str(), row[1]["id"].as_str(), row[1].to_string()],
+                )
+                .unwrap();
+        }
+        let loaded = store.load().unwrap();
+        let mut replayed = State::default();
+        for (_, event) in store.events_since(0, 100).unwrap().unwrap() {
+            replayed.apply(&event);
+        }
+        replayed.reindex();
+        assert_eq!(loaded, replayed);
+        assert!(loaded.threads.values().all(|t| t.group.is_none()));
+        for row in old["entities"].as_array().unwrap() {
+            let id = row[1]["id"].as_str().unwrap();
+            let now = match row[0].as_str().unwrap() {
+                "project" => serde_json::to_value(&loaded.projects[&id.into()]),
+                "thread" => serde_json::to_value(&loaded.threads[&id.into()]),
+                "turn" => serde_json::to_value(&loaded.turns[&id.into()]),
+                "item" => serde_json::to_value(&loaded.items[&id.into()]),
+                _ => serde_json::to_value(&loaded.requests[&id.into()]),
+            };
+            assert_eq!(now.unwrap(), row[1], "{id}");
+        }
     }
 }

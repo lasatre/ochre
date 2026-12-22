@@ -5954,3 +5954,287 @@ async fn a_new_provider_release_is_installed_a_day_later_when_no_agent_works() {
         Some("99.0.0 (Claude Code, fake)")
     );
 }
+
+/// The fake's writes ask first: allows them and waits for the turn to end.
+async fn allow_and_wait(ochre: &Ochre, thread: &ThreadId) {
+    while ochre.wait(thread, WAIT).await.unwrap() == ThreadActivity::WaitingOnRequest {
+        let request = ochre.pending_requests(Some(thread)).pop().unwrap();
+        ochre
+            .respond(&request.id, RequestDecision::Allow)
+            .await
+            .unwrap();
+    }
+}
+
+fn groups_on(ochre: &Ochre) {
+    let mut settings = ochre.settings();
+    settings.thread_groups_enabled = true;
+    ochre.update_settings(settings).unwrap();
+}
+
+fn group_of(ochre: &Ochre, thread: &ThreadId) -> Option<ThreadGroup> {
+    ochre.read(|s| s.threads[thread].group.clone())
+}
+
+#[tokio::test]
+async fn thread_groups_follow_their_switch_and_reach_new_threads_and_forks() {
+    let e = env().await;
+    let group = ThreadGroup::new("Billing");
+    let launch = || async {
+        e.ochre
+            .launch_thread_grouped(
+                ThreadId::new(),
+                scratch_launch(&e.project, None),
+                None,
+                Some(group.clone()),
+            )
+            .await
+            .unwrap()
+            .0
+    };
+    // Off: a new thread starts without the group, and one that is there cannot join.
+    let off = launch().await;
+    assert_eq!(group_of(&e.ochre, &off), None);
+    let refused = e
+        .ochre
+        .set_thread_group(&off, Some(group.clone()), None)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("Thread groups is off"));
+    let (source, _) = e.launch("hello").await;
+    let turn = e.last_turn(&source).id;
+    let fork = e.ochre.fork_thread(&source, &turn, "").await.unwrap();
+    assert_eq!(group_of(&e.ochre, &fork), None);
+
+    groups_on(&e.ochre);
+    let on = launch().await;
+    assert_eq!(group_of(&e.ochre, &on), Some(group.clone()));
+    e.ochre
+        .set_thread_group(&source, Some(group.clone()), Some(None))
+        .await
+        .unwrap();
+    let fork = e.ochre.fork_thread(&source, &turn, "").await.unwrap();
+    assert_eq!(group_of(&e.ochre, &fork), Some(group.clone()));
+    e.ochre.join_spawned_thread(&source, &off).await;
+    assert_eq!(group_of(&e.ochre, &off), Some(group.clone()));
+    e.ochre.edit_thread_group(&group.id, None).await.unwrap();
+    assert_eq!(group_of(&e.ochre, &on), None);
+}
+
+#[tokio::test]
+async fn a_thread_moves_to_another_project_and_keeps_its_conversation_and_old_diffs() {
+    use ochre_engine::scheduled_tasks::{Schedule, TaskInput, ThreadMode};
+    use ochre_wire::threads::WorkspaceTarget;
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    e.ochre.send(&thread, "write:first.txt").await.unwrap();
+    allow_and_wait(&e.ochre, &thread).await;
+    let turn = e.last_turn(&thread).id;
+    checkpointed(&e, &thread, &turn).await;
+    let before = e.ochre.diff(&thread, Some(&turn), false).await.unwrap();
+    assert_eq!(before.len(), 1);
+    let task = e
+        .ochre
+        .upsert_scheduled_task(TaskInput {
+            prompt: Some("check".into()),
+            schedule: Some(Schedule::Interval {
+                every_ms: 3_600_000,
+            }),
+            project_id: Some(e.project.clone()),
+            thread_id: Some(Some(thread.clone())),
+            thread_mode: Some(ThreadMode::Continue),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let other = e.ochre.new_project("other").await.unwrap();
+    let root = e.ochre.read(|s| s.projects[&other].root.clone());
+    let moved = e
+        .ochre
+        .move_thread_workspace(
+            &thread,
+            WorkspaceTarget::Project {
+                project_id: other.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!((moved.project_id, &moved.cwd), (other.clone(), &root));
+    assert_eq!(e.ochre.scheduled_task(&task.id).unwrap().project_id, other);
+    // The turn's own changes are still read in the folder it ran in.
+    assert_eq!(
+        e.ochre.diff(&thread, Some(&turn), false).await.unwrap(),
+        before
+    );
+    assert!(e.ochre.diff(&thread, None, false).await.unwrap().is_empty());
+    e.ochre.send(&thread, "write:second.txt").await.unwrap();
+    allow_and_wait(&e.ochre, &thread).await;
+    assert!(Path::new(&root).join("second.txt").exists());
+    assert!(!e.repo.join("second.txt").exists());
+
+    // A folder of its own, then no project at all.
+    let folder = tempfile::tempdir().unwrap();
+    let to = |path: &str| WorkspaceTarget::Directory { path: path.into() };
+    let error = e
+        .ochre
+        .move_thread_workspace(&thread, to("relative"))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Enter an absolute path"));
+    let gone = folder.path().join("nope");
+    let error = e
+        .ochre
+        .move_thread_workspace(&thread, to(gone.to_str().unwrap()))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("directory is unavailable"));
+    let moved = e
+        .ochre
+        .move_thread_workspace(&thread, to(folder.path().to_str().unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(moved.project_id, other);
+    let restore = e.ochre.rollback(&thread, &turn, true).await.unwrap_err();
+    assert!(restore.to_string().contains("isolated worktree"));
+    let moved = e
+        .ochre
+        .move_thread_workspace(&thread, WorkspaceTarget::Scratch)
+        .await
+        .unwrap();
+    assert!(e.ochre.is_scratch_project(&moved.project_id));
+    assert!(Path::new(&moved.cwd).is_dir());
+    let again = e
+        .ochre
+        .move_thread_workspace(&thread, WorkspaceTarget::Scratch)
+        .await
+        .unwrap();
+    assert_eq!(again, moved, "it keeps the folder it has");
+}
+
+/// The snapshot after a turn lands just after the turn ends.
+async fn checkpointed(e: &Env, thread: &ThreadId, turn: &TurnId) {
+    let mut rx = e.ochre.subscribe();
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while e.ochre.read(|s| s.turns[turn].checkpoint_after.is_none()) {
+        assert!(tokio::time::Instant::now() < deadline, "{thread}");
+        let _ = tokio::time::timeout_at(deadline, rx.recv()).await;
+    }
+}
+
+#[tokio::test]
+async fn a_missing_project_folder_pauses_the_thread_until_it_gets_another() {
+    use ochre_wire::threads::WorkspaceTarget;
+    let home = tempfile::tempdir().unwrap();
+    let ochre = bare_ochre(home.path()).await;
+    let dirs = tempfile::tempdir().unwrap();
+    let (old, new) = (dirs.path().join("old"), dirs.path().join("new"));
+    std::fs::create_dir(&old).unwrap();
+    let project = ochre
+        .create_project("", old.to_str().unwrap())
+        .await
+        .unwrap();
+    let (thread, _) = ochre
+        .launch_thread(scratch_launch(&project, None))
+        .await
+        .unwrap();
+    let missing = || {
+        ochre
+            .read_thread(&thread)
+            .unwrap()
+            .summary
+            .workspace_missing
+    };
+    assert!(!ochre.check_thread_workspace(&thread).await.unwrap().missing);
+    let to = |path: &Path| WorkspaceTarget::ProjectDirectory {
+        path: path.to_string_lossy().into_owned(),
+    };
+    std::fs::create_dir(&new).unwrap();
+    let error = ochre
+        .move_thread_workspace(&thread, to(&new))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("directory is available"));
+
+    std::fs::remove_dir(&old).unwrap();
+    let turn = ochre.send(&thread, "write:found.txt").await.unwrap();
+    ochre.wait(&thread, WAIT).await.unwrap();
+    let found = missing().expect("the turn failed for its folder");
+    assert_eq!(found.turn_id, turn);
+    let check = ochre.check_thread_workspace(&thread).await.unwrap();
+    assert!(check.missing && check.change_project && check.can_move && check.can_leave_project);
+    assert!(ochre_core::same_path(&check.path, &found.path));
+
+    let nowhere = dirs.path().join("nowhere");
+    let error = ochre
+        .move_thread_workspace(&thread, to(&nowhere))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Workspace root does not exist"));
+    ochre
+        .move_thread_workspace(&thread, to(&new))
+        .await
+        .unwrap();
+    assert!(missing().is_none());
+    // Resuming sends the message the agent never saw, in the new folder.
+    ochre.resume_queue(&thread).await.unwrap();
+    allow_and_wait(&ochre, &thread).await;
+    let view = ochre.read_thread(&thread).unwrap();
+    assert_eq!(view.turns.len(), 1);
+    assert_eq!(view.turns[0].status, TurnStatus::Completed);
+    assert!(new.join("found.txt").exists());
+}
+
+#[tokio::test]
+async fn a_restored_folder_lets_the_thread_go_on_and_a_lost_worktree_can_be_replaced() {
+    use ochre_wire::threads::WorkspaceTarget;
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    // A folder Ochre did not make: it cannot put it back by itself.
+    let dirs = tempfile::tempdir().unwrap();
+    let own = dirs.path().join("own");
+    std::fs::create_dir(&own).unwrap();
+    let target = WorkspaceTarget::Directory {
+        path: own.to_string_lossy().into_owned(),
+    };
+    e.ochre
+        .move_thread_workspace(&thread, target.clone())
+        .await
+        .unwrap();
+    std::fs::remove_dir(&own).unwrap();
+    e.send(&thread, "write:x.txt").await;
+    let check = e.ochre.check_thread_workspace(&thread).await.unwrap();
+    assert!(check.missing && !check.change_project);
+    let failed = e.last_turn(&thread);
+    assert!(
+        matches!(&failed.status, TurnStatus::Failed { message } if message.starts_with("This thread's workspace folder no longer exists"))
+    );
+
+    std::fs::create_dir(&own).unwrap();
+    assert!(
+        !e.ochre
+            .check_thread_workspace(&thread)
+            .await
+            .unwrap()
+            .missing
+    );
+    e.ochre.resume_queue(&thread).await.unwrap();
+    allow_and_wait(&e.ochre, &thread).await;
+    assert!(own.join("x.txt").exists());
+
+    // "Move thread" back to its own project leaves the folder and the worktree reference.
+    let moved = e
+        .ochre
+        .move_thread_workspace(
+            &thread,
+            WorkspaceTarget::Project {
+                project_id: e.project.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(ochre_core::same_path(
+        &moved.cwd,
+        &e.ochre.read(|s| s.projects[&e.project].root.clone())
+    ));
+    assert!(own.is_dir());
+}

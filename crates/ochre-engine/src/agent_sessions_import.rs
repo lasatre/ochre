@@ -846,6 +846,7 @@ fn history_of(
                     provider_instance: None,
                     selection: None,
                     folder_checkpoints: Default::default(),
+                    checkpoint_root: None,
                 });
                 turns.len() - 1
             }
@@ -915,6 +916,7 @@ fn history_of(
         workflow: None,
         pull_requests: Vec::new(),
         issues: Vec::new(),
+        group: None,
         archived: false,
         created_at: session.created_ms,
         updated_at: session.updated_ms,

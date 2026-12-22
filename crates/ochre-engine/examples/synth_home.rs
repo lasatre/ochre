@@ -82,6 +82,7 @@ fn main() {
             worktree: None,
             model_options: Default::default(),
             delegated_from: None,
+            group: None,
         },
         Command::SendMessage {
             thread_id: thread_id.clone(),

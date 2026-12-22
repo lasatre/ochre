@@ -968,6 +968,7 @@ mod owner_tests {
             }),
             pull_requests: Vec::new(),
             issues: Vec::new(),
+            group: None,
             archived: false,
             created_at: 0,
             updated_at: 0,

@@ -208,6 +208,7 @@ impl Ochre {
                 provider_instance: None,
                 selection: None,
                 folder_checkpoints: Default::default(),
+                checkpoint_root: None,
             });
             turn
         };
@@ -298,6 +299,7 @@ impl Ochre {
             workflow: None,
             pull_requests: Vec::new(),
             issues: Vec::new(),
+            group: None,
             archived: false,
             created_at: now,
             updated_at: now,

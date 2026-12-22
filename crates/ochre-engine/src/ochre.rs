@@ -71,10 +71,14 @@ mod settle;
 pub mod source_control;
 #[path = "theme_service.rs"]
 mod theme_service;
+#[path = "thread_groups.rs"]
+mod thread_groups;
 #[path = "thread_mcp.rs"]
 pub mod thread_mcp;
 #[path = "thread_run.rs"]
 pub mod thread_run;
+#[path = "thread_workspace.rs"]
+mod thread_workspace;
 #[path = "usage_service.rs"]
 mod usage_service;
 #[path = "workflows.rs"]
@@ -270,7 +274,7 @@ pub use ochre_wire::projects::ImportSummary;
 pub use ochre_wire::providers::ProviderStatus;
 pub use ochre_wire::thread_notify::Notice;
 pub use ochre_wire::{ChildStatus, DiffTurn, ThreadSummary, ThreadView, Timing};
-use ochre_wire::{LAST_REPLY_CHARS, turn_signature};
+use ochre_wire::{LAST_REPLY_CHARS, WorkspaceMissing, turn_signature};
 
 /// The service facade. Cheap to clone. Every user capability is a method here (ADR-007).
 #[derive(Clone)]
@@ -1183,7 +1187,8 @@ impl Ochre {
         result
     }
 
-    async fn dispatch_command(&self, command: Command) -> Result<(), OchreError> {
+    async fn dispatch_command(&self, mut command: Command) -> Result<(), OchreError> {
+        self.check_groups(&mut command)?;
         // The managed policy's ceiling: no thread is created in, or switched to, a mode above it.
         if let Command::CreateThread {
             permission_mode, ..
@@ -1322,6 +1327,16 @@ impl Ochre {
                     interrupted = tracing::field::Empty,
                 );
                 self.turn_spans().insert(turn_id.clone(), span);
+                // A live session whose folder is gone starts over, which puts the folder back or
+                // fails the turn with what is missing.
+                if let Some(tx) = sessions.get(&thread_id)
+                    && self
+                        .read(|s| s.thread_cwd(&thread_id))
+                        .is_some_and(|cwd| thread_workspace::is_missing(&cwd))
+                {
+                    let _ = tx.send(SessionInput::Stop);
+                    sessions.remove(&thread_id);
+                }
                 let tx = match sessions.get(&thread_id).filter(|tx| !tx.is_closed()) {
                     Some(tx) => {
                         if let Some(tools) = self.changed_tools_for(&thread_id) {
@@ -1518,7 +1533,12 @@ impl Ochre {
             .ok_or_else(|| format!("thread {thread_id} is gone"))?;
         // T3 recreates a worktree whose folder is gone before the turn starts.
         if !std::path::Path::new(&root).is_dir() || self.task_folder_incomplete(thread_id) {
-            self.restore_worktree(thread_id)?;
+            let restored = self.restore_worktree(thread_id);
+            // T3's `t3_workspace_missing`, also when git would not check the worktree out again.
+            if thread_workspace::is_missing(&root) {
+                return Err(ochre_core::workspace::missing_workspace_message(&root));
+            }
+            restored?;
         }
         if let Some(denial) = self
             .managed_policy()
@@ -2107,7 +2127,19 @@ impl Ochre {
         args: LaunchThread,
         worktree: Option<NewWorktree>,
     ) -> Result<(ThreadId, Option<TurnId>), OchreError> {
-        self.launch_thread_for(thread_id, args, worktree, None)
+        self.launch_thread_for(thread_id, args, worktree, None, None)
+            .await
+    }
+
+    /// [`Self::launch_thread_as`] for a thread that starts in a group ("New thread in group").
+    pub async fn launch_thread_grouped(
+        &self,
+        thread_id: ThreadId,
+        args: LaunchThread,
+        worktree: Option<NewWorktree>,
+        group: Option<ochre_core::ThreadGroup>,
+    ) -> Result<(ThreadId, Option<TurnId>), OchreError> {
+        self.launch_thread_for(thread_id, args, worktree, None, group)
             .await
     }
 
@@ -2117,7 +2149,7 @@ impl Ochre {
         worktree: Option<NewWorktree>,
         schema: Option<serde_json::Value>,
     ) -> Result<(ThreadId, Option<TurnId>), OchreError> {
-        self.launch_thread_for(ThreadId::new(), args, worktree, schema)
+        self.launch_thread_for(ThreadId::new(), args, worktree, schema, None)
             .await
     }
 
@@ -2138,7 +2170,7 @@ impl Ochre {
         if let Some(problem) = crate::output::request_problem(&schema, prompt) {
             return Err(CommandError::Invalid(problem).into());
         }
-        self.launch_thread_for(ThreadId::new(), args, worktree, Some(schema))
+        self.launch_thread_for(ThreadId::new(), args, worktree, Some(schema), None)
             .await
     }
 
@@ -2148,6 +2180,7 @@ impl Ochre {
         args: LaunchThread,
         worktree: Option<NewWorktree>,
         output_schema: Option<serde_json::Value>,
+        group: Option<ochre_core::ThreadGroup>,
     ) -> Result<(ThreadId, Option<TurnId>), OchreError> {
         if let Some(denial) = self.managed_policy().provider_denial(args.provider) {
             return Err(OchreError::Policy(denial));
@@ -2308,6 +2341,7 @@ impl Ochre {
             worktree,
             model_options: args.model_options,
             delegated_from: args.delegated_from,
+            group,
         })
         .await?;
         // The thread exists: the card follows it, and the launch can no longer be cancelled.
@@ -4552,9 +4586,23 @@ impl Ochre {
                         }),
                 }
             };
+            // The snapshots of a folder the thread has left are read there; the changes across the
+            // whole thread are those in the folder it works in now.
+            let home = |t: &Turn| {
+                t.checkpoint_root
+                    .clone()
+                    .filter(|root| repository.is_none() && !ochre_core::same_path(root, &cwd))
+            };
+            let left = turn_id
+                .and_then(|_| home(turns.first()?))
+                .filter(|left| std::path::Path::new(left).is_dir());
+            let turns: Vec<&Turn> = turns
+                .into_iter()
+                .filter(|t| turn_id.is_some() || home(t).is_none())
+                .collect();
             let from = turns.iter().find_map(|t| at(t, CheckpointPhase::Before));
             let to = turns.last().and_then(|t| at(t, CheckpointPhase::After));
-            Ok((repository.clone().unwrap_or(cwd), from, to))
+            Ok((repository.clone().or(left).unwrap_or(cwd), from, to))
         })?;
         let Some(from) = from else {
             return Ok(vec![]);
@@ -5132,7 +5180,15 @@ impl Ochre {
             self.dispatch(command).await?;
             return Ok(Default::default());
         }
-        if !self.restore_isolated(thread_id) {
+        // A turn from before the thread moved: its files are in a folder others may use by now.
+        let elsewhere = self.read(|s| {
+            let cwd = s.thread_cwd(thread_id).unwrap_or_default();
+            s.turns
+                .get(turn_id)
+                .and_then(|t| t.checkpoint_root.as_deref())
+                .is_some_and(|root| !ochre_core::same_path(root, &cwd))
+        });
+        if elsewhere || !self.restore_isolated(thread_id) {
             return Err(CommandError::Invalid(SHARED_WORKSPACE_RESTORE.into()).into());
         }
         let repositories = self.thread_repositories(thread_id);
@@ -5203,6 +5259,7 @@ impl Ochre {
             up_to: up_to.clone(),
             new_thread_id: new_thread_id.clone(),
             title: title.into(),
+            grouped: self.thread_groups_enabled(),
         })
         .await?;
         Ok(new_thread_id)
@@ -6588,6 +6645,10 @@ fn summary(s: &State, t: &Thread) -> ThreadSummary {
         fork_turn: derived.fork_turn,
         diff_turn: derived.diff_turn,
         last_reply: derived.child.then(|| last_reply(s, &t.id)).flatten(),
+        workspace_missing: s.missing_workspace(&t.id).map(|m| WorkspaceMissing {
+            turn_id: m.turn.id.clone(),
+            path: m.path.to_owned(),
+        }),
         thread: t.clone(),
         activity: s.activity(&t.id),
         pending_requests: s.pending_requests(Some(&t.id)).count(),
@@ -6596,7 +6657,7 @@ fn summary(s: &State, t: &Thread) -> ThreadSummary {
             .filter(|r| matches!(r.kind, RequestKind::Questions { .. }))
             .count(),
         plan_ready: ready_plan(s, t).is_some(),
-        woke_at: raised_hand(s, t),
+        woke_at: ochre_core::merge::raised_hand(s, t),
         unread: ochre_core::merge::is_unread(s, t),
         failed: ochre_core::merge::has_unseen_failure(s, t),
         latest_user_message_at: s
@@ -6714,40 +6775,6 @@ fn notice_of(s: &State, t: &Thread) -> Notice {
             quiet: seen.options.quiet,
         })
         .unwrap_or_default()
-}
-
-/// T3's early wake for a snoozed thread: any pending approval, a question asked after the
-/// snooze, or a turn that failed after it.
-fn raised_hand(s: &State, t: &Thread) -> Option<Millis> {
-    let snooze = t.shelf.snooze.as_ref()?;
-    let since = snooze.at;
-    let after = |at: Millis| since.is_none_or(|s| at > s);
-    // A child asking counts too (T3's `pendingSubagentRequest`): its approvals and questions
-    // wake the parent just as its own would.
-    let family: Vec<ThreadId> = std::iter::once(t.id.clone())
-        .chain(
-            ochre_core::side_chat::descendants(s.threads.values(), &t.id)
-                .into_iter()
-                .map(|c| c.id.clone()),
-        )
-        .collect();
-    let mut woke = family
-        .iter()
-        .flat_map(|id| s.pending_requests(Some(id)))
-        .filter(|r| match r.kind {
-            RequestKind::ToolApproval { .. } => true,
-            RequestKind::Questions { .. } => after(r.created_at),
-        })
-        .map(|r| r.created_at)
-        .max();
-    if let Some(turn) = s.turns_of(&t.id).max_by_key(|turn| turn.created_at)
-        && matches!(turn.status, TurnStatus::Failed { .. })
-        && let Some(ended) = turn.ended_at
-        && after(ended)
-    {
-        woke = woke.max(Some(ended));
-    }
-    woke
 }
 
 /// The plan the thread's latest turn proposed, while the thread is in plan mode and idle.

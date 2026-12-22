@@ -325,6 +325,9 @@ impl Ochre {
         let Some(thread) = thread else {
             return Err(fail("Thread not found.".into()));
         };
+        if thread.side_chat.is_some() {
+            return Err(fail(ochre_core::workspace::SIDE_CHAT_STAYS.into()));
+        }
         let folder = thread
             .worktree
             .as_ref()
@@ -375,6 +378,7 @@ impl Ochre {
                     .as_ref()
                     .is_some_and(|w| ochre_core::same_path(&w.path, &folder));
                 if there
+                    && t.side_chat.is_none()
                     && Some(&t.project_id) == scratch_id.as_ref()
                     && !moving.iter().any(|(id, _)| *id == t.id)
                 {

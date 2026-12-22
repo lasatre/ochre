@@ -421,6 +421,7 @@ async fn an_imported_thread_without_a_session_gets_its_history_as_imported_conte
         workflow: None,
         pull_requests: Vec::new(),
         issues: Vec::new(),
+        group: None,
         archived: false,
         created_at: at,
         updated_at: at,
@@ -447,6 +448,7 @@ async fn an_imported_thread_without_a_session_gets_its_history_as_imported_conte
         provider_instance: None,
         selection: None,
         folder_checkpoints: Default::default(),
+        checkpoint_root: None,
     };
     let (user_id, reply_id) = (ItemId::new(), ItemId::new());
     let item = |id: &ItemId, kind| Item {
