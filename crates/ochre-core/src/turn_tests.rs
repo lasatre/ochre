@@ -652,7 +652,18 @@ fn a_schedules_next_fresh_run_does_not_join_the_hold_of_another_message() {
 #[test]
 fn an_idle_compaction_leaves_a_thread_that_was_put_away_alone() {
     let (mut s, t) = setup();
-    exchange(&mut s, &t, "one", "sess");
+    // Sent without a model: Claude Code says which one it runs, and the cache is that one's.
+    let (first, _) = send_as(&mut s, &t, "one", None, None);
+    start(&mut s, &first);
+    run(
+        &mut s,
+        Command::RecordModelChange {
+            thread_id: t.clone(),
+            from: None,
+            to: "opus".into(),
+        },
+    );
+    end(&mut s, &first, TurnStatus::Completed);
     run(
         &mut s,
         Command::RecordContextUsage {

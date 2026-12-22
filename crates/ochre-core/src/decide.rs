@@ -1097,6 +1097,14 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             let mut t = thread(state, thread_id)?.clone();
             if t.model == *from {
                 t.model = normalize_model(Some(to));
+                // The turn says what it ran on, not what it was sent with.
+                if let Some(mut turn) = state.open_turn(thread_id).cloned()
+                    && let Some(selection) = &mut turn.selection
+                    && selection.model == *from
+                {
+                    selection.model = t.model.clone();
+                    d.events.push(Event::TurnUpserted { turn });
+                }
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
         }
