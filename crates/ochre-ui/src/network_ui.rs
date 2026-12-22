@@ -203,7 +203,7 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
                 kit,
                 t!(
                     "Other devices need HTTPS: turn on Tailscale HTTPS or a Cloudflare tunnel. On a network you trust, {command} allows plain HTTP.",
-                    command = "ochre auth insecure on".to_owned()
+                    command = "`ochre auth insecure on`".to_owned()
                 ),
             )
             .shrink(),
