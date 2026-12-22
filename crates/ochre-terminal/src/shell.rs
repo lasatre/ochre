@@ -20,7 +20,11 @@ pub(crate) fn run_args(program: &Path, command: &str) -> Vec<String> {
             "-NoLogo".into(),
             "-NoProfile".into(),
             "-Command".into(),
-            format!("{POWERSHELL_UTF8_SETUP}; {command}; exit $LASTEXITCODE"),
+            // A cmdlet that fails sets only `$?`, and a program that worked before it leaves
+            // the exit code at 0 (T3 #54931). On its own line, a last comment does not hide it.
+            format!(
+                "{POWERSHELL_UTF8_SETUP}; {command}\n$__ochre_ok = $?; if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}; if (-not $__ochre_ok) {{ exit 1 }}; exit 0"
+            ),
         ]
     } else if name.starts_with("cmd") {
         vec!["/d".into(), "/s".into(), "/c".into(), command.into()]
@@ -153,5 +157,51 @@ pub(crate) fn resolve_shell_command(shell: Option<&str>, args: &[String]) -> She
     ShellCommand {
         program: resolved.program,
         args,
+    }
+}
+
+#[cfg(all(test, windows))]
+mod run_tests {
+    use super::*;
+
+    /// T3 #54931: a cmdlet that fails sets no exit code.
+    #[test]
+    fn a_powershell_action_that_fails_does_not_exit_with_success() {
+        let mut shells = vec![windows_powershell_path()];
+        shells.extend(find_on_path("pwsh.exe"));
+        for shell in shells {
+            let code = |command: &str| {
+                std::process::Command::new(&shell)
+                    .args(run_args(&shell, command))
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .expect("PowerShell runs")
+                    .status
+                    .code()
+            };
+            for (command, expected) in [
+                ("Get-Item C:/no/such/file", 1),
+                ("cmd /c exit 0; Get-Item C:/no/such/file", 1),
+                ("cmd /c exit 3", 3),
+                ("cmd /c exit 3; Write-Host after", 3),
+                ("throw 'no'", 1),
+                ("if (", 1),
+                ("exit 4", 4),
+                ("cmd /c exit 0", 0),
+                ("Write-Host fine", 0),
+                (
+                    "Get-Item C:/no/such/file -ErrorAction SilentlyContinue; Write-Host fine",
+                    0,
+                ),
+                ("Write-Host 'two'\nWrite-Host lines # a comment", 0),
+            ] {
+                assert_eq!(
+                    code(command),
+                    Some(expected),
+                    "{}: {command}",
+                    shell.display()
+                );
+            }
+        }
     }
 }
