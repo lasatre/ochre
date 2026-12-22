@@ -326,6 +326,29 @@ pub fn claude_model_arg(model: &str, options: &BTreeMap<String, String>) -> Stri
     model.to_owned()
 }
 
+/// The context window the catalog gives a model, which wins over the one Claude Code reports: a
+/// Claude Code older than the model guesses (T3's `resolveClaudeCatalogContextWindowTokens`).
+pub fn claude_context_window(
+    model: Option<&str>,
+    options: &BTreeMap<String, String>,
+) -> Option<u64> {
+    let m = claude();
+    let profile = m.profiles.get(&find(m, model?)?.profile)?;
+    if profile.fixed_context_window_tokens.is_some() {
+        return profile.fixed_context_window_tokens;
+    }
+    let choices = &profile
+        .options
+        .iter()
+        .find(|d| d.id == "contextWindow")?
+        .options;
+    let chosen = options
+        .get("contextWindow")
+        .filter(|v| choices.iter().any(|c| &c.id == *v))
+        .or_else(|| choices.iter().find(|c| c.is_default).map(|c| &c.id))?;
+    profile.context_window_tokens.get(chosen).copied()
+}
+
 /// Claude Code flags for a model's options: `--effort` (through the profile's effort map) and
 /// `--settings` for boolean toggles, as T3's `claudeModelOptions.ts` does. Unknown options and
 /// values the model does not offer are dropped.
@@ -380,6 +403,7 @@ pub fn claude_option_args(model: Option<&str>, options: &BTreeMap<String, String
 
 #[cfg(test)]
 mod tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
     use super::*;
 
     #[test]
@@ -393,7 +417,87 @@ mod tests {
             .find(|m| m.slug == "claude-opus-5-5")
             .expect("opus in catalog");
         assert!(opus.options.iter().any(|o| o.id == "effort"));
+        let current: Vec<&str> = c
+            .iter()
+            .filter(|m| m.current)
+            .map(|m| m.slug.as_str())
+            .collect();
+        assert_eq!(
+            current,
+            [
+                "claude-opus-5-6",
+                "claude-sonnet-5-6",
+                "claude-fable-5-2",
+                "claude-haiku-5-5"
+            ]
+        );
         assert!(catalog(ProviderKind::OpenCode).is_empty());
+    }
+
+    /// T3 4c102a8ba20.
+    #[test]
+    fn opus_and_sonnet_mean_version_5_6() {
+        let m = claude();
+        assert_eq!(m.default, "claude-opus-5-6");
+        let none = BTreeMap::new();
+        for (alias, slug, name) in [
+            ("opus", "claude-opus-5-6", "Claude Opus 5.6"),
+            ("sonnet", "claude-sonnet-5-6", "Claude Sonnet 5.6"),
+        ] {
+            assert_eq!(claude_slug(Some(alias)), slug);
+            let info = catalog(ProviderKind::ClaudeCode)
+                .into_iter()
+                .find(|x| x.slug == slug)
+                .unwrap();
+            assert_eq!(info.name, name);
+            assert_eq!(info.default, alias == "opus");
+            // No fast mode, unlike Opus 5.5.
+            assert_eq!(info.options.len(), 1);
+            let effort: Vec<_> = info.options[0]
+                .choices
+                .iter()
+                .map(|c| (c.id.as_str(), c.is_default))
+                .collect();
+            assert_eq!(
+                effort,
+                [
+                    ("low", false),
+                    ("medium", true),
+                    ("high", false),
+                    ("xhigh", false),
+                    ("max", false),
+                    ("ultracode", false)
+                ]
+            );
+            assert_eq!(claude_context_window(Some(slug), &none), Some(1_000_000));
+            assert_eq!(
+                claude_option_args(
+                    Some(slug),
+                    &[("effort".to_owned(), "ultracode".to_owned())].into()
+                ),
+                ["--effort", "xhigh", "--settings", r#"{"ultracode":true}"#]
+            );
+        }
+        // The earlier names keep their models.
+        assert_eq!(claude_slug(Some("opus-5.5")), "claude-opus-5-5");
+        assert_eq!(claude_slug(Some("sonnet-5.5")), "claude-sonnet-5-5");
+    }
+
+    #[test]
+    fn the_context_window_follows_the_chosen_option() {
+        let window = |model, choice: Option<&str>| {
+            let options = choice
+                .map(|c| ("contextWindow".to_owned(), c.to_owned()))
+                .into_iter()
+                .collect();
+            claude_context_window(Some(model), &options)
+        };
+        assert_eq!(window("claude-opus-4-6", None), Some(1_000_000));
+        assert_eq!(window("claude-opus-4-6", Some("200k")), Some(200_000));
+        assert_eq!(window("claude-sonnet-4-6", None), Some(200_000));
+        assert_eq!(window("claude-haiku-4-5", None), Some(200_000));
+        assert_eq!(window("my-custom-model", None), None);
+        assert_eq!(claude_context_window(None, &BTreeMap::new()), None);
     }
 
     #[test]

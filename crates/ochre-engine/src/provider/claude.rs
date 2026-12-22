@@ -161,6 +161,8 @@ pub struct Translator {
     usage: Value,
     /// Last context size reported, so a window learned later can be sent with it.
     context: u64,
+    /// The model's context window, when the catalog knows it.
+    pub window: Option<u64>,
     /// A usage limit Claude Code reported as reached: reset time and T3's label.
     limit: Option<(Option<Millis>, String)>,
     /// The compaction row of the compaction in progress.
@@ -433,6 +435,7 @@ impl Translator {
             steers: Default::default(),
             usage: Value::Null,
             context: 0,
+            window: None,
             limit: None,
             compaction: None,
             retry: None,
@@ -561,7 +564,7 @@ impl Translator {
             self.context = used;
             out.push(Action::Out(SessionOutput::ContextUsage {
                 used,
-                window: None,
+                window: self.window,
             }));
         }
     }
@@ -978,7 +981,7 @@ impl Translator {
                     self.context = after;
                     out.push(Action::Out(SessionOutput::ContextUsage {
                         used: after,
-                        window: None,
+                        window: self.window,
                     }));
                 }
             }
@@ -1201,10 +1204,14 @@ impl Translator {
                 self.held_result = Some(v.to_string());
             }
             "result" => {
-                // The model's window, from Claude Code's per-model ledger.
-                let window = v["modelUsage"]
-                    .as_object()
-                    .and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max());
+                // For a model the catalog lacks: the window in Claude Code's per-model ledger.
+                let window = self.window.or_else(|| {
+                    let ledger = v["modelUsage"].as_object()?;
+                    ledger
+                        .values()
+                        .filter_map(|u| u["contextWindow"].as_u64())
+                        .max()
+                });
                 if window.is_some() && self.context > 0 {
                     out.push(Action::Out(SessionOutput::ContextUsage {
                         used: self.context,
@@ -1875,6 +1882,8 @@ async fn run(
     let mut queue: VecDeque<(TurnId, String)> = VecDeque::new();
     let mut tr = Translator::new(thread_id.clone());
     tr.goal = config.goal.clone();
+    tr.window =
+        crate::models::claude_context_window(config.model.as_deref(), &config.model_options);
     let mut proc: Option<Proc> = None;
     let mut controls: Controls = HashMap::new();
     let mut wanted_tools: Option<crate::tools::AgentTools> = None;
@@ -2129,6 +2138,10 @@ async fn run(
                                 // A process started later uses the model Claude Code settled on.
                                 if claude_slug(from.as_deref()) == current && to != current {
                                     let from = config.model.replace(to.clone());
+                                    tr.window = crate::models::claude_context_window(
+                                        Some(&to),
+                                        &config.model_options,
+                                    );
                                     send(SessionOutput::ModelChanged { from, to });
                                 }
                             }
@@ -2693,6 +2706,12 @@ mod tests {
                 window: Some(200000)
             })
         )));
+        // The catalog's window is known from the start and wins over an old Claude Code's guess.
+        tr.window = Some(1_000_000);
+        tr.begin_turn(TurnId::new());
+        assert_eq!(used(tr.on_line(start, 5)), Some((45011, Some(1_000_000))));
+        let result = r#"{"type":"result","subtype":"success","modelUsage":{"claude-opus-5-6":{"contextWindow":200000}}}"#;
+        assert_eq!(used(tr.on_line(result, 6)), Some((45011, Some(1_000_000))));
         assert!(acts.iter().any(|a| matches!(
             a,
             Action::Out(SessionOutput::UsageLimit { reset_at: Some(1_800_000_000_000), label }) if label == "5-hour"

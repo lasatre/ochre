@@ -1,18 +1,39 @@
 {
- "source": "T3 Code apps/server/src/provider/model-manifest.json (MIT), updatedAt 2026-11-20T23:50:00Z",
+ "source": "T3 Code apps/server/src/provider/model-manifest.json (MIT), updatedAt 2026-12-21T19:30:00Z",
  "current": [
   "claude-fable-5-2",
-  "claude-opus-5-5",
-  "claude-sonnet-5-5",
+  "claude-opus-5-6",
+  "claude-sonnet-5-6",
   "claude-haiku-5-5"
  ],
- "default": "claude-opus-5-5",
+ "default": "claude-opus-5-6",
  "models": [
+  {
+   "slug": "claude-opus-5-6",
+   "name": "Claude Opus 5.6",
+   "aliases": [
+    "opus",
+    "opus-5.6",
+    "claude-opus-5.6"
+   ],
+   "status": "current",
+   "profile": "opus-5-6"
+  },
+  {
+   "slug": "claude-sonnet-5-6",
+   "name": "Claude Sonnet 5.6",
+   "aliases": [
+    "sonnet",
+    "sonnet-5.6",
+    "claude-sonnet-5.6"
+   ],
+   "status": "current",
+   "profile": "sonnet-5-6"
+  },
   {
    "slug": "claude-opus-5-5",
    "name": "Claude Opus 5.5",
    "aliases": [
-    "opus",
     "opus-5.5",
     "claude-opus-5.5"
    ],
@@ -23,7 +44,6 @@
    "slug": "claude-sonnet-5-5",
    "name": "Claude Sonnet 5.5",
    "aliases": [
-    "sonnet",
     "sonnet-5.5",
     "claude-sonnet-5.5"
    ],
@@ -207,7 +227,8 @@
    "effortMap": {
     "ultracode": "xhigh",
     "ultrathink": null
-   }
+   },
+   "fixedContextWindowTokens": 1000000
   },
   "fable-5": {
    "options": [
@@ -258,7 +279,112 @@
    "effortMap": {
     "ultracode": "xhigh",
     "ultrathink": null
-   }
+   },
+   "fixedContextWindowTokens": 1000000
+  },
+  "opus-5-6": {
+   "options": [
+    {
+     "id": "effort",
+     "label": "Reasoning",
+     "type": "select",
+     "options": [
+      {
+       "id": "low",
+       "label": "Low"
+      },
+      {
+       "id": "medium",
+       "label": "Medium",
+       "isDefault": true
+      },
+      {
+       "id": "high",
+       "label": "High"
+      },
+      {
+       "id": "xhigh",
+       "label": "Extra High"
+      },
+      {
+       "id": "max",
+       "label": "Max"
+      },
+      {
+       "id": "ultracode",
+       "label": "Ultracode",
+       "description": "xhigh effort plus multi-agent workflow orchestration"
+      },
+      {
+       "id": "ultrathink",
+       "label": "Ultrathink"
+      }
+     ],
+     "promptInjectedValues": [
+      "ultrathink"
+     ]
+    }
+   ],
+   "promptInjected": [
+    "ultrathink"
+   ],
+   "effortMap": {
+    "ultracode": "xhigh",
+    "ultrathink": null
+   },
+   "fixedContextWindowTokens": 1000000
+  },
+  "sonnet-5-6": {
+   "options": [
+    {
+     "id": "effort",
+     "label": "Reasoning",
+     "type": "select",
+     "options": [
+      {
+       "id": "low",
+       "label": "Low"
+      },
+      {
+       "id": "medium",
+       "label": "Medium",
+       "isDefault": true
+      },
+      {
+       "id": "high",
+       "label": "High"
+      },
+      {
+       "id": "xhigh",
+       "label": "Extra High"
+      },
+      {
+       "id": "max",
+       "label": "Max"
+      },
+      {
+       "id": "ultracode",
+       "label": "Ultracode",
+       "description": "xhigh effort plus multi-agent workflow orchestration"
+      },
+      {
+       "id": "ultrathink",
+       "label": "Ultrathink"
+      }
+     ],
+     "promptInjectedValues": [
+      "ultrathink"
+     ]
+    }
+   ],
+   "promptInjected": [
+    "ultrathink"
+   ],
+   "effortMap": {
+    "ultracode": "xhigh",
+    "ultrathink": null
+   },
+   "fixedContextWindowTokens": 1000000
   },
   "opus-5-5": {
    "options": [
@@ -314,7 +440,8 @@
    "effortMap": {
     "ultracode": "xhigh",
     "ultrathink": null
-   }
+   },
+   "fixedContextWindowTokens": 1000000
   },
   "opus-5": {
    "options": [
@@ -370,7 +497,8 @@
    "effortMap": {
     "ultracode": "xhigh",
     "ultrathink": null
-   }
+   },
+   "fixedContextWindowTokens": 1000000
   },
   "opus-4-8": {
    "options": [
@@ -426,7 +554,8 @@
    "effortMap": {
     "ultracode": "xhigh",
     "ultrathink": null
-   }
+   },
+   "fixedContextWindowTokens": 1000000
   },
   "opus-4-7": {
    "options": [
@@ -477,7 +606,8 @@
    "effortMap": {
     "xhigh": "max",
     "ultrathink": null
-   }
+   },
+   "fixedContextWindowTokens": 1000000
   },
   "opus-4-6": {
    "options": [
@@ -583,7 +713,8 @@
     }
    ],
    "promptInjected": [],
-   "effortMap": {}
+   "effortMap": {},
+   "fixedContextWindowTokens": 200000
   },
   "sonnet-5": {
    "options": [
@@ -628,7 +759,8 @@
    ],
    "effortMap": {
     "ultrathink": null
-   }
+   },
+   "fixedContextWindowTokens": 1000000
   },
   "sonnet-5-5": {
    "options": [
@@ -678,7 +810,8 @@
    ],
    "effortMap": {
     "ultrathink": null
-   }
+   },
+   "fixedContextWindowTokens": 1000000
   },
   "sonnet-4-6": {
    "options": [
@@ -795,7 +928,8 @@
    ],
    "effortMap": {
     "ultrathink": null
-   }
+   },
+   "fixedContextWindowTokens": 1000000
   },
   "haiku-4-5": {
    "options": [
@@ -807,7 +941,8 @@
     }
    ],
    "promptInjected": [],
-   "effortMap": {}
+   "effortMap": {},
+   "fixedContextWindowTokens": 200000
   }
  }
 }

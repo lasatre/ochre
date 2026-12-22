@@ -33,6 +33,11 @@ pub struct Profile {
     /// Option id -> choice id -> text appended to the model id (`contextWindow` `1m` -> `[1m]`).
     #[serde(default, rename = "modelSuffixes")]
     pub model_suffixes: BTreeMap<String, BTreeMap<String, String>>,
+    /// The context window of a `contextWindow` choice, in tokens.
+    #[serde(default, rename = "contextWindowTokens")]
+    pub context_window_tokens: BTreeMap<String, u64>,
+    #[serde(default, rename = "fixedContextWindowTokens")]
+    pub fixed_context_window_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
