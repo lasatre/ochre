@@ -236,7 +236,8 @@ pub enum SessionOutput {
         cursor: String,
     },
     /// The provider's saved conversation cannot go on: the thread's next message starts a fresh
-    /// provider session.
+    /// provider session. Sent ahead of the `TurnFinished` of the turn that found out, so that both
+    /// take effect together.
     ResetSession,
     /// A provider's own subagent, by the parent tool call that runs it (T3's provider-native
     /// subagent).

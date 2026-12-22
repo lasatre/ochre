@@ -2402,6 +2402,9 @@ async fn run(
                                         status = o.status;
                                     }
                                 }
+                                if tr.take_lost() {
+                                    send(SessionOutput::ResetSession);
+                                }
                                 send(SessionOutput::TurnFinished { turn_id: turn_id.clone(), status });
                                 if let Some(checkpoint) =
                                     config.checkpoint(&thread_id, &turn_id, CheckpointPhase::After).await
@@ -2424,12 +2427,12 @@ async fn run(
                             }
                         }
                     }
+                    if tr.take_lost() {
+                        send(SessionOutput::ResetSession);
+                    }
                     if let Some(message) = tr.take_fatal() {
                         proc = None;
                         fail_all(&mut queue, &mut tr, message);
-                    }
-                    if tr.take_lost() {
-                        send(SessionOutput::ResetSession);
                     }
                     if tr.take_restart() {
                         proc = None;

@@ -2133,10 +2133,10 @@ async fn run(
                         if let Some(p) = s.proc.take() {
                             p.shut_down().await;
                         }
-                        s.fail_all(message);
                         if gone {
                             s.send(SessionOutput::ResetSession);
                         }
+                        s.fail_all(message);
                     }
                     if s.tr.ready() {
                         s.deadline = None;

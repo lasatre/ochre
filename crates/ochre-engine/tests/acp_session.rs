@@ -79,7 +79,8 @@ impl Env {
 
     async fn send(&self, thread: &ThreadId, prompt: &str) -> String {
         self.ochre.send(thread, prompt).await.unwrap();
-        self.ochre.wait(thread, WAIT).await.unwrap();
+        let activity = self.ochre.wait(thread, WAIT).await.unwrap();
+        assert_ne!(activity, ThreadActivity::Running, "the turn never ended");
         self.last(thread)
     }
 

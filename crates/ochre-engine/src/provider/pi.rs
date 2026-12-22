@@ -1597,8 +1597,8 @@ impl Session {
         if let Some(source) = self.tr.session_file().map(str::to_owned) {
             let source = std::path::PathBuf::from(source);
             if !source.is_file() {
-                self.fail_all(format!("Pi's session file {} is gone.", source.display()));
                 self.send(SessionOutput::ResetSession);
+                self.fail_all(format!("Pi's session file {} is gone.", source.display()));
                 return;
             }
             if self.config.fork || self.config.resume_at.is_some() {
@@ -1616,8 +1616,8 @@ impl Session {
                     }
                     Err(e) => {
                         let message = format!("Could not branch Pi's session: {e}");
-                        self.fail_all(message);
                         self.send(SessionOutput::ResetSession);
+                        self.fail_all(message);
                         return;
                     }
                 }

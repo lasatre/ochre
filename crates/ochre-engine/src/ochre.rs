@@ -427,6 +427,13 @@ fn variant_name(value: &impl std::fmt::Debug) -> String {
     name.0
 }
 
+/// What a commit leaves to do.
+#[derive(Default)]
+struct Done {
+    effects: Vec<Effect>,
+    threads_changed: bool,
+}
+
 impl Ochre {
     /// Opens the store in `config.home` and starts the worker. Must run inside a tokio runtime.
     pub async fn open(config: Config) -> Result<Self, OchreError> {
@@ -1243,45 +1250,78 @@ impl Ochre {
         {
             return Err(OchreError::Policy(denial));
         }
-        let threads_changed;
-        let effects = {
+        let done = {
             let mut store = self.inner.store.lock().await;
-            let now = provider::now_ms();
-            let decision = self.read(|s| decide(s, &command, now))?;
-            if decision.events.is_empty() && decision.effects.is_empty() {
-                return Ok(());
-            }
-            store.commit(now, &decision.events, &decision.effects)?;
-            {
-                let mut state = self.inner.state.write().unwrap_or_else(|e| e.into_inner());
-                for e in &decision.events {
-                    state.apply(e);
-                }
-            }
-            // A thread that settles runs the held actions with its own.
-            threads_changed = !matches!(command, Command::SetThreadShelf { .. })
-                && decision.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        Event::ThreadUpserted { .. } | Event::ThreadDeleted { .. }
-                    )
-                });
-            let _ = self
-                .inner
-                .updates
-                .send(Update::Committed(Arc::new(decision.events)));
-            if !decision.effects.is_empty() {
-                store.clear_outbox()?;
-            }
-            decision.effects
+            self.commit(&mut store, &command)?
         };
-        for effect in effects {
+        self.after_commit(done);
+        Ok(())
+    }
+
+    /// Ends a turn whose provider lost the conversation. Nothing gets between the two commits: a
+    /// message sent the moment the turn is over finds the thread without the lost session.
+    async fn finish_turn_and_reset(
+        &self,
+        thread_id: ThreadId,
+        finish: &Command,
+    ) -> Result<(), OchreError> {
+        let reset = Command::ResetProviderSession {
+            thread_id,
+            clear: false,
+            scheduled: false,
+        };
+        // Held to the end: that message's turn must not start in the session about to be stopped.
+        let mut store = self.inner.store.lock().await;
+        let finished = self.commit(&mut store, finish)?;
+        let reset = self.commit(&mut store, &reset);
+        self.after_commit(finished);
+        self.after_commit(reset?);
+        Ok(())
+    }
+
+    /// Decides `command`, writes it down and shows it. What it sets off is for
+    /// [`Self::after_commit`], once the store is free.
+    fn commit(&self, store: &mut Store, command: &Command) -> Result<Done, OchreError> {
+        let now = provider::now_ms();
+        let decision = self.read(|s| decide(s, command, now))?;
+        if decision.events.is_empty() && decision.effects.is_empty() {
+            return Ok(Done::default());
+        }
+        store.commit(now, &decision.events, &decision.effects)?;
+        {
+            let mut state = self.inner.state.write().unwrap_or_else(|e| e.into_inner());
+            for e in &decision.events {
+                state.apply(e);
+            }
+        }
+        // A thread that settles runs the held actions with its own.
+        let threads_changed = !matches!(command, Command::SetThreadShelf { .. })
+            && decision.events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::ThreadUpserted { .. } | Event::ThreadDeleted { .. }
+                )
+            });
+        let _ = self
+            .inner
+            .updates
+            .send(Update::Committed(Arc::new(decision.events)));
+        if !decision.effects.is_empty() {
+            store.clear_outbox()?;
+        }
+        Ok(Done {
+            effects: decision.effects,
+            threads_changed,
+        })
+    }
+
+    fn after_commit(&self, done: Done) {
+        for effect in done.effects {
             self.run_effect(effect);
         }
-        if threads_changed {
+        if done.threads_changed {
             self.retry_held_settle_actions();
         }
-        Ok(())
     }
 
     fn run_effect(&self, effect: Effect) {
@@ -1790,6 +1830,8 @@ impl Ochre {
 
     /// Turns adapter output into commands. Output for a deleted thread is dropped.
     async fn ingest(self, mut rx: mpsc::UnboundedReceiver<(ThreadId, SessionOutput)>) {
+        // Threads whose session is lost, until the turn that found out is over.
+        let mut lost = std::collections::HashSet::<ThreadId>::new();
         while let Some((thread_id, out)) = rx.recv().await {
             let command = match out {
                 SessionOutput::TextDelta {
@@ -1833,11 +1875,17 @@ impl Ochre {
                         session_id,
                     }
                 }
-                SessionOutput::ResetSession => Command::ResetProviderSession {
-                    thread_id,
-                    clear: false,
-                    scheduled: false,
-                },
+                SessionOutput::ResetSession => {
+                    if self.read(|s| s.open_turn(&thread_id).is_some()) {
+                        lost.insert(thread_id);
+                        continue;
+                    }
+                    Command::ResetProviderSession {
+                        thread_id,
+                        clear: false,
+                        scheduled: false,
+                    }
+                }
                 SessionOutput::TurnStarted(turn_id) => {
                     self.preview_agent_turn(&thread_id, turn_id.as_str(), true);
                     if let Some(span) = self.turn_spans().get(&turn_id) {
@@ -1981,6 +2029,7 @@ impl Ochre {
                     if let (Some((_, text)), TurnStatus::Failed { message }) = (forking, &status)
                         && ochre_core::workspace::missing_workspace_path(message).is_none()
                     {
+                        lost.remove(&thread_id);
                         self.fall_back_to_portable_fork(thread_id, turn_id, message.clone(), text);
                         continue;
                     }
@@ -2008,8 +2057,18 @@ impl Ochre {
                     if let Some(root) = self.read(|s| s.thread_cwd(&thread_id)) {
                         self.inner.files.invalidate(std::path::Path::new(&root));
                     }
+                    let others = self.read(|s| {
+                        s.turns_of(&thread_id)
+                            .any(|t| t.id != turn_id && t.status.is_open() && !t.waiting)
+                    });
                     let command = Command::FinishTurn { turn_id, status };
-                    if let Err(e) = self.dispatch(command).await {
+                    let ended = if !others && lost.remove(&thread_id) {
+                        self.finish_turn_and_reset(thread_id.clone(), &command)
+                            .await
+                    } else {
+                        self.dispatch(command).await
+                    };
+                    if let Err(e) = ended {
                         tracing::debug!(error = %e, "dropped turn finish");
                     }
                     if completed {

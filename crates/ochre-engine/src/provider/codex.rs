@@ -2666,10 +2666,10 @@ async fn run(
                     s.apply(actions).await;
                     if let Some(message) = s.tr.take_fatal() {
                         s.proc = None;
-                        s.fail_all(message);
                         if s.tr.take_reset() {
                             s.send(SessionOutput::ResetSession);
                         }
+                        s.fail_all(message);
                     }
                 }
                 Ok(None) | Err(_) => {
