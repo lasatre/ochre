@@ -423,3 +423,75 @@ async fn an_outside_client_names_the_project_and_the_thread() {
         none.0
     );
 }
+
+#[tokio::test]
+async fn an_issue_only_another_projects_tracker_can_read_is_not_linked() {
+    let home = tempfile::tempdir().unwrap();
+    let (web, lab) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for (dir, url) in [
+        (&web, "https://github.com/o/r.git"),
+        (&lab, "https://gitlab.com/acme/web.git"),
+    ] {
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        git(dir.path(), &["remote", "add", "origin", url]);
+    }
+    std::fs::write(
+        lab.path().join(".git/ochre-fake-glab.json"),
+        json!({
+            "user": "tester",
+            "projects": { "other/repo": { "id": 9, "access_level": 40 }, "acme/web": { "id": 7, "access_level": 40 } },
+            "issues": [{ "project": "other/repo", "iid": 5, "title": "Elsewhere", "state": "opened",
+                "web_url": "https://gitlab.com/other/repo/-/issues/5",
+                "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z" }],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(fake("ochre-fake-claude")),
+        opencode_binary: None,
+        gh_binary: Some(fake("ochre-fake-gh")),
+        glab_binary: Some(fake("ochre-fake-glab")),
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let project = ochre
+        .create_project("", web.path().to_str().unwrap())
+        .await
+        .unwrap();
+    ochre
+        .create_project("", lab.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let e = Env {
+        ochre,
+        repo: web.path().to_path_buf(),
+        project: project.clone(),
+        _dirs: vec![home, web, lab],
+    };
+    let live = e.running_thread(PermissionMode::FullAccess).await;
+    let me = Caller::Thread(live);
+    let refused = call_as(
+        &e.ochre,
+        "link_issue",
+        &json!({ "url": "https://gitlab.com/other/repo/-/issues/5" }),
+        &me,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused
+            .0
+            .contains("has no gitlab.com issue tracker for other/repo"),
+        "{}",
+        refused.0
+    );
+    assert_eq!(
+        call_as(&e.ochre, "list_thread_issues", &json!({}), &me)
+            .await
+            .unwrap()["issues"],
+        json!([])
+    );
+}

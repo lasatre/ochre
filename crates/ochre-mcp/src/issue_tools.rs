@@ -317,7 +317,9 @@ async fn resolve_target(
             tracker: scope.tracker,
             host: scope.host,
             scope: scope.scope,
-            key,
+            // Every tracker's keys are numbers or ignore case like ENG-7, and links store them
+            // in one spelling.
+            key: key.trim().to_uppercase(),
             writable: true,
             issue: None,
         },
@@ -552,7 +554,19 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "link_issue" => {
             let thread = require_thread(ochre, &thread_arg(args)?)?;
-            let target = resolve_target(ochre, args, Some(thread.project_id.clone())).await?;
+            let project = match args["project_id"].as_str() {
+                Some(_) => project_arg(ochre, args)?,
+                None => thread.project_id.clone(),
+            };
+            let target = resolve_target(ochre, args, Some(project.clone())).await?;
+            // A project that only lent its tracker to read the issue does not own the link: the
+            // asked-for project's issues would never show it.
+            if !target.resolved.writable && target.resolved.project_id != project {
+                return Err(ToolError(format!(
+                    "Project {project} has no {} issue tracker for {}.",
+                    target.resolved.host, target.resolved.scope
+                )));
+            }
             // Reading the issue proves it exists and names it for the thread's row.
             let (display_key, title, issue_url) = match &target.resolved.issue {
                 Some(d) => (

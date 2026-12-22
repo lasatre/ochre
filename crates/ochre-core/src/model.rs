@@ -628,7 +628,8 @@ pub struct IssueLink {
 }
 
 impl IssueLink {
-    /// T3's `threadIssueKeyOf`: the same issue linked through two projects compares equal.
+    /// T3's `threadIssueKeyOf`: the same issue linked through two projects compares equal, and
+    /// so does `eng-7` with `ENG-7` (older links may hold either).
     pub fn identity(&self) -> String {
         issue_identity(&self.tracker, &self.host, &self.scope, &self.key)
     }
@@ -639,7 +640,7 @@ pub fn issue_identity(tracker: &str, host: &str, scope: &str, key: &str) -> Stri
         "{tracker}\0{}\0{}\0{}",
         host.trim().to_lowercase(),
         scope.trim().to_lowercase(),
-        key.trim()
+        key.trim().to_lowercase()
     )
 }
 

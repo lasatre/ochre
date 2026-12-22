@@ -2146,3 +2146,10 @@ fn a_providers_own_model_change_leaves_a_newer_pick() {
     changed(&mut s);
     assert_eq!(s.threads[&t].model.as_deref(), Some("c"));
 }
+
+#[test]
+fn an_issue_key_in_another_case_is_the_same_issue() {
+    let id = |key| issue_identity("linear", "linear.app", "eng", key);
+    assert_eq!(id("ENG-7"), id(" eng-7 "));
+    assert_ne!(id("ENG-7"), id("ENG-8"));
+}
