@@ -761,16 +761,48 @@ pub async fn generate_acp(
     }
 }
 
-/// The JSON object in a model's reply: the whole reply, a fenced block, or the outermost braces.
+/// Where the object that opens at `start` closes, minding braces in strings.
+fn balanced_end(text: &str, start: usize) -> Option<usize> {
+    let (mut depth, mut in_string, mut escaping) = (0, false, false);
+    for (i, b) in text.bytes().enumerate().skip(start) {
+        match b {
+            _ if escaping => escaping = false,
+            b'\\' if in_string => escaping = true,
+            b'"' => in_string = !in_string,
+            _ if in_string => {}
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The JSON object in a model's reply (T3's `extractJsonObject`). Every brace is tried in order:
+/// prose can hold braces of its own, and one quoted there upsets what is inside a string.
 pub(crate) fn json_object(text: &str) -> Option<Value> {
     let t = text.trim();
     if let Ok(v @ Value::Object(_)) = serde_json::from_str(t) {
         return Some(v);
     }
-    let (a, b) = (t.find('{')?, t.rfind('}')?);
-    serde_json::from_str(&t[a..=b])
-        .ok()
-        .filter(Value::is_object)
+    let mut empty = None;
+    for (start, _) in t.match_indices('{') {
+        let Some(Value::Object(found)) = balanced_end(t, start)
+            .and_then(|end| crate::themes::vscode::parse_jsonc(&t[start..end]))
+        else {
+            continue;
+        };
+        if !found.is_empty() {
+            return Some(Value::Object(found));
+        }
+        empty.get_or_insert(Value::Object(found));
+    }
+    empty
 }
 
 /// T3's `sanitizeThreadTitle` and its placeholder check: unwraps a `{"title": ...}` reply, keeps
@@ -1073,5 +1105,22 @@ Two"
         assert_eq!(clean("Title"), None);
         let long = clean(&"word ".repeat(40)).expect("title");
         assert!(long.chars().count() <= 120 && long.ends_with("..."));
+    }
+
+    #[test]
+    fn a_reply_is_found_after_braces_in_prose() {
+        let title =
+            |text: &str| json_object(text).and_then(|v| v["title"].as_str().map(str::to_owned));
+        for text in [
+            r#"I filled the {placeholder} for you: {"title": "A"}"#,
+            r#"Use the "{" placeholder. {"title": "A"}"#,
+            r#"Here: {} then {"title": "A"} and {more}"#,
+            "```json\n{\"title\": \"A\"}\n``` Hope {that} helps",
+            r#"{"title": "A"} {"title": "B"}"#,
+        ] {
+            assert_eq!(title(text).as_deref(), Some("A"), "{text}");
+        }
+        assert_eq!(json_object("nothing {here}"), None);
+        assert_eq!(json_object("only {}"), Some(json!({})));
     }
 }
