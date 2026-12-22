@@ -737,3 +737,13 @@ Needs a real mouse, real agents or real accounts; everything else was looked at 
 - MCP import with your real configs (Claude Code, Codex, Cursor and others): the servers are listed, no secret is shown, the files keep their time stamps, and an added server works after you fill in its values.
 - "Only when a thread needs you": a finished turn stays silent and a question notifies.
 - Usage limits, folded and counted from used, with real accounts.
+
+## Chat, Git and composer batch (R9, N2)
+- Copy a real API key (one you can revoke) from a provider's page and paste it in the composer with Ctrl+V: expect a chip, nothing in the text field, and "Secure key". Then Ctrl+Shift+V: the key goes in as text. Only scripted pastes were run.
+- Secure a key and ask a real Claude and a real Codex to use it in a command (for example `curl` with the file's content as a header): expect the command to read the file and the key not to appear in the reply. In Supervised and with Codex's sandbox, check the agent may read `<home>/secrets/files`.
+- The day after, `<home>/secrets/files` no longer holds that file.
+- An agent that asks for a secret (its card open): paste one key in the composer. Expect it in the card's hidden field, not saved until you press Save securely.
+- Steer a real Claude and Codex turn in the middle of its work: the steer stays below what was already there, and after the turn the later work folds under "Continued for".
+- Notifications on, "Only when a thread needs you" on, window in the background: a finished turn makes no sound or notice; an approval, a question and a failure do.
+- On GitHub, approve a pull request of a repository you can only read: "Review submitted", and the note under the form while Approve is chosen.
+- In the pull request list, hold Shift: Close and Merge show on every row; let go outside the window and come back: a click on a row must not merge.

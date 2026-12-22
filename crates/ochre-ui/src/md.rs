@@ -234,7 +234,10 @@ pub(crate) fn with_diagrams(
                 return Some((span, paint));
             }
             if url == crate::message_actions::SECRET_LINK {
-                let span = rune::Span::new(0, 0).color(text_base).bg(chip_fill, 3.0);
+                // The bubble has the file chip's own fill.
+                let span = rune::Span::new(0, 0)
+                    .color(text_base)
+                    .bg(text_base.alpha(0.1 * text_base.a), 3.0);
                 return Some((span, paint));
             }
             // T3's file link chip.

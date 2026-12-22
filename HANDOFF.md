@@ -2463,3 +2463,24 @@ list is logged and drawn in more places. The host method `agent_mcp_servers` nee
 lives in an agent's own config, the GitLab host in Publish, and T3's text for missing Bitbucket credentials (the link "Create an API token" is there). The prompt suggestion text leaves out T3's "Space on mobile".
 
 Harness: an eleventh home (`run-all.sh`) has a group across two projects and a project whose folder is gone; `mcp-import` runs with a made-up profile (`seed/agent-*.json`).
+
+## Chat, Git and composer batch (R9 and N2 of the second T3 survey, branch `fix/r9-n2`, 2026-12-22)
+**Timeline (`view.rs` `TurnRows`, `turn_fold.rs`).** A turn's rows are built in the order things happened; before, every user message went first and only the last text stayed out of the fold. `turn_fold` is
+T3's `turnFoldReplies.ts`: which replies stay beside the last one. Work after a steer folds under "Continued for", keyed `fold-<turn>-<steer>`; `view::fold_over` names the fold an item is under (find opens
+it). It works on the items before tool visibility hides any, and only for turns with two replies or more, so it costs an ordinary turn nothing. Left out, with why: T3's `phase` (Ochre's items do not keep
+Codex's commentary phase, so a long commentary before "Done." can stay in view) and its wake runs (Ochre does not fold a wake's turn into the one that started it). A stopped last turn still folds under
+"You stopped after", where T3 leaves it open until the next turn: that was so before and was not part of this batch.
+
+**Pasted keys (`pasted_secret.rs` finds them, `pasted_keys.rs` is the UI, `Ochre::store_pasted_secret` saves).** `paste_keys` runs before the field's own paste, so a key is never in a `TextEdit`, an undo step or
+the drafts file. It waits in `AppState::keys` by draft key, in memory only, and neither the module's types nor `StorePastedParams` print it. The file is one of `<home>/secrets/files`, written and swept like an
+answered secret card's (owner-only where the platform has modes; on Windows the user profile guards it, as for all of Ochre's secrets). The message carries T3's sentence with the path, which
+`commands::chips` reads back into a chip, so drafts, the stash, recall and Edit from here keep it. A failed save shows no reason, since an error could quote the key. Anything new that takes a composer's
+paste has to go through `paste_keys` first.
+Differences from T3: "Add a secret" takes a typed value only, not a 1Password reference (the agent's card has none either, and secret providers are behind a preview flag); a key pasted in a question's answer
+shows its chip in the composer below rather than in the question; a sent key is a plain chip without T3's lock.
+
+**`/fork` (`fork_command.rs`)** and the fork button under a reply now open the fork, as T3 does, unless the user went elsewhere meanwhile.
+**Pull requests.** `pr_linked_elsewhere` hides a shared checkout's pull request on the threads that did not link it. `Permissions::approval_advisory` is for the header's Approve button too (U3 item 20): use the same note.
+Quick actions show and act only while Shift is held; they used to show on hover and merge on one click.
+**A pairing link for this machine only** keeps the link (it works in another app here) but shows no QR code; T3 drops both.
+Not done: masking sensitive details while screen sharing (N2 item 9, Labs).
