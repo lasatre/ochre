@@ -652,13 +652,14 @@ pub fn normalize(stops: Vec<Stop>, change: &Change) -> Vec<Stop> {
     let mut stops: Vec<Stop> = shaped
         .into_iter()
         .map(|stop| {
-            let files: Vec<FileNote> = stop
-                .files
-                .into_iter()
-                .filter(|f| !placed.contains(&f.path))
-                .collect();
-            for f in &files {
-                placed.insert(f.path.clone());
+            let mut files: Vec<FileNote> = vec![];
+            for f in stop.files {
+                if let Some(kept) = files.iter_mut().find(|k| k.path == f.path) {
+                    // A repeat keeps the first row's place but can give it its missing note.
+                    kept.note = kept.note.take().or(f.note);
+                } else if placed.insert(f.path.clone()) {
+                    files.push(f);
+                }
             }
             Stop { files, ..stop }
         })
@@ -862,6 +863,32 @@ mod tests {
         assert_eq!(a.old, [Range { start: 20, end: 21 }]);
         // A deleted file keeps its old side.
         assert_eq!(c.hunks["gone.txt"].old, [Range { start: 1, end: 2 }]);
+    }
+
+    #[test]
+    fn a_file_listed_twice_in_a_stop_is_one_row_with_its_note() {
+        let file = |path: &str, note: Option<&str>| FileNote {
+            path: path.into(),
+            note: note.map(str::to_owned),
+        };
+        let mut s = stop("A");
+        s.files = vec![
+            file("src/a.rs", None),
+            file("gone.txt", Some("first")),
+            file("src/a.rs", Some("why")),
+            file("gone.txt", Some("second")),
+        ];
+        let mut t = stop("B");
+        t.files = vec![file("src/a.rs", Some("again")), file("src/b.rs", None)];
+        let out = normalize(vec![s, t], &change());
+        assert_eq!(
+            out[0].files,
+            [
+                file("src/a.rs", Some("why")),
+                file("gone.txt", Some("first"))
+            ]
+        );
+        assert_eq!(out[1].files, [file("src/b.rs", None)]);
     }
 
     #[test]

@@ -210,27 +210,18 @@ impl BackgroundActivity {
         .normalized()
     }
 
-    /// T3's `normalizeBackgroundActivitySettings`: a custom setup that equals a preset is that
-    /// preset; otherwise only what differs from its base is kept.
+    /// T3's `normalizeBackgroundActivitySettings`: a custom setup that equals its base is that
+    /// preset; otherwise only what differs from the base is kept. Matching another preset changes
+    /// nothing, so the chosen policy stays.
     pub fn normalized(&self) -> Self {
         if !self.is_custom() {
             return Self::preset(self.base());
         }
-        let mut resolved = self.resolve();
-        for profile in [
-            self.base(),
-            Profile::Balanced,
-            Profile::Performance,
-            Profile::BatterySaver,
-        ] {
-            // T3 compares the values, not which preset they were resolved over.
-            resolved.profile = profile;
-            if resolved == preset(profile) {
-                return Self::preset(profile);
-            }
-        }
         let resolved = self.resolve();
         let base = preset(self.base());
+        if resolved == base {
+            return Self::preset(self.base());
+        }
         Self {
             profile: Choice::Custom,
             base_profile: Some(self.base()),
@@ -409,6 +400,21 @@ mod tests {
     }
 
     #[test]
+    fn values_that_match_another_preset_keep_the_chosen_policy() {
+        let saver = BackgroundActivity::default().with_shared_policy(Profile::BatterySaver);
+        let b = preset(Profile::Balanced);
+        let same = saver.with_overrides(|r| {
+            *r = Resolved {
+                profile: r.profile,
+                ..b
+            }
+        });
+        assert!(same.is_custom());
+        assert_eq!(same.base(), Profile::BatterySaver);
+        assert_eq!(same.resolve().git_fetch_secs, b.git_fetch_secs);
+    }
+
+    #[test]
     fn overrides_normalize_like_t3() {
         let base = BackgroundActivity::default();
         // A change makes a custom setup that keeps only what differs.
@@ -428,9 +434,6 @@ mod tests {
             custom.with_overrides(|r| r.git_fetch_secs = 30),
             BackgroundActivity::default()
         );
-        // A custom setup that equals another preset becomes that preset.
-        let saver = base.with_overrides(|r| *r = preset(Profile::BatterySaver));
-        assert_eq!(saver, BackgroundActivity::preset(Profile::BatterySaver));
         // The shared policy changes the base and keeps the overrides.
         let shared = custom.with_shared_policy(Profile::Performance);
         assert_eq!(shared.base(), Profile::Performance);
