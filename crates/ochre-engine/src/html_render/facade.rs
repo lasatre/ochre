@@ -49,7 +49,8 @@ impl Ochre {
         self.html_host().is_some_and(|set| Arc::ptr_eq(&set, host))
     }
 
-    pub(crate) fn html_host(&self) -> Option<Arc<dyn HtmlHost>> {
+    /// The window that renders pages now.
+    pub fn html_host(&self) -> Option<Arc<dyn HtmlHost>> {
         self.inner
             .html
             .host

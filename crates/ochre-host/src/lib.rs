@@ -1,6 +1,6 @@
 //! The host API (ADR-020): a WebSocket at `/rpc` that speaks [`ochre_wire`], next to MCP on the
 //! owner's loopback port. It shares the owner's one [`Ochre`]; nothing here has state of its own
-//! beyond the tickets and each socket's [`Session`].
+//! beyond the tickets, the answers to keyed requests and each socket's [`Session`].
 //!
 //! Who may connect (docs/internals/04_environment-auth.md in T3): the owner's token from
 //! `endpoint.json` is the owner, with every scope. Anyone else pairs: a one-time link made by the
@@ -9,6 +9,7 @@
 //! `POST /api/ws-ticket`, good once for 30 seconds, and `GET /rpc?ticket=...` upgrades with it, so
 //! no long-lived credential travels in a WebSocket URL.
 
+mod answers;
 mod auth;
 pub mod local;
 mod methods;
@@ -38,6 +39,8 @@ pub(crate) struct Host {
     tickets: Tickets,
     /// Failed pairing attempts, per client.
     throttle: Arc<throttle::Throttle>,
+    /// What keyed requests were answered, for clients that ask again on another socket.
+    answers: Arc<answers::Answers>,
     /// The browser client's files, when there are any to serve.
     web: Option<Arc<std::path::Path>>,
 }
@@ -56,6 +59,7 @@ pub fn router_with_web(ochre: Ochre, token: String, web: Option<std::path::PathB
         token: token.into(),
         tickets: Tickets::default(),
         throttle: Arc::default(),
+        answers: Arc::default(),
         web: web.map(Into::into),
     };
     auth::routes()

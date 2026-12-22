@@ -27,6 +27,11 @@ pub enum ConnectionState {
 }
 
 impl ConnectionState {
+    /// No attempt follows until someone asks for one.
+    pub fn is_final(&self) -> bool {
+        matches!(self, Self::Refused(_) | Self::Incompatible { .. })
+    }
+
     pub fn is_connected(&self) -> bool {
         matches!(self, Self::Connected)
     }

@@ -23,6 +23,10 @@ pub trait PageLink: Send + Sync {
 
 /// The window that shows the tabs.
 pub trait PreviewHost: Send + Sync {
+    /// Names the window behind this host across its connections; empty when it has no name.
+    fn window(&self) -> &str {
+        ""
+    }
     /// Opens a tab in the thread on `url` (already normalized) in the browser profile `profile`
     /// and says whether to show it; returns the new tab's id.
     fn open_tab(

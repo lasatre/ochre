@@ -38,7 +38,8 @@ async fn serve(host: Host, scopes: Scopes, session_id: Option<String>, socket: W
     use futures_util::{SinkExt, StreamExt};
     let (mut sink, mut stream) = socket.split();
     let (out, mut outbox) = mpsc::channel::<ServerMessage>(OUTBOX);
-    let mut session = Session::new(host.ochre.clone(), scopes, session_id.clone(), out.clone());
+    let mut session = Session::new(host.ochre.clone(), scopes, session_id.clone(), out.clone())
+        .with_answers(host.answers.clone());
     let mut updates = host.ochre.subscribe();
     // Subscribed before the hello for the same reason: a revoke is never missed.
     let mut revoked = host.ochre.access().revocations();

@@ -339,7 +339,10 @@ async fn a_change_to_a_tab_is_seen_at_once_and_reports_coalesce_on_the_way_to_th
     assert_eq!(client.preview_tabs(&thread)[0].nav.url(), Some("http://c/"));
 
     let mut sent = Vec::new();
-    while let Some(ClientMessage::Request { id, method, params }) = host.incoming.recv().await {
+    while let Some(ClientMessage::Request {
+        id, method, params, ..
+    }) = host.incoming.recv().await
+    {
         if method == "preview_tabs" {
             host.outgoing
                 .send(ServerMessage::ok(

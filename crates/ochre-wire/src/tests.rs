@@ -223,6 +223,7 @@ fn every_message_round_trips() {
                 text: "go".into(),
             })
             .unwrap(),
+            key: Some("k".into()),
         },
     ];
     for message in &clients {

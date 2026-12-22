@@ -2,6 +2,7 @@
 //! what it may call. Sockets pump bytes into [`Session::client_message`] and [`Session::update`]
 //! and send what comes out of the channel; tests drive it directly.
 
+use crate::answers::Answers;
 use crate::methods::{Ctx, call};
 use crate::terminal;
 use ochre_core::ThreadId;
@@ -13,7 +14,7 @@ use ochre_wire::{
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -25,12 +26,6 @@ type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// Events read from the log per step; a client far behind is caught up a page at a time.
 const PAGE: usize = 500;
-
-/// Changes with every owner start, so a client can tell the process restarted.
-fn host_id() -> &'static str {
-    static ID: OnceLock<String> = OnceLock::new();
-    ID.get_or_init(|| uuid::Uuid::new_v4().simple().to_string())
-}
 
 pub struct Session {
     ctx: Ctx,
@@ -47,6 +42,8 @@ pub struct Session {
     last_flush: Instant,
     /// Input that must reach a terminal in the order it was typed runs one at a time here.
     lane: OnceLock<mpsc::UnboundedSender<Job>>,
+    /// What keyed requests were answered.
+    answers: Arc<Answers>,
 }
 
 impl Session {
@@ -66,14 +63,22 @@ impl Session {
             terminal_sent: HashMap::new(),
             last_flush: Instant::now() - TERMINAL_TICK,
             lane: OnceLock::new(),
+            answers: Arc::default(),
         }
+    }
+
+    /// Shares the answers to keyed requests with the host's other sockets: a client that lost one
+    /// asks again on the next.
+    pub(crate) fn with_answers(mut self, answers: Arc<Answers>) -> Self {
+        self.answers = answers;
+        self
     }
 
     /// The first message of a socket.
     pub fn hello(&self) -> ServerMessage {
         ServerMessage::Hello {
             protocol: PROTOCOL,
-            host_id: host_id().to_owned(),
+            host_id: self.answers.id().to_owned(),
             home_id: self.ctx.ochre.reach().home_id().to_owned(),
             features: [
                 "shell-stream",
@@ -81,6 +86,7 @@ impl Session {
                 "terminal",
                 "files",
                 "browser-host",
+                ochre_wire::request_key::FEATURE,
             ]
             .map(String::from)
             .to_vec(),
@@ -109,11 +115,16 @@ impl Session {
             ClientMessage::UnsubscribeThread { thread_id } => {
                 self.threads.remove(&thread_id);
             }
-            ClientMessage::Request { id, method, params } => self.request(id, method, params),
+            ClientMessage::Request {
+                id,
+                method,
+                params,
+                key,
+            } => self.request(id, method, params, key),
         }
     }
 
-    fn request(&self, id: u64, method: String, params: serde_json::Value) {
+    fn request(&self, id: u64, method: String, params: serde_json::Value, key: Option<String>) {
         let denied = match scope_of(&method) {
             None => Some(WireError::new("unknown-method", method.as_str())),
             Some(scope) if !self.scopes.allows(scope) => Some(WireError::new(
@@ -135,20 +146,30 @@ impl Session {
         );
         let (mut ctx, out) = (self.ctx.clone(), self.out.clone());
         ctx.request = id;
+        let answers = self.answers.clone();
         // Requests run beside the stream, so a slow one blocks nothing.
         let work = async move {
+            let run = async {
+                match &key {
+                    Some(key) => {
+                        let work = call(&ctx, &method, params.clone());
+                        let session = ctx.session_id.as_deref();
+                        answers.once(session, key, &method, &params, work).await
+                    }
+                    None => call(&ctx, &method, params.clone()).await,
+                }
+            };
             let message = match denied {
                 Some(error) => ServerMessage::err(id, error),
-                None => match call(&ctx, &method, params).await {
+                None => match run.await {
                     Ok(result) => {
                         let message = ServerMessage::ok(id, result);
                         match changes_state {
                             true => match ctx.ochre.head_seq().await {
-                                Ok(head) => {
-                                    ctx.stream_reached(head).await;
-                                    message.at(head)
-                                }
-                                Err(_) => message,
+                                // A client skips events at or below the seq an answer names, so
+                                // one that was not sent them all is not told it.
+                                Ok(head) if ctx.stream_reached(head).await => message.at(head),
+                                _ => message,
                             },
                             false => message,
                         }

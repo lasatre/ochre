@@ -110,11 +110,14 @@ impl Ctx {
 impl Ctx {
     /// Waits until this socket's stream has sent everything up to log seq `head`, so the answer
     /// that follows arrives after the events it caused. A socket that has not subscribed to the
-    /// shell, or one that does not get there in time, is not waited for.
-    pub async fn stream_reached(&self, head: u64) {
+    /// shell, or one that does not get there in time, is not waited for; false then.
+    pub async fn stream_reached(&self, head: u64) -> bool {
         let mut cursor = self.synced.subscribe();
         let reached = cursor.wait_for(|at| at.is_none_or(|at| at >= head));
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), reached).await;
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), reached).await,
+            Ok(Ok(at)) if at.is_some()
+        )
     }
 }
 
@@ -3225,7 +3228,7 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::host_jobs::RoleParams,
     ) -> Result<Empty, WireError> {
-        ctx.claims.claim(p.role);
+        ctx.claims.claim(p);
         Ok(Empty {})
     }
 

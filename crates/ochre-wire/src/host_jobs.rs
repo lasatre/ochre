@@ -18,9 +18,16 @@ pub enum Role {
     Html,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleParams {
     pub role: Role,
+    /// Names the claiming window across its sockets.
+    #[serde(default)]
+    pub window: String,
+    /// The window held the role before its connection dropped and wants it back: another window
+    /// that took it meanwhile keeps it.
+    #[serde(default)]
+    pub again: bool,
 }
 
 /// One thing the host asks of the window that claimed the role.

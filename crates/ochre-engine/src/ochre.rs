@@ -831,6 +831,11 @@ impl Ochre {
         self.inner.automation.set_host(host);
     }
 
+    /// The window that drives the tabs now.
+    pub fn preview_host(&self) -> Option<Arc<dyn crate::automation::PreviewHost>> {
+        self.inner.automation.host()
+    }
+
     /// Whether `host` is the window that drives the tabs now (a closing window gives the role
     /// up only when no newer one took it).
     pub fn preview_host_is(&self, host: &Arc<dyn crate::automation::PreviewHost>) -> bool {

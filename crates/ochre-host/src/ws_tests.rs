@@ -58,6 +58,8 @@ struct Proxy {
     target: Arc<AtomicU16>,
     up: Arc<AtomicBool>,
     stalled: Arc<AtomicBool>,
+    /// Swallow only what the host says.
+    muted: Arc<AtomicBool>,
     swallowed: Arc<Notify>,
     cut: watch::Sender<u64>,
 }
@@ -70,13 +72,15 @@ impl Proxy {
             target: Arc::new(AtomicU16::new(target)),
             up: Arc::new(AtomicBool::new(true)),
             stalled: Arc::new(AtomicBool::new(false)),
+            muted: Arc::new(AtomicBool::new(false)),
             swallowed: Arc::new(Notify::new()),
             cut: watch::channel(0).0,
         };
-        let (target, up, stalled, swallowed, cut) = (
+        let (target, up, stalled, muted, swallowed, cut) = (
             proxy.target.clone(),
             proxy.up.clone(),
             proxy.stalled.clone(),
+            proxy.muted.clone(),
             proxy.swallowed.clone(),
             proxy.cut.clone(),
         );
@@ -92,14 +96,19 @@ impl Proxy {
                 };
                 let (client_read, client_write) = client.into_split();
                 let (host_read, host_write) = host.into_split();
-                for (read, write) in [
-                    (Box::new(client_read) as Half, Box::new(host_write) as Sink),
-                    (Box::new(host_read), Box::new(client_write)),
+                let never = Arc::new(AtomicBool::new(false));
+                for (read, write, muted) in [
+                    (
+                        Box::new(client_read) as Half,
+                        Box::new(host_write) as Sink,
+                        never,
+                    ),
+                    (Box::new(host_read), Box::new(client_write), muted.clone()),
                 ] {
                     tokio::spawn(forward(
                         read,
                         write,
-                        stalled.clone(),
+                        [stalled.clone(), muted],
                         swallowed.clone(),
                         cut.subscribe(),
                     ));
@@ -130,24 +139,26 @@ type Sink = Box<dyn tokio::io::AsyncWrite + Unpin + Send>;
 async fn forward(
     mut read: Half,
     mut write: Sink,
-    stalled: Arc<AtomicBool>,
+    stalled: [Arc<AtomicBool>; 2],
     swallowed: Arc<Notify>,
     mut cut: watch::Receiver<u64>,
 ) {
     let mut buffer = vec![0u8; 16 * 1024];
     loop {
         tokio::select! {
+            // A cut connection carries nothing more, even what has arrived already.
+            biased;
+            _ = cut.changed() => return,
             n = read.read(&mut buffer) => match n {
                 Ok(0) | Err(_) => return,
                 Ok(n) => {
-                    if stalled.load(Ordering::SeqCst) {
+                    if stalled.iter().any(|s| s.load(Ordering::SeqCst)) {
                         swallowed.notify_one();
                     } else if write.write_all(&buffer[..n]).await.is_err() {
                         return;
                     }
                 }
             },
-            _ = cut.changed() => return,
         }
     }
 }
@@ -907,4 +918,242 @@ async fn both_links_keep_the_same_preview_tabs() {
         })
         .await;
     }
+}
+
+/// What the person sent to the thread, as the host recorded it.
+fn sent(ochre: &Ochre, thread: &ThreadId) -> Vec<String> {
+    let view = ochre.read_thread(thread).unwrap();
+    let messages = view.items.iter().filter_map(|i| match &i.kind {
+        ochre_core::ItemKind::UserMessage { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    messages.collect()
+}
+
+async fn until_sent(ochre: &Ochre, thread: &ThreadId, count: usize) {
+    let mut updates = ochre.subscribe();
+    with_limit("the host records the message", async {
+        while sent(ochre, thread).len() < count {
+            let _ = updates.recv().await;
+        }
+    })
+    .await;
+}
+
+fn send(
+    client: &Client,
+    thread: &ThreadId,
+    text: &'static str,
+) -> tokio::task::JoinHandle<Result<ochre_core::TurnId, ClientError>> {
+    let (client, thread) = (client.clone(), thread.clone());
+    tokio::spawn(async move { client.send_message(&thread, text).await })
+}
+
+#[tokio::test]
+async fn a_message_whose_answer_was_lost_is_sent_once_and_the_call_gets_its_result() {
+    let (_home, ochre) = engine().await;
+    let project = make_project(&ochre, "one").await;
+    let thread = make_thread(&ochre, &project).await;
+    let (client, proxy) = client(Link::Ws, &ochre).await;
+    let proxy = proxy.unwrap();
+    with_limit("first sync", client.synced()).await;
+    // The host hears the message and acts, but its answer never arrives.
+    proxy.muted.store(true, Ordering::SeqCst);
+    let call = send(&client, &thread, "once");
+    until_sent(&ochre, &thread, 1).await;
+    proxy.cut();
+    proxy.muted.store(false, Ordering::SeqCst);
+    let turn = with_limit("the answer", call).await.unwrap().unwrap();
+    let view = ochre.read_thread(&thread).unwrap();
+    assert_eq!(view.turns.len(), 1);
+    assert_eq!(view.turns[0].id, turn);
+    assert_eq!(sent(&ochre, &thread), ["once"]);
+    // The same text sent on purpose is another message.
+    with_limit("a second message", client.send_message(&thread, "once"))
+        .await
+        .unwrap();
+    assert_eq!(sent(&ochre, &thread), ["once", "once"]);
+    // The replica took everything the drop hid.
+    let _watch = client.watch(&thread);
+    until(&client, "both messages", |c| {
+        c.thread(&thread).is_some_and(|t| t.turns.len() == 2)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_message_the_host_never_heard_is_sent_on_the_next_connection() {
+    let (_home, ochre) = engine().await;
+    let project = make_project(&ochre, "one").await;
+    let thread = make_thread(&ochre, &project).await;
+    let (client, proxy) = client(Link::Ws, &ochre).await;
+    let proxy = proxy.unwrap();
+    with_limit("first sync", client.synced()).await;
+    proxy.stalled.store(true, Ordering::SeqCst);
+    let swallowed = proxy.swallowed.clone();
+    let call = send(&client, &thread, "late");
+    with_limit("the call leaves", swallowed.notified()).await;
+    proxy.cut();
+    proxy.stalled.store(false, Ordering::SeqCst);
+    with_limit("the answer", call).await.unwrap().unwrap();
+    assert_eq!(sent(&ochre, &thread), ["late"]);
+}
+
+#[tokio::test]
+async fn a_message_is_not_repeated_to_a_host_that_would_not_know_its_key() {
+    let (_home, ochre) = engine().await;
+    let project = make_project(&ochre, "one").await;
+    let thread = make_thread(&ochre, &project).await;
+    let (client, proxy) = client(Link::Ws, &ochre).await;
+    let proxy = proxy.unwrap();
+    with_limit("first sync", client.synced()).await;
+    proxy.muted.store(true, Ordering::SeqCst);
+    let call = send(&client, &thread, "once");
+    until_sent(&ochre, &thread, 1).await;
+    // The owner restarts: the same data, another process.
+    proxy.target.store(serve(&ochre).await, Ordering::SeqCst);
+    proxy.cut();
+    proxy.muted.store(false, Ordering::SeqCst);
+    let answer = with_limit("the answer", call).await.unwrap();
+    assert_eq!(answer, Err(ClientError::Closed));
+    assert_eq!(sent(&ochre, &thread), ["once"]);
+}
+
+/// Answers the host's jobs as a window with one page would, and keeps what was asked.
+fn run_jobs(client: &Client) -> Arc<std::sync::Mutex<Vec<ochre_wire::host_jobs::Call>>> {
+    use ochre_wire::host_jobs::Call;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (client, kept, mut updates) = (client.clone(), seen.clone(), client.listen());
+    tokio::spawn(async move {
+        while let Ok(update) = updates.recv().await {
+            let ClientUpdate::HostJob { id, call } = update else {
+                continue;
+            };
+            let answer = match &*call {
+                Call::Cdp { method, .. } => Err(format!("{method}: no page")),
+                _ => Ok(serde_json::Value::Null),
+            };
+            kept.lock().unwrap().push(*call);
+            client.host_answer(id, answer);
+        }
+    });
+    seen
+}
+
+/// Waits for the host's side of a claim, which nothing announces.
+async fn until_true(what: &str, ready: impl Fn() -> bool) {
+    with_limit(what, async {
+        while !ready() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_has_its_roles_back_after_a_reconnect() {
+    use ochre_wire::host_jobs::{Call, Role};
+    let (_home, ochre) = engine().await;
+    let (window, proxy) = client(Link::Ws, &ochre).await;
+    let proxy = proxy.unwrap();
+    with_limit("first sync", window.synced()).await;
+    let seen = run_jobs(&window);
+    for role in [Role::Preview, Role::Html] {
+        with_limit("claim", window.host_claim(role)).await.unwrap();
+    }
+    let thread = ThreadId::new();
+    let tab = {
+        let (window, thread) = (window.clone(), thread.clone());
+        tokio::task::spawn_blocking(move || window.preview_open(&thread, Some("localhost:1"), None))
+            .await
+            .unwrap()
+            .unwrap()
+            .tab_id
+    };
+    window.host_shown(vec![tab.clone()]);
+    until_true("the shown tab", || {
+        ochre.preview_host().is_some_and(|h| h.is_shown(&tab))
+    })
+    .await;
+    let attached = || {
+        let seen = seen.lock().unwrap();
+        seen.iter()
+            .filter(|c| matches!(c, Call::Attach { .. }))
+            .count()
+    };
+    let look = || {
+        let mut request = ochre_engine::automation::Request::new(
+            thread.clone(),
+            ochre_engine::automation::Op::Snapshot,
+            json!({}),
+        );
+        request.tab_id = Some(tab.clone());
+        ochre.preview_automation(request)
+    };
+    let _ = with_limit("a look at the page", look()).await;
+    assert_eq!(attached(), 1);
+
+    let (preview, html) = (ochre.preview_host().unwrap(), ochre.html_host().unwrap());
+    proxy.cut();
+    until_true("both roles again", || {
+        ochre
+            .preview_host()
+            .is_some_and(|h| !Arc::ptr_eq(&h, &preview) && h.is_shown(&tab))
+            && ochre.html_host().is_some_and(|h| !Arc::ptr_eq(&h, &html))
+    })
+    .await;
+    // The page is reached through the new connection, not through the dead one.
+    let _ = with_limit("another look", look()).await;
+    assert_eq!(attached(), 2);
+
+    // A released role is not claimed again.
+    window.host_release(Role::Preview);
+    until_true("the release", || ochre.preview_host().is_none()).await;
+    let html = ochre.html_host().unwrap();
+    proxy.cut();
+    until_true("the html role again", || {
+        ochre.html_host().is_some_and(|h| !Arc::ptr_eq(&h, &html))
+    })
+    .await;
+    assert!(ochre.preview_host().is_none());
+}
+
+#[tokio::test]
+async fn a_reconnect_does_not_take_a_role_from_another_window_or_claim_one_for_a_page() {
+    use ochre_wire::host_jobs::Role;
+    let (_home, ochre) = engine().await;
+    let (older, older_proxy) = client(Link::Ws, &ochre).await;
+    let older_proxy = older_proxy.unwrap();
+    let (newer, _newer_proxy) = client(Link::Ws, &ochre).await;
+    // A browser page holds no web views, so it never asked for a role.
+    let (page, page_proxy) = client(Link::Ws, &ochre).await;
+    let page_proxy = page_proxy.unwrap();
+    for client in [&older, &newer, &page] {
+        with_limit("first sync", client.synced()).await;
+    }
+    with_limit("claim", older.host_claim(Role::Html))
+        .await
+        .unwrap();
+    with_limit("claim", older.host_claim(Role::Preview))
+        .await
+        .unwrap();
+    with_limit("claim", newer.host_claim(Role::Preview))
+        .await
+        .unwrap();
+    let (preview, html) = (ochre.preview_host().unwrap(), ochre.html_host().unwrap());
+    page_proxy.cut();
+    older_proxy.cut();
+    until_true("the older window's own role", || {
+        ochre.html_host().is_some_and(|h| !Arc::ptr_eq(&h, &html))
+    })
+    .await;
+    for (client, name) in [(&older, "older"), (&page, "page")] {
+        state_is(client, name, ConnectionState::is_connected).await;
+        with_limit(name, client.call::<method::Ping>(Empty {}))
+            .await
+            .unwrap();
+    }
+    assert!(ochre.preview_host_is(&preview));
+    drop((older, older_proxy));
+    until_true("nobody renders pages", || ochre.html_host().is_none()).await;
 }

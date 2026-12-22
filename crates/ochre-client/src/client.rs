@@ -1,7 +1,9 @@
 use crate::link::{ConnectionState, Link};
 use crate::spawner::Spawner;
 use crate::update::ClientUpdate;
+use ochre_core::time::Instant;
 use ochre_core::{Project, Request, ThreadId};
+use ochre_wire::request_key;
 use ochre_wire::{
     ClientMessage, Method, Push, Replica, Reread, ServerMessage, Slices, ThreadSummary, ThreadView,
     WireError, keybindings::Keybindings, policy::ManagedPolicy, settings::Settings, themes::Theme,
@@ -37,6 +39,14 @@ pub enum ClientError {
 
 type Pending = Mutex<HashMap<u64, oneshot::Sender<Result<Value, WireError>>>>;
 
+/// A request with a key that has no answer yet ([`request_key`]).
+struct Keyed {
+    message: ClientMessage,
+    asked: Instant,
+    /// The connection dropped after it left: it is asked again on the next one.
+    interrupted: bool,
+}
+
 /// Who hears the steps of a request that is still running.
 type Progress = Mutex<HashMap<u64, Arc<dyn Fn(Value) + Send + Sync>>>;
 
@@ -44,6 +54,7 @@ pub(crate) struct Inner {
     outgoing: mpsc::UnboundedSender<ClientMessage>,
     next_id: AtomicU64,
     pending: Pending,
+    keyed: Mutex<HashMap<u64, Keyed>>,
     progress: Progress,
     updates: broadcast::Sender<ClientUpdate>,
     hello: watch::Sender<Option<Arc<ServerMessage>>>,
@@ -64,6 +75,7 @@ pub(crate) struct Inner {
     /// The managed policy rebuilt from the slice.
     policy: Mutex<Arc<ManagedPolicy>>,
     topics: Mutex<Topics>,
+    pub(crate) roles: crate::host::Roles,
     /// The model lists whose probe this client asked for since the lists were last read.
     probing: Mutex<std::collections::HashSet<(ochre_core::ProviderKind, Option<String>)>>,
     /// Whether this client asked the host to probe for the catalog since the slices were read.
@@ -109,7 +121,7 @@ pub struct Client {
 impl ClientError {
     /// A transport answers the calls a dropped socket left with this code.
     fn from_wire(error: WireError) -> Self {
-        if error.code == ochre_wire::DISCONNECTED {
+        if error.code == ochre_wire::DISCONNECTED || error.code == ochre_wire::INTERRUPTED {
             Self::Closed
         } else {
             Self::Wire(error)
@@ -142,6 +154,7 @@ impl Client {
             outgoing: link.outgoing,
             next_id: AtomicU64::new(1),
             pending: Mutex::default(),
+            keyed: Mutex::default(),
             progress: Mutex::default(),
             updates: broadcast::channel(FEED).0,
             hello: watch::channel(None).0,
@@ -156,6 +169,7 @@ impl Client {
             themes: Mutex::default(),
             policy: Mutex::default(),
             topics: Mutex::default(),
+            roles: Default::default(),
             probing: Mutex::default(),
             catalog_asked: AtomicBool::new(false),
             spawner: runtime.clone(),
@@ -183,6 +197,9 @@ impl Client {
                         let Some(inner) = reader.upgrade() else { break };
                         if crate::trace::enabled() {
                             crate::trace::mark(&format!("connection {state:?}"));
+                        }
+                        if state.is_final() {
+                            inner.give_up_keyed();
                         }
                         inner.announce(ClientUpdate::Connection(state));
                     }
@@ -322,6 +339,7 @@ impl Client {
             id,
             method: method.to_owned(),
             params,
+            key: None,
         });
         if let Err(error) = sent {
             self.inner.take(id);
@@ -344,6 +362,8 @@ impl Client {
         self.send_request(method, params, None).await
     }
 
+    /// A request that creates or sends something carries a key: when the connection drops before
+    /// the answer, it is asked again on the next connection and the host does the work once.
     async fn send_request(
         &self,
         method: &str,
@@ -364,22 +384,31 @@ impl Client {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, answer);
-        let sent = self.send(ClientMessage::Request {
+        // Nobody waits for the answer of a call that was dropped or timed out, so it must not be
+        // asked again either.
+        let _waiting = Waiting {
+            inner: &self.inner,
+            id,
+        };
+        let key = request_key::is_keyed(method).then(|| uuid::Uuid::new_v4().to_string());
+        let message = ClientMessage::Request {
             id,
             method: method.to_owned(),
             params,
-        });
-        if let Err(error) = sent {
-            self.inner.take(id);
-            return Err(error);
+            key: key.clone(),
+        };
+        if key.is_some() {
+            self.inner.keyed().insert(
+                id,
+                Keyed {
+                    message: message.clone(),
+                    asked: Instant::now(),
+                    interrupted: false,
+                },
+            );
         }
-        match self.wait(answered).await {
-            Err(error) => {
-                self.inner.take(id);
-                Err(error)
-            }
-            Ok(answer) => answer,
-        }
+        self.send(message)?;
+        self.wait(answered).await?
     }
 
     async fn wait(
@@ -784,6 +813,7 @@ impl Client {
             id,
             method: method.to_owned(),
             params: serde_json::json!({ "topic": topic }),
+            key: None,
         });
     }
 
@@ -975,8 +1005,97 @@ impl Drop for ThreadWatch {
     }
 }
 
+/// Forgets a request when its caller stops waiting for it.
+struct Waiting<'a> {
+    inner: &'a Inner,
+    id: u64,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.inner.take(self.id);
+    }
+}
+
 impl Inner {
+    fn keyed(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Keyed>> {
+        self.keyed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether a transport's failure of request `id` only puts it off until the next connection.
+    fn put_off(&self, id: u64, error: &WireError) -> bool {
+        let mut keyed = self.keyed();
+        let Some(request) = keyed.get_mut(&id) else {
+            return false;
+        };
+        // Asked again just as the connection dropped once more: it still may have run before.
+        if error.code == ochre_wire::INTERRUPTED
+            || (error.code == ochre_wire::DISCONNECTED && request.interrupted)
+        {
+            request.interrupted = true;
+            return !self.connection.borrow().is_final();
+        }
+        false
+    }
+
+    /// Asks the interrupted requests again, if the host that got them first is the one that
+    /// answers now and still remembers their keys; the rest fail.
+    fn ask_again(&self, previous: Option<&ServerMessage>, now: &ServerMessage) {
+        let same = match (previous, now) {
+            (
+                Some(ServerMessage::Hello {
+                    host_id: before, ..
+                }),
+                ServerMessage::Hello {
+                    host_id, features, ..
+                },
+            ) => before == host_id && features.iter().any(|f| f == request_key::FEATURE),
+            _ => false,
+        };
+        let mut again: Vec<(u64, Option<ClientMessage>)> = self
+            .keyed()
+            .iter()
+            .filter(|(_, r)| r.interrupted)
+            .map(|(id, r)| {
+                let known = same && r.asked.elapsed() < request_key::ASK_AGAIN_WITHIN;
+                (*id, known.then(|| r.message.clone()))
+            })
+            .collect();
+        again.sort_by_key(|(id, _)| *id);
+        for (id, message) in again {
+            match message {
+                Some(message) => {
+                    let _ = self.outgoing.send(message);
+                }
+                None => self.interrupt(id),
+            }
+        }
+    }
+
+    /// No connection will come by itself: the requests that waited for one fail.
+    fn give_up_keyed(&self) {
+        let waiting: Vec<u64> = self
+            .keyed()
+            .iter()
+            .filter(|(_, r)| r.interrupted)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in waiting {
+            self.interrupt(id);
+        }
+    }
+
+    fn interrupt(&self, id: u64) {
+        if let Some(waiting) = self.take(id) {
+            let _ = waiting.send(Err(WireError::new(
+                ochre_wire::INTERRUPTED,
+                "the connection to the host was lost",
+            )));
+        }
+    }
+
     fn take(&self, id: u64) -> Option<oneshot::Sender<Result<Value, WireError>>> {
+        self.keyed().remove(&id);
         self.progress
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1005,6 +1124,9 @@ impl Inner {
                     // The host sent every event up to `seq` before this answer.
                     let mut replica = self.replica.lock().unwrap_or_else(|e| e.into_inner());
                     replica.seq = replica.seq.max(*seq);
+                }
+                if error.as_ref().is_some_and(|e| self.put_off(*id, e)) {
+                    return;
                 }
                 if let Some(waiting) = self.take(*id) {
                     let _ = waiting.send(match error {
@@ -1087,9 +1209,12 @@ impl Inner {
                 .outgoing
                 .send(ClientMessage::SubscribeThread { thread_id, since });
         }
+        // After the subscription, so the events a repeated answer names are sent before it.
+        self.ask_again(previous, now);
         let client = Client {
             inner: self.clone(),
         };
+        client.claim_again();
         let topics: Vec<String> = self
             .topics
             .lock()

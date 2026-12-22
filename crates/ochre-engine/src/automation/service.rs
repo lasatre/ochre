@@ -248,11 +248,16 @@ pub fn resolve_navigation_url(input: &Value) -> Result<String, AutomationError> 
 }
 
 impl PreviewAutomation {
+    /// The pages are reached through the window that shows them, so a change of window drops
+    /// their links; the next tool call connects through the new one.
     pub fn set_host(&self, host: Option<Arc<dyn PreviewHost>>) {
         *lock(&self.host) = host;
+        for tab in lock(&self.tabs).values() {
+            *lock(&tab.link) = None;
+        }
     }
 
-    fn host(&self) -> Option<Arc<dyn PreviewHost>> {
+    pub fn host(&self) -> Option<Arc<dyn PreviewHost>> {
         lock(&self.host).clone()
     }
 

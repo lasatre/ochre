@@ -6,18 +6,92 @@ use crate::client::{Client, ClientError};
 use ochre_wire::host_jobs::{JobResult, LinkEvent, ProxyNote, Role, RoleParams, Shown};
 use ochre_wire::method;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+/// The roles this window claimed. A claim belongs to its socket, so each new connection claims
+/// them again; a window that never claimed (a browser page) has none to claim.
+pub(crate) struct Roles {
+    window: String,
+    /// By role, whether the host ever granted it.
+    claimed: Mutex<HashMap<Role, bool>>,
+    /// The tabs last reported as shown.
+    shown: Mutex<Vec<String>>,
+}
+
+impl Default for Roles {
+    fn default() -> Self {
+        Self {
+            window: uuid::Uuid::new_v4().to_string(),
+            claimed: Mutex::default(),
+            shown: Mutex::default(),
+        }
+    }
+}
 
 impl Client {
     /// Takes the role from whoever holds it; the host then sends this window its jobs
-    /// (`ClientUpdate::HostJob`). Claim again after the connection came back.
+    /// (`ClientUpdate::HostJob`). The client claims it again whenever the connection comes back,
+    /// until it is released.
     pub async fn host_claim(&self, role: Role) -> Result<(), ClientError> {
-        self.call::<method::HostClaim>(RoleParams { role })
-            .await
-            .map(|_| ())
+        self.claimed().entry(role).or_default();
+        self.claim(role, false).await
+    }
+
+    async fn claim(&self, role: Role, again: bool) -> Result<(), ClientError> {
+        let window = self.inner.roles.window.clone();
+        self.call::<method::HostClaim>(RoleParams {
+            role,
+            window,
+            again,
+        })
+        .await?;
+        if let Some(granted) = self.claimed().get_mut(&role) {
+            *granted = true;
+        }
+        Ok(())
+    }
+
+    fn claimed(&self) -> std::sync::MutexGuard<'_, HashMap<Role, bool>> {
+        self.inner
+            .roles
+            .claimed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A new connection: the host forgot this window's roles and shown tabs with the old one.
+    pub(crate) fn claim_again(&self) {
+        let roles: Vec<(Role, bool)> = self.claimed().iter().map(|(r, g)| (*r, *g)).collect();
+        if roles.is_empty() {
+            return;
+        }
+        let client = self.clone();
+        self.spawn(async move {
+            for (role, granted) in roles {
+                if let Err(error) = client.claim(role, granted).await {
+                    tracing::warn!(?role, %error, "could not claim the role again");
+                }
+            }
+            let shown = client
+                .inner
+                .roles
+                .shown
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            client.host_shown(shown);
+        });
     }
 
     pub fn host_release(&self, role: Role) {
-        self.enqueue_on(true, "host_release", &RoleParams { role }, None);
+        self.claimed().remove(&role);
+        let params = RoleParams {
+            role,
+            window: self.inner.roles.window.clone(),
+            again: false,
+        };
+        self.enqueue_on(true, "host_release", &params, None);
     }
 
     /// How job `id` ended.
@@ -45,6 +119,12 @@ impl Client {
 
     /// The tabs this window shows now.
     pub fn host_shown(&self, tabs: Vec<String>) {
+        self.inner
+            .roles
+            .shown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone_from(&tabs);
         self.enqueue_on(true, "host_shown", &Shown { tabs }, None);
     }
 

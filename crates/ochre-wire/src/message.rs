@@ -32,6 +32,9 @@ pub enum ClientMessage {
         method: String,
         #[serde(default)]
         params: Value,
+        /// The same for every time this one request is asked ([`crate::request_key`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
     },
 }
 
@@ -42,7 +45,8 @@ pub enum ServerMessage {
     /// First message on every socket.
     Hello {
         protocol: u32,
-        /// This machine's Ochre, the same across restarts.
+        /// The owner process, another after every restart: what it keeps in memory (the answers
+        /// to keyed requests) is there only while this stays the same.
         host_id: String,
         /// This data folder; seqs are only comparable within one.
         home_id: String,
@@ -199,8 +203,12 @@ pub struct WireError {
     pub data: Option<Value>,
 }
 
-/// The code a transport gives the calls a dropped connection left unanswered.
+/// The code a transport gives the calls made while there is no connection.
 pub const DISCONNECTED: &str = "disconnected";
+
+/// The code a transport gives a call that had left when the connection dropped: the host may or
+/// may not have carried it out ([`DISCONNECTED`] calls never left).
+pub const INTERRUPTED: &str = "interrupted";
 
 impl WireError {
     pub fn new(code: &str, message: impl Into<String>) -> Self {

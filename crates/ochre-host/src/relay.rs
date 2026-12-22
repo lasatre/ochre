@@ -10,7 +10,9 @@ use ochre_engine::Ochre;
 use ochre_engine::automation::{BoxFut, CdpEvent, PageLink, PreviewHost};
 use ochre_engine::html_render::HtmlHost;
 use ochre_engine::html_render::theme::{Theme, default_theme};
-use ochre_wire::host_jobs::{CAPTURE_LINK, Call, JobResult, LinkEvent, ProxyNote, Role, Shown};
+use ochre_wire::host_jobs::{
+    CAPTURE_LINK, Call, JobResult, LinkEvent, ProxyNote, Role, RoleParams, Shown,
+};
 use ochre_wire::preview::Viewport;
 use ochre_wire::{Push, ServerMessage};
 use serde_json::Value;
@@ -29,6 +31,8 @@ type Answer = oneshot::Sender<Result<Value, String>>;
 
 /// The jobs one window owes the host, the pages it has attached and what it reported.
 pub struct Relay {
+    /// The window's name for itself, the same on every socket it opens.
+    window: String,
     out: mpsc::Sender<ServerMessage>,
     next: AtomicU64,
     pending: Mutex<HashMap<u64, Answer>>,
@@ -39,8 +43,9 @@ pub struct Relay {
 }
 
 impl Relay {
-    fn new(out: mpsc::Sender<ServerMessage>) -> Arc<Self> {
+    fn new(out: mpsc::Sender<ServerMessage>, window: String) -> Arc<Self> {
         Arc::new(Self {
+            window,
             out,
             next: AtomicU64::new(1),
             pending: Mutex::default(),
@@ -156,6 +161,10 @@ impl PageLink for RemoteLink {
 pub struct RemotePreviewHost(Arc<Relay>);
 
 impl PreviewHost for RemotePreviewHost {
+    fn window(&self) -> &str {
+        &self.0.window
+    }
+
     fn open_tab(
         &self,
         thread: &ThreadId,
@@ -253,6 +262,10 @@ impl PreviewHost for RemotePreviewHost {
 pub struct RemoteHtmlHost(Arc<Relay>);
 
 impl HtmlHost for RemoteHtmlHost {
+    fn window(&self) -> &str {
+        &self.0.window
+    }
+
     fn capture_link(&self) -> BoxFut<'_, Result<Arc<dyn PageLink>, String>> {
         Box::pin(async move {
             self.0.job(Call::CaptureLink).await?;
@@ -311,12 +324,39 @@ impl Claims {
         lock(&self.state).relay.clone()
     }
 
-    /// This window takes the role, whoever had it.
-    pub fn claim(&self, role: Role) {
+    /// This window takes the role, whoever had it. One that lost its connection asks `again`:
+    /// it gets the role back when nobody holds it or its own dead socket still does, never from
+    /// another window that claimed it meanwhile.
+    pub fn claim(&self, claim: RoleParams) {
+        let RoleParams {
+            role,
+            window,
+            again,
+        } = claim;
         let mut state = lock(&self.state);
+        let holder = match role {
+            Role::Preview => self.ochre.preview_host().map(|h| h.window().to_owned()),
+            Role::Html => self.ochre.html_host().map(|h| h.window().to_owned()),
+        };
+        let mine = match role {
+            Role::Preview => state
+                .preview
+                .as_ref()
+                .is_some_and(|h| self.ochre.preview_host_is(h)),
+            Role::Html => state
+                .html
+                .as_ref()
+                .is_some_and(|h| self.ochre.html_host_is(h)),
+        };
+        if mine {
+            return;
+        }
+        if again && holder.is_some_and(|holder| holder.is_empty() || holder != window) {
+            return;
+        }
         let relay = state
             .relay
-            .get_or_insert_with(|| Relay::new(self.out.clone()))
+            .get_or_insert_with(|| Relay::new(self.out.clone(), window))
             .clone();
         match role {
             Role::Preview => {

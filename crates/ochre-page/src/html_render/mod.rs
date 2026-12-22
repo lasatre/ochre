@@ -20,6 +20,10 @@ use theme::Theme;
 
 /// The window's side of the capture view: one hidden web view that renders every page.
 pub trait HtmlHost: Send + Sync {
+    /// Names the window behind this host across its connections; empty when it has no name.
+    fn window(&self) -> &str {
+        ""
+    }
     /// The protocol link to the capture view, which the window makes on first use.
     fn capture_link(&self) -> BoxFut<'_, Result<Arc<dyn PageLink>, String>>;
     /// Closes the capture view (it is made again on next use).

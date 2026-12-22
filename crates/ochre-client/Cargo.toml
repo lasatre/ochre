@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 tokio = { version = "1", default-features = false, features = ["sync", "rt", "macros"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

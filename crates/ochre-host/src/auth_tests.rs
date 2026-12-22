@@ -526,6 +526,7 @@ async fn wire_access_methods_need_the_admin_scope() {
                 id: 1,
                 method: method.into(),
                 params,
+                key: None,
             })
             .await;
         match rx.recv().await.unwrap() {
@@ -584,6 +585,7 @@ async fn the_owner_scope_is_held_by_the_owner_alone_and_cannot_be_handed_out() {
                 id: 1,
                 method: method.into(),
                 params,
+                key: None,
             })
             .await;
         match rx.recv().await.unwrap() {

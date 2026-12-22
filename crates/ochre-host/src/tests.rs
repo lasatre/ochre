@@ -436,12 +436,18 @@ async fn a_state_changing_answer_names_the_log_head_it_left() {
     let p = project(&ochre, "one").await;
     let t = thread(&ochre, &p).await;
     let (mut s, mut rx) = session(&ochre, Scopes::owner());
+    let mut updates = ochre.subscribe();
+    s.client_message(ClientMessage::Subscribe { since: None })
+        .await;
     s.client_message(ClientMessage::Request {
         id: 1,
         method: "dispatch".into(),
         params: json!({ "command": Command::DeleteThread { thread_id: t } }),
+        key: None,
     })
     .await;
+    while !matches!(updates.recv().await, Ok(Update::Committed(_))) {}
+    s.drain().await;
     let ServerMessage::Response { seq, error, .. } = answer(&mut rx).await else {
         panic!("a response");
     };
@@ -451,6 +457,7 @@ async fn a_state_changing_answer_names_the_log_head_it_left() {
         id: 2,
         method: "ping".into(),
         params: Value::Null,
+        key: None,
     })
     .await;
     let ServerMessage::Response { seq, .. } = answer(&mut rx).await else {
@@ -525,6 +532,7 @@ fn request(id: u64, method: &str, params: Value) -> ClientMessage {
         id,
         method: method.into(),
         params,
+        key: None,
     }
 }
 
@@ -939,8 +947,18 @@ async fn the_hello_is_the_same_on_both_links() {
     let (_home, ochre) = engine().await;
     let (socket_side, _rx) = session(&ochre, Scopes::owner());
     let client = local_client(&ochre, Scopes::owner()).await;
+    // Only the id differs: each keeps its own answers to keyed requests here.
+    let same = |hello: &ServerMessage| match hello.clone() {
+        ServerMessage::Hello {
+            protocol,
+            home_id,
+            features,
+            ..
+        } => (protocol, home_id, features),
+        other => panic!("{other:?}"),
+    };
     let hello = client.hello().await.unwrap();
-    assert_eq!(*hello, socket_side.hello());
+    assert_eq!(same(&hello), same(&socket_side.hello()));
 }
 
 #[tokio::test]
@@ -2889,6 +2907,14 @@ async fn pages_pictures_and_recordings_are_wire_methods_that_fail_without_a_wind
     assert!(none.is_null());
 }
 
+fn claim(role: ochre_wire::host_jobs::Role) -> ochre_wire::host_jobs::RoleParams {
+    ochre_wire::host_jobs::RoleParams {
+        role,
+        window: String::new(),
+        again: false,
+    }
+}
+
 /// Answers every job the host pushes to a claimant: tabs are named `tab_1`, pages answer commands
 /// with an error, the rest with nothing. The calls it saw are collected as it goes.
 type Seen = std::sync::Arc<std::sync::Mutex<Vec<ochre_wire::host_jobs::Call>>>;
@@ -2955,7 +2981,7 @@ async fn a_claiming_window_runs_the_agent_browser_tools_and_closing_it_fails_the
     // A window claims the role and the tool's calls reach it.
     let (out, rx) = mpsc::channel(32);
     let claims = std::sync::Arc::new(crate::relay::Claims::new(ochre.clone(), out));
-    claims.claim(Role::Preview);
+    claims.claim(claim(Role::Preview));
     let (served, seen) = serve_jobs(&claims, rx);
     let opened = open(ochre.clone(), thread.clone()).await;
     assert!(opened.is_ok(), "{opened:?}");
@@ -2963,7 +2989,7 @@ async fn a_claiming_window_runs_the_agent_browser_tools_and_closing_it_fails_the
     // A second window that claims takes over; the first one's tools no longer reach it.
     let (out2, rx2) = mpsc::channel(32);
     let second = std::sync::Arc::new(crate::relay::Claims::new(ochre.clone(), out2));
-    second.claim(Role::Preview);
+    second.claim(claim(Role::Preview));
     let (served2, seen2) = serve_jobs(&second, rx2);
     let opened = open(ochre.clone(), thread.clone()).await;
     assert!(opened.is_ok(), "{opened:?}");
@@ -2983,7 +3009,7 @@ async fn a_claiming_window_runs_the_agent_browser_tools_and_closing_it_fails_the
     // A job that is waiting when the window goes away fails with the closed message.
     let (out3, mut rx3) = mpsc::channel(32);
     let third = std::sync::Arc::new(crate::relay::Claims::new(ochre.clone(), out3));
-    third.claim(Role::Preview);
+    third.claim(claim(Role::Preview));
     let waiting = tokio::spawn({
         let (ochre, thread) = (ochre.clone(), thread.clone());
         async move { open(ochre, thread).await }

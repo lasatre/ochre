@@ -195,6 +195,7 @@ impl Socket for Browser {
             id: PING_BASE + self.next_ping,
             method: "ping".to_owned(),
             params: serde_json::json!({}),
+            key: None,
         };
         let text = serde_json::to_string(&ping).map_err(|e| e.to_string())?;
         self.send(text).await

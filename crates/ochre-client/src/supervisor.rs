@@ -7,7 +7,7 @@
 
 use crate::{ConnectionState, LinkEnd};
 use ochre_core::marker::{MaybeSend, MaybeSync};
-use ochre_wire::{ClientMessage, DISCONNECTED, PROTOCOL, ServerMessage, WireError};
+use ochre_wire::{ClientMessage, DISCONNECTED, INTERRUPTED, PROTOCOL, ServerMessage, WireError};
 use std::collections::HashSet;
 use std::future::Future;
 use std::time::Duration;
@@ -141,7 +141,7 @@ impl Ends<'_> {
             return true;
         }
         match message {
-            ClientMessage::Request { id, .. } => self.fail(id).await,
+            ClientMessage::Request { id, .. } => self.fail(id, DISCONNECTED).await,
             _ => true,
         }
     }
@@ -156,8 +156,8 @@ impl Ends<'_> {
         true
     }
 
-    async fn fail(&self, id: u64) -> bool {
-        let error = WireError::new(DISCONNECTED, "the connection to the host is down");
+    async fn fail(&self, id: u64, code: &str) -> bool {
+        let error = WireError::new(code, "the connection to the host is down");
         self.end
             .outgoing
             .send(ServerMessage::err(id, error))
@@ -431,7 +431,7 @@ async fn pump<S: Socket, C: Clock>(
         }
     };
     for id in inflight {
-        if !ends.fail(id).await {
+        if !ends.fail(id, INTERRUPTED).await {
             return None;
         }
     }
@@ -711,7 +711,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn calls_in_flight_when_the_socket_ends_fail_as_disconnected() {
+    async fn calls_in_flight_when_the_socket_ends_fail_as_interrupted() {
         let (fake, mut peer) = socket();
         let mut run = run(vec![Step::Socket(fake)]);
         peer.host.send(hello(PROTOCOL)).expect("send");
@@ -722,11 +722,15 @@ mod tests {
                 id: 7,
                 method: "ping".to_owned(),
                 params: serde_json::Value::Null,
+                key: None,
             })
             .expect("send");
         assert!(peer.sent.recv().await.is_some());
         peer.host.send(Frame::Closed).expect("close");
         let answer = run.link.incoming.recv().await.expect("failure");
-        assert!(matches!(answer, ServerMessage::Response { id: 7, .. }));
+        assert!(matches!(
+            answer,
+            ServerMessage::Response { id: 7, error: Some(e), .. } if e.code == INTERRUPTED
+        ));
     }
 }

@@ -55,6 +55,7 @@ pub mod read_aloud;
 pub mod reclaim;
 pub mod recording;
 mod replica;
+pub mod request_key;
 pub mod review_guide;
 pub mod scheduled;
 pub mod scm_hosts;
