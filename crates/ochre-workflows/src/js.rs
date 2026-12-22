@@ -60,8 +60,12 @@ pub struct DriveEnd {
     pub cancelled: bool,
 }
 
+/// The local files a load imported, each as it was asked for, readable or not.
+type Imports = Arc<Mutex<Vec<PathBuf>>>;
+
 struct Files {
     root: PathBuf,
+    imports: Imports,
 }
 
 fn norm(path: &Path) -> String {
@@ -111,6 +115,10 @@ impl Loader for Files {
         _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
     ) -> rquickjs::Result<Module<'js, Declared>> {
         let fail = |why: String| rquickjs::Error::new_loading_message(name, why);
+        self.imports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(PathBuf::from(name));
         let text = std::fs::read_to_string(name).map_err(|e| fail(e.to_string()))?;
         let js = if name.ends_with(".ts") {
             strip_types(name, &text).map_err(fail)?
@@ -143,18 +151,16 @@ fn boot(
     root: &Path,
     host: Box<dyn Host>,
     cancel: Arc<AtomicBool>,
+    imports: &Imports,
 ) -> Result<(Runtime, Context), String> {
     let rt = Runtime::new().map_err(|e| e.to_string())?;
     rt.set_memory_limit(512 << 20);
     rt.set_max_stack_size(8 << 20);
-    rt.set_loader(
-        Files {
-            root: root.to_path_buf(),
-        },
-        Files {
-            root: root.to_path_buf(),
-        },
-    );
+    let files = || Files {
+        root: root.to_path_buf(),
+        imports: imports.clone(),
+    };
+    rt.set_loader(files(), files());
     let flag = cancel.clone();
     rt.set_interrupt_handler(Some(Box::new(move || flag.load(Ordering::Relaxed))));
     let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
@@ -203,11 +209,28 @@ fn load_entry(ctx: &Ctx<'_>, entry: &Path, js: &str) -> Result<(), String> {
     promise.finish::<()>().map_err(|e| caught(ctx, e))
 }
 
-/// The workflows a file defines, found by running its top level once.
-pub fn definitions(root: &Path, entry: &Path, source: &str) -> Result<Vec<DefMeta>, String> {
+/// The workflows a file defines, found by running its top level once, and the local files that
+/// imported (also when it failed).
+pub fn definitions(
+    root: &Path,
+    entry: &Path,
+    source: &str,
+) -> (Result<Vec<DefMeta>, String>, Vec<PathBuf>) {
+    let imports = Imports::default();
+    let found = definitions_in(root, entry, source, &imports);
+    let read = std::mem::take(&mut *imports.lock().unwrap_or_else(|e| e.into_inner()));
+    (found, read)
+}
+
+fn definitions_in(
+    root: &Path,
+    entry: &Path,
+    source: &str,
+    imports: &Imports,
+) -> Result<Vec<DefMeta>, String> {
     let js = strip_types(&norm(entry), source)?;
     let cancel = Arc::new(AtomicBool::new(false));
-    let (rt, ctx) = boot(root, Box::new(Inert), cancel)?;
+    let (rt, ctx) = boot(root, Box::new(Inert), cancel, imports)?;
     let out = ctx.with(|ctx| -> Result<Vec<DefMeta>, String> {
         load_entry(&ctx, entry, &js)?;
         let meta: String = ctx.eval("__meta()").map_err(|e| caught(&ctx, e))?;
@@ -229,7 +252,12 @@ pub fn webhook_key(
     request: &Value,
 ) -> Result<Option<String>, String> {
     let js = strip_types(&norm(entry), source)?;
-    let (_rt, ctx) = boot(root, Box::new(Inert), Arc::new(AtomicBool::new(false)))?;
+    let (_rt, ctx) = boot(
+        root,
+        Box::new(Inert),
+        Arc::new(AtomicBool::new(false)),
+        &Imports::default(),
+    )?;
     ctx.with(|ctx| {
         load_entry(&ctx, entry, &js)?;
         let args = json!([workflow, version, hook, request]).to_string();
@@ -258,7 +286,7 @@ pub fn drive(
     cancel: Arc<AtomicBool>,
 ) -> Result<DriveEnd, String> {
     let js = strip_types(&norm(entry), source)?;
-    let (rt, ctx) = boot(root, host, cancel.clone())?;
+    let (rt, ctx) = boot(root, host, cancel.clone(), &Imports::default())?;
     let out = ctx.with(|ctx| -> Result<DriveEnd, String> {
         load_entry(&ctx, entry, &js)?;
         let start = format!(

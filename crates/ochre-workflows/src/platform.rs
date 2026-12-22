@@ -92,6 +92,8 @@ pub struct FakePlatform {
     pub forge_calls: Mutex<Vec<(String, Value)>>,
     pub forge_answers: Mutex<BTreeMap<String, Value>>,
     pub start_error: Mutex<Option<StartError>>,
+    /// Runs once while the next agent is starting.
+    pub on_start: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     pub changes: AtomicI64,
 }
 
@@ -138,6 +140,14 @@ impl Platform for FakePlatform {
             .clone()
         {
             return Err(e);
+        }
+        let during = self
+            .on_start
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(during) = during {
+            during();
         }
         let mut started = self.started.lock().unwrap_or_else(|e| e.into_inner());
         started.push(request.clone());

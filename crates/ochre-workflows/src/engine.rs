@@ -24,6 +24,9 @@ pub const OFF_MESSAGE: &str = "Workflows are off. Turn them on in Settings → L
 const MAX_DRIVES: usize = 6;
 /// T3 sweeps for paused runs every 15 s, so a shorter `resumeAfter` rests that long.
 const MIN_RESUME_MS: u64 = 15_000;
+const DAY_MS: i64 = 24 * 3_600_000;
+/// How far a host's clock may be behind this one.
+const CLOCK_SLACK_MS: i64 = 5 * 60_000;
 const POLL_FORGE_MS: Millis = 60_000;
 const SIGNAL_TTL_MS: Millis = 7 * 24 * 3_600_000;
 const NO_CHECKS_AFTER_MS: Millis = 2 * 60_000;
@@ -39,8 +42,18 @@ fn s(e: impl std::fmt::Display) -> String {
 #[derive(Default)]
 struct FileDefs {
     source: String,
-    stamp: (i64, u64),
+    stamp: Stamp,
     metas: Vec<DefMeta>,
+}
+
+/// A file's version by its time and size; `None` when it cannot be read.
+type FileStamp = Option<(i64, u64)>;
+
+/// What a definitions file was loaded from: itself and the local files it imported.
+#[derive(Default)]
+struct Stamp {
+    file: FileStamp,
+    imports: Vec<(PathBuf, FileStamp)>,
 }
 
 #[derive(Default)]
@@ -48,7 +61,7 @@ struct Defs {
     files: BTreeMap<String, FileDefs>,
     errors: BTreeMap<String, String>,
     /// The version of a file that failed to load, so it is not tried again until it changes.
-    error_stamps: BTreeMap<String, (i64, u64)>,
+    error_stamps: BTreeMap<String, Stamp>,
 }
 
 impl Defs {
@@ -376,7 +389,7 @@ impl Engine {
                 "\"{file}\" is not a workflow file name. Use letters, digits, \"-\", \"_\" and \".\", ending in .ts."
             ));
         }
-        let metas = js::definitions(&self.core.root, &self.core.root.join(file), source)?;
+        let metas = js::definitions(&self.core.root, &self.core.root.join(file), source).0?;
         self.core.check_changes(file, &metas)?;
         Ok(metas
             .into_iter()
@@ -549,7 +562,7 @@ impl Core {
 
     // ---- definitions ---------------------------------------------------------------------------
 
-    fn stamp(path: &Path) -> Option<(i64, u64)> {
+    fn stamp(path: &Path) -> FileStamp {
         let m = std::fs::metadata(path).ok()?;
         let t = m
             .modified()
@@ -645,25 +658,49 @@ impl Core {
         }
         for name in valid {
             let path = self.root.join(name);
-            let Some(stamp) = Self::stamp(&path) else {
+            let file = Self::stamp(&path);
+            if file.is_none() {
                 continue;
+            }
+            let current = |known: &Stamp| {
+                known.file == file
+                    && known
+                        .imports
+                        .iter()
+                        .all(|(import, was)| Self::stamp(import) == *was)
             };
             let known = {
                 let defs = self.defs.lock().unwrap_or_else(|e| e.into_inner());
-                defs.files.get(name).map(|f| f.stamp) == Some(stamp)
-                    || defs.error_stamps.get(name) == Some(&stamp)
+                // The last try decides: a file that failed keeps its last good version in `files`.
+                match defs.error_stamps.get(name) {
+                    Some(failed) => current(failed),
+                    None => defs.files.get(name).is_some_and(|f| current(&f.stamp)),
+                }
             };
             if known {
                 continue;
             }
             changed = true;
+            let mut imports = Vec::new();
             let outcome = std::fs::read_to_string(&path)
                 .map_err(s)
                 .and_then(|source| {
-                    let metas = js::definitions(&self.root, &path, &source)?;
+                    let (metas, read) = js::definitions(&self.root, &path, &source);
+                    imports = read;
+                    let metas = metas?;
                     self.check_changes(name, &metas)?;
                     Ok((source, metas))
                 });
+            let stamp = Stamp {
+                file,
+                imports: imports
+                    .into_iter()
+                    .map(|import| {
+                        let stamp = Self::stamp(&import);
+                        (import, stamp)
+                    })
+                    .collect(),
+            };
             let mut defs = self.defs.lock().unwrap_or_else(|e| e.into_inner());
             match outcome {
                 Ok((source, metas)) => {
@@ -1366,11 +1403,13 @@ impl Core {
         {
             flag.store(true, Ordering::SeqCst);
         }
+        let mut stopped = Vec::new();
         for e in self.db.entries(id).map_err(s)? {
             match (e.kind.as_str(), e.status.as_str()) {
                 ("agent", "open" | "invalid" | "returned") => {
                     if let Some(t) = &e.thread {
                         self.platform.stop_agent(t);
+                        stopped.push(t.clone());
                     }
                 }
                 ("ask" | "wait", "open") => {
@@ -1407,6 +1446,15 @@ impl Core {
             reason
         };
         self.end_run(id, "cancelled", None, Some(reason));
+        // An agent whose thread was made since the look above; `stop_if_ended` has later ones.
+        for e in self.db.entries(id).map_err(s)? {
+            if let Some(t) = e.thread.as_deref().filter(|_| {
+                e.kind == "agent" && matches!(e.status.as_str(), "open" | "invalid" | "returned")
+            }) && !stopped.iter().any(|s| s == t)
+            {
+                self.platform.stop_agent(t);
+            }
+        }
         // A cancelled run's cleanup runs once nothing of it is in flight.
         Ok(())
     }
@@ -1843,6 +1891,13 @@ impl Core {
         }
     }
 
+    /// Stops an agent that was started or sent on while its run was being cancelled.
+    fn stop_if_ended(&self, run: &str, thread: &str) {
+        if self.db.run(run).ok().flatten().is_none_or(|r| r.is_ended()) {
+            self.platform.stop_agent(thread);
+        }
+    }
+
     fn advance_agent(&self, run: &Run, e: Entry) {
         let now = self.now();
         let mut extra = e.extra.clone();
@@ -1857,13 +1912,14 @@ impl Core {
                         &e.name,
                         EntryPatch {
                             status: Some("open".into()),
-                            thread: Some(thread),
+                            thread: Some(thread.clone()),
                             extra: Some(extra),
                             timeout_at: Some(timeout_ms.map(|t| now + t)),
                             ..Default::default()
                         },
                         now,
                     );
+                    self.stop_if_ended(&e.run_id, &thread);
                     self.platform.changed();
                 }
                 Err(StartError::Unavailable(m)) => {
@@ -2133,10 +2189,10 @@ impl Core {
                     }
                     Some(due) if now >= due => {
                         fire(due);
-                        // Downtime is one run, and the next is a whole interval from now.
-                        let _ = self
-                            .db
-                            .set_trigger_state(id, &json!({ "next": now + every }));
+                        // Downtime is one run, and the next is on the same beat: a sweep that
+                        // comes late does not push every later run back.
+                        let next = now + every - (now - due) % every;
+                        let _ = self.db.set_trigger_state(id, &json!({ "next": next }));
                     }
                     _ => {}
                 }
@@ -2152,8 +2208,11 @@ impl Core {
                             .collect()
                     })
                     .unwrap_or_default();
-                let offset = self.platform.utc_offset_secs(now);
-                let next_after = |t: Millis| schedule::next_daily(t, hour, minute, &days, offset);
+                let next_after = |t: Millis| {
+                    schedule::next_daily(t, hour, minute, &days, &|at| {
+                        self.platform.utc_offset_secs(at)
+                    })
+                };
                 match state.as_ref().and_then(|s| s["next"].as_i64()) {
                     None => {
                         if let Some(n) = next_after(now) {
@@ -2161,8 +2220,14 @@ impl Core {
                         }
                     }
                     Some(due) if now >= due => {
-                        if now - due <= schedule::MISSED_GRACE_MS {
-                            fire(due);
+                        // A missed time does not skip a later one this is still in time for.
+                        let slot = if now - due <= schedule::MISSED_GRACE_MS {
+                            Some(due)
+                        } else {
+                            next_after(now - schedule::MISSED_GRACE_MS - 1).filter(|at| *at <= now)
+                        };
+                        if let Some(slot) = slot {
+                            fire(slot);
                         }
                         if let Some(n) = next_after(now) {
                             let _ = self.db.set_trigger_state(id, &json!({ "next": n }));
@@ -2175,7 +2240,9 @@ impl Core {
         }
     }
 
-    /// New issues or pull requests since the workflow first loaded.
+    /// New issues or pull requests since the workflow first loaded. A listing holds the newest
+    /// 50, so an older one can come into view when others close: it has to be newer than the
+    /// first look too, by an issue's creation time or a pull request's number.
     fn poll_opened(&self, workflow: &str, trigger: &Value, id: &str, now: Millis) {
         {
             let mut polled = self.forge_polled.lock().unwrap_or_else(|e| e.into_inner());
@@ -2194,8 +2261,11 @@ impl Core {
         if let Some(q) = trigger["query"].as_str().filter(|q| !q.is_empty()) {
             args["query"] = json!(q);
         }
-        if issues && trigger["labels"].as_array().is_some_and(|l| !l.is_empty()) {
-            args["labels"] = trigger["labels"].clone();
+        if issues {
+            args["sort"] = json!("created");
+            if trigger["labels"].as_array().is_some_and(|l| !l.is_empty()) {
+                args["labels"] = trigger["labels"].clone();
+            }
         }
         let Ok(list) = self.platform.forge(op, &args) else {
             return;
@@ -2226,9 +2296,30 @@ impl Core {
         if state.is_none() {
             // Whatever is there when the workflow first loads starts nothing.
             let seen: Vec<String> = items.iter().map(key_of).collect();
-            let _ = self.db.set_trigger_state(id, &json!({ "seen": seen }));
+            let newest = items.iter().filter_map(|i| i["number"].as_u64()).max();
+            let _ = self
+                .db
+                .set_trigger_state(id, &json!({ "seen": seen, "since": now, "newest": newest }));
             return;
         }
+        let state = state.unwrap_or_default();
+        // A trigger saved before these marks: its newest known number, and the last day.
+        let since = state["since"].as_i64().unwrap_or(now - DAY_MS);
+        let newest = state["newest"].as_u64().or_else(|| {
+            seen.iter()
+                .filter_map(|key| key.rsplit_once('#')?.1.parse().ok())
+                .max()
+        });
+        let is_new = |item: &Value| {
+            if issues {
+                item["createdAt"]
+                    .as_str()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .is_none_or(|at| at.timestamp_millis() >= since - CLOCK_SLACK_MS)
+            } else {
+                newest.is_none_or(|n| item["number"].as_u64().is_none_or(|i| i > n))
+            }
+        };
         let mut fresh: Vec<&Value> = items
             .iter()
             .filter(|i| !seen.contains(&key_of(i)))
@@ -2237,6 +2328,9 @@ impl Core {
         for item in fresh {
             let key = key_of(item);
             seen.push(key.clone());
+            if !is_new(item) {
+                continue;
+            }
             let _ = self.start_run(
                 StartSpec {
                     workflow: workflow.to_owned(),
@@ -2252,7 +2346,10 @@ impl Core {
             let drop = seen.len() - 2000;
             seen.drain(..drop);
         }
-        let _ = self.db.set_trigger_state(id, &json!({ "seen": seen }));
+        let _ = self.db.set_trigger_state(
+            id,
+            &json!({ "seen": seen, "since": since, "newest": newest }),
+        );
     }
 
     // ---- hooks ---------------------------------------------------------------------------------

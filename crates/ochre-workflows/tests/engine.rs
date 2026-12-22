@@ -777,3 +777,320 @@ fn workflows_off_refuses() {
         .unwrap_err();
     assert!(err.starts_with("Workflows are off"), "{err}");
 }
+
+fn runs_of(h: &Harness, workflow: &str) -> Vec<ochre_workflows::db::Run> {
+    h.engine
+        .list(&RunFilter {
+            workflow: Some(workflow.into()),
+            ..Default::default()
+        })
+        .unwrap()
+}
+
+#[test]
+fn an_old_issue_that_is_commented_on_is_not_a_new_one() {
+    let h = Harness::new();
+    h.file(
+        "triage.ts",
+        r#"
+const { workflow, issues, Issue } = T3;
+workflow("triage", { version: 1, payload: Schema.Json, triggers: [issues.opened({ project: "/p" })] },
+  Effect.fn(function* (issue: { key: string }) { return issue.key; }));
+"#,
+    );
+    let issue = |n: i64, created: i64| {
+        json!({ "host": "github.com", "scope": "o/r", "key": n.to_string(),
+            "createdAt": chrono::DateTime::from_timestamp_millis(created).unwrap().to_rfc3339() })
+    };
+    let day = 24 * 3_600_000;
+    h.platform
+        .answer_forge("issues.list", json!([issue(80, T0 - day)]));
+    h.tick();
+    // Issue 3 was not among the newest 50; now it is listed.
+    h.platform.advance(61_000);
+    h.platform.answer_forge(
+        "issues.list",
+        json!([
+            issue(81, T0 + 30_000),
+            issue(3, T0 - 90 * day),
+            issue(80, T0 - day)
+        ]),
+    );
+    h.tick();
+    let results: Vec<_> = runs_of(&h, "triage")
+        .into_iter()
+        .filter_map(|r| r.result)
+        .collect();
+    assert_eq!(results, [json!("81")]);
+    let calls = h.platform.forge_calls.lock().unwrap().clone();
+    assert!(
+        calls
+            .iter()
+            .all(|(op, args)| op != "issues.list" || args["sort"] == "created"),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn an_old_pull_request_that_comes_into_view_is_not_a_new_one() {
+    let h = Harness::new();
+    h.file(
+        "prs.ts",
+        r#"
+const { workflow, pullRequests } = T3;
+workflow("review", { version: 1, payload: Schema.Json, triggers: [pullRequests.opened({ project: "/p" })] },
+  Effect.fn(function* (pr: { number: number }) { return pr.number; }));
+"#,
+    );
+    let pr = |n: u64| json!({ "host": "gitlab.com", "repository": "o/r", "number": n });
+    h.platform
+        .answer_forge("pullRequests.list", json!([pr(60), pr(59)]));
+    h.tick();
+    h.platform.advance(61_000);
+    h.platform
+        .answer_forge("pullRequests.list", json!([pr(4), pr(61), pr(59)]));
+    h.tick();
+    let results: Vec<_> = runs_of(&h, "review")
+        .into_iter()
+        .filter_map(|r| r.result)
+        .collect();
+    assert_eq!(results, [json!(61)]);
+}
+
+#[test]
+fn a_run_cancelled_while_its_agent_starts_leaves_no_agent() {
+    let h = Harness::new();
+    h.file(
+        "work.ts",
+        r#"
+const { workflow, agent } = T3;
+workflow("work", { version: 1, payload: Schema.Struct({}) },
+  Effect.fn(function* () { yield* agent("a", { project: "/p", brief: "x" }); }));
+"#,
+    );
+    let run = h
+        .engine
+        .start(StartSpec {
+            workflow: "work".into(),
+            payload: json!({}),
+            ..Default::default()
+        })
+        .unwrap()
+        .run_id;
+    let (engine, id) = (h.engine.clone(), run.clone());
+    *h.platform.on_start.lock().unwrap() = Some(Box::new(move || {
+        engine.cancel(&id, "not needed", "me").unwrap();
+    }));
+    h.engine.settle();
+    h.tick();
+    assert_eq!(h.status(&run), "cancelled");
+    assert_eq!(h.platform.started.lock().unwrap().len(), 1);
+    assert_eq!(*h.platform.stopped.lock().unwrap(), ["thread-1"]);
+}
+
+#[test]
+fn a_step_that_throws_is_retried() {
+    let h = Harness::new();
+    h.file(
+        "throws.ts",
+        r#"
+const { workflow, step, store } = T3;
+workflow("throws", { version: 1, payload: Schema.Struct({}) },
+  Effect.fn(function* () {
+    return yield* step("s", { returns: Schema.Number, retry: { times: 2 } }, Effect.gen(function* () {
+      const e = store.entry("tries", Schema.Number);
+      const cur = yield* e.get;
+      const n = (cur._tag === "Some" ? cur.value : 0) + 1;
+      yield* e.set(n);
+      if (n < 3) throw new Error(`thrown ${n}`);
+      return n;
+    }));
+  }));
+"#,
+    );
+    let run = h.start("throws", json!({}));
+    assert_eq!(h.status(&run), "completed");
+    assert_eq!(h.engine.run(&run).unwrap().run.result, Some(json!(3)));
+}
+
+#[test]
+fn an_endless_sleep_is_an_error_and_an_endless_signal_stays() {
+    let h = Harness::new();
+    h.file(
+        "forever.ts",
+        r#"
+const { workflow, sleep, step, signal, wait } = T3;
+workflow("nap", { version: 1, payload: Schema.Struct({}) },
+  Effect.fn(function* () { yield* sleep("forever", "Infinity"); return "woke"; }));
+workflow("sender", { version: 1, payload: Schema.Struct({}) },
+  Effect.fn(function* () {
+    yield* step("send", {}, signal({ workflow: "gate", channel: "kept" }, 1, { ttl: "Infinity" }));
+    yield* step("gone", {}, signal({ workflow: "gate", channel: "dropped" }, 1, { ttl: "-Infinity" }));
+  }));
+workflow("gate", { version: 1, payload: Schema.Struct({ channel: Schema.String }) },
+  Effect.fn(function* (p: { channel: string }) {
+    const v = yield* wait("go", { returns: Schema.Number, channel: p.channel, timeout: "1 hour" });
+    return Option.isSome(v);
+  }));
+"#,
+    );
+    let nap = h.start("nap", json!({}));
+    assert_eq!(h.status(&nap), "paused");
+    let error = h.engine.run(&nap).unwrap().run.error.unwrap();
+    assert!(error.contains("needs a finite duration"), "{error}");
+    let sent = h.start("sender", json!({}));
+    assert_eq!(h.status(&sent), "completed");
+    h.platform.advance(30 * 24 * 3_600_000);
+    h.tick();
+    let kept = h.start("gate", json!({ "channel": "kept" }));
+    assert_eq!(h.status(&kept), "completed");
+    let dropped = h.start("gate", json!({ "channel": "dropped" }));
+    assert_eq!(h.status(&dropped), "waiting");
+}
+
+#[test]
+fn editing_a_helper_reloads_the_workflows_that_import_it() {
+    let h = Harness::new();
+    let lib = h.dir.path().join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    let helper = lib.join("names.ts");
+    std::fs::write(&helper, "export const name = \"first\";\n").unwrap();
+    std::fs::write(lib.join("deep.ts"), "export { name } from \"./names\";\n").unwrap();
+    h.file(
+        "uses.ts",
+        r#"
+import { name } from "./lib/deep";
+const { workflow } = T3;
+workflow(name, { version: 1, payload: Schema.Struct({}) }, Effect.fn(function* () { return name; }));
+"#,
+    );
+    let names = |h: &Harness| -> Vec<String> {
+        h.engine.definition_files()[0]
+            .workflows
+            .iter()
+            .map(|w| w.name.clone())
+            .collect()
+    };
+    assert_eq!(names(&h), ["first"]);
+    std::fs::write(&helper, "export const name = \"second\";\n").unwrap();
+    h.engine.reload();
+    assert_eq!(names(&h), ["second"]);
+    // A helper that breaks shows the error, and mending it alone clears it.
+    std::fs::write(&helper, "export const nam = \"second\";\n").unwrap();
+    h.engine.reload();
+    assert!(h.engine.definition_files()[0].error.is_some());
+    std::fs::write(&helper, "export const name = \"the-third\";\n").unwrap();
+    h.engine.reload();
+    assert_eq!(h.engine.definition_files()[0].error, None);
+    assert_eq!(names(&h), ["the-third"]);
+    std::fs::remove_file(&helper).unwrap();
+    h.engine.reload();
+    assert!(h.engine.definition_files()[0].error.is_some());
+}
+
+#[test]
+fn an_interval_trigger_does_not_drift_with_a_late_sweep() {
+    let h = Harness::new();
+    h.file(
+        "tick.ts",
+        r#"
+const { workflow, every, Tick } = T3;
+workflow("hourly", { version: 1, payload: Tick, triggers: [every("1 hour")] },
+  Effect.fn(function* (tick: { scheduledAt: string }) { return tick.scheduledAt; }));
+"#,
+    );
+    h.tick();
+    // Each sweep comes 40 seconds after the time it was due; one skips two slots.
+    for late in [3_600_000 + 40_000, 3_600_000, 3 * 3_600_000, 3_600_000] {
+        h.platform.advance(late);
+        h.tick();
+    }
+    let mut due: Vec<_> = runs_of(&h, "hourly")
+        .into_iter()
+        .filter_map(|r| r.result)
+        .collect();
+    due.reverse();
+    assert_eq!(
+        due,
+        [
+            json!("2027-01-15T09:00:00.000Z"),
+            json!("2027-01-15T10:00:00.000Z"),
+            json!("2027-01-15T11:00:00.000Z"),
+            json!("2027-01-15T14:00:00.000Z"),
+        ]
+    );
+}
+
+#[test]
+fn a_missed_daily_time_does_not_skip_the_one_that_is_due_now() {
+    let h = Harness::new();
+    h.file(
+        "day.ts",
+        r#"
+const { workflow, daily, Tick } = T3;
+workflow("daily", { version: 1, payload: Tick, triggers: [daily("09:00")] },
+  Effect.fn(function* (tick: { scheduledAt: string }) { return tick.scheduledAt; }));
+"#,
+    );
+    h.tick();
+    // Off from 08:00 until two days later at 09:03.
+    h.platform.advance(2 * 24 * 3_600_000 + 63 * 60_000);
+    h.tick();
+    h.tick();
+    let results: Vec<_> = runs_of(&h, "daily")
+        .into_iter()
+        .filter_map(|r| r.result)
+        .collect();
+    assert_eq!(results, [json!("2027-01-17T09:00:00.000Z")]);
+}
+
+#[test]
+fn runs_that_start_together_are_listed_newest_first() {
+    let h = Harness::new();
+    h.file(
+        "ask.ts",
+        r#"
+const { workflow, ask } = T3;
+workflow("ask", { version: 1, payload: Schema.Struct({}) },
+  Effect.fn(function* () { yield* ask("a", { title: "t", choices: ["x"] }); }));
+"#,
+    );
+    let mut started: Vec<String> = (0..12).map(|_| h.start("ask", json!({}))).collect();
+    started.reverse();
+    let listed: Vec<String> = runs_of(&h, "ask").into_iter().map(|r| r.id).collect();
+    assert_eq!(listed, started);
+}
+
+#[test]
+fn triggers_keep_the_labels_they_were_given_and_options_must_be_objects() {
+    let h = Harness::new();
+    h.file(
+        "labels.ts",
+        r#"
+const { workflow, issues } = T3;
+const labels = ["bug"];
+const trigger = issues.opened({ project: "/p", labels });
+labels.push("later");
+workflow("l", { version: 1, payload: Schema.Json, triggers: [trigger] }, Effect.fn(function* () {}));
+"#,
+    );
+    h.platform.answer_forge("issues.list", json!([]));
+    h.tick();
+    let calls = h.platform.forge_calls.lock().unwrap().clone();
+    assert_eq!(calls[0].1["labels"], json!(["bug"]));
+    for call in [r#"daily("09:00", 1)"#, r#"daily("09:00", [1])"#] {
+        h.file(
+            "bad.ts",
+            &format!(
+                "const {{ workflow, daily, Tick }} = T3;\nworkflow(\"bad\", {{ version: 1, payload: Tick, triggers: [{call}] }}, Effect.fn(function* () {{}}));\n"
+            ),
+        );
+        let errors = h.engine.load_errors();
+        assert!(
+            errors
+                .iter()
+                .any(|(_, e)| e.contains("options must be an object")),
+            "{call}: {errors:?}"
+        );
+    }
+}

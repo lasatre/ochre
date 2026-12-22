@@ -254,8 +254,9 @@ impl Db {
     /// Runs matching a `WHERE` fragment, newest first.
     pub fn runs_where(&self, clause: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Run>> {
         let c = self.c();
-        let sql =
-            format!("SELECT {RUN_COLS} FROM runs WHERE {clause} ORDER BY created_at DESC, id DESC");
+        let sql = format!(
+            "SELECT {RUN_COLS} FROM runs WHERE {clause} ORDER BY created_at DESC, rowid DESC"
+        );
         let mut stmt = c.prepare(&sql)?;
         let rows = stmt.query_map(args, run_of)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

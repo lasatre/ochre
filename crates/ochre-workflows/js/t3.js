@@ -19,6 +19,9 @@
   const listed = (keys) => keys.map((key) => `\`${key}\``).join(", ");
   const checkOptions = (what, options, allowed) => {
     if (options === undefined || options === null) return;
+    if (typeof options !== "object" || Array.isArray(options)) {
+      throw new Error(`${what}'s options must be an object.`);
+    }
     const unknown = Object.keys(options).filter((key) => !allowed.includes(key));
     if (unknown.length === 0) return;
     throw new Error(`${what} does not take ${listed(unknown)}. It takes ${listed(allowed)}.`);
@@ -139,7 +142,12 @@
           state.stepName = name;
           state.signalsSent = new Map();
           return code;
-        }),
+        }).pipe(
+          // A step that throws is a failed try like any other, so `retry` runs it again.
+          E.catchCause((cause) =>
+            C.hasDies(cause) && !C.hasInterrupts(cause) ? E.fail(C.squash(cause)) : E.failCause(cause),
+          ),
+        ),
         E.sync(() => {
           state.stepDepth--;
         }),
@@ -268,6 +276,9 @@
   const sleep = (name, duration) =>
     E.suspend(() => {
       const ms = msOf(`sleep("${name}")`, duration);
+      if (!Number.isFinite(ms)) {
+        throw new Error(`sleep("${name}") needs a finite duration. Use wait(...) to wait without a timeout.`);
+      }
       claim(name);
       const row = host("jget", { name });
       if (row && row.status === "done") return E.void;
@@ -603,6 +614,7 @@
       needStep("signal");
       checkOptions("signal", options, ["id", "ttl"]);
       const to = addressOf(address);
+      const ttl = options?.ttl === undefined ? undefined : msOf("signal's ttl", options.ttl);
       // Like T3, a signal without an id is named by its step, where it goes and how many it sent
       // there before, so a retried step does not send it twice.
       const where = (to.runId !== undefined ? ["run", to.runId, to.wait] : ["key", to.workflow, to.channel])
@@ -615,7 +627,8 @@
         address: to,
         value,
         id: options?.id ?? `${state.run.id}/${state.stepName ?? "onEnd"}/signal/${where}/${before}`,
-        ttlMs: options?.ttl === undefined ? null : msOf("signal's ttl", options.ttl),
+        // JSON has no infinity: one that never expires is kept as long as a time can say.
+        ttlMs: ttl === undefined ? null : Math.min(Math.max(ttl, 0), 8.64e15),
       });
     });
   const signalAll = (address, value) =>
@@ -670,7 +683,7 @@
   const issues = {
     opened: (options) => {
       checkOptions("issues.opened", options, ["project", "labels", "query"]);
-      return { kind: "issues", project: options.project, labels: options.labels ?? [], query: options.query ?? "" };
+      return { kind: "issues", project: options.project, labels: [...(options.labels ?? [])], query: options.query ?? "" };
     },
     list: (query) => {
       checkOptions("issues.list", query, ["project", "state", "labels", "query", "assignee", "sort", "limit"]);
