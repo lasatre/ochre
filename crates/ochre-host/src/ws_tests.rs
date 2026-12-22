@@ -245,13 +245,17 @@ async fn make_project(ochre: &Ochre, name: &str) -> ProjectId {
 }
 
 async fn make_thread(ochre: &Ochre, project_id: &ProjectId) -> ThreadId {
+    make_thread_of(ochre, project_id, ProviderKind::ClaudeCode).await
+}
+
+async fn make_thread_of(ochre: &Ochre, project_id: &ProjectId, provider: ProviderKind) -> ThreadId {
     let id = ThreadId::new();
     ochre
         .dispatch(Command::CreateThread {
             thread_id: id.clone(),
             project_id: project_id.clone(),
             title: "first".into(),
-            provider: ProviderKind::ClaudeCode,
+            provider,
             provider_instance: None,
             model: None,
             permission_mode: PermissionMode::Supervised,
@@ -1056,6 +1060,51 @@ async fn a_message_that_found_its_folder_gone_reaches_the_agent_once_though_answ
         replies.collect::<Vec<_>>(),
         ["echo: hello [resume-at=none]"]
     );
+}
+
+/// The agent drops a steer whose answer the client never got: the engine moves it to a turn of its
+/// own, the client asks again under its key, and it is still one message, answered once.
+#[tokio::test]
+async fn a_steer_that_is_moved_and_asked_again_is_one_message() {
+    use ochre_core::TurnStatus;
+    let (home, ochre) = engine().await;
+    let mut settings = ochre.settings();
+    let mut codex = settings.provider(ProviderKind::Codex);
+    codex.enabled = true;
+    codex.binary = Some(crate::tests::fake_binary("ochre-fake-codex"));
+    let in_home = |name: &str| home.path().join(name).display().to_string();
+    for (name, value) in [
+        ("OCHRE_FAKE_CODEX_VERSION", "0.170.0".to_owned()),
+        ("OCHRE_FAKE_CODEX_LOG", in_home("log.jsonl")),
+        ("OCHRE_FAKE_CODEX_STATE", in_home("state.json")),
+    ] {
+        codex.env.insert(name.into(), value);
+    }
+    settings.providers.insert(ProviderKind::Codex, codex);
+    ochre.update_settings(settings).unwrap();
+    let folder = home.path().join("one");
+    std::fs::create_dir(&folder).unwrap();
+    let project = ochre
+        .create_project("", folder.to_str().unwrap())
+        .await
+        .unwrap();
+    let thread = make_thread_of(&ochre, &project, ProviderKind::Codex).await;
+    let (client, proxy) = client(Link::Ws, &ochre).await;
+    let proxy = proxy.unwrap();
+    with_limit("first sync", client.synced()).await;
+    client.send_message(&thread, "deaf").await.unwrap();
+    let turns = || ochre.read_thread(&thread).unwrap().turns;
+    until_true("the turn runs", || turns()[0].status == TurnStatus::Running).await;
+
+    let (c, t) = (client.clone(), thread.clone());
+    let steer = async move { c.steer(&t, "and the tests").await };
+    with_lost_answer(&proxy, steer, || {
+        let turns = turns();
+        turns.len() == 2 && turns[1].status == TurnStatus::Completed
+    })
+    .await;
+    assert_eq!(turns().len(), 2);
+    assert_eq!(sent(&ochre, &thread), ["deaf", "and the tests"]);
 }
 
 #[tokio::test]

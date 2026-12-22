@@ -293,16 +293,18 @@ async function main() {
     // A focused composer is a text field of the page's own, not of the mirror: it is found by the
     // button below it.
     const send = async (words) => {
-        const box = await page.getByRole('button', { name: 'Attach files' }).first().boundingBox();
+        const box = await page.getByRole('button', { name: 'Attach', exact: true }).first().boundingBox();
         await page.mouse.click(box.x + 200, box.y - 40);
         await page.keyboard.type(words);
         await page.keyboard.press('Enter');
     };
     const said = async () => (await aria()).replace(/\s+/g, ' ');
     // The picker: the page's own file input, answered by the test instead of a dialog.
+    await tap(page.getByRole('button', { name: 'Attach', exact: true }));
+    await until('the attach menu', () => seen('Files…'), 10000);
     const [chooser] = await Promise.all([
         page.waitForEvent('filechooser', { timeout: 20000 }),
-        tap(page.getByRole('button', { name: 'Attach files' })),
+        tap(text('Files…')),
     ]);
     await chooser.setFiles([
         { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('picked by hand') },

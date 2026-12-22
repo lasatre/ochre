@@ -840,3 +840,37 @@ async fn sec_attachments_follow_the_rules_of_every_other_request() {
     assert_eq!(status("GET", &down, &page).await, 401);
     assert_eq!(status("POST", up, &page).await, 401);
 }
+
+#[tokio::test]
+async fn sec_pasted_keys_and_agents_mcp_servers_are_not_for_every_session() {
+    let (home, ochre) = engine().await;
+    let mut all_but_admin = paired(&ochre, &[Scope::Read, Scope::Files, Scope::Operate]);
+    let refused = ask(&mut all_but_admin, "agent_mcp_servers", json!({})).await;
+    assert_eq!(refused.unwrap_err().code, "forbidden");
+
+    let key = "ghp_aB3xQZ9kLmN7pRsT2vWyUc5dEfGh8jK4aB3x";
+    let mut reader = paired(&ochre, &[Scope::Read, Scope::Files]);
+    let turn = json!({"thread_id": "t", "turn_id": "t"});
+    for (method, params) in [
+        ("secret_store_pasted", json!({"value": key})),
+        ("thread_force_stop", turn),
+    ] {
+        let refused = ask(&mut reader, method, params).await.unwrap_err();
+        assert_eq!(refused.code, "forbidden", "{method}");
+    }
+    let stored = json!({"value": key});
+    let stored = ask(&mut all_but_admin, "secret_store_pasted", stored).await;
+    let file = stored.unwrap()["file"].as_str().unwrap().to_owned();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), key);
+    // Whoever only reads learns the path from the message, never what is behind it.
+    let probed = json!({"paths": [&file], "commits": []});
+    let probed = ask(&mut reader, "link_probe", probed).await.unwrap();
+    assert_eq!(probed["paths"], json!(["missing"]));
+    let name = Path::new(&file).file_name().unwrap().to_str().unwrap();
+    for asked in [file.clone(), format!("../secrets/files/{name}")] {
+        let asked = json!({"kind": "attachment", "file": asked});
+        assert!(ask(&mut reader, "asset_get", asked).await.is_err());
+    }
+    let listed = json!({"path": home.path().join("secrets")});
+    assert!(ask(&mut reader, "folder_list", listed).await.is_err());
+}
