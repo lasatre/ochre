@@ -827,26 +827,28 @@ impl Ochre {
             let progress_hook = progress.clone();
             let expected = on_branch.clone();
             let outcome = blocking(move || {
-                if let Some(expected) = &expected
-                    && vcs::current_branch(&c)?.as_ref() != Some(expected)
-                {
-                    return Err(VcsError(moved(expected, &c, "Nothing was committed.")));
-                }
-                vcs::commit(&c, &s, &b, files.as_deref(), &mut |e| match e {
-                    CommitEvent::HookStarted(h) => {
-                        progress_hook(ActionProgress::Phase {
-                            phase: Phase::Commit,
-                            label: format!("Running {h}..."),
-                        });
-                        progress_hook(ActionProgress::HookStarted { hook: h });
-                    }
-                    CommitEvent::HookOutput(t) => {
-                        progress_hook(ActionProgress::HookOutput { text: t })
-                    }
-                    CommitEvent::HookFinished(h) => {
-                        progress_hook(ActionProgress::HookFinished { hook: h })
-                    }
-                })
+                vcs::commit(
+                    &c,
+                    expected.as_deref(),
+                    &s,
+                    &b,
+                    files.as_deref(),
+                    &mut |e| match e {
+                        CommitEvent::HookStarted(h) => {
+                            progress_hook(ActionProgress::Phase {
+                                phase: Phase::Commit,
+                                label: format!("Running {h}..."),
+                            });
+                            progress_hook(ActionProgress::HookStarted { hook: h });
+                        }
+                        CommitEvent::HookOutput(t) => {
+                            progress_hook(ActionProgress::HookOutput { text: t })
+                        }
+                        CommitEvent::HookFinished(h) => {
+                            progress_hook(ActionProgress::HookFinished { hook: h })
+                        }
+                    },
+                )
             })
             .await
             .map_err(|e| with_branch(fail(Some(Phase::Commit), e.0), &result))?;

@@ -1528,7 +1528,8 @@ mod tests {
         assert_eq!(summary, "A\tb.txt");
         assert!(patch.contains("+b"));
         let mut events = Vec::new();
-        let out = commit(p, "Add b", "", Some(&files), &mut |e| events.push(e)).expect("commit");
+        let out =
+            commit(p, None, "Add b", "", Some(&files), &mut |e| events.push(e)).expect("commit");
         assert!(matches!(out, CommitOutcome::Created { .. }));
         let s = local_status(p).expect("status");
         assert_eq!(s.files.len(), 1, "a.txt stays uncommitted");
@@ -1547,7 +1548,7 @@ mod tests {
                 branch: "main".into()
             }
         );
-        let nothing = commit(p, "x", "", Some(&files), &mut |_| {}).expect("commit");
+        let nothing = commit(p, None, "x", "", Some(&files), &mut |_| {}).expect("commit");
         assert_eq!(nothing, CommitOutcome::NothingToCommit);
     }
 
@@ -1575,7 +1576,7 @@ echo checking things
         )
         .expect("write");
         let mut events = Vec::new();
-        commit(p, "Add c", "", None, &mut |e| events.push(e)).expect("commit");
+        commit(p, None, "Add c", "", None, &mut |e| events.push(e)).expect("commit");
         assert!(
             events.contains(&CommitEvent::HookStarted("pre-commit".into())),
             "{events:?}"

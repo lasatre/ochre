@@ -459,17 +459,27 @@ pub fn message_body(body: &str) -> &str {
 
 /// Commits every change or only `files` with `subject` and `body` (T3's commit step), hooks
 /// running as usual and reported through `on_event` (from git's trace2 events). Without a commit
-/// the index is as it was before.
+/// the index is as it was before. With `expected_branch` nothing is committed to another branch.
 pub fn commit(
     cwd: &Path,
+    expected_branch: Option<&str>,
     subject: &str,
     body: &str,
     files: Option<&[String]>,
     on_event: &mut dyn FnMut(CommitEvent),
 ) -> Result<CommitOutcome> {
+    require_branch(cwd, expected_branch)?;
     let mut snapshot = IndexSnapshot::take(cwd)?;
     let before = snapshot.head.clone();
-    let result = commit_staged(cwd, subject, body, files, &mut snapshot, on_event);
+    let result = commit_staged(
+        cwd,
+        expected_branch,
+        subject,
+        body,
+        files,
+        &mut snapshot,
+        on_event,
+    );
     if !matches!(result, Ok(CommitOutcome::Created { .. })) {
         if let Err(e) = snapshot.restore() {
             let why = match &result {
@@ -489,8 +499,21 @@ pub fn commit(
     result
 }
 
+fn require_branch(cwd: &Path, expected: Option<&str>) -> Result<()> {
+    match expected {
+        Some(expected) if crate::vcs::current_branch(cwd)?.as_deref() != Some(expected) => {
+            Err(VcsError(format!(
+                "{expected} is no longer checked out at {}. Nothing was committed.",
+                cwd.display()
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn commit_staged(
     cwd: &Path,
+    expected_branch: Option<&str>,
     subject: &str,
     body: &str,
     files: Option<&[String]>,
@@ -539,6 +562,8 @@ fn commit_staged(
         args.extend(only.map(String::from));
         literal_pathspecs(f)
     });
+    // Staging can take a while, and another client may switch the checkout meanwhile (T3 #47526).
+    require_branch(cwd, expected_branch)?;
     let out = run_traced(cwd, &args, &[], stdin, on_event)?;
     if out.code != 0 {
         let detail = out.output.trim();

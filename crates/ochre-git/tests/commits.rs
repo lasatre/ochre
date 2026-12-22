@@ -57,7 +57,7 @@ fn status(p: &Path) -> String {
 
 fn commit_files(p: &Path, files: Option<&[&str]>) -> Result<CommitOutcome, String> {
     let files: Option<Vec<String>> = files.map(|f| f.iter().map(|x| (*x).to_owned()).collect());
-    commit(p, "two", "", files.as_deref(), &mut |_| {}).map_err(|e| e.0)
+    commit(p, None, "two", "", files.as_deref(), &mut |_| {}).map_err(|e| e.0)
 }
 
 fn committed(p: &Path) -> Vec<String> {
@@ -76,6 +76,35 @@ fn hook(p: &Path, name: &str, body: &str) {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("ok");
     }
+}
+
+/// T3 #47526.
+#[test]
+fn nothing_is_committed_when_the_checkout_moves_while_staging() {
+    let dir = seeded(&["a"]);
+    let p = dir.path();
+    out(p, &["branch", "feature"]);
+    out(p, &["config", "core.hooksPath", ".git/hooks"]);
+    write(p, "a", "two\n");
+    write(p, "notes.txt", "notes\n");
+    // Switches once staging writes the real index, as a checkout in a terminal would.
+    hook(
+        p,
+        "post-index-change",
+        "[ -z \"$GIT_INDEX_FILE\" ] || exit 0\ngit diff --cached --quiet -- notes.txt && exit 0\nrm .git/hooks/post-index-change\ngit switch --quiet feature",
+    );
+    let files = ["notes.txt".to_owned()];
+    let error = commit(p, Some("main"), "two", "", Some(&files), &mut |_| {}).expect_err("refused");
+    assert!(
+        error.0.contains("main is no longer checked out"),
+        "{error:?}"
+    );
+    assert_eq!(out(p, &["branch", "--show-current"]).trim(), "feature");
+    assert_eq!(out(p, &["log", "--all", "--format=%s"]), "one\n");
+    assert_eq!(status(p), " M a\n?? notes.txt\n");
+    // On the branch it names, it commits.
+    let made = commit(p, Some("feature"), "two", "", Some(&files), &mut |_| {});
+    assert!(matches!(made, Ok(CommitOutcome::Created { .. })));
 }
 
 /// T3 #47294.
@@ -388,7 +417,15 @@ fn a_message_body_keeps_the_indentation_of_its_first_line() {
     let dir = seeded(&["a"]);
     let p = dir.path();
     write(p, "a", "two\n");
-    commit(p, "Subject", "\n  \n    code\n\nend\n\n", None, &mut |_| {}).expect("commits");
+    commit(
+        p,
+        None,
+        "Subject",
+        "\n  \n    code\n\nend\n\n",
+        None,
+        &mut |_| {},
+    )
+    .expect("commits");
     assert_eq!(
         out(p, &["log", "-1", "--format=%b"]).trim_end(),
         "    code\n\nend"
