@@ -325,6 +325,25 @@ impl Ochre {
         .await
     }
 
+    /// The artifacts of the commit on screen (T3's `pullRequests.artifacts`).
+    pub async fn pr_page_artifacts(
+        &self,
+        p: ochre_wire::github_page::ArtifactsParams,
+    ) -> Result<ochre_wire::github_page::ArtifactPage, String> {
+        self.page_job(&p.target.clone(), move |gh| {
+            let r = &p.target;
+            let read = gh.artifacts(
+                &r.host,
+                &r.repository,
+                r.number,
+                p.page.max(1),
+                p.head_sha.as_deref(),
+            )?;
+            Ok(read.page(p.html.as_ref().map(|(n, at)| (*n, at.as_str()))))
+        })
+        .await
+    }
+
     pub async fn pr_page_set_viewed(
         &self,
         r: &PageRef,

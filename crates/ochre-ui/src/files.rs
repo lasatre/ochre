@@ -337,6 +337,9 @@ impl AppState {
 
     /// Shows a tab, adding it after the active one when it is new.
     pub(crate) fn show_tab(&mut self, tab: Tab) {
+        if tab == Tab::Linked {
+            self.load_linked_ranks();
+        }
         self.surfaces_open = false;
         self.files.add_menu = false;
         self.files.hidden = false;
@@ -2155,11 +2158,21 @@ fn linked_surface(state: &AppState, kit: &Kit) -> El {
         .filter(|l| l.state.as_deref().is_none_or(|s| s == "open"))
         .count();
     let mut body = col().w_full().px(6.0).py(6.0).gap(4.0);
+    let sort = crate::pr_watch_ui::linked_sort_menu(state, kit);
     if let Some(issues) = issues {
         body = body.child(heading(jsx!("Issues"))).child(issues);
         if prs.is_some() {
-            body = body.child(heading(jsx!("Pull requests")));
+            body = body.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(heading(jsx!("Pull requests")))
+                    .child(rune::el().grow(1.0))
+                    .children(sort),
+            );
         }
+    } else if let Some(sort) = sort {
+        body = body.child(row().w_full().justify_end().child(sort));
     }
     body = body.children(prs);
     col()

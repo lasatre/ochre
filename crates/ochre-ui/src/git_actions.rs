@@ -285,16 +285,28 @@ pub(crate) fn menu_disabled_reason(
         MenuId::Push if st.ahead == 0 => t!("No local commits to push."),
         MenuId::Push => t!("Push is currently unavailable."),
         MenuId::Pr if !has_branch => {
-            t!("Detached HEAD: check out a branch before creating a pull request.")
+            t!(
+                "Detached HEAD: check out a branch before creating a {term, select, mr {merge request} cr {change request} other {pull request}}.",
+                term = ochre_i18n::wording::term().icu()
+            )
         }
         MenuId::Pr if !remote => {
-            t!("Add an \"origin\" remote before creating a pull request.")
+            t!(
+                "Add an \"origin\" remote before creating a {term, select, mr {merge request} cr {change request} other {pull request}}.",
+                term = ochre_i18n::wording::term().icu()
+            )
         }
         MenuId::Pr if st.ahead_of_default.unwrap_or(st.ahead) == 0 => {
-            t!("No local commits to include in a pull request.")
+            t!(
+                "No local commits to include in a {term, select, mr {merge request} cr {change request} other {pull request}}.",
+                term = ochre_i18n::wording::term().icu()
+            )
         }
         MenuId::Pr if behind => {
-            t!("Branch is behind upstream. Pull/rebase before creating a pull request.")
+            t!(
+                "Branch is behind upstream. Pull/rebase before creating a {term, select, mr {merge request} cr {change request} other {pull request}}.",
+                term = ochre_i18n::wording::term().icu()
+            )
         }
         MenuId::Pr => t!("Create pull request is currently unavailable."),
     })

@@ -284,6 +284,9 @@ pub struct Settings {
 pub struct PullRequestPagePrefs {
     pub list: crate::pr_page::ListPrefs,
     pub views: Vec<crate::pr_page::SavedView>,
+    /// How a thread's linked pull requests are ordered; recently updated when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_sort: Option<crate::pr_page::LinkedSort>,
 }
 
 /// What the issues page remembers (T3 keeps these in the browser's local storage).

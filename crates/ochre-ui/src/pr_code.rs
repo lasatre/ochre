@@ -1074,6 +1074,13 @@ fn comment_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str,
         .child(actions)
 }
 
+/// T3's `ApprovalNote`.
+pub(crate) fn approval_note() -> String {
+    jsx!(
+        "Without write access, your approval is visible but doesn't count toward required reviews."
+    )
+}
+
 fn review_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str, kit: &Kit) -> El {
     let c = &view.composer;
     let pending = view.code.drafts.len();
@@ -1181,13 +1188,11 @@ fn review_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str, 
         )
         .children(
             (detail.permissions.approval_advisory && verdict == Verdict::Approve).then(|| {
-                text(jsx!(
-                    "Without write access, your approval is visible but doesn't count toward required reviews."
-                ))
-                .key("pr-approval-note")
-                .font(kit.ty.small)
-                .color(kit.c.text_muted)
-                .wrap()
+                text(approval_note())
+                    .key("pr-approval-note")
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .wrap()
             }),
         )
         .child(actions)

@@ -444,6 +444,17 @@ pub trait Forge: Send + Sync {
     fn delete_branch(&self, host: &str, repo: &str, number: u64) -> Result<(), String> {
         Err(self.unsupported("delete_branch"))
     }
+    /// One page of the reports left on a change request's commit.
+    fn artifacts(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        page: u64,
+        head: Option<&str>,
+    ) -> Result<crate::github_page::Artifacts, String> {
+        Err(self.unsupported("artifacts"))
+    }
     fn files_viewed(
         &self,
         host: &str,

@@ -74,6 +74,7 @@ mod licenses_ui;
 
 mod cli_path;
 mod link_pr_ui;
+mod linked_search;
 mod links_ui;
 mod machine_load;
 mod mcp_app_ui;
@@ -98,6 +99,7 @@ mod pasted_secret;
 mod plan_card;
 pub mod platform;
 mod pr_api;
+mod pr_artifacts;
 mod pr_checkout_dialog;
 mod pr_code;
 mod pr_detail;

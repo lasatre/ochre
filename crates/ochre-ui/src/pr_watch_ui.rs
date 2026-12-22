@@ -2,7 +2,8 @@
 //! the monitor work row a wake shows as).
 
 use ochre_core::{Notification, PullRequestLink};
-use ochre_i18n::{jsx, t};
+use ochre_i18n::{Msg, jsx, msg, t};
+use ochre_wire::pr_page::{LinkedSort, sort_linked};
 use ochre_wire::pr_watch::{Target, parse_pull_request_url};
 use rune::{El, Tx, col, row, text};
 use rune_kit::Kit;
@@ -85,10 +86,20 @@ pub(crate) fn linked_rows_in(
     let branch = branch_pr
         .and_then(|u| link_for(state, u))
         .map(|l| l.url.clone());
-    let list: Vec<&PullRequestLink> = links(state)
+    let mut list: Vec<&PullRequestLink> = links(state)
         .iter()
         .filter(|l| Some(&l.url) != branch.as_ref())
         .collect();
+    // Only the panel has the Sort control.
+    if !scope.is_empty() {
+        list = sort_linked(list, linked_sort(state), |l| {
+            state.pr.linked.iter().find(|e| {
+                e.number == l.number
+                    && e.host.eq_ignore_ascii_case(&l.host)
+                    && e.repository.eq_ignore_ascii_case(&l.repository)
+            })
+        });
+    }
     if list.is_empty() {
         return None;
     }
@@ -184,6 +195,101 @@ pub(crate) fn linked_rows_in(
         );
     }
     Some(rows)
+}
+
+const LINKED_SORTS: [(LinkedSort, Msg); 4] = [
+    (LinkedSort::Ready, msg!("Merge readiness")),
+    (LinkedSort::Blocked, msg!("Blocked on me")),
+    (LinkedSort::Updated, msg!("Recently updated")),
+    (
+        LinkedSort::Number,
+        msg!("Number", context = "sort order, by pull request number"),
+    ),
+];
+
+fn linked_sort(state: &AppState) -> LinkedSort {
+    state
+        .settings
+        .pull_requests
+        .linked_sort
+        .unwrap_or(LinkedSort::Updated)
+}
+
+/// The panel's Sort control, once there is an order to choose.
+pub(crate) fn linked_sort_menu(state: &AppState, kit: &Kit) -> Option<El> {
+    if links(state).len() < 2 {
+        return None;
+    }
+    let current = linked_sort(state);
+    Some(
+        crate::pr_detail::xs_button(
+            "linked-pr-sort".into(),
+            Some(&icons::ARROW_RIGHT_LEFT),
+            t!("Sort", context = "verb, sort a list"),
+            crate::pr_detail::Tone::Outline,
+            kit,
+        )
+        .label(t!("Sort pull requests"))
+        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+            let mut menu = rune::PopupMenu::new();
+            for (sort, label) in LINKED_SORTS {
+                menu = menu
+                    .item(rune::PopupItem::new(sort.key(), label.text()).checked(sort == current));
+            }
+            tx.popup_menu(
+                menu,
+                "linked-pr-sort".to_owned(),
+                |state: &mut AppState, picked: Option<&str>, _: &mut Tx| {
+                    if let Some(sort) = picked.and_then(LinkedSort::from_key) {
+                        state.settings.pull_requests.linked_sort = Some(sort);
+                        state.save_pr_prefs();
+                        state.load_linked_ranks();
+                    }
+                },
+            );
+        }),
+    )
+}
+
+impl AppState {
+    /// The readiness sorts need more than a link keeps: each linked repository's open pull
+    /// requests, as the pull request page lists them.
+    pub(crate) fn load_linked_ranks(&mut self) {
+        if !matches!(linked_sort(self), LinkedSort::Ready | LinkedSort::Blocked) {
+            return;
+        }
+        let repositories: std::collections::BTreeSet<(String, String)> = links(self)
+            .iter()
+            .filter(|l| l.state.as_deref().is_none_or(|s| s == "open"))
+            .map(|l| (l.host.to_lowercase(), l.repository.to_lowercase()))
+            .collect();
+        if repositories.is_empty() {
+            return;
+        }
+        let api = self.pr_api();
+        self.ask_with_tx(
+            async move {
+                let mut rows = vec![];
+                for project in api.projects().await {
+                    let p = project.as_repository();
+                    if !repositories.contains(&(p.host.to_lowercase(), p.repository.to_lowercase()))
+                    {
+                        continue;
+                    }
+                    let input = ochre_wire::pr_page_ops::PageListInput {
+                        project_id: Some(p.project_id),
+                        limit: Some(100),
+                        ..Default::default()
+                    };
+                    if let Ok(list) = api.list(input).await {
+                        rows.extend(list.entries);
+                    }
+                }
+                rows
+            },
+            |state, _, rows| state.pr.linked = rows,
+        );
+    }
 }
 
 /// A wake from a pull request watch: T3's monitor work row, its message folded under it.

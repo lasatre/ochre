@@ -104,6 +104,51 @@ pub struct Detail {
     pub stack: Option<Stack>,
 }
 
+impl Detail {
+    /// The pull request's artifacts page (T3's `changeRequestArtifactsUrl`): github.com only.
+    pub fn artifacts_url(&self) -> Option<String> {
+        let path = self.url.strip_prefix("https://github.com/")?;
+        (self.forge == crate::forge::ForgeKind::GitHub).then(|| {
+            format!(
+                "https://github.com/{}/artifacts",
+                path.trim_end_matches('/')
+            )
+        })
+    }
+}
+
+/// A report an agent or a workflow left on a pull request's commit (T3's
+/// `PullRequestArtifacts`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Artifact {
+    pub number: u64,
+    pub name: String,
+    pub author: Option<String>,
+    pub commit_sha: Option<String>,
+    /// The text of a Markdown artifact small enough to show.
+    pub markdown: Option<String>,
+    /// An HTML artifact that can be previewed: which version, so its page is read by it.
+    pub html_updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactPage {
+    pub items: Vec<Artifact>,
+    pub has_next_page: bool,
+    /// The page [`ArtifactsParams::html`] asked for.
+    pub html: Option<String>,
+}
+
+/// One page of artifacts for a commit; `html` asks for one item's document instead.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ArtifactsParams {
+    pub target: crate::pr_page_ops::PageRef,
+    pub page: u64,
+    pub head_sha: Option<String>,
+    #[serde(default)]
+    pub html: Option<(u64, String)>,
+}
+
 /// The check statuses the page groups (T3's `groupPullRequestChecks`): attention, running,
 /// completed.
 pub fn group_checks(

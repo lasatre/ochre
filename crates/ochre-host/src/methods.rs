@@ -1539,6 +1539,13 @@ mod handlers {
         Ok(ochre_wire::pr_page_ops::ViewedMarks { marks })
     }
 
+    pub async fn pr_page_artifacts(
+        ctx: &Ctx,
+        p: ochre_wire::github_page::ArtifactsParams,
+    ) -> Result<ochre_wire::github_page::ArtifactPage, WireError> {
+        ctx.ochre.pr_page_artifacts(p).await.map_err(forge_error)
+    }
+
     pub async fn pr_page_set_viewed(
         ctx: &Ctx,
         p: ochre_wire::pr_page_ops::SetViewedParams,

@@ -81,6 +81,24 @@ impl PrApi {
             .map_err(text)
     }
 
+    pub(crate) async fn artifacts(
+        &self,
+        target: &PageRef,
+        page: u64,
+        head_sha: Option<String>,
+        html: Option<(u64, String)>,
+    ) -> Result<ochre_wire::github_page::ArtifactPage, String> {
+        self.client
+            .call::<method::PrPageArtifacts>(ochre_wire::github_page::ArtifactsParams {
+                target: target.clone(),
+                page,
+                head_sha,
+                html,
+            })
+            .await
+            .map_err(text)
+    }
+
     pub(crate) async fn set_viewed(
         &self,
         target: &PageRef,

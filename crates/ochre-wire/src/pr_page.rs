@@ -43,6 +43,10 @@ key_enum!(
     ListState { All => "all", Open => "open", Closed => "closed", Merged => "merged" }
 );
 key_enum!(
+    /// T3's `LinkedPullRequestSort`: the order of a thread's linked pull requests.
+    LinkedSort { Ready => "ready", Blocked => "blocked", Updated => "updated", Number => "number" }
+);
+key_enum!(
     /// T3's `PullRequestListSort`.
     Sort {
         Ready => "ready",
@@ -743,25 +747,76 @@ fn rank_by_tier(mut entries: Vec<ListEntry>, tier: impl Fn(&ListEntry) -> u8) ->
     entries
 }
 
+/// T3's `pullRequestMergeReadinessTier`.
+fn readiness_tier(e: &ListEntry) -> u8 {
+    if e.mergeability == Mergeability::Conflicting {
+        4
+    } else if e.state != PrState::Open {
+        3
+    } else if e.is_draft {
+        2
+    } else if e.checks_state == Some(ChecksState::Passing)
+        && e.review_decision == Some(ReviewDecision::Approved)
+    {
+        0
+    } else if e.checks_state == Some(ChecksState::Passing) {
+        1
+    } else {
+        2
+    }
+}
+
+/// T3's `pullRequestAuthorPriority`.
+fn author_tier(e: &ListEntry) -> u8 {
+    if e.state != PrState::Open {
+        6
+    } else if e.mergeability == Mergeability::Conflicting {
+        0
+    } else if e.review_decision == Some(ReviewDecision::ChangesRequested) {
+        1
+    } else if e.checks_state == Some(ChecksState::Failing) {
+        2
+    } else if e.is_draft {
+        3
+    } else if e.checks_state == Some(ChecksState::Passing)
+        && e.review_decision == Some(ReviewDecision::Approved)
+    {
+        5
+    } else {
+        4
+    }
+}
+
+/// Orders a thread's linked pull requests (T3's `sortPullRequestListLines`), given each one's
+/// row from its host where that was read. `Updated` keeps the order they came in.
+pub fn sort_linked<'a>(
+    mut links: Vec<&'a ochre_core::PullRequestLink>,
+    sort: LinkedSort,
+    row: impl Fn(&ochre_core::PullRequestLink) -> Option<&'a ListEntry>,
+) -> Vec<&'a ochre_core::PullRequestLink> {
+    let tier =
+        |l: &ochre_core::PullRequestLink, of: fn(&ListEntry) -> u8, closed: u8, open: u8| match (
+            l.state.as_deref(),
+            row(l),
+        ) {
+            (Some("closed" | "merged"), _) => closed,
+            (_, Some(entry)) => of(entry),
+            (_, None) => open,
+        };
+    match sort {
+        LinkedSort::Updated => {}
+        LinkedSort::Ready => links.sort_by_key(|l| tier(l, readiness_tier, 3, 2)),
+        LinkedSort::Blocked => links.sort_by_key(|l| tier(l, author_tier, 6, 4)),
+        LinkedSort::Number => links.sort_by(|a, b| {
+            (&a.host, &a.repository, a.number).cmp(&(&b.host, &b.repository, b.number))
+        }),
+    }
+    links
+}
+
 /// T3's `rankPullRequestsByMergeReadiness`: ready ones first, smaller before larger.
 pub fn rank_by_readiness(mut entries: Vec<ListEntry>) -> Vec<ListEntry> {
-    let tier = |e: &ListEntry| -> u8 {
-        if e.mergeability == Mergeability::Conflicting {
-            4
-        } else if e.state != PrState::Open {
-            3
-        } else if e.is_draft {
-            2
-        } else if e.checks_state == Some(ChecksState::Passing)
-            && e.review_decision == Some(ReviewDecision::Approved)
-        {
-            0
-        } else if e.checks_state == Some(ChecksState::Passing) {
-            1
-        } else {
-            2
-        }
-    };
+    let tier = readiness_tier;
     entries.sort_by(|a, b| {
         let measured = |e: &ListEntry| size(e) > 0;
         tier(a)
@@ -775,25 +830,7 @@ pub fn rank_by_readiness(mut entries: Vec<ListEntry>) -> Vec<ListEntry> {
 
 /// T3's `rankPullRequestsBlockedOnAuthor`: what the author must fix, first.
 pub fn rank_blocked_on_author(entries: Vec<ListEntry>) -> Vec<ListEntry> {
-    rank_by_tier(entries, |e| {
-        if e.state != PrState::Open {
-            6
-        } else if e.mergeability == Mergeability::Conflicting {
-            0
-        } else if e.review_decision == Some(ReviewDecision::ChangesRequested) {
-            1
-        } else if e.checks_state == Some(ChecksState::Failing) {
-            2
-        } else if e.is_draft {
-            3
-        } else if e.checks_state == Some(ChecksState::Passing)
-            && e.review_decision == Some(ReviewDecision::Approved)
-        {
-            5
-        } else {
-            4
-        }
-    })
+    rank_by_tier(entries, author_tier)
 }
 
 fn rank_blocked_on_reviewer(entries: Vec<ListEntry>) -> Vec<ListEntry> {
@@ -1409,6 +1446,45 @@ mod tests {
             .map(|e| e.number)
             .collect();
         assert_eq!(order, vec![1, 5, 3, 4, 2]);
+    }
+
+    #[test]
+    fn linked_pull_requests_sort_like_the_list() {
+        let link = |number: u64, state: &str| ochre_core::PullRequestLink {
+            url: format!("https://github.com/acme/widgets/pull/{number}"),
+            host: "github.com".into(),
+            repository: "acme/widgets".into(),
+            number,
+            linked_at: 0,
+            state: Some(state.into()),
+            title: None,
+            watch: None,
+            ended_watch: None,
+        };
+        let links = [
+            link(9, "merged"),
+            link(3, "open"),
+            link(1, "open"),
+            link(2, "open"),
+        ];
+        let mut green = entry(1);
+        green.checks_state = Some(ChecksState::Passing);
+        green.review_decision = Some(ReviewDecision::Approved);
+        let mut failing = entry(2);
+        failing.checks_state = Some(ChecksState::Failing);
+        let rows = [green, failing];
+        let order = |sort| -> Vec<u64> {
+            let read = |l: &ochre_core::PullRequestLink| rows.iter().find(|e| e.number == l.number);
+            sort_linked(links.iter().collect(), sort, read)
+                .iter()
+                .map(|l| l.number)
+                .collect()
+        };
+        assert_eq!(order(LinkedSort::Updated), [9, 3, 1, 2]);
+        assert_eq!(order(LinkedSort::Number), [1, 2, 3, 9]);
+        assert_eq!(order(LinkedSort::Ready), [1, 3, 2, 9]);
+        // One nobody has read yet counts as waiting on others.
+        assert_eq!(order(LinkedSort::Blocked), [2, 3, 1, 9]);
     }
 
     #[test]

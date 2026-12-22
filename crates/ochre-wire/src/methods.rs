@@ -326,6 +326,7 @@ macro_rules! method_table {
             pr_page_activity: PrPageActivity($crate::pr_page_ops::PageRef) -> $crate::github_page::Activity, Read;
             pr_page_diff: PrPageDiff($crate::pr_page_ops::DiffFromParams) -> $crate::pr_page_ops::PageDiff, Read;
             pr_page_files_viewed: PrPageFilesViewed($crate::pr_page_ops::PageRef) -> $crate::pr_page_ops::ViewedMarks, Read;
+            pr_page_artifacts: PrPageArtifacts($crate::github_page::ArtifactsParams) -> $crate::github_page::ArtifactPage, Read;
             pr_page_set_viewed: PrPageSetViewed($crate::pr_page_ops::SetViewedParams) -> Empty, Operate;
             pr_page_act: PrPageAct($crate::pr_page_ops::ActParams) -> Empty, Operate;
             pr_page_quick: PrPageQuick($crate::pr_page_ops::QuickParams) -> Empty, Operate;

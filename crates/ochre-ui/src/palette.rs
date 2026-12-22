@@ -918,7 +918,11 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
                 msg!("Suggestions"),
                 ranked(&query, theme_rows()),
             );
-            let mut threads = ranked(&query, thread_rows(state));
+            // A thread linked to the pull request or issue the query names comes first.
+            let (mut threads, rest): (Vec<Row>, Vec<Row>) = thread_rows(state)
+                .into_iter()
+                .partition(|r| linked_hint(state, r, &query).is_some());
+            threads.extend(ranked(&query, rest));
             threads.extend(message_rows(state, &query, &threads));
             push(&mut groups, msg!("Threads"), threads);
             push(
@@ -1231,6 +1235,14 @@ fn command_panel(state: &AppState, kit: &Kit) -> El {
     )
 }
 
+fn linked_hint(state: &AppState, r: &Row, query: &str) -> Option<(String, String)> {
+    let Target::Thread(id) = &r.target else {
+        return None;
+    };
+    let summary = state.threads.iter().find(|s| &s.thread.id == id)?;
+    crate::linked_search::hint(query, &summary.thread)
+}
+
 /// T3's `SearchMatchHintLine`: a thread row whose title shows no match says which other field
 /// holds the words (its branch).
 fn match_hint(state: &AppState, r: &Row) -> Option<(String, String)> {
@@ -1238,6 +1250,9 @@ fn match_hint(state: &AppState, r: &Row) -> Option<(String, String)> {
         return None;
     };
     let query = state.palette_query.text.trim().to_lowercase();
+    if let Some(hint) = linked_hint(state, r, &query) {
+        return Some(hint);
+    }
     if query.is_empty() || r.title.to_lowercase().contains(&query) {
         return None;
     }

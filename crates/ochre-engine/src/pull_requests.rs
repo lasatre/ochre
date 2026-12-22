@@ -37,7 +37,10 @@ const THREAD_COMMENT_PAGES: usize = 4;
 /// Diff pages searched for review comment lines; a PR past this is too big to review by line.
 const REVIEW_DIFF_PAGES: usize = 10;
 const DEFAULT_CHECK_LOGS: usize = 5;
-pub const READ_SECTIONS: [&str; 5] = ["body", "checks", "threads", "comments", "diff"];
+pub const READ_SECTIONS: [&str; 6] = ["body", "checks", "threads", "comments", "diff", "artifacts"];
+
+/// The longest artifact body a tool gets.
+const ARTIFACT_BODY_CHARS: usize = 32_000;
 
 /// Where a pull request tool works: the folder `gh` runs in, and the thread it acts for.
 #[derive(Clone, Debug)]
@@ -346,6 +349,8 @@ pub struct ReadArgs {
     pub include: Vec<String>,
     pub include_resolved: bool,
     pub cursor: Option<String>,
+    /// One artifact, by its number or its name, with its body.
+    pub artifact: Option<String>,
 }
 
 /// What `pull_request_list` filters by.
@@ -918,6 +923,7 @@ fn read_pull_request(gh: &PrCtx, input: &TargetInput, args: &ReadArgs) -> Result
     // A cursor continues the one section it came from, with that read's options.
     let (sections, include_resolved, start): (Vec<String>, bool, _) = match &cursor {
         None => (args.include.clone(), args.include_resolved, (None, None)),
+        Some(c) if c.get("artifacts").is_some() => (vec!["artifacts".into()], false, (None, None)),
         Some(c) if c.get("diff").is_some() => (vec!["diff".into()], false, (None, None)),
         Some(c) => {
             let at = |k: &str| c.get(k).and_then(Value::as_u64).map(|v| v as usize);
@@ -1044,6 +1050,29 @@ fn read_pull_request(gh: &PrCtx, input: &TargetInput, args: &ReadArgs) -> Result
         }
         v["conversation"] = conversation;
     }
+    let artifact = match &cursor {
+        Some(c) => c["artifact"].as_str().map(str::to_owned),
+        None => args.artifact.clone(),
+    };
+    if wants("artifacts") || artifact.is_some() {
+        // A cursor belongs to the commit it was read for.
+        if cursor
+            .as_ref()
+            .is_some_and(|c| c["head_sha"] != json!(view.head_sha))
+        {
+            return Err(CURSOR_INVALID.into());
+        }
+        let page = cursor.as_ref().and_then(|c| c["artifacts"].as_u64());
+        if let Some(read) = artifacts_json(
+            gh,
+            &t,
+            view.head_sha.as_deref().unwrap_or(""),
+            page,
+            artifact.as_deref(),
+        )? {
+            v["artifacts"] = read;
+        }
+    }
     if let Some(d) = diff {
         v["diff"] = json!({
             "patch": d.patch,
@@ -1052,6 +1081,56 @@ fn read_pull_request(gh: &PrCtx, input: &TargetInput, args: &ReadArgs) -> Result
         });
     }
     Ok(v)
+}
+
+/// The `artifacts` section (T3's `readArtifacts`): names without bodies, or the one named with
+/// its body. Nothing where the host has none or keeps them from this account.
+fn artifacts_json(
+    gh: &dyn Forge,
+    t: &Target,
+    head: &str,
+    page: Option<u64>,
+    named: Option<&str>,
+) -> Result<Option<Value>, String> {
+    if gh.kind() != crate::forge::ForgeKind::GitHub || t.host != "github.com" {
+        return Ok(None);
+    }
+    let page = page.unwrap_or(1);
+    let head_sha = Some(head).filter(|h| !h.is_empty());
+    let read = match gh.artifacts(&t.host, &t.repository, t.number, page, head_sha) {
+        Ok(read) => read,
+        Err(e) => {
+            use crate::forge::ForgeErrorReason::{Forbidden, NotFound};
+            return match crate::forge::ForgeError::from_text(&e).reason {
+                Forbidden | NotFound => Ok(None),
+                _ => Err(e),
+            };
+        }
+    };
+    let items: Vec<Value> = read
+        .items
+        .iter()
+        .filter(|a| named.is_none_or(|n| a.name == n || a.number.to_string() == n))
+        .take(if named.is_some() { 1 } else { usize::MAX })
+        .map(|a| {
+            let mut row = json!({
+                "number": a.number, "name": a.name, "type": a.kind,
+                "commit_sha": a.commit_sha, "updated_at": a.updated_at,
+            });
+            if named.is_some() {
+                row["body"] = json!(a.body.chars().take(ARTIFACT_BODY_CHARS).collect::<String>());
+                if a.body.chars().nth(ARTIFACT_BODY_CHARS).is_some() {
+                    row["truncated"] = json!(true);
+                }
+            }
+            row
+        })
+        .collect();
+    let more = read.has_next_page && (named.is_none() || items.is_empty());
+    let next = more.then(|| {
+        encode_cursor(&json!({ "artifacts": page + 1, "artifact": named, "head_sha": head }))
+    });
+    Ok(Some(json!({ "items": items, "next_cursor": next })))
 }
 
 /// What a thread costs a page: its own text, not the comments read past its first page.
