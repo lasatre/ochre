@@ -1,7 +1,8 @@
 //! Finding the projects a user already worked on with an agent (T3's `AgentSessionScanner.ts`,
-//! the Welcome page's "Find my projects"). Today only Claude Code's transcripts are read:
-//! `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/<session>.jsonl`. Another agent's history
-//! would add a [`Source`] and its own discovery and parsing.
+//! the Welcome page's "Find my projects"): Claude Code's transcripts,
+//! `<CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/<session>.jsonl`, and Codex's rollouts
+//! ([`crate::agent_sessions_codex`]). Another agent's history would add a [`Source`] and its own
+//! discovery and parsing.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -14,7 +15,7 @@ use crate::{Ochre, OchreError};
 
 /// T3's limits: transcripts looked at per source, and what reading their first lines may cost.
 pub(crate) const MAX_TRANSCRIPTS_PER_SOURCE: usize = 5000;
-const MAX_DISCOVERY_OPERATIONS: u64 = MAX_TRANSCRIPTS_PER_SOURCE as u64 * 4;
+pub(crate) const MAX_DISCOVERY_OPERATIONS: u64 = MAX_TRANSCRIPTS_PER_SOURCE as u64 * 4;
 const MAX_METADATA_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_METADATA_OPERATIONS: u64 = MAX_TRANSCRIPTS_PER_SOURCE as u64 * 4;
 const MAX_METADATA_RECORDS: u64 = 100_000;
@@ -32,6 +33,8 @@ pub use ochre_wire::agent_sessions::{AgentSessionCandidate, AgentSessionGit, Age
 pub(crate) struct ScanEnv {
     /// `<config dir>/projects`.
     pub projects_dir: PathBuf,
+    /// Codex's home; `None` when Codex is turned off.
+    pub codex_home: Option<PathBuf>,
     pub home: PathBuf,
     pub tmp: PathBuf,
     /// Folders Ochre itself owns: its data and its worktrees. Sessions there are Ochre's own.
@@ -41,9 +44,12 @@ pub(crate) struct ScanEnv {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Transcript {
+    pub source: Source,
     pub path: PathBuf,
     pub mtime_ms: i64,
     pub size: u64,
+    /// The folder of the project a Codex chat belongs to, which its rollout does not name.
+    pub project_root: Option<String>,
 }
 
 /// The transcripts of one folder.
@@ -53,6 +59,24 @@ pub(crate) struct RawCandidate {
     pub source: Source,
     pub last_active_ms: i64,
     pub transcripts: Vec<Transcript>,
+}
+
+impl RawCandidate {
+    /// How many sessions its transcripts are: a rewound Codex session has several.
+    fn sessions(&self) -> usize {
+        if self.source != ProviderKind::Codex {
+            return self.transcripts.len();
+        }
+        let ids: std::collections::HashSet<String> = self
+            .transcripts
+            .iter()
+            .map(|t| {
+                crate::agent_sessions_codex::thread_id_of(&t.path)
+                    .unwrap_or_else(|| path_string(&t.path))
+            })
+            .collect();
+        ids.len()
+    }
 }
 
 pub(crate) struct Collected {
@@ -163,6 +187,21 @@ impl ScanEnv {
 
     fn is_excluded(&self, candidate: &str, owned: &[PathBuf]) -> bool {
         self.is_scratch(candidate) || self.is_owned(candidate, owned)
+    }
+
+    /// Where a session worked, for its project: a chat Codex keeps in a folder of its own counts
+    /// for the project it was started in.
+    pub(crate) fn session_cwd(&self, transcript: &Transcript, cwd: String) -> String {
+        let Some(root) = &transcript.project_root else {
+            return cwd;
+        };
+        let borrowed = candidate_directory(self, &cwd).is_some_and(|dir| {
+            let name = path_string(&dir);
+            self.is_scratch(&name)
+                && !self.is_owned(&name, &self.owned_dirs)
+                && !self.is_owned(&path_string(&real_path(&dir)), &self.real_owned())
+        });
+        if borrowed { root.clone() } else { cwd }
     }
 
     fn real_owned(&self) -> Vec<PathBuf> {
@@ -332,7 +371,7 @@ pub(crate) fn resolve_directory_project(
 
 // -- discovery -------------------------------------------------------------------------------
 
-fn mtime_ms(meta: &std::fs::Metadata) -> Option<i64> {
+pub(crate) fn mtime_ms(meta: &std::fs::Metadata) -> Option<i64> {
     meta.modified()
         .ok()?
         .duration_since(std::time::UNIX_EPOCH)
@@ -402,9 +441,11 @@ fn discover(projects_dir: &Path) -> (Vec<Transcript>, bool) {
                 continue;
             };
             transcripts.push(Transcript {
+                source: ProviderKind::ClaudeCode,
                 path,
                 mtime_ms,
                 size: meta.len(),
+                project_root: None,
             });
         }
     }
@@ -418,9 +459,26 @@ struct MetadataBudget {
     truncated: bool,
 }
 
+/// What a record says of its transcript's folder.
+enum RecordCwd {
+    Is(String),
+    Silent,
+    /// The transcript is no session of its own (a Codex subagent's).
+    NotASession,
+}
+
 /// A record's folder: its own `cwd`, else the one in its payload.
-pub(crate) fn record_cwd(line: &[u8]) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+fn record_cwd(line: &[u8], source: Source) -> RecordCwd {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
+        return RecordCwd::Silent;
+    };
+    if source == ProviderKind::Codex && crate::agent_sessions_codex::is_subagent(&value) {
+        return RecordCwd::NotASession;
+    }
+    cwd_of(&value).map_or(RecordCwd::Silent, RecordCwd::Is)
+}
+
+fn cwd_of(value: &serde_json::Value) -> Option<String> {
     let object = value.as_object()?;
     let pick = |v: Option<&serde_json::Value>| {
         v.and_then(|v| v.as_str())
@@ -441,8 +499,11 @@ fn read_cwd(transcript: &Transcript, budget: &mut MetadataBudget) -> Option<Stri
         return None;
     }
     budget.operations -= 1;
-    let mut file = std::fs::File::open(&transcript.path).ok()?;
-    let max = MAX_TRANSCRIPT_SCAN_BYTES.min(transcript.size);
+    let mut file = crate::agent_sessions_codex::open(&transcript.path)?;
+    // How long a compressed one is shows only at its end.
+    let packed = transcript.path.extension().is_some_and(|e| e == "zst");
+    let size = if packed { u64::MAX } else { transcript.size };
+    let max = MAX_TRANSCRIPT_SCAN_BYTES.min(size);
     let mut line: Vec<u8> = vec![];
     let (mut read, mut records) = (0_u64, 0_u64);
     let mut reserve = |budget: &mut MetadataBudget| {
@@ -478,32 +539,54 @@ fn read_cwd(transcript: &Transcript, budget: &mut MetadataBudget) -> Option<Stri
             if !reserve(budget) {
                 return None;
             }
-            if !line.is_empty()
-                && let Some(cwd) = record_cwd(&line)
-            {
-                return Some(cwd);
+            match record_cwd(&line, transcript.source) {
+                RecordCwd::Is(cwd) => return Some(cwd),
+                RecordCwd::NotASession => return None,
+                RecordCwd::Silent => {}
             }
             line.clear();
         }
     }
-    if read < transcript.size && read >= max {
+    if read < size && read >= max {
         budget.truncated = true;
         return None;
     }
     if line.is_empty() || !reserve(budget) {
         return None;
     }
-    record_cwd(&line)
+    match record_cwd(&line, transcript.source) {
+        RecordCwd::Is(cwd) => Some(cwd),
+        _ => None,
+    }
 }
 
-/// Every Claude transcript, grouped by the folder it ran in, newest folder first.
+/// Newest first. At the same time the later name wins: Codex's names sort by when they started,
+/// and a rewound rollout's after its original's.
+pub(crate) fn newest_first(a: &Transcript, b: &Transcript) -> std::cmp::Ordering {
+    b.mtime_ms
+        .cmp(&a.mtime_ms)
+        .then_with(|| b.path.cmp(&a.path))
+}
+
+/// Every transcript, grouped by agent and the folder it ran in, newest folder first.
 pub(crate) fn collect(env: &ScanEnv) -> Collected {
-    let (mut found, mut truncated) = discover(&env.projects_dir);
-    found.sort_by(|a, b| {
-        b.mtime_ms
-            .cmp(&a.mtime_ms)
-            .then_with(|| a.path.cmp(&b.path))
-    });
+    let claude = collect_source(env, discover(&env.projects_dir));
+    let Some(home) = &env.codex_home else {
+        return claude;
+    };
+    let codex = collect_source(env, crate::agent_sessions_codex::discover(home));
+    Collected {
+        candidates: claude
+            .candidates
+            .into_iter()
+            .chain(codex.candidates)
+            .collect(),
+        truncated: claude.truncated || codex.truncated,
+    }
+}
+
+fn collect_source(env: &ScanEnv, (mut found, mut truncated): (Vec<Transcript>, bool)) -> Collected {
+    found.sort_by(newest_first);
     if found.len() > MAX_TRANSCRIPTS_PER_SOURCE {
         truncated = true;
         found.truncate(MAX_TRANSCRIPTS_PER_SOURCE);
@@ -520,6 +603,7 @@ pub(crate) fn collect(env: &ScanEnv) -> Collected {
         let Some(cwd) = read_cwd(&transcript, &mut budget) else {
             continue;
         };
+        let cwd = env.session_cwd(&transcript, cwd);
         match index.get(&cwd) {
             Some(&i) => {
                 let entry = &mut order[i];
@@ -530,7 +614,7 @@ pub(crate) fn collect(env: &ScanEnv) -> Collected {
                 index.insert(cwd.clone(), order.len());
                 order.push(RawCandidate {
                     cwd,
-                    source: ProviderKind::ClaudeCode,
+                    source: transcript.source,
                     last_active_ms: transcript.mtime_ms,
                     transcripts: vec![transcript],
                 });
@@ -582,7 +666,7 @@ pub(crate) fn scan_with(env: &ScanEnv, existing: &[(ProjectId, String)]) -> Agen
                 Merged {
                     path: project.path,
                     sources: vec![candidate.source],
-                    thread_count: candidate.transcripts.len(),
+                    thread_count: candidate.sessions(),
                     last_active_ms: candidate.last_active_ms,
                     git: project.git,
                 },
@@ -591,7 +675,7 @@ pub(crate) fn scan_with(env: &ScanEnv, existing: &[(ProjectId, String)]) -> Agen
                 if !merged.sources.contains(&candidate.source) {
                     merged.sources.push(candidate.source);
                 }
-                merged.thread_count += candidate.transcripts.len();
+                merged.thread_count += candidate.sessions();
                 merged.last_active_ms = merged.last_active_ms.max(candidate.last_active_ms);
             }
         }
@@ -657,8 +741,13 @@ impl Ochre {
                 .worktrees_dir
                 .unwrap_or_else(|| self.config().home.join("worktrees")),
         );
+        let codex = self.settings().provider(ProviderKind::Codex);
+        let codex_home = codex
+            .enabled
+            .then(|| expand_home(&path_string(&crate::usage::codex_home(&codex.env)), &home));
         ScanEnv {
             projects_dir,
+            codex_home,
             home,
             tmp: std::env::temp_dir(),
             owned_dirs: owned
@@ -669,7 +758,7 @@ impl Ochre {
         }
     }
 
-    /// T3's `agentSessions.scan`: the folders the user worked in with Claude Code, newest
+    /// T3's `agentSessions.scan`: the folders the user worked in with Claude Code or Codex, newest
     /// first, each with how many sessions it has and whether Ochre has it as a project.
     /// Reads only the start of each transcript; never writes.
     pub async fn agent_sessions_scan(&self) -> Result<AgentSessionScan, OchreError> {
@@ -706,6 +795,7 @@ pub(crate) mod tests {
         }
         let env = ScanEnv {
             projects_dir: root.join("claude/projects"),
+            codex_home: None,
             home: root.join("home"),
             tmp: root.join("tmp"),
             owned_dirs: vec![root.join("data"), root.join("data/worktrees")],
@@ -717,6 +807,10 @@ pub(crate) mod tests {
     impl Fixture {
         pub fn root(&self) -> PathBuf {
             std::fs::canonicalize(self.dir.path()).unwrap()
+        }
+
+        pub fn codex(&self) -> PathBuf {
+            self.root().join("codex")
         }
 
         /// A folder with a `.git` directory holding the given config.

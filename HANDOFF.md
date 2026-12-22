@@ -1288,6 +1288,8 @@ Closes what the R4 section lists as still open for Codex. Tests drive `ochre-fak
 
 **MCP sign-ins.** An `mcpServer/startupStatus/updated` that failed for want of a sign-in is an `ItemKind::McpSignIn` row with a Sign in button (`thread_mcp_sign_in`: `mcpServer/oauth/login`, the page opens in the browser, `mcpServer/oauthLogin/completed` updates the row). Codex listens for the browser's answer on the host's computer. T3's dialog to paste the address back, for a browser on another computer, is not ported; nor is "Turn off" on the row, or a sign-in with no running session.
 
+**Importing Codex sessions** (`agent_sessions_codex.rs`, inside the Claude scan and import). Rollouts under `<CODEX_HOME>/sessions`, plain or `.zst` (`ruzstd`), when Codex is turned on; the home is the provider's `CODEX_HOME`, else Ochre's, else `~/.codex`. T3's rules: a subagent's rollout is no session; archived rollouts are read only for the part a rewound one inherits (`history_base`), never offered; the user's name for a session (`session_index.jsonl`) is its title, else the first request without Codex's preamble; a prompt recorded both as typed and as a response item is one message; a rewound session counts once; a chat in Codex's own folder counts for its project (`state_5.sqlite`, read-only). The imported thread keeps the Codex thread id, so the next message resumes it. Different from T3, for Claude as well: a conversation an Ochre thread runs is not offered again. Pi's sessions are still not read. Not ported: T3's `cat` child for reads that macOS privacy prompts block.
+
 ## Pi and SnapShots (branch `feat/pi-snapshots`, stacked on `feat/codex`, 2026-12-10)
 
 ### Pi

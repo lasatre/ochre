@@ -759,14 +759,14 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "agent_sessions_scan",
-            "List the folders you worked in with Claude Code on this machine, from its saved sessions (the Welcome page's \"Find my projects\"): path, title, session count, last activity, git remote, and whether Ochre already has the folder as a project. Reads only the start of each transcript.",
+            "List the folders you worked in with Claude Code or Codex on this machine, from their saved sessions (the Welcome page's \"Find my projects\"): path, title, session count, last activity, git remote, and whether Ochre already has the folder as a project. Reads only the start of each transcript.",
             true,
             json!({}),
             &[],
         ),
         tool(
             "agent_sessions_import",
-            "Import a project's Claude Code sessions of the last 30 days as threads that continue those sessions (up to 100 per call, the first message and the latest 200 of each). Repeating adds nothing new. Pass expected_root (the path agent_sessions_scan showed) to fail when the project's folder has changed since.",
+            "Import a project's Claude Code and Codex sessions of the last 30 days as threads that continue those sessions (up to 100 per call, the first message and the latest 200 of each). Repeating adds nothing new. Pass expected_root (the path agent_sessions_scan showed) to fail when the project's folder has changed since.",
             false,
             json!({
                 "project_id": { "type": "string", "description": "An Ochre project; create it first (project_create) when the scan shows none" },

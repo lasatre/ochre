@@ -19,6 +19,8 @@ pub mod acp_registry;
 pub mod acp_sessions;
 #[path = "agent_sessions.rs"]
 pub mod agent_sessions;
+#[path = "agent_sessions_codex.rs"]
+pub(crate) mod agent_sessions_codex;
 #[path = "agent_sessions_import.rs"]
 pub mod agent_sessions_import;
 #[path = "agent_tools.rs"]

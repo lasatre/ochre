@@ -401,13 +401,15 @@ impl Outcome {
 // -- reading the page's state -------------------------------------------------------------------
 
 impl AppState {
-    /// The agents whose history is read, named for the copy ("Claude Code"); `None` when none
-    /// is turned on, which leaves the band out.
+    /// The agents whose history is read, named for the copy ("Claude Code and Codex"); `None`
+    /// when none is turned on, which leaves the band out.
     fn welcome_sources(&self) -> Option<String> {
-        self.settings
-            .provider(ProviderKind::ClaudeCode)
-            .enabled
-            .then(|| ProviderKind::ClaudeCode.label().to_owned())
+        let names: Vec<String> = SOURCES
+            .into_iter()
+            .filter(|p| self.settings.provider(*p).enabled)
+            .map(|p| p.label().to_owned())
+            .collect();
+        (!names.is_empty()).then(|| crate::pr_reactions::conjunction(&names))
     }
 
     fn welcome_roots(&self) -> HashSet<String> {
@@ -521,15 +523,21 @@ impl AppState {
         let include = band.include_usage;
         band.requested = true;
         self.welcome_scan();
-        if !include
-            || self
-                .settings
-                .usage_access
-                .contains_key(Provider::Claude.key())
-        {
+        let unanswered: Vec<(Provider, bool)> = [
+            (ProviderKind::ClaudeCode, Provider::Claude),
+            (ProviderKind::Codex, Provider::Codex),
+        ]
+        .into_iter()
+        .filter(|(kind, usage)| {
+            self.settings.provider(*kind).enabled
+                && !self.settings.usage_access.contains_key(usage.key())
+        })
+        .map(|(_, usage)| (usage, true))
+        .collect();
+        if !include || unanswered.is_empty() {
             return;
         }
-        self.answer_usage(vec![(Provider::Claude, true)], |state, saved| match saved {
+        self.answer_usage(unanswered, |state, saved| match saved {
             Ok(()) => state.reread_settings(|_| {}),
             // Discovery goes ahead either way; Usage asks again.
             Err(error) => state.toast(
@@ -1114,15 +1122,20 @@ fn review_panel(
         )
 }
 
-/// A thread count and age, right-aligned, after the source's icon.
-fn meta(kit: &Kit, nested: bool, threads: usize, at: Option<&str>, now: i64) -> El {
+/// The agents whose saved sessions can be brought in.
+const SOURCES: [ProviderKind; 2] = [ProviderKind::ClaudeCode, ProviderKind::Codex];
+
+/// A thread count and age, right-aligned, after an icon for each agent the sessions are from.
+fn meta(kit: &Kit, sources: &[ProviderKind], threads: usize, at: Option<&str>, now: i64) -> El {
     let style = kit.ty.small;
     let mut r = row().gap(4.0).center_y();
-    r = r.child(if nested {
-        el().size(16.0, 16.0)
-    } else {
-        icon_slot(crate::welcome_projects::source_icon(kit)).size(16.0, 16.0)
-    });
+    for source in SOURCES {
+        r = r.child(if sources.contains(&source) {
+            icon_slot(source_icon(source)).size(16.0, 16.0)
+        } else {
+            el().size(16.0, 16.0)
+        });
+    }
     r.child(
         row().w(40.0).justify_end().child(
             text(threads.to_string())
@@ -1138,10 +1151,9 @@ fn meta(kit: &Kit, nested: bool, threads: usize, at: Option<&str>, now: i64) -> 
     )
 }
 
-pub(crate) fn source_icon(kit: &Kit) -> El {
-    let (icon, tint) = crate::model_picker::provider_icon(ProviderKind::ClaudeCode);
-    let _ = kit;
-    rune::icon(icon, 12.0).color(tint)
+fn source_icon(source: ProviderKind) -> El {
+    let (icon, tint) = crate::model_picker::provider_icon(source);
+    rune::icon(icon, 12.0).color(tint).label(source.label())
 }
 
 fn box_for(
@@ -1235,7 +1247,7 @@ fn candidate_row(
         .child(path_text(kit, &c.path, label.is_some()).grow(1.0))
         .child(meta(
             kit,
-            nested,
+            if nested { &[] } else { &c.sources },
             c.thread_count,
             c.last_active_at.as_deref(),
             now,
@@ -1345,6 +1357,11 @@ fn repository(
         .iter()
         .map(|i| candidates[*i].path.clone())
         .collect();
+    let sources: Vec<ProviderKind> = g
+        .members
+        .iter()
+        .flat_map(|i| candidates[*i].sources.iter().copied())
+        .collect();
     let header = group_header(
         kit,
         format!("welcome-group-{}", g.members[0]),
@@ -1360,7 +1377,7 @@ fn repository(
         busy,
         row().grow(1.0).justify_end().child(meta(
             kit,
-            false,
+            &sources,
             g.thread_count,
             g.last_active_at.as_deref(),
             now,

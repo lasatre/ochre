@@ -1,9 +1,10 @@
-//! Bringing a project's recent Claude Code sessions in as threads (T3's
-//! `AgentSessionImporter.ts` and the Claude parts of `AgentSessionScanner.ts`).
+//! Bringing a project's recent Claude Code and Codex sessions in as threads (T3's
+//! `AgentSessionImporter.ts` and the Claude parts of `AgentSessionScanner.ts`; Codex's are in
+//! [`crate::agent_sessions_codex`]).
 //!
-//! A session becomes a thread that goes on in the same Claude conversation: the thread keeps
-//! the session id, and Claude resumes it with `--resume` (the provider carries the transcript
-//! into the thread's folder when that differs). The thread's history is the transcript's user
+//! A session becomes a thread that goes on in the same conversation: the thread keeps the session
+//! id, and Claude resumes it with `--resume` (the provider carries the transcript into the
+//! thread's folder when that differs), Codex with `thread/resume`. The thread's history is the transcript's user
 //! and assistant text: the first user message plus the latest 200 messages.
 
 use std::collections::{HashSet, VecDeque};
@@ -18,14 +19,14 @@ use serde::Deserialize;
 
 use crate::agent_sessions::{
     DirectoryProject, ScanEnv, Transcript, candidate_directory, collect, comparable,
-    directory_identity, path_string, resolve_directory_project, resolve_path,
+    directory_identity, newest_first, path_string, resolve_directory_project, resolve_path,
 };
 use crate::{Ochre, OchreError};
 
 const RECENT_THREAD_WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const MAX_IMPORT_TRANSCRIPTS: usize = 100;
 pub(crate) const MAX_IMPORTED_MESSAGES: usize = 200;
-const MAX_IMPORT_HISTORY_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_IMPORT_HISTORY_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_IMPORT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Claude Code's name for the model of its own local errors, such as "Invalid API key".
 const SYNTHETIC_MODEL: &str = "<synthetic>";
@@ -80,16 +81,16 @@ struct Message {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
-enum Content {
+pub(crate) enum Content {
     Text(String),
     Blocks(Vec<Block>),
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-struct Block {
+pub(crate) struct Block {
     #[serde(rename = "type")]
-    kind: Option<String>,
-    text: Option<String>,
+    pub kind: Option<String>,
+    pub text: Option<String>,
 }
 
 fn is_hidden(r: &Record) -> bool {
@@ -133,7 +134,7 @@ fn trim_blank_lines(text: &str) -> String {
     rest.trim_end().to_owned()
 }
 
-fn extract_text(content: Option<&Content>) -> String {
+pub(crate) fn extract_text(content: Option<&Content>) -> String {
     match content {
         None => String::new(),
         Some(Content::Text(s)) => trim_blank_lines(s),
@@ -347,7 +348,12 @@ fn title_preamble_end(text: &str) -> usize {
 }
 
 fn derive_title(text: &str) -> Option<String> {
-    let request = strip_wake(&text[title_preamble_end(text)..]);
+    request_title(&text[title_preamble_end(text)..])
+}
+
+/// The first line of a request, at most 100 characters.
+pub(crate) fn request_title(request: &str) -> Option<String> {
+    let request = strip_wake(request);
     let line = request.trim().split('\n').next().unwrap_or("");
     let mut units = 0;
     let mut cut = line.len();
@@ -454,7 +460,7 @@ struct Snapshot {
     dropped: usize,
 }
 
-fn same_file(t: &Transcript) -> bool {
+pub(crate) fn same_file(t: &Transcript) -> bool {
     std::fs::metadata(&t.path).is_ok_and(|m| {
         m.len() == t.size
             && m.modified()
@@ -532,6 +538,7 @@ pub(crate) struct SessionMessage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionThread {
+    pub provider: ProviderKind,
     pub session_id: String,
     pub title: String,
     pub model: Option<String>,
@@ -541,7 +548,7 @@ pub(crate) struct SessionThread {
     pub omitted: usize,
 }
 
-enum Parsed {
+pub(crate) enum Parsed {
     /// Nothing to import: no messages at all.
     Empty,
     /// Messages, but not a conversation: bare commands, or only Claude Code's own errors.
@@ -549,7 +556,7 @@ enum Parsed {
     Thread(SessionThread),
 }
 
-fn timestamp_ms(value: Option<&str>, fallback: Millis) -> Millis {
+pub(crate) fn timestamp_ms(value: Option<&str>, fallback: Millis) -> Millis {
     value
         .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
         .map_or(fallback, |d| d.timestamp_millis())
@@ -635,6 +642,7 @@ fn parse_session(snapshot: &Snapshot, fallback_session: &str, mtime_ms: Millis) 
             .collect()
     };
     Parsed::Thread(SessionThread {
+        provider: ProviderKind::ClaudeCode,
         title: fields
             .custom_title
             .clone()
@@ -734,7 +742,7 @@ impl Projects<'_> {
 pub(crate) fn recent_threads(
     env: &ScanEnv,
     root: &str,
-    known: &dyn Fn(&str, Millis) -> Known,
+    known: &dyn Fn(ProviderKind, &str, Millis) -> Known,
 ) -> Vec<Outcome> {
     let Some(root) = resolve_path(Path::new(root.trim())) else {
         return vec![];
@@ -767,21 +775,34 @@ pub(crate) fn recent_threads(
                 .cloned(),
         );
     }
-    eligible.sort_by(|a, b| {
-        b.mtime_ms
-            .cmp(&a.mtime_ms)
-            .then_with(|| a.path.cmp(&b.path))
+    eligible.sort_by(newest_first);
+    let mut codex = env.codex_home.as_deref().map(|home| {
+        let rollouts = collected
+            .candidates
+            .iter()
+            .filter(|c| c.source == ProviderKind::Codex)
+            .flat_map(|c| c.transcripts.iter().map(|t| t.path.as_path()));
+        crate::agent_sessions_codex::Home::new(home, rollouts)
     });
 
-    let mut met: HashSet<String> = HashSet::new();
+    let mut met: HashSet<(ProviderKind, String)> = HashSet::new();
     let mut transcripts_left = MAX_IMPORT_TRANSCRIPTS;
     let mut bytes_left = MAX_IMPORT_BYTES;
     let mut out = vec![];
     for transcript in eligible {
-        // The file name is the session id, so a session already imported costs no read.
-        let by_name = file_stem(&transcript.path);
-        if known(&by_name, transcript.mtime_ms) == Known::Yes {
-            if met.insert(by_name) {
+        // The file name says the session, so one already imported costs no read.
+        let source = transcript.source;
+        let by_name = match source {
+            ProviderKind::Codex => crate::agent_sessions_codex::thread_id_of(&transcript.path)
+                .unwrap_or_else(|| file_stem(&transcript.path)),
+            _ => file_stem(&transcript.path),
+        };
+        // A rewind leaves the older rollouts of a session on disk.
+        if source == ProviderKind::Codex && met.contains(&(source, by_name.clone())) {
+            continue;
+        }
+        if known(source, &by_name, transcript.mtime_ms) == Known::Yes {
+            if met.insert((source, by_name)) {
                 out.push(Outcome::AlreadyImported);
             }
             continue;
@@ -790,15 +811,25 @@ pub(crate) fn recent_threads(
             out.push(Outcome::Skipped);
             continue;
         }
-        bytes_left -= transcript.size;
-        let Some(snapshot) = read_transcript(&transcript) else {
+        let read = match (source, &mut codex) {
+            (ProviderKind::Codex, Some(home)) => home
+                .read(&transcript, &mut bytes_left)
+                .map(|s| (s.cwd, s.parsed)),
+            _ => {
+                bytes_left -= transcript.size;
+                read_transcript(&transcript).map(|s| {
+                    let parsed = parse_session(&s, &by_name, transcript.mtime_ms);
+                    (s.cwd, parsed)
+                })
+            }
+        };
+        let Some((cwd, parsed)) = read else {
             out.push(Outcome::Skipped);
             continue;
         };
-        let Some(dir) = snapshot
-            .cwd
-            .as_deref()
-            .and_then(|c| candidate_directory(env, c))
+        let Some(dir) = cwd
+            .map(|c| env.session_cwd(&transcript, c))
+            .and_then(|c: String| candidate_directory(env, &c))
             .filter(|d| projects.belongs_to(d, &root_identity))
         else {
             out.push(Outcome::Skipped);
@@ -812,17 +843,17 @@ pub(crate) fn recent_threads(
                 .and_then(|p| p.worktree_git_dir)
                 .map(|git_dir| (path_string(&dir), branch_of(&git_dir, &dir)))
         };
-        match parse_session(&snapshot, &by_name, transcript.mtime_ms) {
+        match parsed {
             Parsed::Empty => {}
             Parsed::Unusable => out.push(Outcome::Skipped),
             Parsed::Thread(thread) => {
                 // Unusable transcripts still cost bytes, but a slot spent on one would block
                 // older sessions on every retry: they are never recorded as imported.
                 transcripts_left -= 1;
-                if !met.insert(thread.session_id.clone()) {
+                if !met.insert((source, thread.session_id.clone())) {
                     out.push(Outcome::Duplicate);
                 } else {
-                    match known(&thread.session_id, transcript.mtime_ms) {
+                    match known(source, &thread.session_id, transcript.mtime_ms) {
                         Known::Yes => out.push(Outcome::AlreadyImported),
                         Known::Stale => out.push(Outcome::Changed { thread }),
                         Known::No => out.push(Outcome::Importable { thread, worktree }),
@@ -837,8 +868,12 @@ pub(crate) fn recent_threads(
 // -- the facade --------------------------------------------------------------------------------
 
 /// The same thread id for the same session, every time.
-pub(crate) fn imported_thread_id(session: &str) -> ThreadId {
-    let h = crate::acp_registry::sha256_hex(format!("claude-code\0{session}").as_bytes());
+pub(crate) fn imported_thread_id(provider: ProviderKind, session: &str) -> ThreadId {
+    let agent = match provider {
+        ProviderKind::Codex => "codex",
+        _ => "claude-code",
+    };
+    let h = crate::acp_registry::sha256_hex(format!("{agent}\0{session}").as_bytes());
     ThreadId::from(
         format!(
             "{}-{}-{}-{}-{}",
@@ -888,7 +923,7 @@ fn history_of(
     model: Option<String>,
     worktree: Option<WorktreeRef>,
 ) -> (Thread, Vec<Turn>, Vec<Item>) {
-    let thread_id = imported_thread_id(&session.session_id);
+    let thread_id = imported_thread_id(session.provider, &session.session_id);
     let (mut turns, mut items): (Vec<Turn>, Vec<Item>) = (vec![], vec![]);
     let mut at = session.created_ms;
     let mut current: Option<usize> = None;
@@ -960,7 +995,7 @@ fn history_of(
         id: thread_id,
         project_id: project.clone(),
         title: session.title.clone(),
-        provider: ProviderKind::ClaudeCode,
+        provider: session.provider,
         provider_instance: None,
         model,
         model_options: Default::default(),
@@ -999,11 +1034,12 @@ fn history_of(
 }
 
 impl Ochre {
-    /// T3's `agentSessions.import`: brings the project's Claude Code sessions of the last 30
-    /// days in as threads that continue those sessions (up to 100 per call, 200 messages
-    /// each). Sessions imported before are not imported again; a deleted thread comes back.
+    /// T3's `agentSessions.import`: brings the project's Claude Code and Codex sessions of the
+    /// last 30 days in as threads that continue those sessions (up to 100 per call, 200 messages
+    /// each). Sessions imported before, or that a thread here runs, are not imported again; a
+    /// deleted thread comes back.
     /// `expected_root` is the folder the scan showed: an import after the project moved says
-    /// so instead of reading another folder's history. Never writes to Claude's files.
+    /// so instead of reading another folder's history. Never writes to the agents' files.
     pub async fn agent_sessions_import(
         &self,
         project_id: &ProjectId,
@@ -1027,19 +1063,37 @@ impl Ochre {
             s.threads
                 .values()
                 .map(|t| {
-                    let untouched = t.provider == ProviderKind::ClaudeCode
-                        && t.provider_session_id
-                            .as_deref()
-                            .is_some_and(|session| imported_thread_id(session) == t.id)
+                    let untouched = t
+                        .provider_session_id
+                        .as_deref()
+                        .is_some_and(|session| imported_thread_id(t.provider, session) == t.id)
                         && ochre_core::merge::is_untouched_import(s, &t.id);
                     (t.id.clone(), untouched.then_some(t.updated_at))
                 })
                 .collect()
         });
+        // Ochre's own conversations are in the agents' folders too.
+        let own: HashSet<(ProviderKind, String)> = self.read(|s| {
+            s.threads
+                .values()
+                .flat_map(|t| {
+                    let parked = t
+                        .parked_sessions
+                        .iter()
+                        .filter_map(|p| Some((p.provider, p.session_id.clone()?)));
+                    t.provider_session_id
+                        .clone()
+                        .map(|id| (t.provider, id))
+                        .into_iter()
+                        .chain(parked)
+                })
+                .collect()
+        });
         let root = project.root.clone();
         let outcomes = tokio::task::spawn_blocking(move || {
-            recent_threads(&env, &root, &|session, mtime| {
-                match existing.get(&imported_thread_id(session)) {
+            recent_threads(&env, &root, &|provider, session, mtime| {
+                match existing.get(&imported_thread_id(provider, session)) {
+                    None if own.contains(&(provider, session.to_owned())) => Known::Yes,
                     None => Known::No,
                     // The file's time runs a little past its last message's.
                     Some(Some(ended)) if mtime > ended + CHANGE_SLACK_MS => Known::Stale,
@@ -1050,10 +1104,13 @@ impl Ochre {
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?;
 
-        let catalog: Vec<String> = self
-            .models_for(ProviderKind::ClaudeCode, None)
+        let catalog: Vec<(ProviderKind, String)> = [ProviderKind::ClaudeCode, ProviderKind::Codex]
             .into_iter()
-            .map(|m| m.slug)
+            .filter(|p| *p == ProviderKind::ClaudeCode || self.settings().provider(*p).enabled)
+            .flat_map(|p| {
+                let models = self.models_for(p, None);
+                models.into_iter().map(move |m| (p, m.slug))
+            })
             .collect();
         let base_ref = ochre_git::default_base(Path::new(&project.root)).unwrap_or_default();
         let mut skipped_count = 0;
@@ -1065,7 +1122,7 @@ impl Ochre {
                 Outcome::Changed { thread } => {
                     // Only a thread nobody continued takes the new messages in; a changed
                     // transcript that says the same leaves it alone.
-                    let id = imported_thread_id(&thread.session_id);
+                    let id = imported_thread_id(thread.provider, &thread.session_id);
                     let (_, turns, items) = history_of(&thread, project_id, None, None);
                     let messages = |items: &[Item]| -> Vec<(bool, String)> {
                         items
@@ -1095,14 +1152,17 @@ impl Ochre {
                         .await;
                 }
                 Outcome::Importable { thread, worktree } => {
-                    if !is_resumable_session_id(&thread.session_id) {
+                    if thread.provider == ProviderKind::ClaudeCode
+                        && !is_resumable_session_id(&thread.session_id)
+                    {
                         skipped_count += 1;
                         continue;
                     }
-                    let model = thread
-                        .model
-                        .clone()
-                        .filter(|m| catalog.iter().any(|slug| slug == m));
+                    let model = thread.model.clone().filter(|m| {
+                        catalog
+                            .iter()
+                            .any(|(p, slug)| *p == thread.provider && slug == m)
+                    });
                     let worktree = worktree.map(|(path, branch)| WorktreeRef {
                         path,
                         branch: branch.unwrap_or_default(),
@@ -1159,7 +1219,7 @@ mod tests {
         } })
     }
 
-    fn never(_: &str, _: Millis) -> Known {
+    fn never(_: ProviderKind, _: &str, _: Millis) -> Known {
         Known::No
     }
 
@@ -1301,7 +1361,7 @@ mod tests {
             1.0,
             &lines,
         );
-        let outcomes = recent_threads(&f.env, &path_string(&app), &|s, _| {
+        let outcomes = recent_threads(&f.env, &path_string(&app), &|_, s, _| {
             if s == SESSION { Known::Yes } else { Known::No }
         });
         assert!(matches!(outcomes.as_slice(), [Outcome::AlreadyImported]));
@@ -1397,6 +1457,7 @@ mod tests {
         assert_eq!(derive_title("   "), None);
         assert!(is_resumable_session_id(SESSION));
         assert!(!is_resumable_session_id("session-1"));
+        let imported_thread_id = |s| imported_thread_id(ProviderKind::ClaudeCode, s);
         assert_ne!(imported_thread_id("a"), imported_thread_id("b"));
         assert_eq!(imported_thread_id("a"), imported_thread_id("a"));
     }

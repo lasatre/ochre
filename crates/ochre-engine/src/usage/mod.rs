@@ -125,6 +125,11 @@ fn env_dir(env: &BTreeMap<String, String>, key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Codex's home under `env`, the variables its processes get.
+pub(crate) fn codex_home(env: &BTreeMap<String, String>) -> PathBuf {
+    env_dir(env, "CODEX_HOME").unwrap_or_else(|| user_home().unwrap_or_default().join(".codex"))
+}
+
 /// Codex's sessions in its home. It moves the ones the user archives.
 fn codex_roots(home: &Path) -> Vec<Root> {
     vec![Root {
@@ -138,7 +143,7 @@ fn codex_roots(home: &Path) -> Vec<Root> {
 pub fn roots(claude_env: &BTreeMap<String, String>) -> Vec<Root> {
     let home = user_home().unwrap_or_default();
     let none = BTreeMap::new();
-    let mut out = codex_roots(&env_dir(&none, "CODEX_HOME").unwrap_or_else(|| home.join(".codex")));
+    let mut out = codex_roots(&codex_home(&none));
     out.extend([
         Root::new(
             Provider::Claude,
