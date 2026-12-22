@@ -125,7 +125,8 @@ pub enum Command {
         #[serde(default)]
         reason: Option<String>,
     },
-    /// Lets a held queue run again (T3's "Resume thread").
+    /// Lets a held queue run again (T3's "Resume thread"). A message whose turn found the
+    /// thread's folder gone never reached the provider, so it goes out first.
     ResumeQueue {
         thread_id: ThreadId,
     },
@@ -163,6 +164,9 @@ pub enum Command {
         model_options: std::collections::BTreeMap<String, String>,
         #[serde(default)]
         delegated_from: Option<Delegation>,
+        /// The group the new thread starts in.
+        #[serde(default)]
+        group: Option<crate::ThreadGroup>,
     },
     /// An agent's secret card opens in its running turn (T3's `secret_request.record`).
     OpenSecretRequest {
@@ -217,7 +221,47 @@ pub enum Command {
         thread_id: ThreadId,
         task_folder: TaskFolder,
     },
-    /// Pin, settle or snooze a thread (T3's sidebar shelves).
+    /// T3's `thread.workspace.move`: the thread works in another project, or another folder of
+    /// its project, from its next message on. Its files stay where they are. Refused while it has
+    /// work in progress or when it no longer works where the caller saw it.
+    MoveThreadWorkspace {
+        thread_id: ThreadId,
+        project_id: ProjectId,
+        worktree: Option<WorktreeRef>,
+        expected_project_id: ProjectId,
+        /// The worktree path the caller saw.
+        expected_worktree: Option<String>,
+    },
+    /// Gives a project whose folder is gone another one, for `thread_id` and every other thread
+    /// that works in the project folder. The caller has checked both folders.
+    RepairProjectRoot {
+        project_id: ProjectId,
+        thread_id: ThreadId,
+        root: String,
+        expected_root: String,
+    },
+    /// T3's `thread.group.set`: the thread joins a group, or leaves its own (`None`).
+    SetThreadGroup {
+        thread_id: ThreadId,
+        group: Option<crate::ThreadGroup>,
+        /// Refused when the thread is in another group than this (`Some(None)`: in any).
+        #[serde(
+            default,
+            deserialize_with = "crate::thread_group::present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        expected: Option<Option<crate::ThreadGroup>>,
+    },
+    /// Changes the name or icon of a group on all its members, or ungroups them (`None`).
+    EditThreadGroup {
+        group_id: String,
+        group: Option<crate::ThreadGroup>,
+    },
+    /// A thread an agent started joins the group of the thread that started it.
+    JoinSpawnedThread {
+        parent: ThreadId,
+        child: ThreadId,
+    },
     /// Moves a thread to the project rooted at the folder it already works in, so its folder
     /// never changes (T3's `thread.project.adopt-folder`): the thread then works in the project
     /// root, with no worktree of its own. Refused while the thread has work in progress.
@@ -225,6 +269,7 @@ pub enum Command {
         thread_id: ThreadId,
         project_id: ProjectId,
     },
+    /// Pin, settle or snooze a thread (T3's sidebar shelves).
     SetThreadShelf {
         thread_id: ThreadId,
         shelf: crate::model::Shelf,
@@ -388,6 +433,9 @@ pub enum Command {
         up_to: TurnId,
         new_thread_id: ThreadId,
         title: String,
+        /// Thread groups is on: the fork joins its source's group, or a new one with it.
+        #[serde(default)]
+        grouped: bool,
     },
     /// T3's `thread.fork` with `sideChat`: starts `new_thread_id` beside `source` with none of
     /// its history. It branches the agent's conversation at the source's latest stable turn

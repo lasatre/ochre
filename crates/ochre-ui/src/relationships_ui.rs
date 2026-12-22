@@ -1043,6 +1043,7 @@ mod tests {
             fork_turn: None,
             diff_turn: None,
             last_reply: None,
+            workspace_missing: None,
         }
     }
 

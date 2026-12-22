@@ -10,14 +10,19 @@ pub mod merge;
 mod model;
 pub mod side_chat;
 mod state;
+mod thread_group;
 pub mod time;
+pub mod workspace;
 
 pub use decide::{CONTINUE_PROMPT, decide, recovery, same_path};
 pub use event::{Command, CommandError, Decision, Effect, Event, HandoffDeliveryRecord};
 pub use goal::*;
 pub use model::*;
 pub use state::State;
+pub use thread_group::{GROUP_NAME_MAX, ThreadGroup, group_name};
 
+#[cfg(test)]
+mod group_workspace_tests;
 #[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]

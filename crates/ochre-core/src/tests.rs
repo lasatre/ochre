@@ -35,6 +35,7 @@ fn setup() -> (State, ThreadId) {
             worktree: None,
             model_options: Default::default(),
             delegated_from: None,
+            group: None,
         },
     );
     (s, t)
@@ -569,6 +570,7 @@ fn fork_copies_history_and_branches_the_conversation_once() {
         up_to: up_to.clone(),
         new_thread_id: fork.clone(),
         title: String::new(),
+        grouped: false,
     };
     run(&mut s, cmd(&first));
     let f = &s.threads[&fork];
@@ -648,6 +650,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             workflow: None,
             pull_requests: Vec::new(),
             issues: Vec::new(),
+            group: None,
             archived: false,
             created_at: 7,
             updated_at: 9,
@@ -674,6 +677,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             provider_instance: None,
             selection: None,
             folder_checkpoints: Default::default(),
+            checkpoint_root: None,
         }],
         items: vec![Item {
             id: ItemId::new(),
@@ -994,6 +998,7 @@ fn worktree_branch_follows_renames_and_needs_a_worktree() {
             }),
             model_options: Default::default(),
             delegated_from: None,
+            group: None,
         },
     );
     let d = run(&mut s, set(&t, "ochre/fix-login"));
@@ -1631,6 +1636,7 @@ fn deleting_the_parent_takes_its_side_chats_and_their_nested_subagents() {
                 wake: true,
                 delivered: false,
             }),
+            group: None,
         },
     );
     let other = ThreadId::new();
@@ -1647,6 +1653,7 @@ fn deleting_the_parent_takes_its_side_chats_and_their_nested_subagents() {
             worktree: None,
             model_options: Default::default(),
             delegated_from: None,
+            group: None,
         },
     );
     let d = run(

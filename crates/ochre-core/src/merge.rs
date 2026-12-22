@@ -258,6 +258,40 @@ pub fn has_unseen_failure(state: &State, thread: &Thread) -> bool {
         .is_some_and(|t| t.ended_at.unwrap_or(t.created_at) > visited)
 }
 
+/// T3's early wake for a snoozed thread: any pending approval, a question asked after the
+/// snooze, or a turn that failed after it.
+pub fn raised_hand(s: &State, t: &Thread) -> Option<Millis> {
+    let snooze = t.shelf.snooze.as_ref()?;
+    let since = snooze.at;
+    let after = |at: Millis| since.is_none_or(|s| at > s);
+    // A child asking counts too (T3's `pendingSubagentRequest`): its approvals and questions
+    // wake the parent just as its own would.
+    let family: Vec<ThreadId> = std::iter::once(t.id.clone())
+        .chain(
+            crate::side_chat::descendants(s.threads.values(), &t.id)
+                .into_iter()
+                .map(|c| c.id.clone()),
+        )
+        .collect();
+    let mut woke = family
+        .iter()
+        .flat_map(|id| s.pending_requests(Some(id)))
+        .filter(|r| match r.kind {
+            RequestKind::ToolApproval { .. } => true,
+            RequestKind::Questions { .. } => after(r.created_at),
+        })
+        .map(|r| r.created_at)
+        .max();
+    if let Some(turn) = s.turns_of(&t.id).max_by_key(|turn| turn.created_at)
+        && matches!(turn.status, TurnStatus::Failed { .. })
+        && let Some(ended) = turn.ended_at
+        && after(ended)
+    {
+        woke = woke.max(Some(ended));
+    }
+    woke
+}
+
 /// T3's `thread.mark-unread`: the visit moves to just before the latest completed turn.
 pub fn mark_unread(state: &State, thread: &Thread) -> Result<Thread, CommandError> {
     let completed = latest_completed_at(state, &thread.id).ok_or_else(|| {

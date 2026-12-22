@@ -51,6 +51,7 @@ fn setup() -> State {
             worktree: None,
             model_options: Default::default(),
             delegated_from: None,
+            group: None,
         },
     );
     s
@@ -791,6 +792,7 @@ fn a_fork_after_a_switch_starts_a_fresh_session_when_its_cut_ran_elsewhere() {
             up_to: tid(1),
             new_thread_id: fork.clone(),
             title: "fork".into(),
+            grouped: false,
         },
     );
     let f = &s.threads[&fork];
@@ -835,6 +837,7 @@ fn fork(s: &mut State, up_to: u128) -> ThreadId {
             up_to: tid(up_to),
             new_thread_id: fork.clone(),
             title: "fork".into(),
+            grouped: false,
         },
     );
     fork

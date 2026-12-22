@@ -609,6 +609,7 @@ mod tests {
             provider_instance: None,
             selection,
             folder_checkpoints: Default::default(),
+            checkpoint_root: None,
         }
     }
 

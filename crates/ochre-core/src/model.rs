@@ -430,6 +430,9 @@ pub struct Thread {
     /// Issues linked to the thread (T3's thread `issues`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<IssueLink>,
+    /// The group the thread is in, with its name and icon (T3's thread `group`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<crate::ThreadGroup>,
     pub archived: bool,
     /// What the thread's links to other threads and to the user's eyes record.
     #[serde(default)]
@@ -923,6 +926,10 @@ pub struct Turn {
     /// folder is (T3's per-repository checkpoints).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folder_checkpoints: Vec<FolderCheckpoint>,
+    /// The folder `checkpoint_before` and `checkpoint_after` are of, once the thread has moved
+    /// to another one (T3's checkpoint scope `cwd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_root: Option<String>,
     /// The provider's id for the last message of this turn; a rollback resumes there.
     #[serde(default)]
     pub provider_cursor: Option<String>,

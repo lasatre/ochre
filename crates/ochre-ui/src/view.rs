@@ -5003,6 +5003,7 @@ mod tests {
             provider_instance: None,
             selection: None,
             folder_checkpoints: Default::default(),
+            checkpoint_root: None,
         }
     }
 
@@ -5068,6 +5069,7 @@ mod tests {
                 fork_turn: None,
                 diff_turn: None,
                 last_reply: None,
+                workspace_missing: None,
             },
             turns: vec![turn(status)],
             items,

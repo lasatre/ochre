@@ -171,6 +171,7 @@ mod tests {
                 worktree: None,
                 model_options: Default::default(),
                 delegated_from: None,
+                group: None,
             },
         );
         id

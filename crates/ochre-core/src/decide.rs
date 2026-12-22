@@ -4,6 +4,8 @@ use crate::merge;
 use crate::model::*;
 use crate::side_chat;
 use crate::state::State;
+use crate::thread_group;
+use crate::workspace;
 
 /// Decides the events and effects of a command from current state. Pure: no I/O, no clock
 /// (`now` is passed in).
@@ -254,6 +256,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             worktree,
             model_options,
             delegated_from,
+            group,
         } => {
             project(state, project_id)?;
             if state.threads.contains_key(thread_id) {
@@ -298,6 +301,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     workflow: None,
                     pull_requests: Vec::new(),
                     issues: Vec::new(),
+                    group: group.clone(),
                     archived: false,
                     created_at: now,
                     updated_at: now,
@@ -375,12 +379,64 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
         }
+        Command::MoveThreadWorkspace {
+            thread_id,
+            project_id,
+            worktree,
+            expected_project_id,
+            expected_worktree,
+        } => {
+            let to = workspace::Move {
+                thread_id,
+                project_id,
+                worktree: worktree.as_ref(),
+                expected_project_id,
+                expected_worktree: expected_worktree.as_deref(),
+            };
+            workspace::move_thread(state, to, now, &mut d)?;
+        }
+        Command::RepairProjectRoot {
+            project_id,
+            thread_id,
+            root,
+            expected_root,
+        } => {
+            return workspace::repair_project(
+                state,
+                project_id,
+                thread_id,
+                root,
+                expected_root,
+                now,
+            );
+        }
+        Command::SetThreadGroup {
+            thread_id,
+            group,
+            expected,
+        } => thread_group::set(
+            state,
+            thread_id,
+            group.as_ref(),
+            expected.as_ref(),
+            now,
+            &mut d,
+        )?,
+        Command::EditThreadGroup { group_id, group } => {
+            thread_group::edit(state, group_id, group.as_ref(), &mut d)?;
+        }
+        Command::JoinSpawnedThread { parent, child } => {
+            thread_group::join_spawned(state, parent, child, now, &mut d)?;
+        }
         Command::AdoptThreadFolder {
             thread_id,
             project_id,
         } => {
             let reject = |why: String| CommandError::Conflict(format!("Thread {thread_id} {why}"));
             let mut t = thread(state, thread_id)?.clone();
+            if t.side_chat.is_some() {
+                return Err(reject("is a side chat and cannot change projects.".into()));
+            }
             if state.has_unfinished_work(thread_id) {
                 return Err(reject(
                     "still has work in progress. Finish or stop it first.".into(),
@@ -488,6 +544,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     provider_instance: parent.provider_instance.clone(),
                     selection: None,
                     folder_checkpoints: Default::default(),
+                    checkpoint_root: None,
                 },
             });
             if !prompt.trim().is_empty() {
@@ -734,6 +791,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                         ..Default::default()
                     },
                     folder_checkpoints: Default::default(),
+                    checkpoint_root: None,
                 },
             });
             d.events.extend(handoff);
@@ -1115,6 +1173,15 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
         }
         Command::ResumeQueue { thread_id } => {
             thread(state, thread_id)?;
+            let unsent = state
+                .unsent_turn(thread_id)
+                .filter(|_| !busy(state, thread_id, None))
+                .map(|m| Turn {
+                    status: TurnStatus::Queued,
+                    ended_at: None,
+                    checkpoint_root: None,
+                    ..m.turn.clone()
+                });
             let mut first = None;
             for t in state.turns_of(thread_id).filter(|t| t.waiting && t.held) {
                 let mut t = t.clone();
@@ -1123,7 +1190,9 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 d.events.push(Event::TurnUpserted { turn: t });
             }
             if !busy(state, thread_id, None)
-                && let Some(t) = first.or_else(|| next_waiting(state, thread_id).cloned())
+                && let Some(t) = unsent
+                    .or(first)
+                    .or_else(|| next_waiting(state, thread_id).cloned())
             {
                 dispatch(state, &t, now, None, &mut d)?;
             }
@@ -1390,6 +1459,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     selection: None,
                     output: TurnOutput::default(),
                     folder_checkpoints: Default::default(),
+                    checkpoint_root: None,
                 },
             });
         }
@@ -1566,6 +1636,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             up_to,
             new_thread_id,
             title,
+            grouped,
         } => {
             let src = thread(state, source)?;
             let cut = turn(state, up_to)?;
@@ -1608,6 +1679,9 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             } else {
                 title.trim().to_owned()
             };
+            // A fork the user sees as its own thread stays with its source's group.
+            let group = (*grouped && src.can_share_group())
+                .then(|| thread_group::group_of_or_new(src, &mut d));
             d.events.push(Event::ThreadUpserted {
                 thread: Thread {
                     id: new_thread_id.clone(),
@@ -1643,6 +1717,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     workflow: None,
                     pull_requests: Vec::new(),
                     issues: Vec::new(),
+                    group,
                     archived: false,
                     created_at: now,
                     updated_at: now,
@@ -1657,6 +1732,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                         thread_id: new_thread_id.clone(),
                         checkpoint_before: None,
                         checkpoint_after: None,
+                        checkpoint_root: None,
                         ..old.clone()
                     },
                 });
@@ -1765,6 +1841,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     }),
                     pull_requests: Vec::new(),
                     issues: Vec::new(),
+                    group: None,
                     archived: false,
                     created_at: now,
                     updated_at: now,
@@ -2011,6 +2088,17 @@ fn delete_with_cascade(state: &State, thread_id: &ThreadId, d: &mut Decision) {
             d.effects.push(Effect::DeleteCheckpoints {
                 thread_id: id.clone(),
                 root: p.root.clone(),
+            });
+        }
+        // A moved thread left snapshots in the repositories it worked in before.
+        let left: std::collections::BTreeSet<&String> = state
+            .turns_of(&id)
+            .filter_map(|t| t.checkpoint_root.as_ref())
+            .collect();
+        for root in left {
+            d.effects.push(Effect::DeleteCheckpoints {
+                thread_id: id.clone(),
+                root: root.clone(),
             });
         }
         d.events.push(Event::ThreadDeleted { thread_id: id });
@@ -2391,7 +2479,7 @@ fn finish(state: &State, turn: &Turn, status: TurnStatus, now: Millis, d: &mut D
 
 /// T3's `projectIcon` limits: a kebab-case Lucide name (64), an emoji (32), a monogram of one
 /// or two letters or digits, and a known color.
-fn check_icon(icon: &ProjectIcon) -> Result<(), CommandError> {
+pub(crate) fn check_icon(icon: &ProjectIcon) -> Result<(), CommandError> {
     let color_ok = |c: &str| PROJECT_ICON_COLORS.contains(&c);
     let ok = match icon {
         ProjectIcon::Lucide { name, color } => {
@@ -2417,14 +2505,14 @@ fn check_icon(icon: &ProjectIcon) -> Result<(), CommandError> {
     }
 }
 
-fn project<'a>(state: &'a State, id: &ProjectId) -> Result<&'a Project, CommandError> {
+pub(crate) fn project<'a>(state: &'a State, id: &ProjectId) -> Result<&'a Project, CommandError> {
     state
         .projects
         .get(id)
         .ok_or_else(|| CommandError::NotFound(format!("project {id}")))
 }
 
-fn thread<'a>(state: &'a State, id: &ThreadId) -> Result<&'a Thread, CommandError> {
+pub(crate) fn thread<'a>(state: &'a State, id: &ThreadId) -> Result<&'a Thread, CommandError> {
     state
         .threads
         .get(id)

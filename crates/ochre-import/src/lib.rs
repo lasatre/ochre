@@ -380,6 +380,7 @@ impl Import<'_> {
                 workflow: None,
                 pull_requests: Vec::new(),
                 issues: Vec::new(),
+                group: None,
                 archived: archived_at.is_some(),
                 created_at: parse_millis(&created_at).unwrap_or_default(),
                 updated_at: parse_millis(&updated_at).unwrap_or_default(),
@@ -554,6 +555,7 @@ impl Import<'_> {
                 provider_instance: None,
                 selection: None,
                 folder_checkpoints: Default::default(),
+                checkpoint_root: None,
             });
             self.stats().turns_imported += 1;
         }

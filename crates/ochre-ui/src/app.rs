@@ -6421,6 +6421,7 @@ mod tests {
             provider_instance: None,
             selection: None,
             folder_checkpoints: Default::default(),
+            checkpoint_root: None,
         };
         assert_eq!(
             turn_signature(&turn).as_deref(),

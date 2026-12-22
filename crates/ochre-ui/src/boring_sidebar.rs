@@ -289,6 +289,7 @@ mod tests {
             fork_turn: None,
             diff_turn: None,
             last_reply: None,
+            workspace_missing: None,
         };
         assert_eq!(row_status(&summary, false), RowStatus::Quiet);
         summary.unread = true;

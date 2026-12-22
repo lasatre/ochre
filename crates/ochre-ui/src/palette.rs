@@ -1630,6 +1630,7 @@ mod tests {
                 workflow: None,
                 pull_requests: Vec::new(),
                 issues: Vec::new(),
+                group: None,
                 archived: false,
                 created_at: 0,
                 updated_at: at,
@@ -1651,6 +1652,7 @@ mod tests {
             fork_turn: None,
             diff_turn: None,
             last_reply: None,
+            workspace_missing: None,
         }
     }
 
