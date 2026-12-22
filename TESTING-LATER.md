@@ -681,3 +681,13 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Moving a thread that has a real Claude conversation: `thread_move_workspace` to another project, then send. Claude keeps sessions per folder, so expect either a native resume or "Recovered context" with the earlier turns, never an empty conversation. (Only the fake agent was run.)
 - An agent asked to "group my related threads" with Labs, Thread groups on: expect `thread_list` with `all_projects`, then `thread_group` with one UUID, a short name and a fitting icon for each group, and no thread moved out of a group it had.
 - A project on a removable or network drive that is unplugged: expect the warning only when Windows says the path does not exist; a drive that is "not ready" must not pause sending.
+
+## R5 and R8 (branch `fix/r5-r8`)
+- (R5) Real GitLab: a review comment on an added, a removed and an unchanged line of a renamed file. Each lands on its line. Then a merge request whose optional job was cancelled: its checks are not red.
+- (R5) Real GitHub: a review with two comments on the same line posts one comment with both texts.
+- (R5) Real Forgejo 17: add and remove an organization label on a pull request; open an issue with more than 50 comments and load older ones; a branch protected with `ci/{build,lint}`.
+- (R5) A `git clone --single-branch` checkout: commit on a new branch, then "Commit, push & create PR".
+- (R5) Linear or Jira: `link_issue` with a lower-case key (`eng-7`), then the same issue from the issue page. Expect one link.
+- (R8) Import a Claude session where you typed while Claude was working (use a copied `~/.claude` folder): those messages are in the thread.
+- (R8) macOS or Linux: an agent with a stdio MCP server that opens a port. Servers does not list it, but still lists a dev server the agent starts.
+- (R8) macOS with Apple's Git: regular expression search in the Files panel still works (the `-E` fallback).
