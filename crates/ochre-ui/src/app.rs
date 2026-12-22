@@ -5253,6 +5253,9 @@ impl AppState {
 
     pub(crate) fn toggle_picker(&mut self) {
         self.cs_mut().picker.open = !self.cs().picker.open;
+        if self.cs().picker.open {
+            self.client.refresh_models(false);
+        }
         self.cs_mut().picker.query.replace_text("");
         self.cs_mut().picker.tab = None;
         self.cs_mut().picker.more = false;

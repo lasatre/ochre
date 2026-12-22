@@ -249,7 +249,6 @@
   "7032e0099735ec51": "Token del túnel",
   "703a485994a9827e": "Comentar en la línea {n}",
   "706050314ded3a64": "Se envía como Authorization: Bearer <token>.",
-  "70d841330e563e75": "Comprueba si hay versiones más recientes de las CLI de proveedores instaladas.",
   "72058e1bbd3d4eab": "Muestra un mensaje siguiente previsto en el cuadro de mensaje vacío tras un turno, en los proveedores que lo admiten. Tab lo usa. Cada uno es una solicitud extra en caché de tu plan. Los hilos abiertos pueden necesitar reiniciarse para aplicar un cambio.",
   "723c0dbac85b6024": "Introduce primero una URL de webhook.",
   "72681c8dccdda9aa": "{method}: ejecuta aquí el comando de inicio de sesión en un terminal.",

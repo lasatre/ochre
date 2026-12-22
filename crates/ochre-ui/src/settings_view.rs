@@ -1594,6 +1594,7 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                     .control_size(ControlSize::Small)
                     .variant(ButtonVariant::Outline)
                     .on_press(|state: &mut AppState| {
+                        state.client.refresh_models(true);
                         state.check_providers(true);
                         state.check_provider_updates(true);
                     })

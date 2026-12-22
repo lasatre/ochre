@@ -55,7 +55,7 @@ fn name(content: &str) -> String {
 }
 
 /// T3's `formatConjunctionList`, joined with the catalog's list phrases.
-fn conjunction(items: &[String]) -> String {
+pub(crate) fn conjunction(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),

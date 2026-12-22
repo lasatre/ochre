@@ -520,6 +520,27 @@ impl Client {
             .unwrap_or_default()
     }
 
+    /// The current models the installed CLI is too old for.
+    pub fn update_required(
+        &self,
+        kind: ochre_core::ProviderKind,
+    ) -> Vec<ochre_wire::models::UpdateRequired> {
+        self.model_list(kind, None, |l| l.update_required.clone())
+            .unwrap_or_default()
+    }
+
+    /// Asks the host to look for a newer model manifest; a change comes as a catalog push.
+    pub fn refresh_models(&self, now: bool) {
+        let client = self.clone();
+        self.inner.spawner.spawn(async move {
+            let _ = client
+                .call::<ochre_wire::method::ModelsRefresh>(ochre_wire::models::RefreshModels {
+                    now,
+                })
+                .await;
+        });
+    }
+
     /// Every model a provider lists, hidden ones too.
     pub fn models_unfiltered(
         &self,

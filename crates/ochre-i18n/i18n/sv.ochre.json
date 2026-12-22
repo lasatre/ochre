@@ -249,7 +249,6 @@
   "7032e0099735ec51": "Tunneltoken",
   "703a485994a9827e": "Kommentera rad {n}",
   "706050314ded3a64": "Skickas som Authorization: Bearer <token>.",
-  "70d841330e563e75": "Söker efter nyare versioner av installerade leverantörs-CLI:er.",
   "72058e1bbd3d4eab": "Visa ett förutsagt nästa meddelande i det tomma inmatningsfältet efter en omgång, för leverantörer som stöder det. Tab använder det. Varje förslag är en extra cachad begäran i ditt abonnemang. Öppna trådar kan behöva startas om för att ta in en ändring.",
   "723c0dbac85b6024": "Ange en webhook-URL först.",
   "72681c8dccdda9aa": "{method}: kör inloggningskommandot i en terminal här.",

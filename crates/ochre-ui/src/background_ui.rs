@@ -780,7 +780,7 @@ pub(crate) fn updates_section(state: &AppState, kit: &Kit) -> El {
             kit,
             &t!("Provider update checks"),
             Some(&t!(
-                "Check installed provider CLIs for newer available versions."
+                "Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear."
             )),
             row().gap(8.0).center_y().children(all).child(
                 crate::settings_view::switch_row(

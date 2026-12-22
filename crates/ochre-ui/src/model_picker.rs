@@ -4,7 +4,7 @@
 
 use ochre_core::{PermissionMode, ProviderKind};
 use ochre_i18n::{jsx, t};
-use ochre_wire::models::{ModelInfo, ModelOption};
+use ochre_wire::models::{ModelInfo, ModelOption, UpdateRequired};
 use rune::{Color, El, Icon, Key, Tx, col, el, row, text};
 use rune_kit::{Kit, Placement, TextArea, TextInput, popover};
 
@@ -54,9 +54,7 @@ pub(crate) fn ultrathink(state: &AppState, model: &Option<ModelInfo>) -> PromptU
     let Some(model) = model else {
         return PromptUltrathink::None;
     };
-    if model.prompt_injected.is_empty()
-        || state.picker_provider() != ProviderKind::ClaudeCode
-    {
+    if model.prompt_injected.is_empty() || state.picker_provider() != ProviderKind::ClaudeCode {
         return PromptUltrathink::None;
     }
     prompt_ultrathink(&state.cs().edit.text)
@@ -874,6 +872,68 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
                 .scroll(rune::ScrollSpec::default())
                 .child(list),
         )
+        .children(
+            (!state.cs().picker.favorites && tab_instance.is_none())
+                .then(|| update_notice(kind, &state.client.update_required(kind), &query))
+                .flatten()
+                .map(|notice| {
+                    col()
+                        .key("picker-update-required")
+                        .w_full()
+                        .px(12.0)
+                        .py(8.0)
+                        .gap(4.0)
+                        .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
+                        .child(
+                            text(notice)
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted)
+                                .wrap(),
+                        )
+                        .child(
+                            text(jsx!("Provider settings"))
+                                .key("picker-provider-settings")
+                                .role("button")
+                                .focusable(true)
+                                .font(kit.ty.small)
+                                .color(kit.c.text_accent)
+                                .on_press(owned(|state: &mut AppState| {
+                                    state.close_picker();
+                                    state.settings_page =
+                                        crate::settings_view::page_index("Providers");
+                                    state.open_settings();
+                                })),
+                        )
+                }),
+        )
+}
+
+/// T3's `formatProviderUpdateRequiredNotice`: which models of the search a newer CLI would add.
+/// Ochre does not know what the install can update to, so T3's "wait for a newer release" forms
+/// are left out.
+fn update_notice(kind: ProviderKind, missing: &[UpdateRequired], query: &str) -> Option<String> {
+    let missing: Vec<&UpdateRequired> = missing
+        .iter()
+        .filter(|m| m.name.to_lowercase().contains(query) || m.slug.contains(query))
+        .collect();
+    let version = missing
+        .iter()
+        .map(|m| m.min_version.as_str())
+        .max_by(|a, b| {
+            ochre_wire::providers::compare_versions(a, b).unwrap_or(std::cmp::Ordering::Equal)
+        })?;
+    let names: Vec<String> = missing.iter().map(|m| m.name.clone()).collect();
+    Some(t!(
+        "{runtime, select, codex {Update the Codex CLI to {version} or newer to use {names}.} other {Update {providerName} to {version} or newer to use {names}.}}",
+        runtime = if kind == ProviderKind::Codex {
+            "codex"
+        } else {
+            "other"
+        },
+        providerName = kind.label(),
+        version = format!("v{}", version.trim_start_matches('v')),
+        names = crate::pr_reactions::conjunction(&names)
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -953,6 +1013,15 @@ fn model_row(
                 .color(kit.c.text_base)
                 .truncate(),
         )
+        .children(m.new.then(|| {
+            text(t!("New", context = "badge on a newly added model"))
+                .font(kit.ty.small_medium)
+                .color(kit.c.info.fg)
+                .px(4.0)
+                .radius(kit.radius.sm)
+                .fill(kit.c.info.bg)
+                .label(t!("New model"))
+        }))
         .children(is_selected.then(|| rune::icon(&icons::CHECK, 13.0).color(kit.c.text_muted)))
         .child(el().grow(1.0))
         .child(star)

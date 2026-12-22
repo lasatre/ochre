@@ -249,7 +249,6 @@
   "7032e0099735ec51": "Jeton du tunnel",
   "703a485994a9827e": "Commenter la ligne {n}",
   "706050314ded3a64": "Envoyé sous la forme Authorization: Bearer <token>.",
-  "70d841330e563e75": "Vérifie si de nouvelles versions des CLI de fournisseurs installées sont disponibles.",
   "72058e1bbd3d4eab": "Affiche un prochain message suggéré dans la zone de saisie vide après un tour, pour les fournisseurs qui le prennent en charge. Tab l’utilise. Chaque suggestion est une requête en cache supplémentaire sur votre forfait. Les fils ouverts peuvent nécessiter un redémarrage pour appliquer un changement.",
   "723c0dbac85b6024": "Saisissez d’abord une URL de webhook.",
   "72681c8dccdda9aa": "{method} : exécute ici la commande de connexion dans un terminal.",
