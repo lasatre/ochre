@@ -13,9 +13,15 @@
   }
   history.replaceState(null, "", location.pathname);
   if (!secret) { out.textContent = "This page needs a pairing link from Ochre."; return; }
+  // Another session, maybe another Ochre, is about to take this browser over: what the app kept
+  // for the one before must not be shown again (dev/web/store.js reads this mark). Again after the
+  // exchange, because an open tab may have renewed the mark until its cookie was replaced.
+  const drop = () => { try { localStorage.removeItem("ochre-cache"); } catch {} };
+  drop();
   try {
     const r = await fetch("/api/auth/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ secret }) });
     const body = await r.json();
+    drop();
     if (!r.ok) { out.textContent = body.message || "Pairing failed."; return; }
     // Beside the cookie, which every port of this host is sent, the app shows this key.
     localStorage.setItem("ochre-page", body.page_key);

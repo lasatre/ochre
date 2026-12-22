@@ -39,6 +39,34 @@ pub fn references(text: &str) -> Vec<Reference> {
     out
 }
 
+/// The largest file a message takes (T3's `PROVIDER_SEND_TURN_MAX_FILE_BYTES`).
+pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+/// The extension of the image `bytes` hold, when it is one Claude accepts.
+pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some("png"),
+        [0xff, 0xd8, 0xff, ..] => Some("jpg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("gif"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Some("webp"),
+        _ => None,
+    }
+}
+
 /// The image media type for a file name, when it is one Claude accepts.
 pub fn image_type(file: &str) -> Option<&'static str> {
     let ext = file.rsplit_once('.')?.1.to_ascii_lowercase();

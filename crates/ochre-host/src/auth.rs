@@ -233,6 +233,7 @@ async fn who(State(host): State<Host>, headers: HeaderMap) -> Response {
         return denied();
     };
     Json(json!({
+        "home_id": host.ochre.reach().home_id(),
         "owner": p.session_id.is_none(),
         "session_id": p.session_id,
         "scopes": p.scopes.iter().collect::<Vec<_>>(),
@@ -244,8 +245,30 @@ async fn mint_ticket(State(host): State<Host>, headers: HeaderMap) -> Response {
     let Some(p) = host.principal(&headers) else {
         return denied();
     };
-    let ticket = host.tickets.mint(p.scopes, p.session_id);
-    Json(json!({ "ticket": ticket, "expires_in": crate::tickets::TTL.as_secs() })).into_response()
+    let ticket = host.tickets.mint(p.scopes, p.session_id.clone());
+    // Whose ticket it is, so a page that keeps a copy of its lists knows whose copy they are.
+    Json(json!({
+        "ticket": ticket,
+        "expires_in": crate::tickets::TTL.as_secs(),
+        "home_id": host.ochre.reach().home_id(),
+        "session_id": p.session_id,
+    }))
+    .into_response()
+}
+
+/// Ends the session that asks (a browser's "Sign out") and takes its cookie back. The cookie goes
+/// even when the session was already over.
+async fn sign_out(State(host): State<Host>, headers: HeaderMap) -> Response {
+    if let Some(id) = host.principal(&headers).and_then(|p| p.session_id) {
+        let _ = host.ochre.access().revoke_session(now_ms(), &id);
+    }
+    let mut response = Json(json!({})).into_response();
+    if let Ok(value) = HeaderValue::from_str(&format!(
+        "{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+    )) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
 }
 
 /// The principal, if it holds `admin`.
@@ -445,6 +468,7 @@ pub(crate) fn routes() -> Router<Host> {
         .route("/api/ws-ticket", post(mint_ticket))
         .route("/api/auth/pair", post(pair))
         .route("/api/auth/session", get(who))
+        .route("/api/auth/sign-out", post(sign_out))
         .route("/api/auth/access", get(list))
         .route("/api/auth/grants", post(create_grant))
         .route("/api/auth/sessions/{id}/revoke", post(revoke_session))

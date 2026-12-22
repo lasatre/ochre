@@ -374,3 +374,103 @@ async fn the_environment_says_whether_plain_http_is_allowed() {
     assert_eq!(body["name"], "Ochre");
     assert_eq!(body["allow_insecure"], false);
 }
+
+async fn upload(port: u16, name: &str, body: &[u8], headers: &[(&str, &str)]) -> Raw {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let mut request = format!(
+        "POST /api/attachments?name={name} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    // A refused upload may be answered, and the socket closed, before all of it is read.
+    let _ = stream.write_all(body).await;
+    let mut bytes = Vec::new();
+    let _ = stream.read_to_end(&mut bytes).await;
+    let split = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&bytes[..split]).into_owned();
+    Raw {
+        status: head.split_whitespace().nth(1).unwrap().parse().unwrap(),
+        headers: vec![],
+        body: bytes[split + 4..].to_vec(),
+    }
+}
+
+const OWNER: (&str, &str) = ("Authorization", "Bearer owner-token");
+
+#[tokio::test]
+async fn an_attachment_goes_up_and_comes_down_without_ever_running_here() {
+    let (s, _) = served(true).await;
+    let saved = |raw: &Raw| {
+        let body: serde_json::Value = serde_json::from_slice(&raw.body).unwrap();
+        body["file"].as_str().unwrap().to_owned()
+    };
+    let page = b"<script>alert(1)</script>";
+    let up = upload(s.port, "evil.html", page, &[OWNER]).await;
+    assert_eq!(up.status, 200, "{}", up.text());
+    let file = saved(&up);
+    assert!(file.ends_with(".html"));
+    let down = raw(s.port, "GET", &format!("/api/attachments/{file}"), &[OWNER]).await;
+    assert_eq!((down.status, down.body.as_slice()), (200, page.as_slice()));
+    assert_eq!(
+        down.header("content-type"),
+        Some("application/octet-stream")
+    );
+    assert_eq!(down.header("content-disposition"), Some("attachment"));
+    assert_eq!(down.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(down.header("cache-control"), Some("no-store"));
+    assert!(
+        down.header("content-security-policy")
+            .unwrap()
+            .contains("sandbox")
+    );
+    // A photo whose name says nothing is known by its bytes, and shown.
+    let up = upload(s.port, "photo", b"\x89PNG\r\n\x1a\nrest", &[OWNER]).await;
+    let file = saved(&up);
+    assert!(file.ends_with(".png"));
+    let down = raw(s.port, "GET", &format!("/api/attachments/{file}"), &[OWNER]).await;
+    assert_eq!(down.header("content-type"), Some("image/png"));
+    assert_eq!(down.header("content-disposition"), Some("inline"));
+}
+
+#[tokio::test]
+async fn attachments_need_a_credential_stay_in_their_folder_and_have_a_limit() {
+    let (s, _) = served(true).await;
+    assert_eq!(upload(s.port, "a.txt", b"x", &[]).await.status, 401);
+    assert_eq!(upload(s.port, "a.txt", b"", &[OWNER]).await.status, 400);
+    let elsewhere = ("Origin", "https://evil.example");
+    let other = upload(s.port, "a.txt", b"x", &[OWNER, elsewhere]).await;
+    assert_eq!(other.status, 403);
+    let large = vec![0u8; usize::try_from(ochre_wire::attachments::MAX_FILE_BYTES).unwrap() + 1];
+    assert_eq!(
+        upload(s.port, "big.bin", &large, &[OWNER]).await.status,
+        413
+    );
+    let get = async |path: &str, headers: &[(&str, &str)]| raw(s.port, "GET", path, headers).await;
+    assert_eq!(get("/api/attachments/a.txt", &[]).await.status, 401);
+    for path in [
+        "/api/attachments/..%2fauth.json",
+        "/api/attachments/..%5cauth.json",
+        "/api/attachments/.hidden",
+        "/api/attachments/C%3a%5cx",
+        "/api/attachments/none.txt",
+    ] {
+        assert_eq!(get(path, &[OWNER]).await.status, 404, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn the_service_worker_may_answer_for_the_whole_origin() {
+    let (s, web) = served(true).await;
+    write(&web, "sw.js", b"// worker");
+    let worker = raw(s.port, "GET", "/app/sw.js", &[]).await;
+    assert_eq!(worker.header("service-worker-allowed"), Some("/"));
+    assert_eq!(worker.header("cache-control"), Some("no-cache"));
+    let other = raw(s.port, "GET", "/app/app.js", &[]).await;
+    assert_eq!(other.header("service-worker-allowed"), None);
+}

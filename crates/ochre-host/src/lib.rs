@@ -11,6 +11,7 @@
 
 mod answers;
 mod auth;
+mod files;
 pub mod local;
 mod methods;
 mod named;
@@ -79,6 +80,7 @@ fn build(ochre: Ochre, owner_token: Option<Arc<str>>, web: Option<std::path::Pat
     };
     auth::routes()
         .merge(web::routes())
+        .merge(files::routes())
         .route("/rpc", axum::routing::any(socket::upgrade))
         .layer(axum::middleware::from_fn(web::same_origin))
         .layer(axum::middleware::from_fn_with_state(

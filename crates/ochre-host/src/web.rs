@@ -100,7 +100,17 @@ async fn index(State(host): State<Host>, request: HeaderMap) -> Response {
 
 async fn asset(State(host): State<Host>, Path(path): Path<String>, request: HeaderMap) -> Response {
     match host.web.as_deref() {
-        Some(dir) => file(dir, &path, &request).await,
+        Some(dir) => {
+            let mut response = file(dir, &path, &request).await;
+            if path == "sw.js" {
+                // The worker that keeps the static files answers for `/` too, not only `/app/`.
+                response.headers_mut().insert(
+                    "service-worker-allowed",
+                    axum::http::HeaderValue::from_static("/"),
+                );
+            }
+            response
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -116,6 +126,7 @@ fn mime(name: &str) -> &'static str {
         "png" => "image/png",
         "svg" => "image/svg+xml",
         "ogg" => "audio/ogg",
+        "mp3" => "audio/mpeg",
         "css" => "text/css; charset=utf-8",
         _ => "application/octet-stream",
     }

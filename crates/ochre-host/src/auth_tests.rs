@@ -929,3 +929,44 @@ async fn without_a_named_tunnel_a_taken_port_is_replaced() {
     let status = status_until(&s.ochre, |s| s.host_port != 0).await;
     assert_ne!(status.host_port, taken);
 }
+
+#[tokio::test]
+async fn a_page_learns_whose_ticket_it_holds_and_can_sign_itself_out() {
+    let s = served().await;
+    let g = grant(&s, &["read"]).await;
+    let paired = pair(&s, g["secret"].as_str().unwrap(), None).await;
+    let cookie = paired.set_cookie.unwrap();
+    let cookie = ("cookie", cookie.split(';').next().unwrap());
+    let key = ("x-ochre-page", paired.body["page_key"].as_str().unwrap());
+    let page = [cookie, key];
+    let who = http(s.port, "GET", "/api/auth/session", &page, None).await;
+    let ticket = http(s.port, "POST", "/api/ws-ticket", &page, None).await;
+    for answer in [&who.body, &ticket.body] {
+        assert_eq!(answer["home_id"], s.ochre.reach().home_id());
+        assert_eq!(answer["session_id"], paired.body["session"]["id"]);
+    }
+    // Another port's page holds the cookie too, but not the key: it cannot end the session.
+    http(s.port, "POST", "/api/auth/sign-out", &[cookie], None).await;
+    let still = http(s.port, "GET", "/api/auth/session", &page, None).await;
+    assert_eq!(still.status, 200);
+    let out = http(s.port, "POST", "/api/auth/sign-out", &page, None).await;
+    assert_eq!(out.status, 200);
+    let gone = out.set_cookie.unwrap();
+    assert!(gone.starts_with("ochre_session=;") && gone.contains("Max-Age=0"));
+    let after = http(s.port, "GET", "/api/auth/session", &page, None).await;
+    assert_eq!(after.status, 401);
+    // Signing out twice, or with no session at all, still takes the cookie back.
+    let again = http(s.port, "POST", "/api/auth/sign-out", &[], None).await;
+    assert!(again.status == 200 && again.set_cookie.is_some());
+    // The owner's own token is not a session to end.
+    http(s.port, "POST", "/api/auth/sign-out", &[OWNER], None).await;
+    let owner = http(s.port, "GET", "/api/auth/session", &[OWNER], None).await;
+    assert_eq!(owner.status, 200);
+}
+
+#[tokio::test]
+async fn the_pairing_page_drops_what_the_app_kept_before_it_pairs() {
+    let page = include_str!("pair.js");
+    let dropped = page.find("removeItem(\"ochre-cache\")").unwrap();
+    assert!(dropped < page.find("\"/api/auth/pair\"").unwrap());
+}
