@@ -1257,8 +1257,8 @@ pub fn pr_context(cwd: &Path, base: &str) -> Result<(String, String, String)> {
 }
 
 /// The repository's pull request template at `base` (T3's `gitHubChangeRequestTemplate`):
-/// a single file in `.github/`, the root or `docs/`, or the one template of a template
-/// directory there; at most 8,000 bytes.
+/// a single file in `.github/`, the root or `docs/`, or else the one template of a template
+/// directory there, in any case and skipping empty ones; at most 8,000 bytes.
 pub fn pr_template(cwd: &Path, base: &str) -> Option<String> {
     let remote = primary_remote(cwd).ok().flatten();
     let tree = match &remote {
@@ -1267,22 +1267,41 @@ pub fn pr_template(cwd: &Path, base: &str) -> Option<String> {
         }
         _ => base.to_owned(),
     };
-    let listing = git(
-        cwd,
-        &os_args(&["ls-tree", "-r", "-z", "--full-tree", "--name-only", &tree]),
-        &[],
-        None,
-        true,
-    )
-    .ok()?;
-    if listing.code != 0 || listing.stdout.len() > 100_000 {
-        return None;
+    // Folder by folder: the whole tree of a large repository is long, and `ls-tree` cannot match
+    // names without case. Only regular files count, so a symlink's target is never a template.
+    let list = |folder: &str| -> Vec<(bool, String)> {
+        let out = git(
+            cwd,
+            &os_args(&["ls-tree", "-z", "--full-tree", &format!("{tree}:{folder}")]),
+            &[],
+            None,
+            true,
+        );
+        let Ok(out) = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()) else {
+            return vec![];
+        };
+        out.split('\0')
+            .filter_map(|record| {
+                let (meta, name) = record.split_once('\t')?;
+                let is_folder = meta.starts_with("040000 ");
+                (is_folder || meta.starts_with("100644 ") || meta.starts_with("100755 "))
+                    .then(|| (is_folder, format!("{folder}{name}")))
+            })
+            .collect()
+    };
+    let name_of = |path: &str| path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let root = list("");
+    let mut places: Vec<Vec<(bool, String)>> = vec![];
+    for place in [".github", "", "docs"] {
+        places.push(if place.is_empty() {
+            root.clone()
+        } else {
+            root.iter()
+                .filter(|(is_folder, path)| *is_folder && name_of(path) == place)
+                .flat_map(|(_, path)| list(&format!("{path}/")))
+                .collect()
+        });
     }
-    let files: Vec<String> = String::from_utf8_lossy(&listing.stdout)
-        .split('\0')
-        .filter(|f| !f.is_empty())
-        .map(str::to_owned)
-        .collect();
     let read = |path: &str| {
         let spec = format!("{tree}:{path}");
         let out = git(cwd, &os_args(&["cat-file", "blob", &spec]), &[], None, true).ok()?;
@@ -1297,30 +1316,29 @@ pub fn pr_template(cwd: &Path, base: &str) -> Option<String> {
         }
         (!text.trim().is_empty()).then_some(text)
     };
-    for dir in [".github/", "", "docs/"] {
-        let names = ["pull_request_template.md", "pull_request_template.txt"];
-        if let Some(found) = files.iter().find(|f| {
-            f.strip_prefix(dir)
-                .is_some_and(|rest| names.iter().any(|n| rest.eq_ignore_ascii_case(n)))
-        }) {
-            return read(found);
+    for place in &places {
+        for name in ["pull_request_template.md", "pull_request_template.txt"] {
+            let found = place
+                .iter()
+                .filter(|(is_folder, path)| !is_folder && name_of(path) == name)
+                .find_map(|(_, path)| read(path));
+            if found.is_some() {
+                return found;
+            }
         }
-        let in_dir: Vec<&String> = files
+    }
+    for place in &places {
+        let mut templates = place
             .iter()
-            .filter(|f| {
-                f.strip_prefix(dir).is_some_and(|rest| {
-                    rest.split_once('/').is_some_and(|(d, name)| {
-                        d.eq_ignore_ascii_case("pull_request_template")
-                            && !name.contains('/')
-                            && (name.ends_with(".md") || name.ends_with(".txt"))
-                    })
-                })
+            .filter(|(is_folder, path)| *is_folder && name_of(path) == "pull_request_template")
+            .flat_map(|(_, path)| list(&format!("{path}/")))
+            .filter(|(is_folder, path)| {
+                !is_folder && [".md", ".txt"].iter().any(|e| name_of(path).ends_with(e))
             })
-            .collect();
-        let templates: Vec<String> = in_dir.iter().filter_map(|f| read(f)).collect();
-        match templates.len() {
-            0 => {}
-            1 => return templates.into_iter().next(),
+            .filter_map(|(_, path)| read(&path));
+        match (templates.next(), templates.next()) {
+            (None, _) => {}
+            (Some(only), None) => return Some(only),
             _ => return None,
         }
     }

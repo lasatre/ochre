@@ -38,6 +38,53 @@ fn repo(files: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
+#[test]
+fn an_empty_template_does_not_hide_the_next_one() {
+    let r = repo(&[
+        (".github/pull_request_template.md", "\n"),
+        ("docs/pull_request_template.md", "Docs one\n"),
+    ]);
+    assert_eq!(
+        vcs::pr_template(r.path(), "main").as_deref(),
+        Some("Docs one\n")
+    );
+}
+
+#[test]
+fn templates_are_found_in_folders_of_any_case() {
+    let r = repo(&[(".GitHub/Pull_Request_Template/Feature.MD", "Feature\n")]);
+    assert_eq!(
+        vcs::pr_template(r.path(), "main").as_deref(),
+        Some("Feature\n")
+    );
+}
+
+#[test]
+fn a_large_repository_still_has_its_template() {
+    let r = repo(&[("docs/pull_request_template.md", "Docs one\n")]);
+    // 1,000 paths of 150 bytes, straight into the index.
+    let blob = git(r.path(), &["hash-object", "-w", "a.txt"]);
+    let dir = "d".repeat(140);
+    let index: String = (0..1000)
+        .map(|n| format!("100644 {blob}\t{dir}/{n:05}\n"))
+        .collect();
+    let list = r.path().join(".git/list");
+    fs::write(&list, index).expect("write");
+    let ok = Command::new("git")
+        .current_dir(r.path())
+        .args(["update-index", "--index-info"])
+        .stdin(fs::File::open(&list).expect("open"))
+        .status()
+        .expect("git runs")
+        .success();
+    assert!(ok);
+    git(r.path(), &["commit", "-q", "-m", "many"]);
+    assert_eq!(
+        vcs::pr_template(r.path(), "main").as_deref(),
+        Some("Docs one\n")
+    );
+}
+
 /// Git asks an fsmonitor hook while it reads the status, which is when this checkout moves.
 #[test]
 fn a_push_sends_the_branch_it_started_on() {
