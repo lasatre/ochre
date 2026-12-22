@@ -128,6 +128,8 @@ pub struct RunFilter {
     pub subject: Option<String>,
     pub include_skipped: bool,
     pub top_level_only: bool,
+    /// Only runs listed after the run with this id: the next page.
+    pub before: Option<String>,
     pub limit: Option<usize>,
 }
 

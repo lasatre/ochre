@@ -595,6 +595,58 @@ workflow("tidy", { version: 1, payload: Schema.Struct({ n: Schema.Number }),
 }
 
 #[test]
+fn runs_are_read_a_page_at_a_time() {
+    let h = Harness::new();
+    h.file(
+        "pages.ts",
+        r#"
+const { workflow, step, runs } = T3;
+workflow("tiny", { version: 1, payload: Schema.Struct({ n: Schema.Number }) },
+  Effect.fn(function* (p: { n: number }) { return p.n; }));
+workflow("count", { version: 1, payload: Schema.Struct({}) },
+  Effect.fn(function* () {
+    return yield* step("all", { returns: Schema.Number }, Effect.gen(function* () {
+      let seen = 0;
+      let before: string | undefined;
+      while (true) {
+        const page = yield* runs({ workflow: "tiny", limit: 2, ...(before ? { before } : {}) });
+        seen += page.length;
+        if (page.length < 2) return seen;
+        before = page[page.length - 1].id;
+      }
+    }));
+  }));
+workflow("bad", { version: 1, payload: Schema.Struct({}) },
+  Effect.fn(function* () {
+    return yield* step("one", { returns: Schema.Unknown }, runs({ limit: 501 }));
+  }));
+"#,
+    );
+    let ids: Vec<String> = (0..5).map(|n| h.start("tiny", json!({ "n": n }))).collect();
+    let page = |before: Option<&str>| {
+        h.engine.list(&RunFilter {
+            limit: Some(2),
+            before: before.map(str::to_owned),
+            ..Default::default()
+        })
+    };
+    let first: Vec<String> = page(None).unwrap().into_iter().map(|r| r.id).collect();
+    assert_eq!(first, [ids[4].clone(), ids[3].clone()]);
+    let next: Vec<String> = page(Some(&first[1]))
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(next, [ids[2].clone(), ids[1].clone()]);
+    assert!(page(Some("wfr_none")).unwrap_err().contains("wfr_none"));
+    let count = h.start("count", json!({}));
+    assert_eq!(h.engine.run(&count).unwrap().run.result, Some(json!(5)));
+    let bad = h.start("bad", json!({}));
+    let error = h.engine.run(&bad).unwrap().run.error.unwrap_or_default();
+    assert!(error.contains("from 1 to 500"), "{error}");
+}
+
+#[test]
 fn schedule_triggers_fire_with_a_fake_clock() {
     let h = Harness::new();
     h.file(

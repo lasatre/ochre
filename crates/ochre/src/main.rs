@@ -386,6 +386,12 @@ enum WorkflowCmd {
         status: Option<String>,
         #[arg(long)]
         tag: Option<String>,
+        /// List at most this many runs, 1 to 500. Says on stderr when more follow.
+        #[arg(long)]
+        limit: Option<u64>,
+        /// Only runs listed after this run id: pass the last run of a page.
+        #[arg(long)]
+        before: Option<String>,
         /// The web address of a run's subject, or a thread id.
         #[arg(long)]
         subject: Option<String>,
@@ -2147,8 +2153,13 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                         return Ok(ExitCode::SUCCESS);
                     }
                 }
-                WorkflowCmd::List { status, tag, subject, json: as_json } => {
-                    let v = call("workflow", json!({ "action": "list", "status": status, "tag": tag, "subject": subject })).await?;
+                WorkflowCmd::List { status, tag, subject, limit, before, json: as_json } => {
+                    let v = call("workflow", json!({ "action": "list", "status": status, "tag": tag, "subject": subject, "limit": limit, "before": before })).await?;
+                    if v["more"] == true
+                        && let Some(last) = v["runs"].as_array().and_then(|r| r.last()).and_then(|r| r["id"].as_str())
+                    {
+                        eprintln!("More runs follow: pass --before {last} for the next page.");
+                    }
                     if as_json {
                         (v["runs"].clone(), None)
                     } else {

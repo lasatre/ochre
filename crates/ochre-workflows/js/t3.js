@@ -655,7 +655,10 @@
   const runs = (filter) =>
     E.sync(() => {
       needStep("runs");
-      checkOptions("runs", filter, ["workflow", "status", "keyPrefix", "kind", "tag", "subject"]);
+      checkOptions("runs", filter, ["workflow", "status", "keyPrefix", "kind", "tag", "subject", "before", "limit"]);
+      const limit = filter?.limit;
+      if (limit !== undefined && !(Number.isInteger(limit) && limit >= 1 && limit <= 500))
+        throw new Error(`runs' \`limit\` is a whole number from 1 to 500, not ${String(limit)}.`);
       const f = { ...(filter ?? {}) };
       if (f.workflow !== undefined && typeof f.workflow === "object") f.workflow = f.workflow.name;
       if (f.subject !== undefined) f.subject = subjectOf("runs's subject", f.subject);
