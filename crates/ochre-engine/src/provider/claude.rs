@@ -151,6 +151,11 @@ pub struct Translator {
     turn: Option<TurnId>,
     text_item: Option<ItemId>,
     tools: HashMap<String, (ItemId, String, Value, Millis)>,
+    /// Calls shown while Claude still writes them (T3 #58583): by content block, the call and the
+    /// JSON of its input so far, until one field worth showing is complete.
+    writing: HashMap<u64, (String, String)>,
+    /// The calls shown that way whose finished message has not come.
+    unfinished: std::collections::HashSet<String>,
     /// Pending approvals: the input is echoed back as `updatedInput` on allow.
     approvals: HashMap<String, Approval>,
     /// The last top-level assistant message of the current turn (`--resume-session-at` target).
@@ -430,6 +435,8 @@ impl Translator {
             turn: None,
             text_item: None,
             tools: HashMap::new(),
+            writing: HashMap::new(),
+            unfinished: Default::default(),
             approvals: HashMap::new(),
             cursor: None,
             steers: Default::default(),
@@ -574,7 +581,31 @@ impl Translator {
         self.continuation = continuation;
     }
 
+    /// The row of a call, shown or shown again with what is known of it now.
+    fn tool_row(&self, turn_id: &TurnId, call_id: &str, failed: bool) -> Option<Action> {
+        let (id, name, input, created) = self.tools.get(call_id)?;
+        let kind = ItemKind::ToolCall {
+            call_id: call_id.to_owned(),
+            name: name.clone(),
+            input: input.clone(),
+            output: failed.then(String::new),
+            is_error: failed,
+        };
+        Some(self.item(turn_id, id.clone(), kind, *created))
+    }
+
+    /// A reply that starts anew: the calls of one that broke off were never made.
+    fn drop_unfinished(&mut self, turn_id: &TurnId, out: &mut Vec<Action>) {
+        self.writing.clear();
+        for call_id in std::mem::take(&mut self.unfinished) {
+            out.extend(self.tool_row(turn_id, &call_id, true));
+            self.tools.remove(&call_id);
+        }
+    }
+
     pub fn begin_turn(&mut self, turn_id: TurnId) {
+        self.writing.clear();
+        self.unfinished.clear();
         self.steers.clear();
         self.awaited.clear();
         self.held_result = None;
@@ -989,6 +1020,7 @@ impl Translator {
                 let e = &v["event"];
                 match e["type"].as_str().unwrap_or_default() {
                     "message_start" => {
+                        self.drop_unfinished(&turn_id, &mut out);
                         self.usage = Value::Null;
                         let usage = e["message"]["usage"].clone();
                         // T3 reads the prompt cache's life from what this request cached.
@@ -1011,6 +1043,48 @@ impl Translator {
                     }
                     "content_block_start" if e["content_block"]["type"] == "text" => {
                         self.text_item = Some(ItemId::new());
+                    }
+                    "content_block_start" if e["content_block"]["type"] == "tool_use" => {
+                        let block = &e["content_block"];
+                        if let (Some(index), Some(call_id), Some(name)) = (
+                            e["index"].as_u64(),
+                            block["id"].as_str(),
+                            block["name"].as_str(),
+                        ) && shown_while_written(name)
+                            && !self.tools.contains_key(call_id)
+                        {
+                            self.tools.insert(
+                                call_id.to_owned(),
+                                (ItemId::new(), name.to_owned(), block["input"].clone(), now),
+                            );
+                            self.unfinished.insert(call_id.to_owned());
+                            self.writing
+                                .insert(index, (call_id.to_owned(), String::new()));
+                            out.extend(self.tool_row(&turn_id, call_id, false));
+                        }
+                    }
+                    "content_block_delta" if e["delta"]["type"] == "input_json_delta" => {
+                        let index = e["index"].as_u64().unwrap_or(u64::MAX);
+                        let chunk = e["delta"]["partial_json"].as_str().unwrap_or_default();
+                        if let Some((call_id, json)) = self.writing.get_mut(&index) {
+                            json.push_str(chunk);
+                            // A field can only be complete once a quote came.
+                            let field = chunk.contains('"').then(|| streamed_field(json)).flatten();
+                            let call_id = call_id.clone();
+                            if field.is_some() || json.len() >= STREAMED_INPUT_SCAN_LIMIT {
+                                self.writing.remove(&index);
+                            }
+                            if let Some((key, value)) = field
+                                && let Some(tool) = self.tools.get_mut(&call_id)
+                            {
+                                tool.2 = json!({ key: value });
+                                out.extend(self.tool_row(&turn_id, &call_id, false));
+                            }
+                        }
+                    }
+                    "content_block_stop" => {
+                        self.writing
+                            .remove(&e["index"].as_u64().unwrap_or(u64::MAX));
                     }
                     "content_block_delta" if e["delta"]["type"] == "text_delta" => {
                         let item_id = self.text_item.get_or_insert_with(ItemId::new).clone();
@@ -1089,29 +1163,21 @@ impl Translator {
                             let call_id = block["id"].as_str().unwrap_or_default().to_owned();
                             let name = block["name"].as_str().unwrap_or_default().to_owned();
                             let input = block["input"].clone();
-                            let id = ItemId::new();
+                            // The row that showed the call while it was written, if one did.
+                            self.unfinished.remove(&call_id);
+                            let (id, created) = match self.tools.get(&call_id) {
+                                Some((id, _, _, created)) => (id.clone(), *created),
+                                None => (ItemId::new(), now),
+                            };
                             if matches!(name.as_str(), "CronCreate" | "ScheduleWakeup") {
                                 self.scheduled = true;
                             }
                             if is_agent_tool(&name) {
                                 self.agent_calls.insert(call_id.clone(), input.clone());
                             }
-                            self.tools.insert(
-                                call_id.clone(),
-                                (id.clone(), name.clone(), input.clone(), now),
-                            );
-                            out.push(self.item(
-                                &turn_id,
-                                id,
-                                ItemKind::ToolCall {
-                                    call_id,
-                                    name,
-                                    input,
-                                    output: None,
-                                    is_error: false,
-                                },
-                                now,
-                            ));
+                            self.tools
+                                .insert(call_id.clone(), (id, name, input, created));
+                            out.extend(self.tool_row(&turn_id, &call_id, false));
                         }
                         _ => {}
                     }
@@ -1489,9 +1555,82 @@ pub fn steer_message(
     })
 }
 
+/// Enough of a call's input to find the field its row shows; a file's text can follow.
+const STREAMED_INPUT_SCAN_LIMIT: usize = 2048;
+
+/// Whether a call's row can show before its input is whole. The others show something else than
+/// a row: a subagent, a task list, a plan, or what Ochre's own tools put in the thread.
+fn shown_while_written(name: &str) -> bool {
+    let own_server = format!("mcp__{}__", crate::thread_mcp::SERVER_NAME);
+    !is_agent_tool(name)
+        && !matches!(name, "TodoWrite" | "ExitPlanMode")
+        && !name.starts_with(&own_server)
+}
+
+/// The first field of unfinished tool input that says what the call is about (T3's
+/// `extractStreamedToolField`): a complete text at the top level of the object.
+fn streamed_field(json: &str) -> Option<(&'static str, String)> {
+    const FIELDS: [&str; 12] = [
+        "file_path",
+        "notebook_path",
+        "path",
+        "filename",
+        "fileName",
+        "command",
+        "cmd",
+        "script",
+        "pattern",
+        "glob",
+        "query",
+        "url",
+    ];
+    let mut depth = 0;
+    let mut key = None;
+    let mut named = None;
+    let mut rest = json;
+    while let Some(c) = rest.chars().next() {
+        if c == '"' {
+            let mut escaped = false;
+            let end = rest[1..].find(|c| {
+                let ends = c == '"' && !escaped;
+                escaped = c == '\\' && !escaped;
+                ends
+            })? + 2;
+            let text = serde_json::from_str::<String>(&rest[..end]).ok();
+            rest = &rest[end..];
+            if depth != 1 {
+                continue;
+            }
+            match named.take() {
+                Some(name) => {
+                    if let Some(value) = text.filter(|t| !t.trim().is_empty()) {
+                        return Some((name, value));
+                    }
+                }
+                None => key = text,
+            }
+            continue;
+        }
+        match c {
+            ':' if depth == 1 => {
+                let key = key.take();
+                named = FIELDS.into_iter().find(|f| key.as_deref() == Some(*f));
+            }
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth -= 1,
+            ',' if depth == 1 => (key, named) = (None, None),
+            _ => {}
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    None
+}
+
 impl Translator {
     /// Lets go of everything the process that ended was running.
     fn process_gone(&mut self) {
+        self.writing.clear();
+        self.unfinished.clear();
         self.turn = None;
         self.text_item = None;
         self.tools.clear();
@@ -2725,6 +2864,99 @@ mod tests {
             Action::Out(SessionOutput::TurnFinished { status: TurnStatus::Failed { message }, .. })
                 if message == USAGE_LIMIT_MESSAGE
         )));
+    }
+
+    /// T3 #58583.
+    #[test]
+    fn a_tool_call_shows_while_it_is_written() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        let event = |e: Value| {
+            json!({"type": "stream_event", "parent_tool_use_id": null, "event": e}).to_string()
+        };
+        let start = |index: u64, id: &str, name: &str| {
+            event(json!({"type": "content_block_start", "index": index,
+                "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}}))
+        };
+        let delta = |index: u64, part: &str| {
+            event(json!({"type": "content_block_delta", "index": index,
+                "delta": {"type": "input_json_delta", "partial_json": part}}))
+        };
+        let rows = |acts: Vec<Action>| -> Vec<(ItemId, Value, bool, Millis)> {
+            acts.into_iter()
+                .filter_map(|a| match a {
+                    Action::Out(SessionOutput::Item(Item {
+                        id,
+                        kind: ItemKind::ToolCall { input, output, .. },
+                        created_at,
+                        ..
+                    })) => Some((id, input, output.is_some(), created_at)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let first = rows(tr.on_line(&start(1, "c1", "Write"), 5));
+        assert_eq!((&first[0].1, first[0].2), (&json!({}), false));
+        assert!(rows(tr.on_line(&delta(1, "{\"file_pa"), 6)).is_empty());
+        let named = rows(tr.on_line(&delta(1, "th\": \"a\\\"b.rs\", \"content\": \"x"), 7));
+        assert_eq!(named[0].0, first[0].0);
+        assert_eq!(named[0].1, json!({"file_path": "a\"b.rs"}));
+        // The rest of the file is not read over and over.
+        assert!(rows(tr.on_line(&delta(1, "\", \"path\": \"other\"}"), 8)).is_empty());
+        // The finished message fills the same row, and its result finds it.
+        let whole = json!({"type": "assistant", "parent_tool_use_id": null, "message": {
+            "content": [{"type": "tool_use", "id": "c1", "name": "Write",
+                "input": {"file_path": "a\"b.rs", "content": "xyz"}}]}});
+        let full = rows(tr.on_line(&whole.to_string(), 9));
+        assert_eq!((&full[0].0, full[0].3), (&first[0].0, 5));
+        assert_eq!(full[0].1["content"], "xyz");
+
+        // A reply that broke off is written again from its start: what it began never ran.
+        rows(tr.on_line(&start(0, "c2", "Bash"), 10));
+        let again = event(json!({"type": "message_start", "message": {}}));
+        let dropped = rows(tr.on_line(&again, 11));
+        assert_eq!(dropped.len(), 1);
+        assert!(dropped[0].2);
+        let result = json!({"type": "user", "parent_tool_use_id": null, "message": {
+            "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "ok"}]}});
+        assert_eq!(rows(tr.on_line(&result.to_string(), 12))[0].0, first[0].0);
+        for other in [
+            "Agent",
+            "Task",
+            "TodoWrite",
+            "ExitPlanMode",
+            "mcp__ochre__send_to_user",
+        ] {
+            assert!(
+                rows(tr.on_line(&start(3, other, other), 13)).is_empty(),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn unfinished_input_gives_the_first_field_a_row_shows() {
+        let field = |json: &str| streamed_field(json).map(|(k, v)| format!("{k}={v}"));
+        assert_eq!(
+            field(r#"{"command": "ls", "#).as_deref(),
+            Some("command=ls")
+        );
+        assert_eq!(field(r#"{"command": "ls"#), None);
+        assert_eq!(
+            field(r#"{"command": " ", "url":"u""#).as_deref(),
+            Some("url=u")
+        );
+        let nested = r#"{"a": {"path": "no"}, "b": ["path", "x"], "c": "path", "path": "yes""#;
+        assert_eq!(field(nested).as_deref(), Some("path=yes"));
+        assert_eq!(
+            field(r#"{"description": "path: \"x\"", "timeout": 5"#),
+            None
+        );
+        assert_eq!(field(r#"{"path": "é\n""#).as_deref(), Some("path=é\n"));
+        assert_eq!(
+            field(r#"{"path": 3, "query": "q""#).as_deref(),
+            Some("query=q")
+        );
     }
 
     #[test]
