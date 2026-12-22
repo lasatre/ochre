@@ -666,3 +666,6 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Settings > Voice > Advanced > Model memory: Unload now frees the model after a dictation; the row says no model is loaded.
 ## T3 delta U2
 - U2 `:skill-name` against a real remote host: type `:` and a local skill name in a browser or phone window attached to another machine; expect its SKILL.md text (without front matter) in the draft. Also check a real Claude Code `api_retry` (a flaky network) shows "Retrying provider (n/5)" and then "Provider recovered".
+## R0 and R1 (branch `fix/r0-r1`)
+- (R0) Pull request from a deleted fork with a real host: check one out "here" from the pull request page on GitHub, GitLab and Forgejo. Expect a branch `pr-<n>-<branch>` and an unmoved local `main`.
+- (R0) Git actions on a branch that was never pushed and has commits: the button offers Push or Create PR instead of a disabled "No local commits to push".
