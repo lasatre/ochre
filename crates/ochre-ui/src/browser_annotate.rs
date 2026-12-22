@@ -358,12 +358,10 @@ impl AppState {
             }
             #[cfg(target_arch = "wasm32")]
             {
-                let (client, size) = (self.client.clone(), png.len() as u64);
+                let size = png.len() as u64;
                 let saved_as = name.clone();
                 self.ask_then(
-                    async move {
-                        crate::client_calls::save_attachment_async(&client, &saved_as, &png).await
-                    },
+                    async move { crate::page::save_attachment(&saved_as, &png).await },
                     move |state, saved| match saved {
                         Ok(file) => state.attached(
                             None,

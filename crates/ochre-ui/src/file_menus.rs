@@ -65,6 +65,69 @@ fn parent_of(path: &str) -> Option<String> {
     path.rsplit_once('/').map(|(p, _)| p.to_owned())
 }
 
+fn could_not_save(path: &str, error: &dyn std::fmt::Display) -> String {
+    t!(
+        "Could not save {path}: {error}",
+        path = path,
+        error = error.to_string()
+    )
+}
+
+/// Saves `text` where the person says; in a page, as a download.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_text(options: rune::FileDialogOptions, text: String, tx: &mut Tx) {
+    tx.save_file(options, move |state: &mut AppState, picked, _| {
+        if let Ok(Some(path)) = picked
+            && let Err(e) = state.platform.write(&path, text.as_bytes())
+        {
+            state.error = Some(could_not_save(&path.display().to_string(), &e));
+        }
+    });
+}
+
+/// Saves `text` where the person says; in a page, as a download.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn save_text(options: rune::FileDialogOptions, text: String, tx: &mut Tx) {
+    save_in_page(options, tx, async move { Ok(text.into_bytes()) });
+}
+
+/// The browser asks where (or just downloads) while the click still counts; the bytes follow.
+#[cfg(target_arch = "wasm32")]
+fn save_in_page(
+    options: rune::FileDialogOptions,
+    tx: &mut Tx,
+    bytes: impl std::future::Future<Output = Result<Vec<u8>, String>> + 'static,
+) {
+    tx.pick_save_file(options, move |state: &mut AppState, picked, _| {
+        if let Ok(Some(handle)) = picked {
+            state.spawn_page_save(handle, bytes);
+        }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+impl AppState {
+    fn spawn_page_save(
+        &self,
+        handle: rune::FileHandle,
+        bytes: impl std::future::Future<Output = Result<Vec<u8>, String>> + 'static,
+    ) {
+        let (sender, wake) = (self.sender.clone(), self.wake.clone());
+        self.spawn(async move {
+            let saved = match bytes.await {
+                Ok(bytes) => handle.write(&bytes).await.map_err(|e| e.to_string()),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = saved {
+                let error = could_not_save(handle.name(), &error);
+                if sender.send(crate::app::Incoming::Failed(error)).is_ok() {
+                    wake();
+                }
+            }
+        });
+    }
+}
+
 impl AppState {
     /// Every file (and ignored folder) of the loaded tree, by path.
     fn tree_paths(&self) -> Vec<(String, bool)> {
@@ -141,26 +204,42 @@ impl AppState {
         let Some(root) = self.workspace_root() else {
             return;
         };
-        let source = root.join(path);
         let name = path.rsplit('/').next().unwrap_or(path).to_owned();
-        tx.save_file(
-            rune::FileDialogOptions {
-                title: t!("Save file"),
-                file_name: Some(name),
-                ..Default::default()
-            },
-            move |state: &mut AppState, picked, _| {
+        let options = rune::FileDialogOptions {
+            title: t!("Save file"),
+            file_name: Some(name),
+            ..Default::default()
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = root;
+            let asset = ochre_wire::workspace::AssetRef::Workspace {
+                root: self.root_ref(),
+                path: path.to_owned(),
+            };
+            let client = self.client.clone();
+            save_in_page(options, tx, async move {
+                use base64::Engine as _;
+                let got = client
+                    .call::<ochre_wire::method::AssetGet>(asset)
+                    .await
+                    .map_err(|e| e.message())?;
+                base64::engine::general_purpose::STANDARD
+                    .decode(got.data)
+                    .map_err(|e| e.to_string())
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let source = root.join(path);
+            tx.save_file(options, move |state: &mut AppState, picked, _| {
                 if let Ok(Some(target)) = picked
                     && let Err(e) = state.platform.copy(&source, &target)
                 {
-                    state.error = Some(t!(
-                        "Could not save {path}: {error}",
-                        path = target.display().to_string(),
-                        error = e.to_string()
-                    ));
+                    state.error = Some(could_not_save(&target.display().to_string(), &e));
                 }
-            },
-        );
+            });
+        }
     }
 
     /// The folder menu behind a breadcrumb's chevron; picking a folder lists it in turn.

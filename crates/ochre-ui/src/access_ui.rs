@@ -192,9 +192,13 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
             ),
         );
     }
+    let own = crate::connection_ui::sign_out_row(state, kit);
     col()
         .w_full()
         .gap(24.0)
+        .children(
+            own.map(|row| crate::settings_view::section(kit, &t!("This browser"), "", vec![row])),
+        )
         .child(crate::settings_view::section(
             kit,
             &t!("Sharing & access"),
@@ -207,6 +211,16 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
             "",
             rows,
         ))
+}
+
+/// A browser cannot keep a copy out of the clipboard's history or clear it later, so rune refuses
+/// a secret copy there; the link works once and briefly, and a copy is what was asked for.
+fn copy_link(url: &str, tx: &mut Tx) {
+    if cfg!(target_arch = "wasm32") {
+        tx.copy(url.to_owned());
+    } else {
+        let _ = tx.copy_secret(url.to_owned(), std::time::Duration::from_secs(60));
+    }
 }
 
 fn scope_chips(scopes: &[Scope], kit: &Kit) -> El {
@@ -582,7 +596,7 @@ fn link_dialog(created: &Created, kit: &Kit, overlays: &mut Vec<El>) {
             Button::new(jsx!("Copy link"))
                 .variant(ButtonVariant::Outline)
                 .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                    let _ = tx.copy_secret(url.clone(), std::time::Duration::from_secs(60));
+                    copy_link(&url, tx);
                 })
                 .build(kit)
                 .key("access-copy-link"),

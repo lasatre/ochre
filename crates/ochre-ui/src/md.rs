@@ -212,10 +212,9 @@ pub(crate) fn with_diagrams(
     // T3's `useOpenLink`: a link opens where "Open links in" says; Ctrl or ⌘ forces the system
     // browser.
     let root = state.workspace_root();
-    let home = state.platform.home_dir();
-    let (look_root, look_home) = (root.clone(), home.clone());
-    let (help_root, help_home) = (root.clone(), home.clone());
-    let (code_root, code_home) = (root.clone(), home.clone());
+    let (look_root, look_fs) = (root.clone(), state.host_fs.clone());
+    let (help_root, help_fs) = (root.clone(), state.host_fs.clone());
+    let (code_root, code_fs) = (root.clone(), state.host_fs.clone());
     let (text_base, accent, muted_link) = (kit.c.text_base, kit.c.text_accent, kit.c.text_muted);
     let (chip_fill, chip_hover) = (kit.c.layer_02, kit.c.hover);
     let markdown = markdown
@@ -236,15 +235,14 @@ pub(crate) fn with_diagrams(
             }
             // T3's file link chip.
             let root = look_root.as_deref()?;
-            crate::chat_links::resolve(root, look_home.as_deref(), url)?;
+            crate::chat_links::resolve(&look_fs, root, url)?;
             Some((
                 rune::Span::new(0, 0).color(text_base).bg(chip_fill, 3.0),
                 paint.bg(chip_hover),
             ))
         })
         .link_help(move |url| {
-            let target =
-                crate::chat_links::resolve(help_root.as_deref()?, help_home.as_deref(), url)?;
+            let target = crate::chat_links::resolve(&help_fs, help_root.as_deref()?, url)?;
             Some(target.path.display().to_string())
         })
         .code_link(accent, move |code| {
@@ -256,8 +254,7 @@ pub(crate) fn with_diagrams(
                         (1..=6).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric())
                     }));
             (pathlike
-                && crate::chat_links::resolve(code_root.as_deref()?, code_home.as_deref(), text)
-                    .is_some())
+                && crate::chat_links::resolve(&code_fs, code_root.as_deref()?, text).is_some())
             .then(|| text.to_owned())
         })
         .on_link_secondary(

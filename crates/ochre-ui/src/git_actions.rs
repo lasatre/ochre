@@ -716,7 +716,8 @@ impl AppState {
         {
             self.git.success = None;
         }
-        if self.git.loading || self.git.running.is_some() {
+        // A page without its host keeps the last answer rather than read "no repository".
+        if self.git.loading || self.git.running.is_some() || self.offline() {
             return Some(self.clock + 1.0);
         }
         let interval = self.background_resolved().git_fetch_secs as f64;
@@ -1420,7 +1421,8 @@ fn rows_scoped(state: &AppState, kit: &Kit, offer_init: bool) -> Option<El> {
     // An open repository section is a repository whatever the thread's own folder is.
     let own_folder_is_git = state.is_git_folder() || state.repos.target().is_some();
     if st.is_some_and(|s| !s.is_repo) || !own_folder_is_git {
-        if !offer_init {
+        // Without its host a page does not know; it must not say "no repository".
+        if !offer_init || state.offline() {
             return None;
         }
         return Some(

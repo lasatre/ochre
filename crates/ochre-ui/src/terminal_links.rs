@@ -1352,7 +1352,7 @@ fn file_url_target(text: &str) -> PathTarget {
         })
     };
     PathTarget {
-        path: PathBuf::from(file),
+        path: crate::host_fs::host_path(&file),
         line: number('L'),
         column: number('C'),
     }
@@ -1391,9 +1391,9 @@ pub fn resolve_path_target(text: &str, cwd: &Path, home: Option<&Path>) -> PathT
         home,
     ) {
         (Some(rest), Some(home)) => home.join(rest),
-        _ => PathBuf::from(&name),
+        _ => crate::host_fs::host_path(&name),
     };
-    let path = if expanded.is_absolute() {
+    let path = if crate::host_fs::is_absolute(&expanded) {
         expanded
     } else {
         cwd.join(expanded)

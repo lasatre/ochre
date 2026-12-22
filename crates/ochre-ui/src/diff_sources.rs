@@ -185,7 +185,7 @@ impl AppState {
         let cwd = self.thread_cwd(&thread_id).unwrap_or_default();
         // A thread whose own folder is no repository (a project folder holding repositories)
         // reads its first repository; the picker changes it. The host lists them.
-        if in_git_folder(std::path::Path::new(&cwd)) {
+        if self.host_fs.in_git_folder(&crate::host_fs::host_path(&cwd)) {
             self.open_diff_in(thread_id, cwd, None, source, selected_file, tx);
             return;
         }
@@ -219,7 +219,9 @@ impl AppState {
         selected_file: Option<usize>,
         tx: &mut Tx,
     ) {
-        let git = in_git_folder(std::path::Path::new(repository.as_deref().unwrap_or(&cwd)));
+        let git = self.host_fs.in_git_folder(&crate::host_fs::host_path(
+            repository.as_deref().unwrap_or(&cwd),
+        ));
         // A thread with no pick of its own opens on the scope picked last anywhere; the latest
         // turn falls back to the branch while the thread has none.
         let fallback = self
@@ -276,7 +278,9 @@ impl AppState {
 
     /// T3's repository picker: the git sources read this repository of the thread.
     pub(crate) fn set_diff_repository(&mut self, repository: String, tx: &mut Tx) {
-        let git = in_git_folder(std::path::Path::new(&repository));
+        let git = self
+            .host_fs
+            .in_git_folder(&crate::host_fs::host_path(&repository));
         let Some(panel) = &mut self.diff_panel else {
             return;
         };
@@ -881,10 +885,6 @@ pub(crate) fn set_files_collapsed(collapsed: bool) {
 
 pub(crate) fn is_test_path(path: &str) -> bool {
     matches!(crate::git_actions::classify(path), "tests" | "mocks")
-}
-
-fn in_git_folder(folder: &std::path::Path) -> bool {
-    !folder.as_os_str().is_empty() && folder.ancestors().any(|dir| dir.join(".git").exists())
 }
 
 fn mode(layout: DiffLayout) -> DiffMode {

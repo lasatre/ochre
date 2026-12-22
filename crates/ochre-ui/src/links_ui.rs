@@ -34,7 +34,7 @@ fn link_target(
     found: &LinkMatch,
     column: usize,
     cwd: &std::path::Path,
-    home: Option<&std::path::Path>,
+    fs: &crate::host_fs::HostFs,
 ) -> Option<String> {
     if found.kind == LinkKind::Url {
         return Some(found.text.clone());
@@ -53,9 +53,8 @@ fn link_target(
         .chain(under.into_iter().flat_map(reading))
         .chain(elsewhere.into_iter().flat_map(reading))
         .find(|text| {
-            terminal_links::resolve_path_target(text, cwd, home)
-                .path
-                .exists()
+            let target = terminal_links::resolve_path_target(text, cwd, fs.home().as_deref());
+            fs.exists(&target.path)
         })
 }
 
@@ -160,12 +159,7 @@ impl AppState {
         if found.kind == LinkKind::Url {
             return Some(found.text.clone());
         }
-        link_target(
-            found,
-            column,
-            &self.workspace_root()?,
-            self.platform.home_dir().as_deref(),
-        )
+        link_target(found, column, &self.workspace_root()?, &self.host_fs)
     }
 
     fn path_target(&self, text: &str) -> Option<terminal_links::PathTarget> {
@@ -173,7 +167,7 @@ impl AppState {
         Some(terminal_links::resolve_path_target(
             text,
             &cwd,
-            self.platform.home_dir().as_deref(),
+            self.host_fs.home().as_deref(),
         ))
     }
 
@@ -256,10 +250,16 @@ impl AppState {
         let inside = root
             .as_ref()
             .and_then(|root| target.path.strip_prefix(root).ok())
-            .filter(|_| self.platform.is_file(&target.path))
+            .filter(|_| self.host_fs.is_file(&target.path))
             .map(|rel| rel.to_string_lossy().replace('\\', "/"));
         if let (Some(rel), false) = (inside, force_system) {
             self.open_file(&rel, target.line);
+            return;
+        }
+        if !self.host_fs.is_local() {
+            // The file is on another machine: the host opens it in the editor there.
+            let is_file = self.host_fs.is_file(&target.path);
+            self.open_in_editor(None, target.path.clone(), is_file);
             return;
         }
         let url = format!(
@@ -367,9 +367,10 @@ mod tests {
         let dir = ochre_testdir::tempdir().expect("dir");
         std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
         std::fs::write(dir.path().join("src/main.rs"), "fn main() {}").expect("write");
+        let fs = crate::host_fs::HostFs::local(crate::platform::native_for_tests());
         let target = |text: &str| {
             let found = &terminal_links::extract_links(text)[0];
-            link_target(found, found.start, dir.path(), None)
+            link_target(found, found.start, dir.path(), &fs)
         };
         assert_eq!(
             target("at src/main.rs:3:7"),

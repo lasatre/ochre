@@ -106,6 +106,20 @@ pub(crate) enum Incoming {
     CleanupDone(Option<ochre_wire::cleanup::CleanupReport>),
     /// A slice of the client was read again.
     ClientChanged,
+    /// A page's message left for the host ([`crate::outage`]), and how it ended.
+    MessageLeft(u64),
+    MessageDone(u64, crate::outage::Delivery),
+    /// A page's new thread never left: the draft is free again.
+    LaunchHeld,
+    /// The client read its slices after a connection came up.
+    Slices,
+    /// The host answered what is on its disk ([`crate::host_fs`]).
+    HostFsRead,
+    /// Files are held over the page, or no longer.
+    #[cfg(target_arch = "wasm32")]
+    PageDrag(bool),
+    #[cfg(target_arch = "wasm32")]
+    PageDropped(Vec<crate::page::PageFile>),
     /// A thread was deleted; the worktree removal asked for with it failed (path, why).
     ThreadDeleted(Option<(String, String)>),
     /// The `ochre://` prompt links the host held for this window.
@@ -451,6 +465,8 @@ pub(crate) enum Location {
 pub(crate) struct Browse {
     pub(crate) listed: Option<PathBuf>,
     pub(crate) names: Vec<String>,
+    /// The host was asked for the folder and has not answered.
+    pub(crate) listing: bool,
     pub(crate) list_error: Option<String>,
     pub(crate) active: Option<usize>,
     pub(crate) error: Option<String>,
@@ -554,6 +570,8 @@ pub(crate) struct AppState {
     /// This window's link to the engine (ADR-033); areas move onto it step by step.
     pub(crate) client: ochre_client::Client,
     pub(crate) platform: std::sync::Arc<dyn crate::platform::Platform>,
+    /// The host's disk, read here or asked for.
+    pub(crate) host_fs: crate::host_fs::HostFs,
     pub(crate) sender: Sender<Incoming>,
     inbox: Option<Receiver<Incoming>>,
     pub(crate) wake: Waker,
@@ -716,6 +734,8 @@ pub(crate) struct AppState {
     pub(crate) delete_confirm: Option<ThreadId>,
     /// State of the settings parity features (dialogs, editors).
     pub(crate) extra: Box<crate::settings_dialogs::Extra>,
+    /// A page's link to its host, and the messages that wait for it.
+    pub(crate) outage: Box<crate::outage::Outage>,
 
     /// The sidebar draft row under the pointer.
     pub(crate) hovered_draft: Option<ProjectId>,
@@ -905,6 +925,7 @@ pub(crate) fn incoming(update: ochre_client::ClientUpdate) -> Option<Incoming> {
         }
         ochre_client::ClientUpdate::Reach => Incoming::Update(Update::Reach),
         ochre_client::ClientUpdate::Resync => Incoming::Resync,
+        ochre_client::ClientUpdate::Slices => Incoming::Slices,
         // The replica caught up after a reconnect: read the lists again. The badge is 7.4.
         ochre_client::ClientUpdate::Connection(state) if state.is_connected() => Incoming::Resync,
         // The window says so while the link is down (`connection_ui`).
@@ -913,7 +934,6 @@ pub(crate) fn incoming(update: ochre_client::ClientUpdate) -> Option<Incoming> {
         ochre_client::ClientUpdate::Terminal { .. }
         | ochre_client::ClientUpdate::TerminalFailed(_)
         | ochre_client::ClientUpdate::HostJob { .. }
-        | ochre_client::ClientUpdate::Slices
         | ochre_client::ClientUpdate::Topic { .. } => return None,
     })
 }
@@ -927,6 +947,7 @@ impl AppState {
         #[cfg(debug_assertions)]
         let debug_open_browser = platform.env("OCHRE_DEBUG_OPEN_BROWSER");
         let follow = client.preview_follow();
+        let host_fs = crate::host_fs::HostFs::new(platform.clone(), &client);
         let source_hosts = crate::source_hosts_ui::SourceHostsUi::new(&client);
         let (projects, threads, all) = (
             client.list_projects(),
@@ -1025,6 +1046,7 @@ impl AppState {
             #[cfg(test)]
             rt: None,
             client,
+            host_fs,
             platform,
             sender,
             inbox: Some(receiver),
@@ -1162,6 +1184,7 @@ impl AppState {
             rename_edit: TextEdit::default(),
             delete_confirm: None,
             extra: Default::default(),
+            outage: Default::default(),
 
             hovered_draft: None,
             link_pr: None,
@@ -1246,6 +1269,7 @@ impl AppState {
             palette_view: Vec::new(),
             palette_error: None,
         };
+        state.follow_link();
         state.sync_snooze_edits();
         state.sync_instances();
         state.extra.cli_path = crate::cli_path::CliPath::new(state.platform.path_offer());
@@ -1275,6 +1299,9 @@ impl AppState {
 
     pub(crate) fn setup(&mut self, wake: Waker) {
         self.wake = wake.clone();
+        self.host_fs.tell(self.sender.clone(), wake.clone());
+        #[cfg(target_arch = "wasm32")]
+        crate::page::listen_for_drops(self.sender.clone(), wake.clone());
         self.load_source_secrets();
         self.workflows_refresh();
         self.refresh_usage_requests(|_| {});
@@ -1388,6 +1415,7 @@ impl AppState {
         changed |= self.servers_tick(tx);
         changed |= self.voice_tick(clock, tx);
         changed |= self.read_aloud_tick(clock, tx);
+        changed |= self.outage_tick(tx);
         changed |= self.quit_tick(clock, tx);
         changed |= self.proactive_tick(tx);
         changed |= self.stream_filter_tick(tx);
@@ -1505,6 +1533,7 @@ impl AppState {
                     self.notify_summaries(ids);
                 }
                 Incoming::Resync => {
+                    self.follow_link();
                     changed = true;
                     refresh = true;
                     self.notify_resync();
@@ -1618,7 +1647,57 @@ impl AppState {
                     self.drain_prompt_links(tx);
                     changed = true;
                 }
+                #[cfg(target_arch = "wasm32")]
+                Incoming::PageDrag(over) => {
+                    changed = true;
+                    self.drop_hover = over && self.takes_page_drop();
+                }
+                #[cfg(target_arch = "wasm32")]
+                Incoming::PageDropped(files) => {
+                    changed = true;
+                    self.drop_hover = false;
+                    if self.takes_page_drop() {
+                        self.attach_page_files(files);
+                    }
+                }
+                // A page starts before its host has said anything, so its settings come now. The
+                // desktop window has read them before its first frame.
+                Incoming::Slices => {
+                    self.link_is_current();
+                    if !self.platform.capabilities().local_files {
+                        changed = true;
+                        self.clear_host_reads();
+                        if self.settings_writes == 0 {
+                            self.settings = self.client.settings();
+                        }
+                        crate::theme::set_custom(&self.client.custom_themes());
+                        // What the break cut off is read again.
+                        self.sync_refs(true);
+                        self.diffs
+                            .retain(|_, diff| !matches!(diff.load, DiffLoad::Failed(_)));
+                        refresh = true;
+                    }
+                }
+                Incoming::MessageLeft(id) => {
+                    changed = true;
+                    self.message_left(id);
+                }
+                Incoming::LaunchHeld => {
+                    changed = true;
+                    self.launching = false;
+                }
+                Incoming::MessageDone(id, delivery) => {
+                    changed = true;
+                    self.message_done(id, delivery);
+                }
+                Incoming::HostFsRead => {
+                    changed = true;
+                    if self.browse.as_ref().is_some_and(|b| b.listing) {
+                        self.refresh_browse();
+                    }
+                }
                 Incoming::ClientChanged => {
+                    self.follow_link();
                     changed = true;
                     self.access.read_at = f64::NEG_INFINITY;
                     if self.scratch.id.is_none() {
@@ -2366,6 +2445,9 @@ impl AppState {
 
     /// T3's pin, settle, snooze and wake. Settling, snoozing and unpinning offer undo.
     pub(crate) fn shelve(&mut self, thread_id: ThreadId, action: ochre_wire::threads::ShelfAction) {
+        if self.refuse_offline() {
+            return;
+        }
         // T3's `confirmThreadUnpin`: ask before a thread leaves the pinned section.
         if matches!(action, ochre_wire::threads::ShelfAction::Unpin)
             && self.settings.confirm_thread_unpin
@@ -2384,6 +2466,9 @@ impl AppState {
     ) {
         use crate::shelf::UndoKind;
         use ochre_wire::threads::ShelfAction;
+        if self.refuse_offline() {
+            return;
+        }
         let Some(before) = self.shelf_of(&thread_id) else {
             return;
         };
@@ -2408,6 +2493,9 @@ impl AppState {
 
     /// Ctrl+Z on the notice: put every thread it names back as it was.
     pub(crate) fn undo_last(&mut self) {
+        if self.undo.is_none() || self.refuse_offline() {
+            return;
+        }
         let Some(undo) = self.undo.take() else {
             return;
         };
@@ -2443,6 +2531,9 @@ impl AppState {
 
     /// Pins `order` in that order; `moved` also wakes and un-settles (it was dragged in).
     fn set_pin_order(&mut self, order: Vec<ThreadId>, moved: Option<&ThreadId>) {
+        if self.refuse_offline() {
+            return;
+        }
         let changes: Vec<(ThreadId, ochre_core::Shelf)> = order
             .iter()
             .enumerate()
@@ -2769,6 +2860,7 @@ impl AppState {
             .replace_text(crate::folders::initial_query(
                 &self.settings.add_project_base_directory,
             ));
+        self.host_fs.forget_folders();
         self.browse = Some(Browse {
             clone_url,
             ..Browse::default()
@@ -2784,19 +2876,26 @@ impl AppState {
         browse.active = None;
         browse.error = None;
         let (dir, _) = crate::folders::split(&self.palette_query.text);
-        let path = crate::folders::expand(&*self.platform, &dir);
-        if path == browse.listed {
+        let path = crate::folders::expand(&self.host_fs, &dir);
+        if path == browse.listed && !browse.listing {
             return;
         }
         browse.listed = path.clone();
-        match path.map(|p| crate::folders::list(&*self.platform, &p)) {
-            Some(Ok(names)) => {
+        browse.listing = false;
+        match path.map(|p| self.host_fs.folders(&p)) {
+            Some(Some(Ok(names))) => {
                 browse.names = names;
                 browse.list_error = None;
             }
-            Some(Err(error)) => {
+            Some(Some(Err(error))) => {
                 browse.names.clear();
-                browse.list_error = Some(error.to_string());
+                browse.list_error = Some(error);
+            }
+            // The host was asked; `HostFsRead` looks again.
+            Some(None) => {
+                browse.names.clear();
+                browse.list_error = None;
+                browse.listing = true;
             }
             None => {
                 browse.names.clear();
@@ -2836,12 +2935,12 @@ impl AppState {
         let active = self.browse.as_ref().and_then(|b| b.active);
         match active.and_then(|i| rows.into_iter().nth(i)) {
             Some(row) if add_highlighted && !row.up => {
-                if let Some(path) = crate::folders::target(&*self.platform, &row.query) {
+                if let Some(path) = crate::folders::target(&self.host_fs, &row.query) {
                     self.submit_folder(path);
                 }
             }
             Some(row) => self.browse_set_query(row.query),
-            None => match crate::folders::target(&*self.platform, &self.palette_query.text) {
+            None => match crate::folders::target(&self.host_fs, &self.palette_query.text) {
                 Some(path) => self.submit_folder(path),
                 None => {
                     if let Some(browse) = self.browse.as_mut() {
@@ -3468,20 +3567,6 @@ impl AppState {
     }
 
     /// Saves in-memory bytes (a pasted image, a large paste) as an attachment.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn attach_bytes(&mut self, name: String, bytes: Vec<u8>) {
-        let client = self.client.clone();
-        let target = self.question_target();
-        let pane = self.subject_pane();
-        self.spawn_message(async move {
-            let size = bytes.len() as u64;
-            let saved = crate::client_calls::save_attachment_async(&client, &name, &bytes).await;
-            let done = saved.map(|file| vec![crate::attachments::Pending { file, name, size }]);
-            Incoming::Attached(pane, target, done)
-        });
-    }
-
-    /// Saves in-memory bytes (a pasted image, a large paste) as an attachment.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn attach_bytes(&mut self, name: String, bytes: Vec<u8>) {
         let client = self.client.clone();
@@ -3610,6 +3695,12 @@ impl AppState {
     /// T3's composer paste: images and copied files attach; a paste of 32 KB or more becomes
     /// `pasted-text.txt`. Anything else pastes as text.
     pub(crate) fn composer_paste(&mut self, content: &rune::ClipboardContent) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if !content.web_files().is_empty() {
+            let files = content.web_files().iter();
+            self.attach_page_files(files.filter_map(crate::page::PageFile::pasted).collect());
+            return true;
+        }
         if let Some(image) = content.image() {
             self.attach_bytes("image.png".into(), image.png().to_vec());
             return true;
@@ -3638,6 +3729,8 @@ impl AppState {
     }
 
     pub(crate) fn send_composer_as(&mut self, opposite: bool) {
+        // The person sends and may leave: the moment a page may ask to notify them.
+        self.allow_toasts();
         // T3 holds a send while a `:skill-name` is still being read into the draft.
         if self.cs().reading_skill {
             self.toast(
@@ -3657,7 +3750,16 @@ impl AppState {
         // text to the main thread.
         let typed = crate::commands::serialize(&self.cs().edit);
         if let Some(prompt) = crate::side_chat_ui::parse_command(&typed) {
+            if self.refuse_send(false) {
+                return;
+            }
             self.send_side_command(prompt);
+            return;
+        }
+        // In a page: the host has been away too long for the message to wait. What starts more
+        // than one thing (several models, an approval's answer first) never waits.
+        let simple = self.cs().multi.is_none() && self.pending_approval().is_none();
+        if self.refuse_send(simple) {
             return;
         }
         // T3: a message typed while an approval waits declines it, with the message as feedback.
@@ -3728,7 +3830,7 @@ impl AppState {
         // A send continues on the branch checked out now.
         self.record_thread_branch(true);
         let prompt = crate::attachments::message_with(&typed, &self.cs().pending);
-        self.cs_mut().pending.clear();
+        let pending = std::mem::take(&mut self.cs_mut().pending);
         self.cs_mut().edit.replace_text("");
         self.composer_changed();
         if self.subject.get_mut().is_some() {
@@ -3742,48 +3844,35 @@ impl AppState {
                 self.fresh_armed.insert(thread_id);
                 return;
             }
+            let ticket = self.hold_message(&typed, &pending);
             let client = self.client.clone();
             // A provider picked for this message: the thread switches with it.
             let switch = self.provider_selection();
+            let (thread, text) = (thread_id.clone(), prompt.clone());
             if self.fresh_armed.remove(&thread_id) {
-                self.spawn_unit(async move {
+                self.deliver(ticket, thread, text, async move {
                     if let Some(selection) = switch {
-                        client
-                            .switch_provider(&thread_id, selection)
-                            .await
-                            .map_err(|e| crate::client_calls::engine_text(&e))?;
+                        client.switch_provider(&thread_id, selection).await?;
                     }
-                    client
-                        .send_fresh(&thread_id, &prompt)
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| crate::client_calls::engine_text(&e))
+                    client.send_fresh(&thread_id, &prompt).await.map(|_| ())
                 });
                 return;
             }
             if self.compacts_first() {
                 // T3's "Compact and send": /compact first, the message queued behind it.
-                self.spawn_unit(async move {
+                self.deliver(ticket, thread, text, async move {
                     if let Some(selection) = switch {
-                        client
-                            .switch_provider(&thread_id, selection)
-                            .await
-                            .map_err(|e| crate::client_calls::engine_text(&e))?;
+                        client.switch_provider(&thread_id, selection).await?;
                     }
                     client
                         .send_idle_compaction(&thread_id, ochre_core::IdleCompaction::OnReturn)
-                        .await
-                        .map_err(|e| crate::client_calls::engine_text(&e))?;
-                    client
-                        .send_message(&thread_id, &prompt)
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| crate::client_calls::engine_text(&e))
+                        .await?;
+                    client.send_message(&thread_id, &prompt).await.map(|_| ())
                 });
                 return;
             }
             let steer = self.is_running() && self.steers(opposite);
-            self.spawn_unit(async move {
+            self.deliver(ticket, thread, text, async move {
                 match (steer, switch) {
                     (true, _) => client.steer(&thread_id, &prompt).await,
                     (false, Some(selection)) => client
@@ -3792,7 +3881,6 @@ impl AppState {
                         .map(|_| ()),
                     (false, None) => client.send_message(&thread_id, &prompt).await.map(|_| ()),
                 }
-                .map_err(|error| crate::client_calls::engine_text(&error))
             });
             return;
         }
@@ -3800,6 +3888,7 @@ impl AppState {
             crate::commands::restore(&mut self.cs_mut().edit, &prompt);
             return;
         };
+        let ticket = self.hold_message(&typed, &pending);
         self.launching = true;
         let client = self.client.clone();
         let sender = self.sender.clone();
@@ -3838,6 +3927,15 @@ impl AppState {
                 })
         };
         self.spawn(async move {
+            // A page's launch waits out a short break, as a message does.
+            if let Some(ticket) = ticket {
+                if !ticket.leaves().await {
+                    let _ = sender.send(Incoming::LaunchHeld);
+                    ticket.done(crate::outage::Delivery::NotSent);
+                    return;
+                }
+                ticket.done(crate::outage::Delivery::Sent);
+            }
             let result = client
                 .launch_thread(
                     LaunchThread {
@@ -4140,6 +4238,9 @@ impl AppState {
 
     /// Sends every drafted answer of a questions request, with the files attached to them.
     pub(crate) fn submit_answers(&mut self, request_id: RequestId, questions: Vec<String>) {
+        if self.refuse_offline() {
+            return;
+        }
         let answers: std::collections::BTreeMap<String, String> = questions
             .iter()
             .map(|q| (q.clone(), self.answer_text(&request_id, q)))
@@ -4163,11 +4264,10 @@ impl AppState {
                 })
                 .collect();
         // T3's error for a file that went missing while the answer was drafted; the answer stays.
-        let dir = self.platform.attachments_dir();
         if let Some(gone) = files
             .values()
             .flatten()
-            .find(|f| !self.platform.is_file(&dir.join(&f.file)))
+            .find(|f| self.host_fs.attachment_size(&f.file) == Some(None))
         {
             return self.say(t!(
                 "Attachment ''{name}'' is no longer available. Attach it again.",
@@ -4189,6 +4289,9 @@ impl AppState {
     }
 
     pub(crate) fn respond(&mut self, request_id: RequestId, decision: RequestDecision) {
+        if self.refuse_offline() {
+            return;
+        }
         let prefix = format!("{request_id}\u{1f}");
         self.question_files.retain(|k, _| !k.starts_with(&prefix));
         let client = self.client.clone();

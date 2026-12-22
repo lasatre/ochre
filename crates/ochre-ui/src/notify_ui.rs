@@ -44,9 +44,9 @@ pub struct Activation {
 impl Activation {
     #[cfg_attr(
         not(windows),
-        allow(dead_code, reason = "only Windows has system toasts")
+        allow(dead_code, reason = "only Windows and pages have system toasts")
     )]
-    pub(crate) fn fire(&self) {
+    pub fn fire(&self) {
         if self
             .sender
             .send(Incoming::OpenThread(self.thread.clone()))
@@ -105,8 +105,21 @@ fn title(kind: Kind, need: Option<Need>) -> String {
 
 impl AppState {
     fn notifications_on(&self) -> bool {
+        if self.page().is_some() && !self.outage.caught_up {
+            return false;
+        }
         self.settings.notification_mode != ochre_wire::thread_notify::NotificationMode::Off
             || self.settings.in_app_notifications
+    }
+
+    /// A page asks the person whether it may notify them, when they want notifications and have
+    /// not said yet. Call it from a click or a key press.
+    pub(crate) fn allow_toasts(&self) {
+        if self.settings.notification_mode.has_desktop_notifications()
+            && let Some(page) = self.page()
+        {
+            page.allow_toasts();
+        }
     }
 
     /// Looks at every thread once so what already happened is never announced, and starts the
@@ -375,6 +388,9 @@ impl Out for SystemOut {
     }
 
     fn badge(&self, count: usize) {
+        if let Some(browser) = self.0.browser() {
+            browser.badge(count);
+        }
         let state = rune::Taskbar::new().badge(
             u32::try_from(count).unwrap_or(u32::MAX),
             t!("{count} threads with new notifications", count = count),

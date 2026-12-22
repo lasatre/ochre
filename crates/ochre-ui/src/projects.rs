@@ -851,6 +851,8 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
         t!("Open in Explorer")
     };
     let dir = f.root.clone();
+    // The system's file dialog shows this machine's files; a page picks from the list above.
+    let local = state.platform.capabilities().local_files;
     let footer = row().w_full().padding(12.0).gap(8.0).justify_end().child(
         Button::new(explorer)
             .variant(ButtonVariant::Ghost)
@@ -877,7 +879,7 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
             .build(kit)
             .key("favicon-browse"),
     );
-    Dialog::new("project-favicon-picker", t!("Choose project icon"))
+    let dialog = Dialog::new("project-favicon-picker", t!("Choose project icon"))
         .width(520.0)
         .fit()
         .open(true)
@@ -906,9 +908,12 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
                         .scroll(ScrollSpec::default())
                         .child(list),
                 ),
-        )
-        .child(footer)
-        .build(kit, overlays);
+        );
+    match local {
+        true => dialog.child(footer),
+        false => dialog,
+    }
+    .build(kit, overlays);
 }
 
 // ---- Remove project (T3's Danger row) ----

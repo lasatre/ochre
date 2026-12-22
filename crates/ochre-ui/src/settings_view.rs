@@ -973,6 +973,9 @@ fn notifications_section(state: &AppState, kit: &Kit) -> El {
                         "notifications-and-sound" => Mode::NotificationsAndSound,
                         _ => Mode::Off,
                     };
+                    if state.settings.notification_mode.has_desktop_notifications() {
+                        state.allow_toasts();
+                    }
                     state.save_settings();
                 },
             ),

@@ -1490,6 +1490,7 @@ fn thread_row(
         };
         Some(actions.center_y().mr(-4.0))
     };
+    let hovered = hovered && !state.offline();
     let hover_slot = hovered.then(hover_actions).flatten();
     let pin_button = (hovered && summary.thread.shelf.pin.is_none() && !thread.slim).then(|| {
         let id = thread_id.clone();

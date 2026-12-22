@@ -19,11 +19,7 @@ use crate::view::glyph;
 /// T3's large-paste threshold (`PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES`).
 pub(crate) const LARGE_PASTE: usize = 32 * 1024;
 /// T3's file limit (`PROVIDER_SEND_TURN_MAX_FILE_BYTES`).
-#[cfg_attr(
-    target_arch = "wasm32",
-    allow(dead_code, reason = "a browser attaches bytes, not host paths")
-)]
-pub(crate) const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = ochre_wire::attachments::MAX_FILE_BYTES;
 
 /// A file saved for the next message.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +103,10 @@ async fn load(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(got.data)
         .ok()?;
+    #[cfg(target_arch = "wasm32")]
+    if let Some((w, h, rgba)) = crate::page::decode_image(&bytes, edge).await {
+        return image::RgbaImage::from_raw(w, h, rgba);
+    }
     let img = decode(&got.name, &bytes, edge)?;
     let img = if img.width().max(img.height()) > edge {
         img.thumbnail(edge, edge)
@@ -313,7 +313,6 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
     if refs.is_empty() {
         return None;
     }
-    let dir = state.platform.attachments_dir();
     let gallery: Vec<(String, String)> = refs
         .iter()
         .filter(|r| image_type(&r.file).is_some())
@@ -383,18 +382,18 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
         }
     }
     for r in refs.iter().filter(|r| image_type(&r.file).is_none()) {
-        let path = dir.join(&r.file);
-        let size = state.platform.file_len(&path);
+        let size = state.host_fs.attachment_size(&r.file);
         let ext = r
             .file
             .rsplit_once('.')
             .map(|(_, e)| e.to_uppercase())
             .unwrap_or_default();
         let subtitle = match size {
-            Some(size) => format!("{ext} · {}", human_size(size)),
-            None => t!("Unavailable"),
+            Some(Some(size)) => format!("{ext} · {}", human_size(size)),
+            Some(None) => t!("Unavailable"),
+            None => ext,
         };
-        let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+        let file = r.file.clone();
         out = out.child(
             row()
                 .key(format!("file-{}", r.file))
@@ -408,8 +407,8 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
                 .center_y()
                 .radius(16.0)
                 .fill(kit.c.layer_02)
-                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                    let _ = tx.open_url(&url);
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.open_attachment(&file, tx);
                 })
                 .child(
                     el().size(36.0, 36.0)

@@ -4,7 +4,7 @@
 
 use ochre_client::ConnectionState;
 use ochre_i18n::t;
-use rune::{El, row, text};
+use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner};
 
 use crate::app::AppState;
@@ -37,7 +37,159 @@ fn words(state: &ConnectionState) -> Option<(String, bool)> {
     }
 }
 
+/// A page's words: the state, what it means for what is on screen, and the button that helps.
+fn page_words(
+    state: &AppState,
+    page: &dyn crate::page_platform::Browser,
+) -> Option<(String, Option<String>, String)> {
+    let connection = state.client.connection();
+    let title = match &connection {
+        // The signed-out page stands in for the app then.
+        ConnectionState::Connected | ConnectionState::Refused(_) => return None,
+        ConnectionState::Incompatible { .. } => {
+            return Some((
+                t!("Ochre was updated"),
+                Some(t!("Reload this page to use the new version.")),
+                t!("Reload"),
+            ));
+        }
+        _ if page.has_no_network() => t!("You are offline"),
+        ConnectionState::Connecting => t!("Connecting..."),
+        ConnectionState::Reconnecting { .. } => t!("Reconnecting..."),
+    };
+    let detail = if state.message_waits() {
+        Some(t!("Your message will be sent when the connection is back."))
+    } else {
+        state.outage.current_at.map(|at| {
+            t!(
+                "Showing what was last loaded, {time}.",
+                time = crate::usage::when(at, crate::view::now_millis())
+            )
+        })
+    };
+    Some((title, detail, t!("Retry now")))
+}
+
+/// The band of a page: what is on screen may be old, so it says from when.
+fn page_band(
+    state: &AppState,
+    page: &dyn crate::page_platform::Browser,
+    kit: &Kit,
+    overlays: &mut Vec<El>,
+) {
+    let Some((title, detail, action)) = page_words(state, page).filter(|_| state.outage_shows())
+    else {
+        return;
+    };
+    let reload = matches!(
+        state.client.connection(),
+        ConnectionState::Incompatible { .. }
+    );
+    overlays.push(
+        row()
+            .key("connection-band")
+            .role("alert")
+            .pin(Some(12.0), None, None, Some(48.0))
+            // Over the sidebar, clear of the composer and of the buttons at the bottom.
+            .w(232.0)
+            .padding(10.0)
+            .gap(8.0)
+            .radius(kit.radius.lg)
+            .fill(kit.c.warning.bg)
+            .child(glyph(&icons::ALERT, 14.0, kit.c.warning.fg))
+            .child(
+                col()
+                    .shrink()
+                    .min_w(0.0)
+                    .grow(1.0)
+                    .gap(6.0)
+                    .child(
+                        text(title)
+                            .font(kit.ty.small_medium)
+                            .color(kit.c.warning.fg)
+                            .wrap(),
+                    )
+                    .children(
+                        detail.map(|d| text(d).font(kit.ty.small).color(kit.c.warning.fg).wrap()),
+                    )
+                    .child(
+                        row().child(
+                            Button::new(action)
+                                .control_size(ControlSize::Small)
+                                .variant(ButtonVariant::Outline)
+                                .on_press(move |state: &mut AppState| match state.page() {
+                                    Some(page) if reload => page.reload(),
+                                    _ => state.client.reconnect(),
+                                })
+                                .build(kit)
+                                .key("connection-reconnect"),
+                        ),
+                    ),
+            ),
+    );
+}
+
+/// The whole page once the host refused this browser: nothing it showed before may stay.
+pub(crate) fn signed_out(state: &AppState, kit: &Kit) -> El {
+    let _ = state;
+    col()
+        .key("signed-out")
+        .w_full()
+        .h_full()
+        .center()
+        .padding(24.0)
+        .gap(12.0)
+        .fill(kit.c.bg_base)
+        .child(
+            text(t!("This browser was signed out"))
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        )
+        .child(
+            text(t!(
+                "To use Ochre here again, create a pairing link in Ochre (Settings > Authorized clients) and open it in this browser."
+            ))
+            .font(kit.ty.ui)
+            .color(kit.c.text_muted)
+            .max_w(420.0)
+            .wrap(),
+        )
+        .child(
+            Button::new(t!("Try again"))
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut AppState| state.client.reconnect())
+                .build(kit)
+                .key("signed-out-retry"),
+        )
+}
+
+/// "Sign out" for a page (T3 signs a paired browser out from its own list of clients).
+pub(crate) fn sign_out_row(state: &AppState, kit: &Kit) -> Option<El> {
+    state.page()?;
+    Some(crate::settings_view::settings_row(
+        kit,
+        &t!("Sign out"),
+        Some(&t!(
+            "Ends this browser's access and deletes the threads and drafts it kept."
+        )),
+        Button::new(t!("Sign out"))
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .disabled(state.offline())
+            .on_press(|state: &mut AppState| {
+                if let Some(page) = state.page() {
+                    page.sign_out();
+                }
+            })
+            .build(kit)
+            .key("access-sign-out"),
+    ))
+}
+
 pub(crate) fn band(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    if let Some(page) = state.page() {
+        return page_band(state, page, kit, overlays);
+    }
     let shown = words(&state.client.connection());
     if ochre_client::trace::enabled() {
         static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

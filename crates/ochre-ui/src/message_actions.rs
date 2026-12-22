@@ -400,33 +400,42 @@ fn user_markdown(body: &str, refs: &[crate::view::InlineRef]) -> (String, Vec<(u
 }
 
 impl AppState {
+    /// Opens a message's file: beside the host with the system's program, in a page as a
+    /// download from the host, and from any other machine in the host's own editor.
+    pub(crate) fn open_attachment(&mut self, file: &str, tx: &mut Tx) {
+        if self.platform.host_is_local() {
+            let path = self.platform.attachments_dir().join(file);
+            let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+            let _ = tx.open_url(&url);
+        } else if let Some(url) = self.page().and_then(|page| page.attachment_url(file)) {
+            if let Err(error) = tx.open_url(&url) {
+                self.say(error.to_string());
+            }
+        } else {
+            let (client, file) = (self.client.clone(), file.to_owned());
+            self.ask_then(
+                async move {
+                    let asset = ochre_wire::workspace::AssetRef::Attachment { file };
+                    client
+                        .open_asset_on_host(asset)
+                        .await
+                        .map_err(|e| e.message())
+                },
+                |state, opened| {
+                    if let Err(error) = opened {
+                        state.say(error);
+                    }
+                },
+            );
+        }
+    }
+
     /// A link in a chat message: an attachment or thread chip of a user message, else as any link.
     pub(crate) fn open_chat_link(&mut self, url: &str, force_system: bool, tx: &mut Tx) {
         if let Some(thread) = url.strip_prefix(crate::view::THREAD_CHIP) {
             self.open_thread_chip(ochre_core::ThreadId::from(thread), tx.mods().cmd, tx);
         } else if let Some(file) = url.strip_prefix(ATTACHMENT_LINK) {
-            if !self.platform.host_is_local() {
-                // The file is on the host: it opens there, in its editor.
-                let (client, file) = (self.client.clone(), file.to_owned());
-                self.ask_then(
-                    async move {
-                        let asset = ochre_wire::workspace::AssetRef::Attachment { file };
-                        client
-                            .open_asset_on_host(asset)
-                            .await
-                            .map_err(|e| e.message())
-                    },
-                    |state, opened| {
-                        if let Err(error) = opened {
-                            state.say(error);
-                        }
-                    },
-                );
-                return;
-            }
-            let path = self.platform.attachments_dir().join(file);
-            let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
-            let _ = tx.open_url(&url);
+            self.open_attachment(file, tx);
         } else if url == LABEL_LINK {
         } else if let Some(id) = thread_link_id(url) {
             // T3's `t3-thread://` links open the thread, as a thread chip does.

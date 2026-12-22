@@ -123,7 +123,7 @@ impl AppState {
                     "settle",
                     t!("Settle ({count})", count = settling.to_string()),
                 )
-                .enabled(settling > 0),
+                .enabled(settling > 0 && !self.offline()),
             )
             .submenu(
                 t!("Snooze ({count})", count = count.to_string()),

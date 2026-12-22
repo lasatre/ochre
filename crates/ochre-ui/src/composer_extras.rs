@@ -284,12 +284,20 @@ pub(crate) fn send_now_help(state: &AppState, position: usize, message: &str) ->
 
 /// T3's attach button: "Files…" and "Folder…".
 pub(crate) fn attach_button(state: &AppState, kit: &Kit, pane: &Pane) -> El {
-    let label = t!("Attach files or a folder");
     let anchor = state.ckey("attach-files");
     let menu_pane = pane.clone();
+    // A page cannot name a folder of the host with a dialog, so its button opens the file picker.
+    let local = state.platform.capabilities().local_files;
+    let label = match local {
+        true => t!("Attach files or a folder"),
+        false => t!("Attach files"),
+    };
     crate::view::icon_action_tx(&icons::PAPERCLIP, label, kit, {
         let anchor = anchor.clone();
         move |_, tx| {
+            if !local {
+                return pick_files(&menu_pane, tx);
+            }
             let menu = PopupMenu::new()
                 .item(PopupItem::new(
                     "files",
@@ -326,7 +334,25 @@ fn act_pick(
     move |state, picked, tx| state.as_pane(&pane, |state| f(state, picked, tx))
 }
 
-fn pick_files(pane: &Pane, tx: &mut Tx) {
+/// The picker behind "Attach files", for the composer and for a question's answer.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn pick_files(pane: &Pane, tx: &mut Tx) {
+    let pane = pane.clone();
+    tx.pick_files(
+        rune::FileDialogOptions::default(),
+        move |state: &mut AppState, picked, _| {
+            if let Ok(Some(handles)) = picked {
+                let files = handles.iter().filter_map(crate::page::PageFile::picked);
+                let files = files.collect();
+                state.as_pane(&pane, |state| state.attach_page_files(files));
+            }
+        },
+    );
+}
+
+/// The picker behind "Attach files", for the composer and for a question's answer.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pick_files(pane: &Pane, tx: &mut Tx) {
     let pane = pane.clone();
     tx.open_files(
         rune::FileDialogOptions {

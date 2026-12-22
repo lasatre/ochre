@@ -575,25 +575,13 @@ impl AppState {
             return;
         };
         let body = themes::serialize(&t);
-        tx.save_file(
-            rune::FileDialogOptions {
-                title: jsx!("Export theme file"),
-                file_name: Some(format!("{}.json", t.id)),
-                ..Default::default()
-            }
-            .filter(jsx!("Theme file"), &["json"]),
-            move |state: &mut AppState, picked, _| {
-                if let Ok(Some(path)) = picked
-                    && let Err(e) = state.platform.write(&path, body.as_bytes())
-                {
-                    state.error = Some(t!(
-                        "Could not save {display}: {e}",
-                        display = path.display(),
-                        e = e
-                    ));
-                }
-            },
-        );
+        let options = rune::FileDialogOptions {
+            title: jsx!("Export theme file"),
+            file_name: Some(format!("{}.json", t.id)),
+            ..Default::default()
+        }
+        .filter(jsx!("Theme file"), &["json"]);
+        crate::file_menus::save_text(options, body, tx);
     }
 
     fn remove_theme_confirmed(&mut self, id: String) {
@@ -748,6 +736,35 @@ impl AppState {
         self.toast(parts.join(", "), Some(labels), false, Cta::None);
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn pick_theme_files(tx: &mut Tx) {
+        tx.pick_files(
+            rune::FileDialogOptions::default().filter(jsx!("Theme file"), &["json"]),
+            |state: &mut AppState, picked, _| {
+                let Ok(Some(handles)) = picked else {
+                    return;
+                };
+                state.ask_then(
+                    async move {
+                        let mut sources = Vec::new();
+                        for handle in handles {
+                            let text = match handle.read().await.map(String::from_utf8) {
+                                Ok(Ok(text)) if text.len() as u64 <= FILE_LIMIT => Ok(text),
+                                _ => Err(t!(
+                                    "Could not read that file. Paste the JSON below instead."
+                                )),
+                            };
+                            sources.push((Some(handle.name().to_owned()), text));
+                        }
+                        sources
+                    },
+                    |state, sources| state.import_themes(sources),
+                );
+            },
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn pick_theme_files(tx: &mut Tx) {
         tx.open_files(
             rune::FileDialogOptions {

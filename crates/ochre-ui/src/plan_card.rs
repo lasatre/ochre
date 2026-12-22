@@ -162,27 +162,13 @@ pub(crate) fn card(
                                 state.open_plan_save(&source, tx)
                             }
                             Some("download") => {
-                                let text = source.clone();
-                                tx.save_file(
-                                    rune::FileDialogOptions {
-                                        title: t!("Download plan"),
-                                        file_name: Some(file_name(&text)),
-                                        ..Default::default()
-                                    }
-                                    .filter("Markdown", &["md"]),
-                                    move |state: &mut AppState, picked, _| {
-                                        if let Ok(Some(path)) = picked
-                                            && let Err(e) =
-                                                state.platform.write(&path, text.as_bytes())
-                                        {
-                                            state.error = Some(t!(
-                                                "Could not save {path}: {error}",
-                                                path = path.display().to_string(),
-                                                error = e.to_string()
-                                            ));
-                                        }
-                                    },
-                                );
+                                let options = rune::FileDialogOptions {
+                                    title: t!("Download plan"),
+                                    file_name: Some(file_name(&source)),
+                                    ..Default::default()
+                                }
+                                .filter("Markdown", &["md"]);
+                                crate::file_menus::save_text(options, source.clone(), tx);
                             }
                             _ => {}
                         },

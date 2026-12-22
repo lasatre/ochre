@@ -1070,7 +1070,7 @@ pub(crate) fn browse_rows(state: &AppState) -> Vec<BrowseRow> {
     let (dir, filter) = folders::split(&state.palette_query.text);
     let sep = if dir.contains('\\') { '\\' } else { '/' };
     let mut rows = Vec::new();
-    if let Some(parent) = folders::parent_query(&*state.platform, &dir) {
+    if let Some(parent) = folders::parent_query(&state.host_fs, &dir) {
         rows.push(BrowseRow {
             title: "..".into(),
             query: parent,
@@ -1402,8 +1402,8 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
     let Some(browse) = &state.browse else {
         return el();
     };
-    let typed = folders::target(&*state.platform, &state.palette_query.text);
-    let exists = typed.as_ref().is_some_and(|p| state.platform.is_dir(p));
+    let typed = folders::target(&state.host_fs, &state.palette_query.text);
+    let exists = typed.as_ref().is_some_and(|p| state.host_fs.is_dir(p));
     let cloning = browse.clone_url.is_some();
     let input = TextArea::new(&state.palette_query)
         .label(jsx!("Folder path"))
@@ -1502,6 +1502,8 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
     if rows.is_empty() {
         let empty = if browse.list_error.is_some() {
             t!("This folder can't be read.")
+        } else if browse.listing {
+            t!("Loading...")
         } else if folders::split(&state.palette_query.text).1.is_empty() {
             t!("No folders here.")
         } else if cloning {
@@ -1542,7 +1544,7 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
     .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
         let options = rune::FileDialogOptions {
             title: t!("Choose a folder"),
-            directory: folders::expand(&*state.platform, &dir),
+            directory: folders::expand(&state.host_fs, &dir),
             ..Default::default()
         };
         tx.open_folder(options, |state: &mut AppState, picked, _| {
@@ -1570,7 +1572,12 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
                 ("Enter", t!("Open or add")),
                 ("Ctrl+Enter", t!("Add highlighted")),
             ],
-            Some(explorer),
+            // The system's folder dialog shows this machine's folders, not a remote host's.
+            state
+                .platform
+                .capabilities()
+                .local_files
+                .then_some(explorer),
         ),
     )
 }

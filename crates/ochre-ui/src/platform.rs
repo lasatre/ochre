@@ -240,6 +240,12 @@ pub trait Platform: MaybeSend + MaybeSync {
         self.data_dir().join("attachments")
     }
 
+    /// The browser this window is a page in; `None` for a desktop window. What only a page does
+    /// (waiting out a break, the offline screens) asks for this.
+    fn browser(&self) -> Option<&dyn crate::page_platform::Browser> {
+        None
+    }
+
     /// The voice fake when headless runs ask for it.
     fn voice_fake(&self) -> Option<VoiceFake>;
 
@@ -261,13 +267,15 @@ type Spawn = Box<dyn Fn(Task) + Send + Sync>;
 type Spawn = Box<dyn Fn(Task)>;
 
 /// A machine with nothing to offer: no sound, keyboard, speakers or capture. Jobs run on the
-/// runtime it is given. For tests that need no real desktop, and the starting point of the
-/// browser build.
+/// runtime it is given. For tests that need no real desktop, and, with files and a browser given
+/// to it, a page's platform.
 pub struct StubPlatform {
     data_dir: PathBuf,
     spawner: Spawn,
     capabilities: Capabilities,
     env: Option<EnvLookup>,
+    files: Option<std::sync::Arc<crate::page_platform::MemoryFiles>>,
+    browser: Option<Box<dyn crate::page_platform::Browser>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -286,6 +294,8 @@ impl StubPlatform {
             spawner: Box::new(spawner),
             capabilities: Capabilities::DESKTOP,
             env: None,
+            files: None,
+            browser: None,
         }
     }
 
@@ -293,6 +303,22 @@ impl StubPlatform {
     pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
         self.capabilities = capabilities;
         self
+    }
+
+    /// Gives the window files of its own (a page's drafts and layouts).
+    pub fn with_files(mut self, files: std::sync::Arc<crate::page_platform::MemoryFiles>) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    /// Makes the window a page of `browser`.
+    pub fn with_browser(mut self, browser: impl crate::page_platform::Browser + 'static) -> Self {
+        self.browser = Some(Box::new(browser));
+        self
+    }
+
+    fn files(&self) -> std::io::Result<&crate::page_platform::MemoryFiles> {
+        self.files.as_deref().ok_or_else(no_files)
     }
 
     /// Where [`Platform::env`] looks (a page's URL flags).
@@ -357,52 +383,57 @@ impl Platform for StubPlatform {
         None
     }
 
-    fn read(&self, _: &Path) -> std::io::Result<Vec<u8>> {
-        Err(no_files())
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        self.files()?.read(path)
     }
 
-    fn write(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
-        Err(no_files())
+    fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        self.files()?.write(path, bytes);
+        Ok(())
     }
 
-    fn write_atomic(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
-        Err(no_files())
+    fn write_atomic(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        self.write(path, bytes)
     }
 
-    fn append(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
-        Err(no_files())
+    fn append(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        self.files()?.append(path, bytes);
+        Ok(())
     }
 
-    fn is_file(&self, _: &Path) -> bool {
-        false
+    fn is_file(&self, path: &Path) -> bool {
+        self.file_len(path).is_some()
     }
 
-    fn is_dir(&self, _: &Path) -> bool {
-        false
+    fn is_dir(&self, path: &Path) -> bool {
+        self.files().is_ok_and(|files| files.is_dir(path))
     }
 
-    fn exists(&self, _: &Path) -> bool {
-        false
+    fn exists(&self, path: &Path) -> bool {
+        self.is_file(path) || self.is_dir(path)
     }
 
-    fn remove_file(&self, _: &Path) -> std::io::Result<()> {
-        Err(no_files())
+    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        self.files()?.remove(path)
     }
 
+    /// Folders are the prefixes of the files' names, so there is nothing to make.
     fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
-        Err(no_files())
+        self.files().map(|_| ())
     }
 
-    fn copy(&self, _: &Path, _: &Path) -> std::io::Result<u64> {
-        Err(no_files())
+    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
+        let bytes = self.read(from)?;
+        self.write(to, &bytes)?;
+        Ok(bytes.len() as u64)
     }
 
-    fn file_len(&self, _: &Path) -> Option<u64> {
-        None
+    fn file_len(&self, path: &Path) -> Option<u64> {
+        self.files().ok()?.len(path)
     }
 
-    fn list_dir(&self, _: &Path) -> std::io::Result<Vec<DirEntryInfo>> {
-        Err(no_files())
+    fn list_dir(&self, path: &Path) -> std::io::Result<Vec<DirEntryInfo>> {
+        Ok(self.files()?.list(path))
     }
 
     fn audio_output(&self) -> Option<Box<dyn AudioOutput>> {
@@ -425,9 +456,21 @@ impl Platform for StubPlatform {
         Host::default()
     }
 
-    fn notify_sound(&self, _: Cue) {}
+    fn notify_sound(&self, cue: Cue) {
+        if let Some(browser) = &self.browser {
+            browser.sound(cue);
+        }
+    }
 
-    fn toast(&self, _: SystemToast, _: Activation) {}
+    fn toast(&self, toast: SystemToast, activate: Activation) {
+        if let Some(browser) = &self.browser {
+            browser.toast(toast, activate);
+        }
+    }
+
+    fn browser(&self) -> Option<&dyn crate::page_platform::Browser> {
+        self.browser.as_deref()
+    }
 
     fn capture_foreground(&self, _: bool, _: bool) -> Result<Captured, Skipped> {
         Err(Skipped::Failed("no capture here".to_owned()))

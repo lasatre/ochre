@@ -3,6 +3,10 @@
 //! host it talks to is the one that served the page.
 
 #[cfg(target_arch = "wasm32")]
+mod browser;
+#[cfg(target_arch = "wasm32")]
+mod keep;
+#[cfg(target_arch = "wasm32")]
 mod platform;
 #[cfg(target_arch = "wasm32")]
 mod transport;
@@ -44,9 +48,18 @@ pub enum TicketError {
     Other(String),
 }
 
+/// A socket ticket and whose it is.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ticket {
+    pub ticket: String,
+    pub home: String,
+    /// The paired session, or `owner`.
+    pub session: String,
+}
+
 /// The ticket in the host's answer. It goes into a URL unescaped, so only the characters a
 /// ticket is made of are accepted.
-pub fn ticket_from(status: u16, body: &str) -> Result<String, TicketError> {
+pub fn ticket_from(status: u16, body: &str) -> Result<Ticket, TicketError> {
     if status == 401 || status == 403 {
         return Err(TicketError::Refused);
     }
@@ -55,21 +68,35 @@ pub fn ticket_from(status: u16, body: &str) -> Result<String, TicketError> {
     }
     let value: serde_json::Value = serde_json::from_str(body)
         .map_err(|_| TicketError::Other("the host sent no ticket".to_owned()))?;
-    value["ticket"]
-        .as_str()
-        .filter(|t| {
-            !t.is_empty()
-                && t.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
-        .map(str::to_owned)
-        .ok_or_else(|| TicketError::Other("the host sent no ticket".to_owned()))
+    let ticket = value["ticket"].as_str().filter(|t| {
+        !t.is_empty()
+            && t.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    });
+    match (ticket, value["home_id"].as_str()) {
+        (Some(ticket), Some(home)) => Ok(Ticket {
+            ticket: ticket.to_owned(),
+            home: home.to_owned(),
+            session: value["session_id"].as_str().unwrap_or("owner").to_owned(),
+        }),
+        _ => Err(TicketError::Other("the host sent no ticket".to_owned())),
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen(start)]
-pub fn start() {
-    platform::start();
+#[wasm_bindgen::prelude::wasm_bindgen]
+/// Starts the app: `dev/web/loader.js` calls this once it knows whom the page is for (`home` and
+/// `session`, as the host names them) and has read what was kept for them from `store`.
+pub fn run(
+    build: String,
+    home: String,
+    session: String,
+    records: js_sys::Array,
+    store: wasm_bindgen::JsValue,
+) {
+    use wasm_bindgen::JsCast;
+    let who = keep::Who { home, session };
+    platform::start(who, store.unchecked_into(), build, &records);
 }
 
 #[cfg(test)]
@@ -107,9 +134,23 @@ mod tests {
     #[test]
     fn a_ticket_answer_is_read_or_explained() {
         assert_eq!(
-            ticket_from(200, r#"{"ticket":"ab-12_Z","expires_in":30}"#).as_deref(),
-            Ok("ab-12_Z")
+            ticket_from(
+                200,
+                r#"{"ticket":"ab-12_Z","expires_in":30,"home_id":"h1","session_id":"s1"}"#
+            ),
+            Ok(Ticket {
+                ticket: "ab-12_Z".into(),
+                home: "h1".into(),
+                session: "s1".into()
+            })
         );
+        let owner = r#"{"ticket":"a","home_id":"h1","session_id":null}"#;
+        assert!(ticket_from(200, owner).is_ok_and(|t| t.session == "owner"));
+        // Without the home it is for, a page could not tell whose lists it is about to show.
+        assert!(matches!(
+            ticket_from(200, r#"{"ticket":"a"}"#),
+            Err(TicketError::Other(_))
+        ));
         assert_eq!(ticket_from(401, "sign in first"), Err(TicketError::Refused));
         assert_eq!(ticket_from(403, ""), Err(TicketError::Refused));
         assert!(matches!(ticket_from(502, ""), Err(TicketError::Other(_))));
@@ -118,11 +159,11 @@ mod tests {
             Err(TicketError::Other(_))
         ));
         assert!(matches!(
-            ticket_from(200, r#"{"ticket":"a b"}"#),
+            ticket_from(200, r#"{"ticket":"a b","home_id":"h1"}"#),
             Err(TicketError::Other(_))
         ));
         assert!(matches!(
-            ticket_from(200, r#"{"ticket":"a&b=c"}"#),
+            ticket_from(200, r#"{"ticket":"a&b=c","home_id":"h1"}"#),
             Err(TicketError::Other(_))
         ));
         assert!(matches!(ticket_from(200, "{}"), Err(TicketError::Other(_))));

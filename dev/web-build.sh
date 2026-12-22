@@ -78,12 +78,17 @@ rune_dir=$("$cargo" metadata --format-version 1 --filter-platform wasm32-unknown
 for face in Inter-Regular.ttf Inter-Medium.ttf Inter-SemiBold.ttf; do
     cp "$(dirname "$rune_dir")/assets/web/$face" "$stage/"
 done
-cp "$here/web/index.html" "$here/web/loader.js" "$stage/"
+cp "$here"/web/{index.html,loader.js,store.js,sw.js} "$stage/"
+# The notices' sounds, the desktop's own files.
+mkdir -p "$stage/cues"
+for cue in completion input; do
+    cp "$root/crates/ochre-ui/assets/sounds/notification-$cue.mp3" "$stage/cues/$cue.mp3"
+done
 
 
 # A content hash in the wasm's name makes it cacheable for good; app.js names it.
 python3 - "$stage" <<'PY'
-import gzip, hashlib, pathlib, sys
+import gzip, hashlib, json, pathlib, sys
 stage = pathlib.Path(sys.argv[1])
 wasm = stage / "app_bg.wasm"
 data = wasm.read_bytes()
@@ -93,6 +98,24 @@ js = stage / "app.js"
 text = js.read_text(encoding="utf-8")
 assert "app_bg.wasm" in text
 js.write_text(text.replace("app_bg.wasm", name), encoding="utf-8", newline="\n")
+# The build's id names its files in the page, the service worker's cache and the records a page
+# keeps: another build reads none of them.
+files = sorted(p for p in stage.rglob("*") if p.is_file())
+digest = hashlib.sha256()
+for path in files:
+    digest.update(path.relative_to(stage).as_posix().encode() + b"\0" + path.read_bytes())
+build = digest.hexdigest()[:12]
+versioned = {"app.js", "loader.js", "store.js"}
+served = ["/"]
+for path in files:
+    served_as = path.relative_to(stage).as_posix()
+    if served_as not in ("index.html", "sw.js"):
+        served.append("/app/" + served_as + (f"?v={build}" if served_as in versioned else ""))
+for page in ("index.html", "loader.js", "sw.js"):
+    text = (stage / page).read_text(encoding="utf-8")
+    assert "__BUILD__" in text
+    text = text.replace("__BUILD__", build).replace("__FILES__", json.dumps(served))
+    (stage / page).write_text(text, encoding="utf-8", newline="\n")
 for path in sorted(stage.rglob("*")):
     if path.suffix in (".wasm", ".js", ".ttf", ".html") and path.is_file():
         path.with_name(path.name + ".gz").write_bytes(gzip.compress(path.read_bytes(), 9, mtime=0))

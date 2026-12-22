@@ -54,6 +54,7 @@ mod folders;
 mod fuzzy;
 mod git_actions;
 mod goal_ui;
+mod host_fs;
 mod host_runner;
 mod html_capture;
 mod html_dialog;
@@ -83,6 +84,10 @@ mod native;
 mod network_ui;
 mod notify_ui;
 mod open_in;
+mod outage;
+#[cfg(target_arch = "wasm32")]
+mod page;
+mod page_platform;
 mod palette;
 mod plan_card;
 pub mod platform;
@@ -192,6 +197,8 @@ use rune::AppSpec;
 use app::AppState;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::NativePlatform;
+pub use notify_ui::{Activation, SystemToast};
+pub use page_platform::{Browser, MemoryFiles};
 pub use platform::{Capabilities, Cue, Platform, StubPlatform, VoiceFake};
 
 fn overridden_init() -> AppState {

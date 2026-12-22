@@ -1412,6 +1412,26 @@ impl AppState {
         let here = projects.iter().any(|p| {
             p.host.eq_ignore_ascii_case(&host) && p.repository.eq_ignore_ascii_case(&repo)
         });
+        if here && !self.host_fs.is_local() {
+            // The repository is on another machine: its host looks the commit up, and a commit it
+            // does not have opens as any other link.
+            let (client, url) = (self.client.clone(), url.to_owned());
+            let probe = ochre_wire::host_files::CommitProbe {
+                root: root.to_string_lossy().into_owned(),
+                sha: sha.clone(),
+            };
+            self.ask_with_tx(
+                async move {
+                    let found = client.link_probe(Vec::new(), vec![probe]).await;
+                    found.is_ok_and(|p| p.commits.first() == Some(&true))
+                },
+                move |state, tx, known| match known {
+                    true => state.open_commit_diff(sha, tx),
+                    false => state.open_issue_link(&url, false, tx),
+                },
+            );
+            return true;
+        }
         let known = here
             && std::process::Command::new("git")
                 .args(["cat-file", "-e", &format!("{sha}^{{commit}}")])
@@ -1421,15 +1441,19 @@ impl AppState {
         if !known {
             return false;
         }
+        self.open_commit_diff(sha, tx);
+        true
+    }
+
+    fn open_commit_diff(&mut self, sha: String, tx: &mut Tx) {
         self.open_diff(
             Some(crate::diff_sources::DiffSource::Commit {
-                sha: sha.clone(),
+                sha,
                 subject: String::new(),
             }),
             None,
             tx,
         );
-        true
     }
 
     pub(crate) fn open_pull_request_target(&mut self, target: &pr_page::LinkTarget) {

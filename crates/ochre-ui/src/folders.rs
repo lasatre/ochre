@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::host_fs::{HostFs, host_path, is_absolute};
 use crate::platform::Platform;
 
 /// T3's starting query (`getAddProjectInitialQuery` with no base directory set).
@@ -55,28 +56,31 @@ pub(crate) fn split(query: &str) -> (String, String) {
 }
 
 /// A typed path as a real one: `~` is the home folder; relative paths are not browsable.
-pub(crate) fn expand(platform: &dyn Platform, path: &str) -> Option<PathBuf> {
+/// A page that does not know the host's home yet leaves the `~` for the host to read.
+pub(crate) fn expand(fs: &HostFs, path: &str) -> Option<PathBuf> {
     let rest = path.strip_prefix('~');
     match rest {
-        Some(rest) if rest.is_empty() || rest.starts_with(is_sep) => {
-            Some(platform.home_dir()?.join(rest.trim_start_matches(is_sep)))
-        }
+        Some(rest) if rest.is_empty() || rest.starts_with(is_sep) => match fs.home() {
+            Some(home) => Some(home.join(rest.trim_start_matches(is_sep))),
+            None if fs.is_local() => None,
+            None => Some(host_path(path)),
+        },
         _ => {
-            let p = PathBuf::from(path);
-            p.is_absolute().then_some(p)
+            let p = host_path(path);
+            is_absolute(&p).then_some(p)
         }
     }
 }
 
 /// The folder a submitted query names, without a trailing separator.
-pub(crate) fn target(platform: &dyn Platform, query: &str) -> Option<PathBuf> {
+pub(crate) fn target(fs: &HostFs, query: &str) -> Option<PathBuf> {
     let trimmed = query.trim();
     let trimmed = if trimmed.len() > 3 {
         trimmed.trim_end_matches(is_sep)
     } else {
         trimmed
     };
-    expand(platform, trimmed)
+    expand(fs, trimmed)
 }
 
 /// The sub-folders of `dir`, sorted case-insensitively.
@@ -165,14 +169,10 @@ pub(crate) fn tab_complete(query: &str, names: &[String]) -> Option<String> {
 }
 
 /// The query for `dir`'s parent, or `None` at a root.
-pub(crate) fn parent_query(platform: &dyn Platform, dir: &str) -> Option<String> {
+pub(crate) fn parent_query(fs: &HostFs, dir: &str) -> Option<String> {
     let trimmed = dir.trim_end_matches(is_sep);
     if trimmed == "~" {
-        let parent = platform
-            .home_dir()?
-            .parent()?
-            .to_string_lossy()
-            .into_owned();
+        let parent = fs.home()?.parent()?.to_string_lossy().into_owned();
         let sep = if parent.contains('\\') { '\\' } else { '/' };
         return Some(if parent.ends_with(is_sep) {
             parent
@@ -241,22 +241,17 @@ mod tests {
 
     #[test]
     fn parents_step_up_one_folder() {
-        let platform = crate::platform::native_for_tests();
-        let platform = &*platform;
-        assert_eq!(
-            parent_query(platform, "~/src/ochre/").as_deref(),
-            Some("~/src/")
-        );
-        assert_eq!(parent_query(platform, r"C:\src\").as_deref(), Some(r"C:\"));
-        assert_eq!(parent_query(platform, r"C:\"), None);
+        let fs = &HostFs::local(crate::platform::native_for_tests());
+        assert_eq!(parent_query(fs, "~/src/ochre/").as_deref(), Some("~/src/"));
+        assert_eq!(parent_query(fs, r"C:\src\").as_deref(), Some(r"C:\"));
+        assert_eq!(parent_query(fs, r"C:\"), None);
     }
 
     #[test]
     fn targets_drop_the_trailing_separator() {
-        let platform = crate::platform::native_for_tests();
-        let platform = &*platform;
-        let home = expand(platform, "~").expect("a home folder");
-        assert_eq!(target(platform, "~/src/"), Some(home.join("src")));
-        assert_eq!(target(platform, "relative/path"), None);
+        let fs = &HostFs::local(crate::platform::native_for_tests());
+        let home = expand(fs, "~").expect("a home folder");
+        assert_eq!(target(fs, "~/src/"), Some(home.join("src")));
+        assert_eq!(target(fs, "relative/path"), None);
     }
 }

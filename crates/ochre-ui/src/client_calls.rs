@@ -222,24 +222,6 @@ pub(crate) fn engine_text(e: &ochre_client::ClientError) -> String {
     }
 }
 
-/// Stores bytes on the host as an attachment and returns the file's name there.
-#[cfg(target_arch = "wasm32")]
-pub(crate) async fn save_attachment_async(
-    client: &ochre_client::Client,
-    name: &str,
-    bytes: &[u8],
-) -> Result<String, String> {
-    client
-        .call::<ochre_wire::method::AttachmentPutMethod>(ochre_wire::workspace::AttachmentPut {
-            name: name.to_owned(),
-            data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
-            snap_shot: None,
-        })
-        .await
-        .map(|saved| saved.file)
-        .map_err(|e| engine_text(&e))
-}
-
 /// Stores bytes on the host as an attachment and returns the file's name there. Blocks for the
 /// transfer: call it off the UI thread.
 #[cfg(not(target_arch = "wasm32"))]
@@ -500,7 +482,7 @@ impl AppState {
                 .map(|p| p.root.clone()),
             (None, None) => None,
         }
-        .map(std::path::PathBuf::from)
+        .map(|root| crate::host_fs::host_path(&root))
     }
 
     /// The workspace the composer's subject works in: its thread, else its draft's project.

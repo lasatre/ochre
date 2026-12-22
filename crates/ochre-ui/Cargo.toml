@@ -48,7 +48,8 @@ rodio = { version = "0.23", default-features = false, features = ["playback", "m
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "wasmbind"] }
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window"] }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Window", "Blob", "File", "FileList", "DataTransfer", "DragEvent", "Event", "EventTarget", "ImageBitmap", "ImageData", "OffscreenCanvas", "OffscreenCanvasRenderingContext2d", "RequestCredentials", "RequestInit", "Response"] }
 
 [lints]
 workspace = true

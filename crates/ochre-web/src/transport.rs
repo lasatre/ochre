@@ -3,6 +3,7 @@
 //! A browser cannot send ping frames, so liveness uses the wire method `ping` as a request whose
 //! answer is swallowed here.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use ochre_client::supervisor::{Clock, Failure, Frame, Socket, Transport};
@@ -13,21 +14,30 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{CloseEvent, MessageEvent, RequestCredentials, RequestInit, Response, WebSocket};
 
+use crate::keep::Keep;
+
 /// Ids of `ping` requests start here, far above the client's counter (which starts at 1).
 const PING_BASE: u64 = 1 << 62;
 
-fn window() -> web_sys::Window {
+pub(crate) fn window() -> web_sys::Window {
     web_sys::window().expect("a page has a window")
+}
+
+/// Loads the page again; the loader decides what it becomes.
+pub(crate) fn reload() {
+    let _ = window().location().reload();
 }
 
 pub(crate) struct Web {
     base: crate::Origin,
+    keep: Rc<Keep>,
 }
 
 impl Web {
-    pub(crate) fn here() -> Self {
+    pub(crate) fn here(keep: Rc<Keep>) -> Self {
         let location = window().location();
         Self {
+            keep,
             base: crate::Origin {
                 secure: location.protocol().is_ok_and(|p| p == "https:"),
                 host: location.host().unwrap_or_default(),
@@ -52,9 +62,6 @@ impl Transport for Web {
             .dyn_into()
             .map_err(|_| Failure::Transient("the host sent no response".to_owned()))?;
         let status = response.status();
-        if status == 401 || status == 403 {
-            return Err(Failure::Refused("this browser is not signed in".to_owned()));
-        }
         let text = JsFuture::from(
             response
                 .text()
@@ -64,12 +71,16 @@ impl Transport for Web {
         .map_err(|e| Failure::Transient(describe(&e)))?
         .as_string()
         .unwrap_or_default();
-        crate::ticket_from(status, &text).map_err(|e| match e {
-            crate::TicketError::Refused => {
-                Failure::Refused("this browser is not signed in".to_owned())
+        match crate::ticket_from(status, &text) {
+            Ok(got) if self.keep.accepted(&got.home, &got.session).await => Ok(got.ticket),
+            // The page is on its way to being loaded again as somebody else.
+            Ok(_) => Err(Failure::Transient("another session is here".to_owned())),
+            Err(crate::TicketError::Refused) => {
+                self.keep.refused().await;
+                Err(Failure::Refused("this browser is not signed in".to_owned()))
             }
-            crate::TicketError::Other(why) => Failure::Transient(why),
-        })
+            Err(crate::TicketError::Other(why)) => Err(Failure::Transient(why)),
+        }
     }
 
     async fn connect(&self, ticket: String) -> Result<Browser, Failure> {

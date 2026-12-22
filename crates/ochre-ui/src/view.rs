@@ -49,6 +49,9 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::theme_editor::sync_preview(state);
     let look = theme::look(&state.settings.appearance, cx.system_dark());
     let kit = look.kit.clone();
+    if state.signed_out() {
+        return crate::connection_ui::signed_out(state, &kit);
+    }
     // T3 shows no sidebar on Welcome (`showSidebar={!isWelcome}`); Settings opened from it does.
     let welcome_shown = state.welcome.is_some()
         && !state.settings_open
@@ -3253,18 +3256,7 @@ pub(crate) fn render_questions(
     let attach_pane = pane.clone();
     let mut buttons = row().w_full().gap(8.0).center_y().child(
         icon_action_tx(&icons::PAPERCLIP, t!("Attach files"), kit, move |_, tx| {
-            let pane = attach_pane.clone();
-            tx.open_files(
-                rune::FileDialogOptions {
-                    title: t!("Attach files"),
-                    ..Default::default()
-                },
-                move |state: &mut AppState, picked, _| {
-                    if let Ok(Some(paths)) = picked {
-                        state.as_pane(&pane, |state| state.attach_paths(paths));
-                    }
-                },
-            );
+            crate::composer_extras::pick_files(&attach_pane, tx);
         })
         .key(format!("answer-attach-{}", request.id)),
     );
@@ -3294,7 +3286,11 @@ pub(crate) fn render_questions(
         })
         .control_size(ControlSize::Small)
         .variant(ButtonVariant::Submit)
-        .disabled(if last { !complete } else { !answered })
+        .disabled(if last {
+            !complete || state.offline()
+        } else {
+            !answered
+        })
         .on_press(move |state: &mut AppState| {
             state.advance_question(next_id.clone(), texts.clone())
         })
@@ -3304,7 +3300,7 @@ pub(crate) fn render_questions(
     card.child(buttons)
 }
 
-pub(crate) fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> El {
+pub(crate) fn render_approval(request: &Request, expanded: bool, offline: bool, kit: &Kit) -> El {
     let RequestKind::ToolApproval {
         tool_name,
         input,
@@ -3346,6 +3342,7 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> E
                 .child(
                     Button::new(jsx!("Deny"))
                         .control_size(ControlSize::Small)
+                        .disabled(offline)
                         .variant(ButtonVariant::Outline)
                         .on_press(move |state: &mut AppState| {
                             state.respond(deny_id.clone(), RequestDecision::Deny { message: None });
@@ -3355,6 +3352,7 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> E
                 .child(
                     Button::new(jsx!("Allow", context = "verb, grant a permission"))
                         .control_size(ControlSize::Small)
+                        .disabled(offline)
                         .variant(ButtonVariant::Submit)
                         .on_press(move |state: &mut AppState| {
                             state.respond(allow_id.clone(), RequestDecision::Allow)
@@ -3495,7 +3493,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                     render_questions(request, questions, state, kit, pane)
                 }
                 RequestKind::ToolApproval { .. } => {
-                    render_approval(request, state.expanded.contains(&key), kit)
+                    render_approval(request, state.expanded.contains(&key), state.offline(), kit)
                 }
             });
         }
@@ -3537,7 +3535,12 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                             .color(kit.c.text_base)
                             .px(4.0),
                     )
-                    .child(render_approval(request, state.expanded.contains(&key), kit)),
+                    .child(render_approval(
+                        request,
+                        state.expanded.contains(&key),
+                        state.offline(),
+                        kit,
+                    )),
             );
         }
     }
@@ -4561,13 +4564,15 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
         ));
     }
     if !summary.thread.archived {
+        let online = !state.offline();
         menu = menu
             .item(with_keys(
                 if shelf.pin.is_some() {
                     PopupItem::new("unpin", t!("Unpin thread"))
                 } else {
                     PopupItem::new("pin", t!("Pin thread"))
-                },
+                }
+                .enabled(online),
                 "thread.pin",
             ))
             .item(with_keys(
@@ -4575,11 +4580,17 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
                     PopupItem::new("unsettle", t!("Un-settle thread"))
                 } else {
                     PopupItem::new("settle", t!("Settle thread"))
-                },
+                }
+                .enabled(online),
                 "thread.settle",
             ));
         menu = if shelf.sleeping(now) {
-            menu.item(PopupItem::new("wake", t!("Wake thread")))
+            menu.item(PopupItem::new("wake", t!("Wake thread")).enabled(online))
+        } else if !online {
+            menu.item(
+                PopupItem::new("snooze", t!("Snooze", context = "verb, snooze the thread"))
+                    .enabled(false),
+            )
         } else {
             menu.submenu(
                 t!("Snooze", context = "verb, snooze the thread"),

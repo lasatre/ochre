@@ -49,6 +49,9 @@ pub(crate) struct ComposerMemory {
     stash_path: PathBuf,
     side_tabs_path: PathBuf,
     thread_branches_path: PathBuf,
+    unsent_path: PathBuf,
+    /// A page's messages that wait for the connection: the draft each came from, and its text.
+    unsent: BTreeMap<u64, (String, String)>,
     platform: Arc<dyn Platform>,
     /// The branch of the local checkout each thread last ran on (T3's thread `branch`).
     pub(crate) thread_branches: BTreeMap<String, String>,
@@ -67,7 +70,11 @@ impl ComposerMemory {
         let stash_path = home.join("prompt-stash.json");
         let side_tabs_path = home.join("side-chat-tabs.json");
         let thread_branches_path = home.join("thread-branches.json");
-        Self {
+        let unsent_path = home.join("composer-unsent.json");
+        let unsent: BTreeMap<u64, (String, String)> = load(&*platform, &unsent_path);
+        let mut memory = Self {
+            unsent_path,
+            unsent: BTreeMap::new(),
             thread_branches: load(&*platform, &thread_branches_path),
             thread_branches_path,
             drafts: load(&*platform, &drafts_path),
@@ -77,6 +84,31 @@ impl ComposerMemory {
             stash_path,
             side_tabs_path,
             platform,
+        };
+        // The page closed while these waited, so they never left: they are drafts again.
+        for (key, text) in unsent.values().rev() {
+            let draft = memory.draft(key);
+            let since = if draft.is_empty() {
+                &draft
+            } else {
+                &format!("\n\n{draft}")
+            };
+            memory.set_draft(key, &format!("{text}{since}"));
+        }
+        if !unsent.is_empty() {
+            let _ = memory.platform.remove_file(&memory.unsent_path);
+        }
+        memory
+    }
+
+    pub(crate) fn hold_unsent(&mut self, id: u64, key: &str, text: &str) {
+        self.unsent.insert(id, (key.to_owned(), text.to_owned()));
+        save(&*self.platform, &self.unsent_path, &self.unsent);
+    }
+
+    pub(crate) fn drop_unsent(&mut self, id: u64) {
+        if self.unsent.remove(&id).is_some() {
+            save(&*self.platform, &self.unsent_path, &self.unsent);
         }
     }
 

@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::host_fs::HostFs;
 use crate::terminal_links;
 use ochre_i18n::{jsx, t};
 use ochre_wire::editors::{FILE_MANAGER, Position};
@@ -54,7 +55,7 @@ fn anchor_line(hash: &str) -> Option<(usize, Option<usize>)> {
 
 /// What `href` names when it is a file of this machine under `root` (or an absolute path), or
 /// `None` when it is anything else: a web address, an anchor, another scheme, a missing file.
-pub(crate) fn resolve(root: &Path, home: Option<&Path>, href: &str) -> Option<FileTarget> {
+pub(crate) fn resolve(fs: &HostFs, root: &Path, href: &str) -> Option<FileTarget> {
     let href = href.trim();
     let (path_part, hash) = match href.split_once('#') {
         Some((path, hash)) => (path, Some(hash)),
@@ -79,8 +80,8 @@ pub(crate) fn resolve(root: &Path, home: Option<&Path>, href: &str) -> Option<Fi
     } else {
         percent_decode(path_part)
     };
-    let found = terminal_links::resolve_path_target(&local, root, home);
-    if !found.path.exists() {
+    let found = terminal_links::resolve_path_target(&local, root, fs.home().as_deref());
+    if !fs.exists(&found.path) {
         return None;
     }
     let (line, column) = match hash.and_then(anchor_line) {
@@ -107,11 +108,7 @@ fn browser_previewable(path: &Path) -> bool {
 impl AppState {
     /// The file `href` names in the open thread's folder.
     pub(crate) fn file_link(&self, href: &str) -> Option<FileTarget> {
-        resolve(
-            &self.workspace_root()?,
-            self.platform.home_dir().as_deref(),
-            href,
-        )
+        resolve(&self.host_fs, &self.workspace_root()?, href)
     }
 
     /// A click on a file link: the Files tab (T3's right panel) for a file of the workspace,
@@ -122,7 +119,7 @@ impl AppState {
                 .path
                 .strip_prefix(&root)
                 .ok()
-                .filter(|_| self.platform.is_file(&target.path))
+                .filter(|_| self.host_fs.is_file(&target.path))
                 .map(|rel| rel.to_string_lossy().replace('\\', "/"))
         });
         match inside {
@@ -165,7 +162,7 @@ impl AppState {
             line: target.line.and_then(|l| u32::try_from(l).ok()),
             column: target.column.and_then(|c| u32::try_from(c).ok()),
         };
-        let is_file = self.platform.is_file(&target.path);
+        let is_file = self.host_fs.is_file(&target.path);
         self.open_in_editor_at(editor, target.path.clone(), is_file, position);
     }
 
@@ -231,7 +228,7 @@ impl AppState {
                     state.open_in_browser_tab(&url, tx);
                 }
                 Some("reveal") => {
-                    let is_file = state.platform.is_file(&target.path);
+                    let is_file = state.host_fs.is_file(&target.path);
                     state.open_in_editor(Some(FILE_MANAGER), target.path.clone(), is_file);
                 }
                 Some("copy-relative") => {
@@ -284,21 +281,22 @@ mod tests {
         let dir = crate::test_home::new("links");
         std::fs::write(dir.join("main.rs"), "fn main() {}").expect("file");
         let root = dir.as_path();
-        let found = resolve(root, None, "main.rs#L12C3").expect("relative");
+        let fs = HostFs::local(crate::platform::native_for_tests());
+        let found = resolve(&fs, root, "main.rs#L12C3").expect("relative");
         assert_eq!(found.path, dir.join("main.rs"));
         assert_eq!((found.line, found.column), (Some(12), Some(3)));
         assert_eq!(
-            resolve(root, None, "main.rs:7").and_then(|f| f.line),
+            resolve(&fs, root, "main.rs:7").and_then(|f| f.line),
             Some(7)
         );
         let url = format!(
             "file:///{}",
             dir.join("main.rs").display().to_string().replace('\\', "/")
         );
-        assert!(resolve(root, None, &url).is_some());
-        assert!(resolve(root, None, "https://example.com/main.rs").is_none());
-        assert!(resolve(root, None, "missing.rs").is_none());
-        assert!(resolve(root, None, "#top").is_none());
+        assert!(resolve(&fs, root, &url).is_some());
+        assert!(resolve(&fs, root, "https://example.com/main.rs").is_none());
+        assert!(resolve(&fs, root, "missing.rs").is_none());
+        assert!(resolve(&fs, root, "#top").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

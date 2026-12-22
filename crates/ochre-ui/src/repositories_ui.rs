@@ -730,7 +730,7 @@ impl AppState {
             return;
         };
         let query = add.path.text.trim().to_owned();
-        let Some(dir) = crate::folders::target(&*self.platform, &query) else {
+        let Some(dir) = crate::folders::target(&self.host_fs, &query) else {
             add.error = Some(jsx!(
                 "This connection cannot browse folders. Enter an absolute path."
             ));
@@ -1826,12 +1826,12 @@ fn add_folder_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     };
     let query = add.path.text.clone();
     let (dir, filter) = crate::folders::split(&query);
-    let names = crate::folders::expand(&*state.platform, &dir)
-        .and_then(|d| crate::folders::list(&*state.platform, &d).ok())
+    let names = crate::folders::expand(&state.host_fs, &dir)
+        .and_then(|d| state.host_fs.folders(&d)?.ok())
         .map(|names| crate::folders::matches(&names, &filter))
         .unwrap_or_default();
     let mut list = col().key("add-folder-list").w_full().max_h(200.0);
-    if let Some(parent) = crate::folders::parent_query(&*state.platform, &dir) {
+    if let Some(parent) = crate::folders::parent_query(&state.host_fs, &dir) {
         list = list.child(folder_row(kit, "add-folder-up".into(), "..".into(), parent));
     }
     for (index, name) in names.iter().take(100).enumerate() {
@@ -1844,7 +1844,7 @@ fn add_folder_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         ));
     }
     let valid =
-        crate::folders::target(&*state.platform, &query).is_some_and(|p| state.platform.is_dir(&p));
+        crate::folders::target(&state.host_fs, &query).is_some_and(|p| state.host_fs.is_dir(&p));
     let actions = row()
         .w_full()
         .padding(16.0)
