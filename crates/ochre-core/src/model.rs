@@ -1057,6 +1057,11 @@ pub enum ItemKind {
         title: String,
         message: String,
     },
+    /// An MCP server the agent could not use without a sign-in (T3's `mcpSignIn` notice).
+    McpSignIn {
+        server: String,
+        status: McpSignInStatus,
+    },
     /// Why a turn was interrupted (T3's `run_interrupt_result`); part of the history a handoff
     /// carries, not a row of its own.
     Interrupt {
@@ -1207,6 +1212,25 @@ pub struct Request {
     pub kind: RequestKind,
     pub decision: Option<RequestDecision>,
     pub created_at: Millis,
+}
+
+impl Request {
+    /// The start of the `native_id` of a question the agent does not wait on: it goes on, and
+    /// the answer is a message to it (T3's `responseMode: "message"`).
+    pub const BY_MESSAGE: &'static str = "async:";
+
+    pub fn by_message(&self) -> bool {
+        self.native_id.starts_with(Self::BY_MESSAGE)
+    }
+}
+
+/// How a sign-in to an MCP server stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum McpSignInStatus {
+    Needed,
+    SignedIn,
+    Failed { message: String },
 }
 
 /// What a thread is doing right now, derived from its turns and requests.

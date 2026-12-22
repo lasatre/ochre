@@ -1645,7 +1645,10 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                 TimelineEntry::Item(
                     item @ Item {
                         kind:
-                            ItemKind::NewSession | ItemKind::Notice { .. } | ItemKind::Handoff { .. },
+                            ItemKind::NewSession
+                            | ItemKind::Notice { .. }
+                            | ItemKind::McpSignIn { .. }
+                            | ItemKind::Handoff { .. },
                         ..
                     },
                 ) => rows.push(TimelineRow::Item(item)),
@@ -2372,6 +2375,9 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                     .color(kit.c.text_muted)
                     .wrap(),
             ),
+        ItemKind::McpSignIn { server, status } => {
+            crate::mcp_sign_in_ui::notice_row(item, server, status, kit)
+        }
         // Ochre shows how a turn ended by its own row; the record is for handoffs.
         ItemKind::Interrupt { .. } => el().key(item.id.to_string()).h(0.0),
         ItemKind::ProposedPlan { markdown } => crate::plan_card::card(

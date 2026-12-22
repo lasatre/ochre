@@ -99,13 +99,7 @@ impl Ochre {
             return Err(McpAppError::ProviderUnsupported);
         }
         let control = self
-            .inner
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(thread)
-            .filter(|tx| !tx.is_closed())
-            .cloned()
+            .session_sender(thread)
             .ok_or(McpAppError::SessionStopped)?;
         Ok((call.reference, provider, control))
     }

@@ -394,7 +394,10 @@ impl Ochre {
                 let turns: Vec<_> = s.turns_of(task).collect();
                 let result = result_turn(s, task);
                 let open = result.filter(|t| t.status.is_open());
-                let pending: Vec<_> = s.pending_requests(Some(task)).collect();
+                let pending: Vec<_> = s
+                    .pending_requests(Some(task))
+                    .filter(|r| !r.by_message())
+                    .collect();
                 let has_pending_question = pending
                     .iter()
                     .any(|r| matches!(r.kind, RequestKind::Questions { .. }));
@@ -954,6 +957,7 @@ pub(crate) async fn run(ochre: Ochre) {
                 }
                 Event::RequestUpserted { request }
                     if request.decision.is_none()
+                        && !request.by_message()
                         && matches!(request.kind, RequestKind::Questions { .. }) =>
                 {
                     ochre

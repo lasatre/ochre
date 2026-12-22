@@ -453,6 +453,19 @@ pub struct FamilyRequest {
     pub request: Request,
 }
 
+/// Signs the thread's agent in to an MCP server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpSignInParams {
+    pub thread_id: ThreadId,
+    pub server: String,
+}
+
+/// The page to approve the sign-in on; `None` when the server is signed in already.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpSignInPage {
+    pub url: Option<String>,
+}
+
 /// `thread_family_requests`'s answer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FamilyRequests {

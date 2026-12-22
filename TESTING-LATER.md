@@ -767,3 +767,5 @@ Needs a real mouse, real agents or real accounts; everything else was looked at 
 - "Spawn a subagent that sleeps two minutes, do not wait for it, and end your turn." Expect the subagent's row to stay running, and a turn with "Subagent ... finished" when it is done, once. If Codex now also starts a turn by itself, the thread is told twice: then drop `subagent_news`.
 - The same, then Stop on the idle thread: the subagent ends, and nothing wakes the thread.
 - Restart Ochre after a subagent finished and ask Codex to send that subagent more work: its thread gets a second turn.
+- A real Codex model that asks without waiting (a question card appears while it goes on): answer it while it works, and after the turn ended. Each time Codex gets the answer once, as a message.
+- A real OAuth MCP server in Codex's `config.toml` that is not signed in (`codex mcp logout <name>`): the row appears, Sign in opens the page, and after approving the row says "Signed in" and the agent has the tools.

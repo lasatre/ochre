@@ -21,9 +21,7 @@ pub const MAX_THREAD_WAIT_MS: u64 = 45_000;
 pub fn turn_status(s: &State, turn: &Turn) -> &'static str {
     match &turn.status {
         TurnStatus::Queued => "queued",
-        TurnStatus::Running if s.pending_requests(Some(&turn.thread_id)).next().is_some() => {
-            "waiting"
-        }
+        TurnStatus::Running if s.waits_on_request(&turn.thread_id) => "waiting",
         TurnStatus::Running => "running",
         TurnStatus::Completed => "completed",
         TurnStatus::Failed { .. } => "failed",

@@ -689,6 +689,18 @@ mod handlers {
         })
     }
 
+    pub async fn thread_mcp_sign_in(
+        ctx: &Ctx,
+        p: threads::McpSignInParams,
+    ) -> Result<threads::McpSignInPage, WireError> {
+        let url = ctx
+            .ochre
+            .mcp_sign_in(&p.thread_id, &p.server)
+            .await
+            .map_err(error)?;
+        Ok(threads::McpSignInPage { url })
+    }
+
     pub async fn thread_has_live_session(
         ctx: &Ctx,
         p: ThreadParams,

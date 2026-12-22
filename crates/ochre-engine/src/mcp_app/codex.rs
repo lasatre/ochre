@@ -25,6 +25,56 @@ async fn ask(control: &dyn Control, method: &str, params: Value) -> Result<Value
         .await
 }
 
+impl crate::Ochre {
+    /// Starts the sign-in of the thread's Codex to one of its MCP servers (T3's
+    /// `mcpSignIn.start`): the page to approve on, or `None` when the server is connected after
+    /// all. Codex takes the answer itself, on this computer, and reconnects the server.
+    pub async fn mcp_sign_in(
+        &self,
+        thread: &ThreadId,
+        server: &str,
+    ) -> Result<Option<String>, crate::OchreError> {
+        let invalid = |m: String| crate::OchreError::from(ochre_core::CommandError::Invalid(m));
+        let codex = self
+            .read(|s| s.threads.get(thread).map(|t| t.provider))
+            .is_some_and(|p| p == ochre_core::ProviderKind::Codex);
+        let session = self.session_sender(thread).filter(|_| codex);
+        let Some(control) = session else {
+            return Err(invalid(format!(
+                "Codex is not running in this thread. Send it a message, then sign in to {server}."
+            )));
+        };
+        // A row can outlive its problem, as when another client signed the server in.
+        let status = ask(
+            &control,
+            "mcpServerStatus/list",
+            json!({ "serverName": server, "detail": "toolsAndAuthOnly" }),
+        )
+        .await
+        .unwrap_or_default();
+        let connected = status["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|s| s["name"] == server && s["runtimeStatus"] == "connected");
+        if connected {
+            return Ok(None);
+        }
+        let reply = ask(&control, "mcpServer/oauth/login", json!({ "name": server }))
+            .await
+            .map_err(|e| invalid(format!("Failed to start a Codex MCP sign-in. {e}")))?;
+        reply["authorizationUrl"]
+            .as_str()
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+            .map(|u| Some(u.to_owned()))
+            .ok_or_else(|| {
+                invalid(format!(
+                    "Codex returned a sign-in page for {server} that Ochre can't open."
+                ))
+            })
+    }
+}
+
 /// The tool of `server` called `name`, as the server lists it.
 async fn find_tool(
     control: &dyn Control,

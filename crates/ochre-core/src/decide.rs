@@ -1488,12 +1488,50 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             }
             let mut r = r.clone();
             r.decision = Some(decision.clone());
-            d.effects.push(Effect::AnswerRequest {
-                thread_id: r.thread_id.clone(),
-                request_id: r.id.clone(),
-                native_id: r.native_id.clone(),
-                decision: decision.clone(),
-            });
+            if !r.by_message() {
+                d.effects.push(Effect::AnswerRequest {
+                    thread_id: r.thread_id.clone(),
+                    request_id: r.id.clone(),
+                    native_id: r.native_id.clone(),
+                    decision: decision.clone(),
+                });
+            } else if let (
+                RequestKind::Questions { questions },
+                RequestDecision::Answer { answers },
+            ) = (&r.kind, decision)
+            {
+                let text = questions
+                    .iter()
+                    .map(|q| format!("{}\n{}", q.question, answers[&q.question].trim()))
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let running = state
+                    .turns_of(&r.thread_id)
+                    .any(|t| t.status == TurnStatus::Running);
+                let send = if running {
+                    Command::SteerMessage {
+                        thread_id: r.thread_id.clone(),
+                        item_id: ItemId::new(),
+                        text,
+                        by_user: true,
+                    }
+                } else {
+                    Command::SendMessage {
+                        thread_id: r.thread_id.clone(),
+                        turn_id: TurnId::new(),
+                        item_id: ItemId::new(),
+                        text,
+                        scheduled_task_id: None,
+                        notification: None,
+                        selection: None,
+                        output_schema: None,
+                    }
+                };
+                let mut sent = decide(state, &send, now)?;
+                // Sending wakes a snoozed thread already.
+                sent.events.push(Event::RequestUpserted { request: r });
+                return Ok(sent);
+            }
             let answered = matches!(decision, RequestDecision::Answer { .. });
             let thread_id = r.thread_id.clone();
             d.events.push(Event::RequestUpserted { request: r });
@@ -2697,6 +2735,15 @@ fn finish(state: &State, turn: &Turn, status: TurnStatus, now: Millis, d: &mut D
         .requests
         .values()
         .filter(|r| r.turn_id == turn.id && r.decision.is_none())
+        // A question the agent did not wait for stays, unless the thread is a task, whose result
+        // is what its parent gets (T3).
+        .filter(|r| {
+            !r.by_message()
+                || state
+                    .threads
+                    .get(&r.thread_id)
+                    .is_none_or(|t| t.delegated_from.is_some())
+        })
     {
         let mut r = r.clone();
         r.decision = Some(RequestDecision::Deny {

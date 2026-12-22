@@ -28,6 +28,8 @@
 //! - `background:<prompt>`: the same, but the turn ends first and the subagent goes on.
 //! - `poke:<prompt>`: gives the subagent started last more to do (`interacted`), also in a later
 //!   process.
+//! - `aside`: asks a question it does not wait on (an `agentMessage` with `delivery: "async"`,
+//!   T3's `asynchronous Codex question` test), then goes on. `aside-hang`: and waits for a steer.
 //! - `wake`: the turn completes, then Codex starts a turn of its own with a message (as after a
 //!   subagent finished). `imagegen`: an `imageGeneration` item that saves `generated.png`.
 //! - `tail`: a command that has printed a line and keeps running until interrupted.
@@ -39,6 +41,9 @@
 //! `OCHRE_FAKE_CODEX_STATE=<file>` keeps the threads and counters between processes, so a thread
 //! resumes with the turns it had. A thread whose goal is active gets one more turn of its own after a turn completes (as Codex
 //! does), which completes the goal. `OCHRE_FAKE_CODEX_LOG=<file>` appends every frame it reads.
+//! `OCHRE_FAKE_CODEX_MCP_AUTH=<server>`: the MCP server needs a sign-in: it fails to start in the
+//! first turn, `mcpServer/oauth/login` gives a page, and a file `<state>.approved` next to
+//! `OCHRE_FAKE_CODEX_STATE` (its text `no` refuses) stands for the answer Codex's own listener gets.
 //! `OCHRE_FAKE_CODEX_NO_RESUME=1` refuses `thread/resume`. `OCHRE_FAKE_CODEX_AUTH=out` makes `account/read` report no account. `--version` answers for
 //! provider checks.
 
@@ -159,11 +164,17 @@ struct Fake {
     agent: Option<(String, String)>,
     /// A subagent that waits may end.
     released: bool,
+    /// The user signed in to the MCP server that wanted it.
+    signed_in: bool,
 }
 
 enum Waited {
     Answer(Value),
     Interrupted,
+}
+
+fn mcp_auth() -> Option<String> {
+    std::env::var("OCHRE_FAKE_CODEX_MCP_AUTH").ok()
 }
 
 fn scenario() -> Option<Value> {
@@ -503,6 +514,38 @@ impl Fake {
             "turn/start" => self.turn(&id, p),
             "turn/steer" => respond(&id, json!({ "turnId": p["expectedTurnId"] })),
             "turn/interrupt" => respond(&id, json!({})),
+            "mcpServerStatus/list" if p["serverName"] == json!(mcp_auth()) => respond(
+                &id,
+                json!({ "data": [{ "name": p["serverName"], "tools": {}, "resources": [],
+                    "resourceTemplates": [], "authStatus": "oAuth", "runtimeStatus":
+                    if self.signed_in { "connected" } else { "authenticationRequired" } }] }),
+            ),
+            "mcpServer/oauth/login" => {
+                let name = p["name"].clone();
+                respond(
+                    &id,
+                    json!({ "authorizationUrl": format!("https://{}.example/authorize?state=s1",
+                        name.as_str().unwrap_or_default()) }),
+                );
+                let answer = self
+                    .state
+                    .as_ref()
+                    .map(|f| f.with_extension("approved"))
+                    .and_then(|f| {
+                        (0..400).find_map(|_| {
+                            std::thread::sleep(std::time::Duration::from_millis(25));
+                            std::fs::read_to_string(&f)
+                                .ok()
+                                .inspect(|_| std::fs::remove_file(&f).unwrap_or_default())
+                        })
+                    });
+                self.signed_in = answer.is_some_and(|a| a != "no");
+                notify(
+                    "mcpServer/oauthLogin/completed",
+                    json!({ "name": name, "threadId": p["threadId"], "success": self.signed_in,
+                            "error": null }),
+                );
+            }
             "mcpServerStatus/list" => {
                 let scenario = scenario().unwrap_or(json!({}));
                 let data: Vec<Value> = scenario["servers"].as_array().cloned().unwrap_or_default().iter().map(|s| {
@@ -807,6 +850,13 @@ impl Fake {
             json!({ "threadId": tid, "turnId": turn, "completedAtMs": at,
             "item": { "type": "userMessage", "id": user, "clientId": p["clientUserMessageId"], "content": content } }),
         );
+        if let Some(server) = mcp_auth().filter(|_| !self.signed_in) {
+            notify(
+                "mcpServer/startupStatus/updated",
+                json!({ "threadId": tid, "name": server, "status": "failed", "failureReason": null,
+                    "error": format!("The {server} MCP server is not logged in. Run `codex mcp login {server}`.") }),
+            );
+        }
         let mut status = "completed";
         let mut error = None;
         let mut limited = false;
@@ -1073,6 +1123,30 @@ impl Fake {
         } else if prompt == "release" {
             self.message(&tid, &turn, "released");
             self.released = true;
+        } else if matches!(prompt, "aside" | "aside-hang") {
+            let item = self.item_id();
+            let aside = json!({ "type": "agentMessage", "id": item, "text": "Which branch?",
+                "delivery": "async",
+                "questions": [{ "title": "Which branch?", "options": ["main", "dev"] }] });
+            for method in ["item/started", "item/completed"] {
+                notify(
+                    method,
+                    json!({ "threadId": tid, "turnId": turn, "startedAtMs": at, "item": aside }),
+                );
+            }
+            self.message(&tid, &turn, "going on meanwhile");
+            while let Some(v) = (prompt == "aside-hang")
+                .then(|| self.input.next())
+                .flatten()
+            {
+                if v["method"] == "turn/steer" {
+                    respond(&v["id"], json!({ "turnId": turn }));
+                    let said = steer_text(&v["params"]);
+                    self.message(&tid, &turn, &format!("steered: {said}"));
+                    break;
+                }
+                self.handle(v);
+            }
         } else if prompt == "wake" {
             self.message(&tid, &turn, "waiting for the subagent");
             self.wake = true;
@@ -1322,6 +1396,7 @@ fn main() {
         later: None,
         agent: None,
         released: false,
+        signed_in: false,
     };
     let _ = &fake.steered;
     fake.load();

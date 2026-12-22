@@ -1284,6 +1284,10 @@ Closes what the R4 section lists as still open for Codex. Tests drive `ochre-fak
 - `ProviderSubagent.native_id` keeps Codex's thread id, so a later session records a subagent's next turn on the same thread. A restart fails the turn it was on: it lived in the Codex process.
 - The permission mode is the session's, so it covers the subagents. A mode change ends the session, and with it a subagent still working under the old mode. T3 lets that one finish under the old mode.
 
+**Questions Codex does not wait on** (`agentMessage` with `delivery: "async"` and `questions`). They are requests whose `native_id` starts with `async:` (`Request::by_message`): the turn goes on, `activity` stays running or idle, and the card stays after the turn and a restart. The answer is a message, "question, newline, answer", into the running turn or as the next one, in one commit with the closed card; Dismiss sends nothing. A delegated task's close with its turn. A subagent's show on the parent, which also gets the answer, because a Codex subagent takes no messages.
+
+**MCP sign-ins.** An `mcpServer/startupStatus/updated` that failed for want of a sign-in is an `ItemKind::McpSignIn` row with a Sign in button (`thread_mcp_sign_in`: `mcpServer/oauth/login`, the page opens in the browser, `mcpServer/oauthLogin/completed` updates the row). Codex listens for the browser's answer on the host's computer. T3's dialog to paste the address back, for a browser on another computer, is not ported; nor is "Turn off" on the row, or a sign-in with no running session.
+
 ## Pi and SnapShots (branch `feat/pi-snapshots`, stacked on `feat/codex`, 2026-12-10)
 
 ### Pi

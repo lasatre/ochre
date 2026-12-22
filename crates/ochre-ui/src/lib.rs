@@ -77,6 +77,7 @@ mod link_pr_ui;
 mod links_ui;
 mod machine_load;
 mod mcp_app_ui;
+mod mcp_sign_in_ui;
 mod mcp_use_ui;
 mod md;
 mod md_marks;

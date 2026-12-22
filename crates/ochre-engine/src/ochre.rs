@@ -1549,11 +1549,8 @@ impl Ochre {
                 if let Some(tx) = sessions.get(&thread_id) {
                     // A turn the agent never began has nothing to confirm.
                     if let SessionInput::Interrupt { turn_id } = &input
-                        && self.read(|s| {
-                            s.turns
-                                .get(turn_id)
-                                .is_some_and(|t| t.started_at.is_some())
-                        })
+                        && self
+                            .read(|s| s.turns.get(turn_id).is_some_and(|t| t.started_at.is_some()))
                     {
                         self.stops_asked()
                             .insert(thread_id.clone(), turn_id.clone());
@@ -3476,15 +3473,24 @@ impl Ochre {
         .await
     }
 
-    /// Whether the thread's provider session is running (T3's `canDetachThreadProviderSession`).
-    pub fn has_live_session(&self, thread_id: &ThreadId) -> bool {
-        let thread_id = &self.read(|s| delegation::session_owner(s, thread_id));
+    /// The input of the thread's running session.
+    pub(crate) fn session_sender(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Option<mpsc::UnboundedSender<SessionInput>> {
         self.inner
             .sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(thread_id)
-            .is_some_and(|tx| !tx.is_closed())
+            .filter(|tx| !tx.is_closed())
+            .cloned()
+    }
+
+    /// Whether the thread's provider session is running (T3's `canDetachThreadProviderSession`).
+    pub fn has_live_session(&self, thread_id: &ThreadId) -> bool {
+        let thread_id = &self.read(|s| delegation::session_owner(s, thread_id));
+        self.session_sender(thread_id).is_some()
     }
 
     fn stops_asked(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, TurnId>> {

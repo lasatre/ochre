@@ -1484,3 +1484,128 @@ async fn a_restart_ends_a_working_subagent_and_the_next_session_takes_it_up_agai
     );
     assert_eq!(e.last_text(&child), "agent echo: carry on");
 }
+
+fn aside(e: &Env, thread: &ThreadId) -> Request {
+    let request = e.ochre.pending_requests(Some(thread)).pop().unwrap();
+    assert!(request.by_message());
+    let RequestKind::Questions { questions } = &request.kind else {
+        panic!("{:?}", request.kind);
+    };
+    assert_eq!(questions[0].question, "Which branch?");
+    assert_eq!(questions[0].options[1].label, "dev");
+    request
+}
+
+async fn answer(e: &Env, request: &Request, text: &str) {
+    let answers = [("Which branch?".to_owned(), text.to_owned())].into();
+    e.ochre
+        .respond(&request.id, RequestDecision::Answer { answers })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_question_codex_does_not_wait_on_is_answered_with_a_message() {
+    let e = env().await;
+    // The turn goes on and ends; the question outlasts it, and a restart.
+    let (thread, activity) = e.launch("aside").await;
+    assert_eq!(activity, ThreadActivity::Idle);
+    assert_eq!(e.texts(&thread), ["going on meanwhile"]);
+    aside(&e, &thread);
+    let home = e._dirs.0.path().to_path_buf();
+    let reopened = Ochre::open(Config {
+        home,
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        glab_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let e = Env {
+        ochre: reopened,
+        ..e
+    };
+    let request = aside(&e, &thread);
+    answer(&e, &request, "dev").await;
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert!(e.last_text(&thread).starts_with("echo: Which branch?\ndev"));
+    assert!(e.ochre.pending_requests(None).is_empty());
+
+    // While the turn runs, the answer joins it.
+    let (thread, _) = e
+        .ochre
+        .launch_thread(e.request(PermissionMode::Supervised, "aside-hang"))
+        .await
+        .unwrap();
+    e.until("the turn goes on", |e| {
+        e.last_text(&thread) == "going on meanwhile"
+    })
+    .await;
+    assert_eq!(
+        e.ochre.read(|s| s.activity(&thread)),
+        ThreadActivity::Running,
+        "the agent is not waiting"
+    );
+    let request = aside(&e, &thread);
+    answer(&e, &request, "main").await;
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(e.last_text(&thread), "steered: Which branch?\nmain");
+
+    // Dismissed, nothing is sent.
+    e.send(&thread, "aside").await;
+    let request = aside(&e, &thread);
+    let turns = e.ochre.read(|s| s.turns_of(&thread).count());
+    e.ochre
+        .respond(&request.id, RequestDecision::Deny { message: None })
+        .await
+        .unwrap();
+    assert!(e.ochre.pending_requests(None).is_empty());
+    assert_eq!(e.ochre.read(|s| s.turns_of(&thread).count()), turns);
+}
+
+#[tokio::test]
+async fn an_mcp_server_that_needs_a_sign_in_says_so_and_can_be_signed_in() {
+    let e = env_with(&[("OCHRE_FAKE_CODEX_MCP_AUTH", "linear")]).await;
+    let row = |e: &Env, thread: &ThreadId| -> Vec<McpSignInStatus> {
+        e.ochre.read(|s| {
+            s.items_of(thread)
+                .filter_map(|i| match &i.kind {
+                    ItemKind::McpSignIn { server, status } if server == "linear" => {
+                        Some(status.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+    };
+    let (thread, _) = e.launch("hi").await;
+    assert_eq!(row(&e, &thread), [McpSignInStatus::Needed]);
+    let approved = e.scratch.path().join("state.approved");
+
+    let page = e.ochre.mcp_sign_in(&thread, "linear").await.unwrap();
+    assert_eq!(
+        page.as_deref(),
+        Some("https://linear.example/authorize?state=s1")
+    );
+    std::fs::write(&approved, "no").unwrap();
+    e.until("the refusal", |e| {
+        matches!(&row(e, &thread)[..], [McpSignInStatus::Failed { message }] if message == "linear didn't accept the sign-in. Start again.")
+    })
+    .await;
+    // The next turn says it again on the same row.
+    e.send(&thread, "again").await;
+    assert_eq!(row(&e, &thread).len(), 1);
+
+    e.ochre.mcp_sign_in(&thread, "linear").await.unwrap();
+    std::fs::write(&approved, "yes").unwrap();
+    e.until("the sign-in", |e| {
+        row(e, &thread) == [McpSignInStatus::SignedIn]
+    })
+    .await;
+    assert_eq!(e.ochre.mcp_sign_in(&thread, "linear").await.unwrap(), None);
+    e.ochre.disconnect_session(&thread).await.unwrap();
+    let refused = e.ochre.mcp_sign_in(&thread, "linear").await.unwrap_err();
+    assert!(refused.to_string().contains("Codex is not running"));
+}

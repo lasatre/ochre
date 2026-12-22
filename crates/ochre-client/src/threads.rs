@@ -561,6 +561,22 @@ impl Client {
         }
     }
 
+    /// Starts the sign-in of the thread's agent to an MCP server: the page to approve on, or
+    /// `None` when it is signed in already.
+    pub async fn mcp_sign_in(
+        &self,
+        thread_id: &ThreadId,
+        server: &str,
+    ) -> Result<Option<String>, ClientError> {
+        let page = self
+            .call::<method::ThreadMcpSignIn>(ochre_wire::threads::McpSignInParams {
+                thread_id: thread_id.clone(),
+                server: server.to_owned(),
+            })
+            .await?;
+        Ok(page.url)
+    }
+
     /// Whether the thread's provider session is running (T3's `canDetachThreadProviderSession`).
     pub async fn has_live_session(&self, thread_id: &ThreadId) -> Result<bool, ClientError> {
         let flag = self

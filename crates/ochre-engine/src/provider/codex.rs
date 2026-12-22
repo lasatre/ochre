@@ -205,7 +205,12 @@ pub struct Translator {
     goal: Option<ProviderGoal>,
     goal_busy: bool,
     last_error: Option<(String, bool)>,
-    mcp_failures: std::collections::BTreeMap<String, String>,
+    /// MCP servers that failed to start before a turn could say so; `None` needs a sign-in.
+    mcp_failures: std::collections::BTreeMap<String, Option<String>>,
+    /// The sign-in row of each MCP server that asked for one.
+    sign_ins: HashMap<String, (TurnId, Slot)>,
+    /// Messages Codex sends without waiting for an answer, whose text is a question's.
+    asides: HashSet<String>,
     /// The user's `model_reasoning_summary`, passed through instead of `auto`.
     reasoning_summary: Option<String>,
     /// Codex 0.171 and later keep a turn's additional context through a compaction.
@@ -290,6 +295,8 @@ impl Translator {
             goal_busy: false,
             last_error: None,
             mcp_failures: Default::default(),
+            sign_ins: HashMap::new(),
+            asides: HashSet::new(),
             reasoning_summary: None,
             keeps_context: true,
             last_context: None,
@@ -961,11 +968,7 @@ impl Translator {
         let thread = self.native_thread.clone().unwrap_or_default();
         let mut out = Vec::new();
         for (server, message) in std::mem::take(&mut self.mcp_failures) {
-            out.push(self.notice(
-                &turn_id,
-                "MCP server failed to start",
-                &format!("{server}: {message}"),
-            ));
+            out.extend(self.mcp_failure(&turn_id, server, message));
         }
         if let Some(command) = parse_goal_command(text) {
             if let GoalCommand::Set(objective) = &command {
@@ -1302,6 +1305,52 @@ impl Translator {
         }))
     }
 
+    /// The row of an MCP server that did not start: `None` when it needs a sign-in.
+    fn mcp_failure(
+        &mut self,
+        turn_id: &TurnId,
+        server: String,
+        message: Option<String>,
+    ) -> Option<Action> {
+        if let Some(message) = message {
+            return Some(self.notice(
+                turn_id,
+                "MCP server failed to start",
+                &format!("{server}: {message}"),
+            ));
+        }
+        if self.sign_ins.contains_key(&server) {
+            return None;
+        }
+        let slot = Slot {
+            id: ItemId::new(),
+            at: now_ms(),
+        };
+        self.sign_ins
+            .insert(server.clone(), (turn_id.clone(), slot));
+        self.sign_in_row(&server, McpSignInStatus::Needed)
+    }
+
+    fn sign_in_row(&self, server: &str, status: McpSignInStatus) -> Option<Action> {
+        let (turn_id, slot) = self.sign_ins.get(server)?;
+        Some(Action::Out(SessionOutput::Item(Item {
+            id: slot.id.clone(),
+            thread_id: self.thread_id.clone(),
+            turn_id: turn_id.clone(),
+            kind: ItemKind::McpSignIn {
+                server: server.to_owned(),
+                status,
+            },
+            created_at: slot.at,
+        })))
+    }
+
+    fn signed_in(&mut self, server: &str) -> Option<Action> {
+        let row = self.sign_in_row(server, McpSignInStatus::SignedIn);
+        self.sign_ins.remove(server);
+        row
+    }
+
     fn on_notification(&mut self, method: &str, p: &Value, now: Millis) -> Vec<Action> {
         let mut out = Vec::new();
         if let Some(child) = p["threadId"]
@@ -1454,6 +1503,9 @@ impl Translator {
                 else {
                     return out;
                 };
+                if self.asides.contains(native) {
+                    return out;
+                }
                 let (id, _) = self.slot(native, now);
                 self.texts
                     .entry(native.to_owned())
@@ -1572,20 +1624,37 @@ impl Translator {
                     && p["threadId"].as_str() == self.native_thread.as_deref() =>
             {
                 let name = p["name"].as_str().unwrap_or("MCP server").to_owned();
-                let message = p["error"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-                    .map_or_else(|| "It failed to start.".to_owned(), str::to_owned);
+                let error = p["error"].as_str().map(str::trim).unwrap_or_default();
+                // An expired sign-in has a name; a missing one only the text that says to run
+                // `codex mcp login` (T3).
+                let sign_in =
+                    p["failureReason"] == "reauthenticationRequired" || error.contains("mcp login");
+                let message = (!sign_in).then(|| match error {
+                    "" => "It failed to start.".to_owned(),
+                    e => e.to_owned(),
+                });
                 match self.turn.clone() {
-                    Some(turn_id) => out.push(self.notice(
-                        &turn_id,
-                        "MCP server failed to start",
-                        &format!("{name}: {message}"),
-                    )),
+                    Some(turn_id) => out.extend(self.mcp_failure(&turn_id, name, message)),
                     None => {
                         self.mcp_failures.insert(name, message);
                     }
+                }
+            }
+            "mcpServer/startupStatus/updated"
+                if p["status"] == "ready"
+                    && p["threadId"].as_str() == self.native_thread.as_deref() =>
+            {
+                let name = p["name"].as_str().unwrap_or_default();
+                self.mcp_failures.remove(name);
+                out.extend(self.signed_in(name));
+            }
+            "mcpServer/oauthLogin/completed" => {
+                let name = p["name"].as_str().unwrap_or_default();
+                if p["success"] == true {
+                    out.extend(self.signed_in(name));
+                } else {
+                    let message = format!("{name} didn't accept the sign-in. Start again.");
+                    out.extend(self.sign_in_row(name, McpSignInStatus::Failed { message }));
                 }
             }
             _ => {}
@@ -1773,6 +1842,15 @@ impl Translator {
         };
         let status = item["status"].as_str().unwrap_or_default();
         match item["type"].as_str().unwrap_or_default() {
+            "agentMessage"
+                if item["delivery"] == "async"
+                    && item["questions"].as_array().is_some_and(|q| !q.is_empty()) =>
+            {
+                self.asides.insert(native.to_owned());
+                if done {
+                    out.extend(self.async_question(native, item, now));
+                }
+            }
             "agentMessage" if done => {
                 let text = item["text"].as_str().unwrap_or_default();
                 let streamed = self.texts.remove(native).unwrap_or_default();
@@ -2463,6 +2541,43 @@ impl Translator {
         let shown = on_turn.or_else(|| self.ask_on_child(&native_id, &asked, now));
         self.requests.insert(native_id, asked);
         shown.into_iter().collect()
+    }
+
+    /// Questions the agent asks and goes on without: the answer is a message to it. A subagent
+    /// takes no messages, so its parent hears the answer.
+    fn async_question(&self, native: &str, item: &Value, now: Millis) -> Option<Action> {
+        let questions = item["questions"]
+            .as_array()?
+            .iter()
+            .map(|q| Question {
+                question: q["title"]
+                    .as_str()
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or("Choose an answer.")
+                    .to_owned(),
+                header: "Question".to_owned(),
+                options: q["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|label| QuestionOption {
+                        label: label.to_owned(),
+                        description: String::new(),
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+            .collect();
+        Some(Action::Out(SessionOutput::Request(Request {
+            id: RequestId::new(),
+            thread_id: self.thread_id.clone(),
+            turn_id: self.turn.clone()?,
+            native_id: format!("{}{native}", Request::BY_MESSAGE),
+            kind: RequestKind::Questions { questions },
+            decision: None,
+            created_at: now,
+        })))
     }
 
     /// A subagent's request on its own thread, when the parent has no turn to show it on.
