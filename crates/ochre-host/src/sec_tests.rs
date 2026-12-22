@@ -342,7 +342,7 @@ async fn sec_only_an_admin_sees_child_command_lines() {
     let reader = watch(Scope::Read).await;
     assert!(!reader.contains("CANARY123"));
     let admin = watch(Scope::Admin).await;
-    let _ = child.kill();
+    let _ = child.kill().and_then(|()| child.wait());
     assert!(admin.contains("CANARY123"));
 }
 
