@@ -1,6 +1,7 @@
 //! The web views of this machine: WebView2 child windows in the app window, or, in headless
 //! runs that have no window, a stand-in that remembers what it is asked.
 
+#[cfg(any(test, debug_assertions))]
 use std::rc::Rc;
 
 use ochre_webview::ParentWindow;
