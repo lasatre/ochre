@@ -89,6 +89,9 @@ fn run_git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<String, Strin
     for (name, value) in GIT_ENV {
         command.env(name, value);
     }
+    if !crate::outside::is_open() {
+        command.env("GIT_ALLOW_PROTOCOL", "file");
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

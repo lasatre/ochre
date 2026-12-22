@@ -174,7 +174,7 @@ printf '{"scripts":[{"name":"test","command":"echo ran-test"}],"worktreeLayout":
 home5="$run/home5"; mkdir -p "$home5/review-guides/github.com/o/r" "$run/repo-pr"
 cp "$here/seed/pr-guide.json" "$home5/review-guides/github.com/o/r/1.json"
 (cd "$run/repo-pr" && git init -q -b main . && printf 'hi\n' > readme.txt && git add . && git -c user.name=t -c user.email=t@t commit -qm init &&
-  git remote add origin https://github.com/o/r.git)
+  git remote add origin https://github.com/o/r.git && git config http.proxy http://127.0.0.1:9)
 project5="$(OCHRE_HOME="$(winpath "$home5")" env "${iso[@]}" "$exe" project create "$(winpath "$run/repo-pr")" 2>/dev/null | field project_id)"
 settle_home "$home5"
 

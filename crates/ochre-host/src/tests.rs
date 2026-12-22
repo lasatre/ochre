@@ -2408,6 +2408,8 @@ async fn pull_request_page_methods_read_and_act_on_the_host() {
     git(&["add", "."]);
     git(&["commit", "-qm", "init"]);
     git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
+    // Never the real host.
+    git(&["config", "http.proxy", "http://127.0.0.1:9"]);
     let pull = |number: u64, title: &str| {
         json!({
             "number": number, "title": title, "body": "Body.",
@@ -2559,6 +2561,8 @@ async fn issue_methods_read_and_act_on_the_host() {
     git(&["add", "."]);
     git(&["commit", "-qm", "init"]);
     git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
+    // Never the real host.
+    git(&["config", "http.proxy", "http://127.0.0.1:9"]);
     let issue = |number: u64, title: &str, state: &str| {
         json!({
             "repo": "o/r", "number": number, "title": title, "body": format!("Body of {title}"),

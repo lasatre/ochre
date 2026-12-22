@@ -20,6 +20,11 @@ pub fn allow(claude_binary: Option<&Path>) {
     ALLOWED.store(!offline, Ordering::Relaxed);
 }
 
+/// Whether [`allow`] opened the way out.
+pub(crate) fn is_open() -> bool {
+    ALLOWED.load(Ordering::Relaxed)
+}
+
 /// Whether an agent's program is one of the repository's fakes.
 pub(crate) fn is_fake(binary: Option<&Path>) -> bool {
     binary
@@ -36,7 +41,7 @@ fn stay_here(
     request: http::Request<SendBody>,
     next: MiddlewareNext,
 ) -> Result<http::Response<Body>, ureq::Error> {
-    if ALLOWED.load(Ordering::Relaxed) || is_here(request.uri().host()) {
+    if is_open() || is_here(request.uri().host()) {
         return next.handle(request);
     }
     Err(ureq::Error::HostNotFound)

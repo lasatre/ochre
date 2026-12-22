@@ -52,6 +52,8 @@ async fn env() -> Env {
         &repo,
         &["remote", "add", "origin", "https://github.com/o/r.git"],
     );
+    // Never the real host.
+    git(&repo, &["config", "http.proxy", "http://127.0.0.1:9"]);
     let bare = bare_dir.path().to_string_lossy().replace('\\', "/");
     git(
         &repo,

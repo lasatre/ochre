@@ -196,6 +196,8 @@ async fn issues_go_through_the_tracker_layer_and_pull_requests_take_the_other_ac
     git(&["init", "-q"]);
     git(&["commit", "-q", "--allow-empty", "-m", "init"]);
     git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
+    // Never the real host.
+    git(&["config", "http.proxy", "http://127.0.0.1:9"]);
     let state = work.path().join(".git/ochre-fake-gh.json");
     std::fs::write(
         &state,

@@ -66,6 +66,8 @@ async fn env() -> Env {
         &repo,
         &["remote", "add", "origin", "https://github.com/o/r.git"],
     );
+    // Never the real host.
+    git(&repo, &["config", "http.proxy", "http://127.0.0.1:9"]);
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
         claude_binary: Some(fake("ochre-fake-claude")),
