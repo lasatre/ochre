@@ -12,6 +12,41 @@ use crate::acp_auth::Conn;
 use crate::{Ochre, OchreError};
 pub use ochre_wire::acp_sessions::{NativeSession, SessionCapabilities, SessionPage};
 
+/// What the user typed of a prompt the agent replays: without the instructions Ochre (or T3)
+/// wrapped the first one in, and T3's runtime block after it (T3's `stripT3PromptInstructions`).
+fn typed(text: &str) -> String {
+    let envelope = |tag: &str| {
+        let rest = text.strip_prefix(&format!("<{tag}>"))?;
+        let (_, rest) = rest.split_once(&format!("</{tag}>"))?;
+        let rest = rest.trim_start().strip_prefix("<user_request>")?;
+        let (said, after) = rest.rsplit_once("</user_request>")?;
+        let after = after.trim_start();
+        (after.is_empty() || after.starts_with("<runtime_info>")).then(|| {
+            let said = said.strip_prefix('\n').unwrap_or(said);
+            said.strip_suffix('\n').unwrap_or(said).to_owned()
+        })
+    };
+    if let Some(said) = [
+        "ochre_instructions",
+        "t3_code_instructions",
+        "t3_code_orchestration_instructions",
+    ]
+    .into_iter()
+    .find_map(envelope)
+    {
+        return said;
+    }
+    // A follow-up with changed runtime instructions. A quoted block has more text after it.
+    let start = text.rfind("<runtime_info>In case you're asked: you are running in ");
+    match start.and_then(|at| Some((at, text[at..].split_once("</runtime_info>")?.1.trim_start())))
+    {
+        Some((at, after)) if after.is_empty() || after.starts_with('<') => {
+            text[..at].trim_end().to_owned()
+        }
+        _ => text.to_owned(),
+    }
+}
+
 fn capabilities(init: &Value) -> SessionCapabilities {
     let c = &init["agentCapabilities"];
     SessionCapabilities {
@@ -218,7 +253,11 @@ impl Ochre {
                      turns: &mut Vec<Turn>,
                      items: &mut Vec<Item>,
                      t: &mut i64| {
-            let Some((user, _, text)) = open.take().filter(|o| !o.2.trim().is_empty()) else {
+            let Some((user, text)) = open
+                .take()
+                .map(|(user, _, text)| (user, if user { typed(&text) } else { text }))
+                .filter(|(_, text)| !text.trim().is_empty())
+            else {
                 return;
             };
             *t += 1;
@@ -354,5 +393,37 @@ impl Ochre {
         result
             .map(|_| ())
             .map_err(|(_, m)| invalid(format!("Could not delete ACP session: {m}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::typed;
+
+    #[test]
+    fn replayed_prompts_lose_the_instructions_they_were_sent_with() {
+        let runtime = "<runtime_info>In case you're asked: you are running in T3 Code through ACP.</runtime_info>";
+        for (sent, said) in [
+            ("plain\ntext", "plain\ntext"),
+            (
+                "<ochre_instructions>\nuse <b>\n</ochre_instructions>\n\n<user_request>\na\n\nb </user_request> c\n</user_request>",
+                "a\n\nb </user_request> c",
+            ),
+            (
+                &format!(
+                    "<t3_code_instructions>\nx\n</t3_code_instructions>\n\n<user_request>\nfix it\n</user_request>\n{runtime}"
+                ),
+                "fix it",
+            ),
+            (&format!("and this{runtime}"), "and this"),
+            (runtime, ""),
+        ] {
+            assert_eq!(typed(sent), said);
+        }
+        // Quoted, or cut off: the user's own words.
+        let quoted = format!("what is {runtime} for?");
+        assert_eq!(typed(&quoted), quoted);
+        let cut = "<ochre_instructions>\nand so on";
+        assert_eq!(typed(cut), cut);
     }
 }

@@ -8,6 +8,11 @@
 //! the file exists. It then advertises an agent method `browser` (which asks the client to open a
 //! link, then signs in), a terminal method `terminal` (`<agent> login` signs in and exits 0), and
 //! `logout` (which removes the file).
+//!
+//! `OCHRE_FAKE_ACP_REFUSE_MODEL` refuses every model change. `OCHRE_FAKE_ACP_PLAN_MODE` adds a
+//! session mode `plan`. The echo ends ` told=plan` once a prompt carried Ochre's Plan
+//! instructions. `hang` waits for `session/cancel`; `crash` exits at once. With
+//! `OCHRE_FAKE_ACP_SESSIONS=lost` the agent can load sessions but has none.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -39,6 +44,10 @@ fn main() {
     // `OCHRE_FAKE_ACP_SESSIONS`: two stored sessions to list, load (replaying one exchange) and
     // delete.
     let sessions = std::env::var_os("OCHRE_FAKE_ACP_SESSIONS").is_some();
+    let lost = std::env::var("OCHRE_FAKE_ACP_SESSIONS").is_ok_and(|v| v == "lost");
+    let plan_mode = std::env::var_os("OCHRE_FAKE_ACP_PLAN_MODE").is_some();
+    let mut told = "";
+    let mut hanging: Option<Value> = None;
     let mut model = "small".to_owned();
     let mut effort = "low".to_owned();
     let mut mode = "ask".to_owned();
@@ -96,10 +105,22 @@ fn main() {
                 { "sessionId": "old-2", "cwd": p["cwd"], "title": "Write docs" }
             ] } }),
             ),
+            "session/load" if lost => send(
+                &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32002, "message": "Resource not found: session" } }),
+            ),
             "session/load" => {
+                told = " loaded=1";
                 let sid = p["sessionId"].clone();
                 for (kind, text) in [
-                    ("user_message_chunk", "Fix the parser"),
+                    // As the prompt was sent: Ochre's instructions lead the first one.
+                    (
+                        "user_message_chunk",
+                        "<ochre_instructions>\n## Ochre\n</ochre_instructions>\n\n<user_req",
+                    ),
+                    (
+                        "user_message_chunk",
+                        "uest>\nFix the parser\n</user_request>",
+                    ),
                     ("agent_message_chunk", "Fixed "),
                     ("agent_message_chunk", "it."),
                 ] {
@@ -124,13 +145,28 @@ fn main() {
                 authed = p["methodId"].as_str().unwrap_or_default().to_owned();
                 send(&json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
             }
-            "session/new" => send(&json!({ "jsonrpc": "2.0", "id": id, "result": {
-                "sessionId": "fake-session",
-                "configOptions": config(&model, &effort),
-                "modes": { "currentModeId": mode, "availableModes": [
-                    { "id": "ask", "name": "Ask" }, { "id": "auto", "name": "Auto" }
-                ] },
-            } })),
+            "session/new" => {
+                let mut modes = vec![
+                    json!({ "id": "ask", "name": "Ask" }),
+                    json!({ "id": "auto", "name": "Auto" }),
+                ];
+                if plan_mode {
+                    modes.push(json!({ "id": "plan", "name": "Plan" }));
+                }
+                send(&json!({ "jsonrpc": "2.0", "id": id, "result": {
+                    "sessionId": "fake-session",
+                    "configOptions": config(&model, &effort),
+                    "modes": { "currentModeId": mode, "availableModes": modes },
+                } }));
+            }
+            "session/set_config_option"
+                if p["configId"] == "model"
+                    && std::env::var_os("OCHRE_FAKE_ACP_REFUSE_MODEL").is_some() =>
+            {
+                send(
+                    &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "That model is not available on this plan" } }),
+                );
+            }
             "session/set_config_option" => {
                 let value = p["value"].as_str().unwrap_or_default().to_owned();
                 match p["configId"].as_str() {
@@ -154,19 +190,35 @@ fn main() {
                     .nth(1)
                     .and_then(|t| t.split("\n</user_request>").next())
                     .unwrap_or(text);
+                if text.contains("interaction mode: Plan") {
+                    told = " told=plan";
+                }
+                if said == "hang" {
+                    hanging = Some(id);
+                    continue;
+                }
+                if said == "crash" {
+                    std::process::exit(3);
+                }
                 send(
                     &json!({ "jsonrpc": "2.0", "method": "session/update", "params": {
                     "sessionId": "fake-session",
                     "update": { "sessionUpdate": "agent_message_chunk", "messageId": "m1",
                         "content": { "type": "text",
-                            "text": format!("echo: {said} [model={model} effort={effort} mode={mode} auth={authed} args={}]", args.join(" ")) } },
+                            "text": format!("echo: {said} [model={model} effort={effort} mode={mode} auth={authed} args={}{told}]", args.join(" ")) } },
                 } }),
                 );
                 send(
                     &json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } }),
                 );
             }
-            "session/cancel" => {}
+            "session/cancel" => {
+                if let Some(id) = hanging.take() {
+                    send(
+                        &json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "cancelled" } }),
+                    );
+                }
+            }
             "" if v["id"] == "e1" => {
                 if v["result"]["action"] == "accept"
                     && let Some(m) = &marker
