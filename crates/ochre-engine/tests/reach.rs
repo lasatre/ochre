@@ -682,6 +682,10 @@ async fn settings_persist_validate_and_choose_the_default_route() {
         ["loopback", "lan:192.168.1.20", "tailnet:100.64.0.9"]
     );
     assert!(!routes[0].shareable);
+    // Plain HTTP, all of them: a link may use one only once the owner allows that.
+    assert!(routes[1].needs_plain_http() && routes[2].needs_plain_http());
+    assert!(f.reach.default_route().is_none());
+    f.reach.set_plain_http(true);
     assert_eq!(
         f.reach.default_route().unwrap().url,
         "http://192.168.1.20:5000/"

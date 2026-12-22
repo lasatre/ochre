@@ -249,7 +249,9 @@ impl Reach {
         &self.home_id
     }
 
-    pub(crate) fn set_plain_http(&self, allow: bool) {
+    /// What `ochre auth insecure` says; [`Ochre::set_allow_insecure`](crate::Ochre::set_allow_insecure)
+    /// also keeps it.
+    pub fn set_plain_http(&self, allow: bool) {
         self.plain_http
             .store(allow, std::sync::atomic::Ordering::Relaxed);
         self.notify();
