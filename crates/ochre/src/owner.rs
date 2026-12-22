@@ -66,7 +66,9 @@ pub async fn serve(port: u16, reach: ochre_engine::reach::Patch) -> anyhow::Resu
     ochre.reach().apply(reach).map_err(anyhow::Error::msg)?;
     let endpoint = std::fs::read_to_string(Endpoint::path(&ochre.config().home))?;
     eprintln!("ochre: serving {endpoint}");
-    wait_for_stop().await
+    let stopped = wait_for_stop().await;
+    ochre.reach().close().await;
+    stopped
 }
 
 /// Ctrl+C, and on Windows the console closing or the user logging off: how the background

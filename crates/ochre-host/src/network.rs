@@ -13,7 +13,7 @@ use axum::Router;
 use axum::serve::Listener;
 use ochre_engine::Ochre;
 use ochre_engine::reach::interfaces::accepts_private_connection;
-use ochre_engine::reach::{Candidate, Listening, NetworkProblem, Reach};
+use ochre_engine::reach::{Candidate, Listening, NetworkProblem, Reach, Tunnel};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -177,11 +177,42 @@ pub fn start(ochre: &Ochre, router: Router) {
     tokio::spawn(run(ochre.reach().clone(), router));
 }
 
-async fn bind_loopback(preferred: u16) -> std::io::Result<TcpListener> {
-    if preferred != 0
-        && let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, preferred)).await
-    {
-        return Ok(listener);
+/// Listens on the remembered port, or on a new one when another program has it. A named tunnel
+/// is told its port at Cloudflare, not by Ochre, so while one is on Ochre does not move away and
+/// leave the visitors to that program unsaid: it reports the problem and waits for the port.
+async fn bind_loopback(reach: &Arc<Reach>) -> std::io::Result<TcpListener> {
+    let mut settings = reach.subscribe();
+    let mut stale = true;
+    loop {
+        let preferred = reach.settings().host_port;
+        if preferred == 0 {
+            break;
+        }
+        let Err(e) = (match TcpListener::bind((Ipv4Addr::LOCALHOST, preferred)).await {
+            Ok(listener) => return Ok(listener),
+            Err(e) => Err::<(), _>(e),
+        }) else {
+            break;
+        };
+        if std::mem::take(&mut stale) {
+            reach.release_stale(preferred).await;
+        }
+        if !matches!(settings.borrow_and_update().tunnel, Tunnel::Named { .. }) {
+            break;
+        }
+        reach.report_listening(
+            0,
+            Vec::new(),
+            Some(NetworkProblem::Host {
+                message: format!(
+                    "another program has port {preferred}, where the named tunnel sends its visitors ({e}). Close that program, or turn the tunnel off"
+                ),
+            }),
+        );
+        tokio::select! {
+            r = settings.changed() => if r.is_err() { break },
+            () = tokio::time::sleep(ADAPTER_POLL) => {}
+        }
     }
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await
 }
@@ -236,8 +267,7 @@ where
 }
 
 async fn run(reach: Arc<Reach>, router: Router) {
-    let first = reach.settings().host_port;
-    let listener = match bind_loopback(first).await {
+    let listener = match bind_loopback(&reach).await {
         Ok(l) => l,
         Err(e) => {
             reach.report_listening(

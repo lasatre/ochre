@@ -210,6 +210,10 @@ pub struct Reach {
     home_id: String,
     /// The owner lets other devices use plain HTTP (`ochre auth insecure on`).
     plain_http: std::sync::atomic::AtomicBool,
+    /// The (serve port, host port) of the Tailscale route published by this process.
+    published: tokio::sync::Mutex<Option<(u16, u16)>>,
+    /// Ochre is closing: nothing is published any more.
+    closing: std::sync::atomic::AtomicBool,
 }
 
 impl Reach {
@@ -236,6 +240,8 @@ impl Reach {
             timing: Mutex::new(Timing::default()),
             home_id: home_id(home),
             plain_http: Default::default(),
+            published: Default::default(),
+            closing: Default::default(),
         })
     }
 
@@ -535,6 +541,30 @@ impl Reach {
         .map_err(|e| e.to_string())
     }
 
+    /// Takes the Tailscale route down before the process ends. `tailscale serve` outlives Ochre
+    /// and would hand a phone's requests, session and all, to whatever program takes the port
+    /// next. The setting stays, so the next start publishes it again. (The tunnel's connector is
+    /// a child process and ends with this one.)
+    pub async fn close(self: &Arc<Self>) {
+        self.closing
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let release = async {
+            if let Some((serve_port, host_port)) = self.published.lock().await.take() {
+                tailscale_release(self, serve_port, host_port).await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(4), release).await;
+    }
+
+    /// The remembered port belongs to another program now: takes down the Tailscale route an
+    /// unclean exit left pointing at it.
+    pub async fn release_stale(self: &Arc<Self>, host_port: u16) {
+        let settings = self.settings();
+        if settings.tailscale {
+            tailscale_release(self, settings.tailscale_port, host_port).await;
+        }
+    }
+
     /// Starts the Tailscale and tunnel supervisors on the current runtime.
     pub fn start(self: &Arc<Self>) {
         tokio::spawn(tailscale_supervisor(self.clone()));
@@ -580,23 +610,22 @@ pub(crate) async fn changed<K: PartialEq>(
 async fn tailscale_supervisor(reach: Arc<Reach>) {
     let mut rx = reach.subscribe();
     let mut port_rx = reach.subscribe_port();
-    // The (serve port, host port) of a route this loop published.
-    let mut published: Option<(u16, u16)> = None;
     loop {
         let settings = rx.borrow_and_update().clone();
         let host_port = *port_rx.borrow_and_update();
         let serve_port = settings.tailscale_port;
         let wanted = settings.tailscale && host_port != 0;
+        let published = *reach.published.lock().await;
         if let Some((old_serve, old_host)) = published
             && (!wanted || old_serve != serve_port || old_host != host_port)
         {
             tailscale_release(&reach, old_serve, old_host).await;
-            published = None;
+            *reach.published.lock().await = None;
         }
         if wanted {
             let key = (true, serve_port, host_port);
             tokio::select! {
-                () = tailscale_run(&reach, serve_port, host_port, &mut published) => {}
+                () = tailscale_run(&reach, serve_port, host_port) => {}
                 r = changed(&mut rx, &mut port_rx, &key, |s, p| (s.tailscale, s.tailscale_port, p)) => {
                     if r.is_none() { return; }
                     continue;
@@ -621,12 +650,7 @@ async fn tailscale_supervisor(reach: Arc<Reach>) {
 
 /// Publishes the host and looks after the route until cancelled; returns by itself, with the
 /// status saying why, on a failure that retrying cannot fix.
-async fn tailscale_run(
-    reach: &Arc<Reach>,
-    serve_port: u16,
-    host_port: u16,
-    published: &mut Option<(u16, u16)>,
-) {
+async fn tailscale_run(reach: &Arc<Reach>, serve_port: u16, host_port: u16) {
     let cli = tailscale::Cli {
         bin: reach.tools().tailscale,
     };
@@ -667,6 +691,12 @@ async fn tailscale_run(
     if holder(cli.clone()).await == Some(tailscale::Holder::Other) {
         return fail(TailscaleState::PortBusy);
     }
+    // Held while publishing, so that closing waits and then takes down what was published.
+    let mut published = reach.published.lock().await;
+    let closing = || reach.closing.load(std::sync::atomic::Ordering::Relaxed);
+    if closing() {
+        return;
+    }
     if let Err(e) = cli.serve(host_port, serve_port).await {
         return fail(match e {
             tailscale::Error::HttpsDisabled => TailscaleState::HttpsDisabled,
@@ -690,6 +720,7 @@ async fn tailscale_run(
         });
     }
     *published = Some((serve_port, host_port));
+    drop(published);
     tracing::info!(host_port, serve_port, "Tailscale Serve configured");
     reach.update_status(|s| s.tailscale = TailscaleState::Waiting { url: url.clone() });
     let timing = reach.timing();
@@ -709,6 +740,9 @@ async fn tailscale_run(
         since_repair += timing.probe_every;
         if since_repair >= timing.tailscale_every {
             since_repair = Duration::ZERO;
+            if closing() {
+                return;
+            }
             if holder(cli.clone()).await == Some(tailscale::Holder::Dead)
                 && cli.serve(host_port, serve_port).await.is_ok()
             {

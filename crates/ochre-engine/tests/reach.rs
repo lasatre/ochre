@@ -787,3 +787,21 @@ fn applying_a_patch_checks_what_it_needs() {
         .unwrap();
     assert_eq!(reach.settings().interface, None);
 }
+
+#[tokio::test]
+async fn closing_takes_the_tailscale_route_down_and_keeps_the_setting() {
+    let f = fixture();
+    f.host(4321);
+    f.reach.change(|s| s.tailscale = true).unwrap();
+    until(&f.reach, "Serving", |s| {
+        matches!(s.tailscale, TailscaleState::Serving { .. })
+    })
+    .await;
+    assert!(f.state(&f.tailscale).to_string().contains("4321"));
+    f.reach.close().await;
+    assert!(!f.state(&f.tailscale).to_string().contains("4321"));
+    // The supervisor's repair does not put it back, and the next start will.
+    tokio::time::sleep(fast().tailscale_every * 3).await;
+    assert!(!f.state(&f.tailscale).to_string().contains("4321"));
+    assert!(f.reach.settings().tailscale);
+}

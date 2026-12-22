@@ -180,7 +180,8 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
     let description = if let Some(problem) = status
         .network_error
         .as_ref()
-        .filter(|_| settings.network_access)
+        // Without its own port nothing is reachable, a tunnel or Tailscale included.
+        .filter(|p| settings.network_access || matches!(p, NetworkProblem::Host { .. }))
     {
         text(problem_text(problem))
             .font(kit.ty.small)

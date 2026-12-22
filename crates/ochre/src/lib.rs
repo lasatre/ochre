@@ -162,8 +162,9 @@ pub fn desktop(
         ochre.config().home.clone(),
         handle,
     ));
-    ochre_ui::run(client, platform, ui_args)?;
-    Ok(ExitCode::SUCCESS)
+    let ran = ochre_ui::run(client, platform, ui_args);
+    rt.block_on(ochre.reach().close());
+    ran.map(|()| ExitCode::SUCCESS)
 }
 
 /// This process's resident bytes, for `OCHRE_UI_TRACE`.
@@ -202,9 +203,11 @@ async fn running_owner(wait: Duration) -> anyhow::Result<Option<ochre_mcp::Endpo
 /// The owner this process holds when it started or took over the home for a window that talks to
 /// it over the WebSocket or after the link switched; held until the process ends.
 #[cfg(feature = "ui")]
+static OWNED: std::sync::Mutex<Vec<(ochre_engine::Ochre, std::fs::File)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(feature = "ui")]
 fn keep_owner(ochre: ochre_engine::Ochre, lock: std::fs::File) {
-    static OWNED: std::sync::Mutex<Vec<(ochre_engine::Ochre, std::fs::File)>> =
-        std::sync::Mutex::new(Vec::new());
     OWNED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -260,8 +263,15 @@ fn attach(
     }
     ochre_client::trace::mark("refreshed");
     let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(home, handle));
-    ochre_ui::run(client, platform, ui_args)?;
-    Ok(ExitCode::SUCCESS)
+    let ran = ochre_ui::run(client, platform, ui_args);
+    let owned: Vec<_> = {
+        let owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
+        owned.iter().map(|(ochre, _)| ochre.clone()).collect()
+    };
+    for ochre in owned {
+        rt.block_on(ochre.reach().close());
+    }
+    ran.map(|()| ExitCode::SUCCESS)
 }
 
 #[cfg(not(feature = "ui"))]

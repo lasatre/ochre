@@ -890,3 +890,42 @@ async fn guessing_pairing_secrets_is_slowed_down_per_client() {
     .await;
     assert_eq!(other.status, 200, "{:?}", other.body);
 }
+
+#[tokio::test]
+async fn a_named_tunnels_port_is_waited_for_and_not_left_to_another_program() {
+    use ochre_engine::reach::{NetworkProblem, Tunnel};
+    let s = served().await;
+    let squatter = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let taken = squatter.local_addr().unwrap().port();
+    let reach = s.ochre.reach();
+    reach
+        .change(|r| {
+            r.host_port = taken;
+            r.tunnel = Tunnel::Named { hostname: None };
+        })
+        .unwrap();
+    crate::network::start(&s.ochre, network_router(s.ochre.clone(), None));
+    let status = status_until(&s.ochre, |s| s.network_error.is_some()).await;
+    assert_eq!(status.host_port, 0, "not listening elsewhere");
+    let Some(NetworkProblem::Host { message }) = status.network_error else {
+        panic!("{:?}", status.network_error);
+    };
+    assert!(message.contains(&taken.to_string()), "{message}");
+    assert_eq!(reach.settings().host_port, taken, "still remembered");
+    // The port is free again, and the next look (here a change) takes it.
+    drop(squatter);
+    reach.change(|r| r.tailscale_port = 8443).unwrap();
+    let status = status_until(&s.ochre, |s| s.host_port != 0).await;
+    assert_eq!((status.host_port, status.network_error), (taken, None));
+}
+
+#[tokio::test]
+async fn without_a_named_tunnel_a_taken_port_is_replaced() {
+    let s = served().await;
+    let squatter = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let taken = squatter.local_addr().unwrap().port();
+    s.ochre.reach().change(|r| r.host_port = taken).unwrap();
+    crate::network::start(&s.ochre, network_router(s.ochre.clone(), None));
+    let status = status_until(&s.ochre, |s| s.host_port != 0).await;
+    assert_ne!(status.host_port, taken);
+}
