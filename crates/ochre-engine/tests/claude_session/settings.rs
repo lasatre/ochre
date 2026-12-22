@@ -2,7 +2,8 @@
 //! start and while it lives.
 
 use super::*;
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 fn efforts(log: &std::path::Path) -> Vec<Option<String>> {
     logged(log)
@@ -187,4 +188,264 @@ async fn a_resumed_conversation_waits_for_its_mcp_servers() {
     // The first one's is what this process was started with, if anything.
     let resumed: Vec<_> = waits[1..].iter().map(Option::as_deref).collect();
     assert_eq!(resumed, [Some("0"), Some("0"), Some("1")]);
+}
+
+const OPUS: &str = "claude-opus-5-5";
+const REFUSED: &str = "Stop the current turn to change the runtime mode.";
+const KEEPS_WORK: &str = "The current session is still running background agents or commands, and this change would end them. Wait for them to finish, or press Stop, then try again.";
+
+fn chosen(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+impl Env {
+    async fn mode(&self, thread: &ThreadId, mode: PermissionMode) -> Result<(), String> {
+        let t = self.thread(thread);
+        self.ochre
+            .set_thread_settings(thread, t.model, t.model_options, mode)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn pick(&self, thread: &ThreadId, model: &str, options: &[(&str, &str)]) {
+        let mode = self.thread(thread).permission_mode;
+        self.ochre
+            .set_thread_settings(thread, Some(model.into()), chosen(options), mode)
+            .await
+            .unwrap();
+    }
+
+    /// Ends a `hang`.
+    async fn finish(&self, thread: &ThreadId) {
+        self.ochre.interrupt(thread).await.unwrap();
+        self.idle(thread).await;
+    }
+}
+
+/// The requests alone, and whether they came during a turn.
+fn asked(log: &std::path::Path) -> Vec<(bool, Value)> {
+    lines(log)
+        .into_iter()
+        .map(|l| (l["in_turn"] == true, l["request"].clone()))
+        .collect()
+}
+
+fn set_mode(mode: &str) -> Value {
+    json!({ "subtype": "set_permission_mode", "mode": mode })
+}
+
+fn flags(effort: &str, fast: Value) -> Value {
+    json!({ "subtype": "apply_flag_settings",
+        "settings": { "effortLevel": effort, "fastMode": fast, "ultracode": null } })
+}
+
+#[tokio::test]
+async fn picking_what_is_already_picked_does_nothing() {
+    let e = env().await;
+    let (args, controls) = (e.log_args(), e.log_to("OCHRE_FAKE_CLAUDE_CONTROL_LOG"));
+    let thread = e.start("hang", None).await;
+    e.until_running(&thread).await;
+    let before = e.thread(&thread);
+    e.mode(&thread, PermissionMode::Supervised).await.unwrap();
+    // The picker's "default" and the model it stands for.
+    e.ochre
+        .set_thread_settings(&thread, None, chosen(&[]), PermissionMode::Supervised)
+        .await
+        .unwrap();
+    assert_eq!(e.thread(&thread), before);
+    e.finish(&thread).await;
+    e.send(&thread, "again").await;
+    assert_eq!(logged(&args).len(), 1, "one process");
+    assert_eq!(asked(&controls), []);
+}
+
+/// The turn goes on, the effort and Fast mode apply to it, another model waits for its end.
+#[tokio::test]
+async fn a_change_during_a_turn_leaves_the_turn_alone() {
+    let e = env().await;
+    let (args, controls) = (e.log_args(), e.log_to("OCHRE_FAKE_CLAUDE_CONTROL_LOG"));
+    let thread = e.start("hang", Some(OPUS)).await;
+    e.until_running(&thread).await;
+    e.pick(&thread, OPUS, &[("effort", "low"), ("fastMode", "true")])
+        .await;
+    e.until_logged(&controls, 1).await;
+    assert_eq!(asked(&controls), [(true, flags("low", json!(true)))]);
+
+    e.pick(&thread, "claude-sonnet-5-6", &[("effort", "high")])
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(asked(&controls).len(), 1, "the model waits");
+    assert_eq!(e.turns(&thread)[0].status, TurnStatus::Running);
+    e.finish(&thread).await;
+    assert_eq!(e.turns(&thread)[0].status, TurnStatus::Interrupted);
+    e.send(&thread, "again").await;
+    assert_eq!(
+        asked(&controls)[1..],
+        [
+            (
+                false,
+                json!({ "subtype": "set_model", "model": "claude-sonnet-5-6" })
+            ),
+            (false, flags("high", Value::Null)),
+        ]
+    );
+    // The model's own note about the switch is no turn.
+    assert_eq!(e.turns(&thread).len(), 2);
+    assert_eq!(logged(&args).len(), 1, "one process");
+    // What a later process is started with.
+    e.send(&thread, "die").await;
+    e.send(&thread, "again").await;
+    let last = logged(&args).pop().unwrap();
+    assert_eq!(
+        value_of(&last, "--model").as_deref(),
+        Some("claude-sonnet-5-6")
+    );
+    assert_eq!(value_of(&last, "--effort").as_deref(), Some("high"));
+}
+
+#[tokio::test]
+async fn the_permission_mode_is_refused_during_a_turn() {
+    let e = env().await;
+    let controls = e.log_to("OCHRE_FAKE_CLAUDE_CONTROL_LOG");
+    let thread = e.start("hang", None).await;
+    e.until_running(&thread).await;
+    for mode in [PermissionMode::FullAccess, PermissionMode::Plan] {
+        let refused = e.mode(&thread, mode).await.unwrap_err();
+        assert!(refused.contains(REFUSED), "{refused}");
+    }
+    assert_eq!(
+        e.thread(&thread).permission_mode,
+        PermissionMode::Supervised
+    );
+    assert_eq!(e.turns(&thread)[0].status, TurnStatus::Running);
+    assert_eq!(asked(&controls), []);
+    e.finish(&thread).await;
+}
+
+/// Background work lives in the process, so an idle one is told instead of replaced.
+#[tokio::test]
+async fn an_idle_session_takes_a_change_without_losing_its_background_work() {
+    let e = env().await;
+    let (args, controls) = (e.log_args(), e.log_to("OCHRE_FAKE_CLAUDE_CONTROL_LOG"));
+    let thread = e.launch("task:start").await;
+    e.mode(&thread, PermissionMode::AcceptEdits).await.unwrap();
+    assert_eq!(asked(&controls), [(false, set_mode("acceptEdits"))]);
+    e.pick(&thread, "claude-sonnet-5-6", &[]).await;
+    e.until_logged(&controls, 3).await;
+    assert_eq!(e.turns(&thread).len(), 1);
+    // Claude Code takes Full access only at its start.
+    let refused = e
+        .mode(&thread, PermissionMode::FullAccess)
+        .await
+        .unwrap_err();
+    assert!(refused.contains(KEEPS_WORK), "{refused}");
+    assert_eq!(
+        e.thread(&thread).permission_mode,
+        PermissionMode::AcceptEdits
+    );
+    e.send(&thread, "task:finish").await;
+    assert_eq!(logged(&args).len(), 1, "one process");
+    e.mode(&thread, PermissionMode::FullAccess).await.unwrap();
+    e.send(&thread, "again").await;
+    let last = logged(&args).pop().unwrap();
+    assert_eq!(logged(&args).len(), 2);
+    assert_eq!(
+        value_of(&last, "--permission-mode").as_deref(),
+        Some("bypassPermissions")
+    );
+    assert!(value_of(&last, "--resume").is_some());
+    // And out of it again without a new process.
+    e.mode(&thread, PermissionMode::Supervised).await.unwrap();
+    e.send(&thread, "again").await;
+    assert_eq!(asked(&controls).pop().unwrap().1, set_mode("default"));
+    assert_eq!(logged(&args).len(), 2);
+}
+
+/// Nobody may believe a stricter mode holds while Claude Code still runs in the old one.
+#[tokio::test]
+async fn a_stricter_mode_shows_only_once_claude_code_took_it() {
+    let e = env().await;
+    let controls = e.log_to("OCHRE_FAKE_CLAUDE_CONTROL_LOG");
+    e.claude(|c| {
+        c.env
+            .insert("OCHRE_FAKE_CLAUDE_CONTROL_DELAY".into(), "700".into());
+    });
+    let thread = e.launch("hello").await;
+    e.mode(&thread, PermissionMode::AcceptEdits).await.unwrap();
+    let change = e.mode(&thread, PermissionMode::Supervised);
+    let watch = async {
+        e.until_logged(&controls, 2).await;
+        e.thread(&thread).permission_mode
+    };
+    let (changed, meanwhile) = tokio::join!(change, watch);
+    changed.unwrap();
+    assert_eq!(meanwhile, PermissionMode::AcceptEdits);
+    assert_eq!(
+        e.thread(&thread).permission_mode,
+        PermissionMode::Supervised
+    );
+}
+
+/// A message sent while the mode changes runs in the mode the thread shows.
+#[tokio::test]
+async fn a_message_that_beats_a_permission_change_keeps_the_mode_shown() {
+    let e = env().await;
+    let controls = e.log_to("OCHRE_FAKE_CLAUDE_CONTROL_LOG");
+    e.claude(|c| {
+        c.env
+            .insert("OCHRE_FAKE_CLAUDE_CONTROL_DELAY".into(), "700".into());
+    });
+    let thread = e.launch("hello").await;
+    let change = e.mode(&thread, PermissionMode::AcceptEdits);
+    let message = async {
+        e.until_logged(&controls, 1).await;
+        e.ochre.send(&thread, "hang").await.unwrap();
+    };
+    let (changed, ()) = tokio::join!(change, message);
+    assert!(changed.unwrap_err().contains(REFUSED));
+    e.until_running(&thread).await;
+    let shown = e.thread(&thread).permission_mode;
+    assert_eq!(shown, PermissionMode::Supervised);
+    e.until_logged(&controls, 2).await;
+    assert_eq!(
+        asked(&controls),
+        [
+            (false, set_mode("acceptEdits")),
+            (false, set_mode("default"))
+        ]
+    );
+    e.finish(&thread).await;
+}
+
+/// Claude Code can refuse a model; a new process then settles it, unless work would be lost.
+#[tokio::test]
+async fn a_change_claude_code_refuses_takes_a_new_process() {
+    let e = env().await;
+    let args = e.log_args();
+    e.claude(|c| {
+        c.env
+            .insert("OCHRE_FAKE_CLAUDE_REFUSE".into(), "set_model".into());
+    });
+    let thread = e.launch("task:start").await;
+    e.pick(&thread, "claude-sonnet-5-6", &[]).await;
+    e.send(&thread, "again").await;
+    let TurnStatus::Failed { message } = e.turns(&thread).pop().unwrap().status else {
+        panic!("{:?}", e.turns(&thread));
+    };
+    assert!(message.starts_with("Claude has background or scheduled work"));
+    assert_eq!(logged(&args).len(), 1, "the work goes on");
+
+    let thread = e.launch("hello").await;
+    e.pick(&thread, "claude-sonnet-5-6", &[]).await;
+    e.send(&thread, "again").await;
+    assert_eq!(e.last_text(&thread), "echo: again [resume-at=none]");
+    let last = logged(&args).pop().unwrap();
+    assert_eq!(
+        value_of(&last, "--model").as_deref(),
+        Some("claude-sonnet-5-6")
+    );
+    assert!(value_of(&last, "--resume").is_some());
 }

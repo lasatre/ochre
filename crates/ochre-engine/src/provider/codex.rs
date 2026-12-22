@@ -2609,7 +2609,7 @@ async fn run(
         tokio::select! {
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
-                Some(SessionInput::Tools(_)) => {}
+                Some(SessionInput::Tools(_) | SessionInput::Settings { .. }) => {}
                 Some(SessionInput::Turn { turn_id, text, suggest }) => {
                     if !suggest {
                         s.tr.no_suggestion(turn_id.clone());

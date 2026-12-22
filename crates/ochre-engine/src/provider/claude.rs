@@ -2,6 +2,7 @@
 //! user messages on stdin, the control protocol (`control_request`/`control_response`) for tool
 //! approvals and interrupts.
 
+use super::claude_live::{Live, Next};
 use super::{Capabilities, SessionConfig, SessionInput, SessionOutput, now_ms};
 use ochre_core::*;
 use serde_json::{Value, json};
@@ -32,16 +33,7 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    a.push(
-        match config.permission_mode {
-            // T3 maps approval-required to the SDK's `default`.
-            PermissionMode::Supervised => "default",
-            PermissionMode::AcceptEdits => "acceptEdits",
-            PermissionMode::FullAccess => "bypassPermissions",
-            PermissionMode::Plan => "plan",
-        }
-        .into(),
-    );
+    a.push(super::claude_live::permission_mode(config).into());
     if config.permission_mode == PermissionMode::FullAccess {
         a.push("--allow-dangerously-skip-permissions".into());
     }
@@ -78,7 +70,7 @@ fn running_model(config: &SessionConfig) -> Option<String> {
     })
 }
 
-fn selection(config: &SessionConfig) -> crate::models::ClaudeSelection {
+pub(super) fn selection(config: &SessionConfig) -> crate::models::ClaudeSelection {
     crate::models::claude_selection(
         &config.manifest,
         config.model.as_deref(),
@@ -2028,6 +2020,25 @@ async fn write(stdin: &mut ChildStdin, v: &Value) -> std::io::Result<()> {
     stdin.flush().await
 }
 
+fn window_of(config: &SessionConfig) -> Option<u64> {
+    crate::models::claude_context_window(
+        &config.manifest,
+        running_model(config).as_deref(),
+        &config.model_options,
+    )
+}
+
+/// Asks Claude Code to change; the answers go to [`Live`].
+async fn ask(p: &mut Proc, requests: Vec<(String, Value)>) {
+    for (id, request) in requests {
+        let line = json!({ "type": "control_request", "request_id": id, "request": request });
+        if write(&mut p.stdin, &line).await.is_err() {
+            hang_up(p);
+            return;
+        }
+    }
+}
+
 /// The control requests the session sent and has no answer to yet, by request id.
 type Controls = HashMap<String, tokio::sync::oneshot::Sender<Result<Value, String>>>;
 
@@ -2062,12 +2073,10 @@ async fn run(
     let mut no_suggestion: std::collections::HashSet<TurnId> = Default::default();
     let mut tr = Translator::new(thread_id.clone());
     tr.goal = config.goal.clone();
-    tr.window = crate::models::claude_context_window(
-        &config.manifest,
-        running_model(&config).as_deref(),
-        &config.model_options,
-    );
+    let mut window = window_of(&config);
+    tr.window = window;
     tr.adopt_model = running_model(&config).is_none();
+    let mut live = Live::default();
     let mut proc: Option<Proc> = None;
     let mut controls: Controls = HashMap::new();
     let mut wanted_tools: Option<crate::tools::AgentTools> = None;
@@ -2112,10 +2121,61 @@ async fn run(
         };
 
     loop {
+        if live.settle(&mut config, tr.has_own_work(), tr.current_turn().is_some())
+            && let Some(p) = proc.take()
+        {
+            close(p).await;
+            tr.process_gone();
+        }
+        let mut wait = false;
+        if tr.current_turn().is_some() {
+            let requests = live.during_turn(&mut config);
+            if let Some(p) = proc.as_mut() {
+                ask(p, requests).await;
+            }
+        } else {
+            match live.between_turns(
+                &mut config,
+                proc.is_some(),
+                !queue.is_empty(),
+                tr.has_own_work(),
+            ) {
+                Next::Ready => {}
+                Next::Wait => wait = true,
+                Next::Write(requests) => {
+                    wait = true;
+                    if let Some(p) = proc.as_mut() {
+                        ask(p, requests).await;
+                    }
+                }
+                Next::Close => {
+                    if let Some(p) = proc.take() {
+                        close(p).await;
+                        tr.process_gone();
+                    }
+                    continue;
+                }
+            }
+        }
+        if window_of(&config) != window {
+            window = window_of(&config);
+            tr.window = window;
+        }
         // Start the next queued turn once the previous one finished.
         if tr.current_turn().is_none()
+            && !wait
             && let Some((turn_id, text)) = queue.pop_front()
         {
+            // T3 lets a turn nobody typed go on with what runs.
+            if live.blocked() && !no_suggestion.contains(&turn_id) {
+                send(SessionOutput::TurnFinished {
+                    turn_id,
+                    status: TurnStatus::Failed {
+                        message: super::claude_live::BLOCKED_TURN.into(),
+                    },
+                });
+                continue;
+            }
             // Claude Code reads its servers when it starts, so changed ones need a new process,
             // unless this one still has work of its own to finish (T3 #62509).
             if let Some(tools) = wanted_tools.take() {
@@ -2207,9 +2267,18 @@ async fn run(
                 None => std::future::pending().await,
             }
         };
+        let unanswered = live.deadline();
+        let timeout = async {
+            match unanswered {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
+            () = timeout => live.timed_out(),
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
+                Some(SessionInput::Settings { settings, reply }) => live.want(*settings, reply),
                 Some(SessionInput::Tools(tools)) => wanted_tools = Some(*tools),
                 Some(SessionInput::Turn { turn_id, text, suggest }) => {
                     if !suggest {
@@ -2316,7 +2385,13 @@ async fn run(
                     for action in tr.on_line(&line, now_ms()) {
                         match action {
                             Action::ControlReply { request_id, result } => {
-                                if let Some(reply) = controls.remove(&request_id) {
+                                if let Err(error) = &result
+                                    && live.answered(&request_id, false)
+                                {
+                                    tracing::warn!(%error, "claude code refused a settings change");
+                                } else if !live.answered(&request_id, true)
+                                    && let Some(reply) = controls.remove(&request_id)
+                                {
                                     let _ = reply.send(result);
                                 }
                             }

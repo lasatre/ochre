@@ -370,6 +370,9 @@ struct Inner {
     stops_asked: Mutex<HashMap<ThreadId, TurnId>>,
     /// The handoffs each started turn's prompt carries, recorded once the provider starts it.
     deliveries: Mutex<HashMap<TurnId, Vec<HandoffDeliveryRecord>>>,
+    /// Threads whose settings changed under a turn, by providers that read them at the start:
+    /// the next turn gets a new session.
+    outdated: Mutex<std::collections::HashSet<ThreadId>>,
     /// Turns whose session branches a native fork that has not reported a session yet, with the
     /// prompt they started with: a failure before then falls back to a portable fork.
     fork_starts: Mutex<HashMap<TurnId, (ThreadId, String)>>,
@@ -545,6 +548,7 @@ impl Ochre {
                 turn_spans: Mutex::new(HashMap::new()),
                 stops_asked: Mutex::new(HashMap::new()),
                 deliveries: Mutex::new(HashMap::new()),
+                outdated: Mutex::default(),
                 fork_starts: Mutex::new(HashMap::new()),
                 steers: Default::default(),
                 watch_stops: Default::default(),
@@ -1475,8 +1479,15 @@ impl Ochre {
                     let _ = tx.send(SessionInput::Stop);
                     sessions.remove(&thread_id);
                 }
+                if self.outdated().remove(&thread_id)
+                    && let Some(tx) = sessions.remove(&thread_id)
+                {
+                    let _ = tx.send(SessionInput::Stop);
+                    self.revoke_thread_token(&thread_id);
+                }
                 let tx = match sessions.get(&thread_id).filter(|tx| !tx.is_closed()) {
                     Some(tx) => {
+                        self.offer_settings(&thread_id, tx);
                         if let Some(tools) = self.changed_tools_for(&thread_id) {
                             let _ = tx.send(SessionInput::Tools(Box::new(tools)));
                         }
@@ -1558,7 +1569,23 @@ impl Ochre {
                     });
                 }
             }
+            Effect::ApplySettings { thread_id } => {
+                let Some(tx) = sessions.get(&thread_id) else {
+                    return;
+                };
+                if self.offer_settings(&thread_id, tx) {
+                    return;
+                }
+                if self.read(|s| s.open_turn(&thread_id).is_some()) {
+                    self.outdated().insert(thread_id);
+                    return;
+                }
+                let _ = tx.send(SessionInput::Stop);
+                sessions.remove(&thread_id);
+                self.revoke_thread_token(&thread_id);
+            }
             Effect::StopSession { thread_id } => {
+                self.outdated().remove(&thread_id);
                 if let Some(tx) = sessions.remove(&thread_id) {
                     let _ = tx.send(SessionInput::Stop);
                 }
@@ -1695,6 +1722,86 @@ impl Ochre {
     fn changed_tools_for(&self, thread_id: &ThreadId) -> Option<crate::tools::AgentTools> {
         let thread = self.read(|s| s.threads.get(thread_id).cloned())?;
         (thread.provider == ProviderKind::ClaudeCode).then(|| self.agent_tools(&thread))
+    }
+
+    fn outdated(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<ThreadId>> {
+        self.inner
+            .outdated
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The settings a live session can take over: Claude Code's only.
+    fn live_settings(&self, thread: &Thread) -> Option<Box<provider::SessionSettings>> {
+        (thread.provider == ProviderKind::ClaudeCode).then(|| {
+            Box::new(provider::SessionSettings {
+                model: thread.model.clone(),
+                model_options: thread.model_options.clone(),
+                manifest: self.model_manifest(),
+                permission_mode: thread.permission_mode,
+            })
+        })
+    }
+
+    /// Tells a live session what the thread shows; `false` when it needs a new one for that.
+    fn offer_settings(
+        &self,
+        thread_id: &ThreadId,
+        tx: &mpsc::UnboundedSender<SessionInput>,
+    ) -> bool {
+        let thread = self.read(|s| s.threads.get(thread_id).cloned());
+        let Some(settings) = thread.and_then(|t| self.live_settings(&t)) else {
+            return false;
+        };
+        tx.send(SessionInput::Settings {
+            settings,
+            reply: None,
+        })
+        .is_ok()
+    }
+
+    /// Has an idle Claude session take `mode` before the thread shows it: a stricter mode must
+    /// hold by then. Without a session the next one starts in it.
+    async fn hand_over_mode(
+        &self,
+        thread_id: &ThreadId,
+        mode: PermissionMode,
+    ) -> Result<(), OchreError> {
+        let Some((mut thread, false)) = self.read(|s| {
+            let thread = s.threads.get(thread_id)?.clone();
+            Some((thread, s.open_turn(thread_id).is_some()))
+        }) else {
+            // The command says what is wrong.
+            return Ok(());
+        };
+        if thread.permission_mode == mode || self.managed_policy().permission_denial(mode).is_some()
+        {
+            return Ok(());
+        }
+        thread.permission_mode = mode;
+        let Some(settings) = self.live_settings(&thread) else {
+            return Ok(());
+        };
+        let tx = self
+            .inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread_id)
+            .cloned();
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let Some(tx) = tx else {
+            return Ok(());
+        };
+        let asked = tx.send(SessionInput::Settings {
+            settings,
+            reply: Some(reply),
+        });
+        match (asked, answer.await) {
+            (Ok(()), Ok(Err(refused))) => Err(CommandError::Conflict(refused).into()),
+            // Taken over, or the session is gone.
+            _ => Ok(()),
+        }
     }
 
     fn start_session(
@@ -3469,7 +3576,10 @@ impl Ochre {
     /// message.
     pub async fn disconnect_session(&self, thread_id: &ThreadId) -> Result<(), OchreError> {
         if self.read(|s| s.open_turn(thread_id).is_some()) {
-            self.interrupt(thread_id).await?;
+            self.dispatch(Command::Interrupt {
+                thread_id: thread_id.clone(),
+            })
+            .await?;
         }
         self.stops_asked().remove(thread_id);
         let tx = self
@@ -3639,13 +3749,27 @@ impl Ochre {
         model_options: std::collections::BTreeMap<String, String>,
         permission_mode: PermissionMode,
     ) -> Result<(), OchreError> {
-        self.dispatch(Command::SetThreadSettings {
-            thread_id: thread_id.clone(),
-            model,
-            permission_mode,
-            model_options,
-        })
-        .await
+        self.hand_over_mode(thread_id, permission_mode).await?;
+        let set = self
+            .dispatch(Command::SetThreadSettings {
+                thread_id: thread_id.clone(),
+                model,
+                permission_mode,
+                model_options,
+            })
+            .await;
+        if set.is_err() {
+            // The session may have the mode the thread did not get.
+            let sessions = self
+                .inner
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(tx) = sessions.get(thread_id) {
+                self.offer_settings(thread_id, tx);
+            }
+        }
+        set
     }
 
     /// T3's "Implement": leaves plan mode for `mode` and asks the agent to carry out the plan
