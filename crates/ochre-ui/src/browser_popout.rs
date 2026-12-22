@@ -301,6 +301,42 @@ mod tests {
     }
 
     #[test]
+    fn a_page_nobody_sees_is_quiet() {
+        let mut state = crate::browser_ui::tests::state();
+        let tab = open_tab(&mut state);
+        let fake = state.browser.fake.clone().expect("fake");
+        let view = fake.view(0).expect("view");
+        let sound = || -> Vec<String> {
+            let calls = view.calls();
+            calls
+                .into_iter()
+                .filter(|c| c.starts_with("muted"))
+                .collect()
+        };
+        assert_eq!(sound(), ["muted true"], "quiet until it shows");
+        let show = |state: &crate::app::AppState| {
+            state.browser.shown.borrow_mut().insert(tab.clone());
+            state.browser_sync_visibility();
+        };
+        show(&state);
+        show(&state);
+        assert_eq!(sound(), ["muted true", "muted false"]);
+        state.browser_sync_visibility();
+        assert_eq!(sound().last().map(String::as_str), Some("muted true"));
+        // A tab muted by hand stays quiet when it shows again.
+        state.toggle_tab_muted(&tab);
+        show(&state);
+        assert_eq!(sound().len(), 3);
+        state.toggle_tab_muted(&tab);
+        show(&state);
+        assert_eq!(sound().last().map(String::as_str), Some("muted false"));
+        // In a window of its own it is seen.
+        state.browser_popout_toggle(&tab);
+        state.browser_sync_visibility();
+        assert_eq!(sound().len(), 4);
+    }
+
+    #[test]
     fn closing_a_tab_closes_its_window() {
         let mut state = crate::browser_ui::tests::state();
         let tab = open_tab(&mut state);

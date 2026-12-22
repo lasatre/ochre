@@ -552,14 +552,9 @@ impl AppState {
 
     /// T3's "Mute tab" / "Unmute tab".
     pub(crate) fn toggle_tab_muted(&mut self, id: &str) {
-        let muted = !self.browser.muted.contains(id);
-        if muted {
+        // `browser_sync_visibility` tells the page, which is quiet while hidden as well.
+        if !self.browser.muted.remove(id) {
             self.browser.muted.insert(id.to_owned());
-        } else {
-            self.browser.muted.remove(id);
-        }
-        if let Some(page) = self.browser.pages.get(id) {
-            page.view().set_muted(muted);
         }
     }
 
