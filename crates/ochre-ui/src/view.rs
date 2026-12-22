@@ -5159,7 +5159,7 @@ pub(crate) fn inline_refs(source: &str) -> (String, Vec<InlineRef>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn references_show_inline_as_their_label() {
         let (body, refs) = super::inline_refs(
@@ -5199,7 +5199,7 @@ mod tests {
     use ochre_core::{Item, ItemId, ItemKind, Turn, TurnId, TurnStatus};
     use ochre_wire::{ThreadSummary, ThreadView};
 
-    fn turn(status: TurnStatus) -> Turn {
+    pub(crate) fn turn(status: TurnStatus) -> Turn {
         Turn {
             id: TurnId::from("turn-1"),
             thread_id: ochre_core::ThreadId::from("thread-a"),
@@ -5226,7 +5226,7 @@ mod tests {
         }
     }
 
-    fn item(id: &str, at: i64, kind: ItemKind) -> Item {
+    pub(crate) fn item(id: &str, at: i64, kind: ItemKind) -> Item {
         Item {
             id: ItemId::from(id),
             thread_id: ochre_core::ThreadId::from("thread-a"),

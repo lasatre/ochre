@@ -819,6 +819,11 @@ impl ChipKind {
     }
 }
 
+/// A chip that carries context of its own, rather than a link in the text.
+pub(crate) fn is_context(id: &str) -> bool {
+    chip_kind(id).is_some_and(|kind| kind.context().is_some())
+}
+
 pub(crate) fn chip_kind(id: &str) -> Option<ChipKind> {
     if id.starts_with(REVIEW_ELEMENT) {
         ReviewComment::parse(id).map(ChipKind::Review)

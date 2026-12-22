@@ -172,7 +172,9 @@ pub(crate) enum Incoming {
     /// "Fork from this response" finished (its button's key).
     ForkFromTurnDone {
         key: String,
-        result: Result<(), String>,
+        /// The chat that was open, which the fork takes the place of.
+        from: Option<ThreadId>,
+        result: Result<ThreadId, String>,
     },
     /// A removed browser profile's folder could not be deleted (the profile's name).
     ProfileDataKept(String),
@@ -1868,8 +1870,8 @@ impl AppState {
                     self.copy_tick_done(key);
                     changed = true;
                 }
-                Incoming::ForkFromTurnDone { key, result } => {
-                    self.fork_from_turn_done(&key, result);
+                Incoming::ForkFromTurnDone { key, from, result } => {
+                    self.fork_from_turn_done(&key, from, result, tx);
                     changed = true;
                 }
                 Incoming::Usage { seq, result } => {
@@ -3388,6 +3390,7 @@ impl AppState {
             &commands,
             &slash_skills,
             self.side_chat_menu(),
+            token.starts_with('/') && self.fork_target().is_some(),
         );
         Some((range, entries))
     }
@@ -3439,7 +3442,9 @@ impl AppState {
             return;
         };
         let token_start = range.start;
-        if pick == crate::commands::Pick::Disabled {
+        if pick == crate::commands::Pick::Disabled
+            || (pick == crate::commands::Pick::Fork && !self.pick_fork())
+        {
             return;
         }
         // Edited in place, so chips already in the composer stay chips.
@@ -3485,6 +3490,7 @@ impl AppState {
             | crate::commands::Pick::File(_)
             | crate::commands::Pick::Thread(..)
             | crate::commands::Pick::PullRequest(..)
+            | crate::commands::Pick::Fork
             | crate::commands::Pick::Disabled => {}
         }
         tx.focus(self.ckey("composer"), false);
@@ -3880,9 +3886,11 @@ impl AppState {
             return;
         }
         // In a page: the host has been away too long for the message to wait. What starts more
-        // than one thing (several models, an approval's answer first) never waits.
-        let simple = self.cs().multi.is_none() && self.pending_approval().is_none();
-        if self.refuse_send(simple) {
+        // than one thing (several models, an approval's answer first) never waits, nor does a fork.
+        let simple = self.cs().multi.is_none()
+            && self.pending_approval().is_none()
+            && !crate::fork_command::is_command(&typed);
+        if self.refuse_send(simple) || self.send_is_fork(&typed) {
             return;
         }
         // T3: a message typed while an approval waits declines it, with the message as feedback.

@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use ochre_core::{ItemId, TurnId};
+use ochre_core::{ItemId, ThreadId, TurnId};
 use ochre_i18n::{jsx, t};
 use rune::{El, Icon, Tx, el, row, text};
 use rune_kit::Kit;
@@ -70,28 +70,33 @@ impl AppState {
     }
 
     /// T3's `onForkFromRun`: a new thread branching after the turn that wrote this response.
-    pub(crate) fn fork_from_turn(&mut self, turn_id: TurnId, key: String) {
-        let Some(thread_id) = self.selected.clone() else {
-            return;
-        };
+    pub(crate) fn fork_from_turn(&mut self, thread_id: ThreadId, turn_id: TurnId, key: String) {
         if !self.chat.forking.insert(key.clone()) {
             return;
         }
-        let client = self.client.clone();
+        let (client, from) = (self.client.clone(), self.selected.clone());
         self.spawn_message(async move {
             let result = client
                 .fork_thread(&thread_id, &turn_id, "")
                 .await
-                .map(|_| ())
                 .map_err(|error| crate::client_calls::engine_text(&error));
-            Incoming::ForkFromTurnDone { key, result }
+            Incoming::ForkFromTurnDone { key, from, result }
         });
     }
 
-    pub(crate) fn fork_from_turn_done(&mut self, key: &str, result: Result<(), String>) {
+    /// The fork opens, unless the user went elsewhere meanwhile.
+    pub(crate) fn fork_from_turn_done(
+        &mut self,
+        key: &str,
+        from: Option<ThreadId>,
+        result: Result<ThreadId, String>,
+        tx: &mut Tx,
+    ) {
         self.chat.forking.remove(key);
-        if let Err(error) = result {
-            self.error = Some(error);
+        match result {
+            Ok(fork) if from.is_some() && self.selected == from => self.select_thread(fork, tx),
+            Ok(_) => {}
+            Err(error) => self.error = Some(error),
         }
     }
 }
@@ -150,7 +155,9 @@ pub(crate) fn fork_button(state: &AppState, item_id: &ItemId, turn_id: &TurnId, 
         .hover(kit.c.hover)
         .opacity(if busy { 0.5 } else { 1.0 })
         .on_press(move |state: &mut AppState| {
-            state.fork_from_turn(turn_id.clone(), press_key.clone());
+            if let Some(thread) = state.selected.clone() {
+                state.fork_from_turn(thread, turn_id.clone(), press_key.clone());
+            }
         })
         .child(glyph(&icons::GIT_FORK, 15.0, kit.c.icon_muted))
 }

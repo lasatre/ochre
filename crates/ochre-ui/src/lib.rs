@@ -52,6 +52,7 @@ mod file_menus;
 mod files;
 mod find;
 mod folders;
+mod fork_command;
 mod fuzzy;
 mod git_actions;
 mod goal_ui;

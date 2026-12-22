@@ -22,6 +22,8 @@ pub(crate) enum Pick {
     Model,
     /// `/clear`: the next message starts a fresh session.
     Clear,
+    /// `/fork`: a new thread from the last reply.
+    Fork,
     /// A row that cannot run now (a side chat that is not available): picking it does nothing.
     Disabled,
     /// An `@` file or folder: a chip that sends as T3's file link.
@@ -122,6 +124,7 @@ fn describe(command: &str) -> String {
 
 /// The menu for `token` (`/…`, `$…` or `:…`). `at_start` is the token beginning the message; `rest`
 /// says whether anything else was typed (T3 offers `/compact` only alone).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn entries(
     token: &str,
     at_start: bool,
@@ -130,6 +133,7 @@ pub(crate) fn entries(
     commands: &[String],
     skills: &[(String, String)],
     side: Option<Option<Msg>>,
+    fork: bool,
 ) -> Vec<Entry> {
     let (kind, query) = token.split_at(1);
     let skill = |(name, description): &(String, String)| Entry {
@@ -180,6 +184,15 @@ pub(crate) fn entries(
                     });
                 }
             }
+            if fork {
+                all.push(Entry {
+                    name: "fork".into(),
+                    description: t!("Fork from the last response"),
+                    badge: None,
+                    pick: Pick::Fork,
+                    icon: None,
+                });
+            }
             if has_messages {
                 all.push(Entry {
                     name: "clear".into(),
@@ -202,7 +215,7 @@ pub(crate) fn entries(
             all.extend(
                 commands
                     .iter()
-                    .filter(|c| !matches!(c.as_str(), "model" | "clear" | "compact"))
+                    .filter(|c| !matches!(c.as_str(), "model" | "clear" | "compact" | "fork"))
                     .filter(|c| !skill_names.contains(&c.as_str()))
                     .map(|c| Entry {
                         name: c.clone(),
@@ -712,7 +725,7 @@ Terminal 1 line 2 now"
             "review-pr".to_owned(),
         ];
         let names = |t: &str, start, alone, msgs| -> Vec<String> {
-            entries(t, start, alone, msgs, &commands, &skills, None)
+            entries(t, start, alone, msgs, &commands, &skills, None, false)
                 .into_iter()
                 .map(|e| e.name)
                 .collect()
