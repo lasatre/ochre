@@ -25,6 +25,8 @@ pub mod agent_sessions_import;
 pub mod agent_tools;
 #[path = "antigravity.rs"]
 pub mod antigravity;
+#[path = "checkout_guard.rs"]
+mod checkout_guard;
 #[path = "cleanup.rs"]
 pub mod cleanup;
 #[path = "delegation.rs"]
@@ -215,10 +217,13 @@ fn pick_ref(
     scope: &RefScope,
     name: &str,
     create: bool,
-) -> Result<(RefSelection, Option<String>), ochre_git::WorktreeError> {
+    assert_idle: &dyn Fn(&std::path::Path) -> Result<(), String>,
+) -> Result<(RefSelection, Option<String>), String> {
+    let text = |e: ochre_git::WorktreeError| e.to_string();
     let path_string = |p: &std::path::Path| p.to_string_lossy().into_owned();
     if create {
-        let branch = ochre_git::create_ref(scope.cwd(), name)?;
+        assert_idle(scope.cwd())?;
+        let branch = ochre_git::create_ref(scope.cwd(), name).map_err(text)?;
         let worktree_path = scope.worktree.as_deref().map(path_string);
         return Ok((
             RefSelection {
@@ -228,7 +233,7 @@ fn pick_ref(
             None,
         ));
     }
-    let refs = ochre_git::list_refs(scope.cwd())?;
+    let refs = ochre_git::list_refs(scope.cwd()).map_err(text)?;
     let base = refs
         .iter()
         .find(|r| r.default && !r.remote)
@@ -256,7 +261,8 @@ fn pick_ref(
     let branch = if target.reuse {
         picked.name.clone()
     } else {
-        ochre_git::switch_ref(&target.checkout_cwd, &picked.name)?
+        assert_idle(&target.checkout_cwd)?;
+        ochre_git::switch_ref(&target.checkout_cwd, &picked.name).map_err(text)?
     };
     let worktree_path = target.next_worktree.as_deref().map(path_string);
     Ok((
@@ -2543,8 +2549,8 @@ impl Ochre {
     /// T3's branch pick (`selectBranch`) or "Create new ref" (`vcs.createRef`). A ref checked
     /// out in another worktree moves the thread there instead of checking out; the default
     /// branch picked from a worktree returns to the project folder; anything else is checked
-    /// out where the thread is. Refused while the thread works. For a draft (no thread), only
-    /// returns where the draft works afterwards.
+    /// out where the thread is. Refused while the thread, or another in that checkout, works.
+    /// For a draft (no thread), only returns where the draft works afterwards.
     pub async fn switch_ref(
         &self,
         project_id: &ProjectId,
@@ -2569,8 +2575,10 @@ impl Ochre {
         );
         let (selection, base) = tokio::task::spawn_blocking(move || {
             let scope = ochre.ref_scope(&project, thread.as_ref(), draft.as_deref())?;
-            pick_ref(&scope, &name, create)
-                .map_err(|e| OchreError::from(CommandError::Invalid(e.to_string())))
+            pick_ref(&scope, &name, create, &|cwd| {
+                ochre.assert_checkout_idle(cwd)
+            })
+            .map_err(|e| OchreError::from(CommandError::Invalid(e)))
         })
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))??;

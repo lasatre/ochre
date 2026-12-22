@@ -120,6 +120,20 @@ fn find_pr(
         .find(|p| p.head_ref == branch && base.is_none_or(|b| p.base_ref == b)))
 }
 
+/// Pull request `number` of the checkout's repository.
+pub(crate) fn pull_request(
+    env: &ForgeEnv,
+    cwd: &Path,
+    number: u64,
+) -> Result<Option<PullRequest>, String> {
+    let Some(target) = env.target(cwd) else {
+        return Ok(None);
+    };
+    env.forge_of(target.kind, cwd)
+        .pull_request(&target.host, &target.repo, number)
+        .map(Some)
+}
+
 pub use ochre_wire::source_control::publish_host;
 
 /// The checkout's status (T3's `vcs.refreshStatus`): `remote` also fetches the upstream (at
@@ -748,6 +762,11 @@ impl Ochre {
                     "Cannot create a feature branch because there are no changes to commit.",
                 ));
             }
+            // Before the model writes a message for nothing; again when it is time to switch.
+            let (ochre, c) = (self.clone(), cwd.clone());
+            blocking(move || ochre.assert_checkout_idle(&c))
+                .await
+                .map_err(|e| fail(Some(Phase::Branch), e))?;
             if message.is_none() {
                 phase(Phase::Branch, "Generating commit message...");
                 message = Some(
@@ -759,7 +778,9 @@ impl Ochre {
             let (subject, _, suggested) = message.clone().unwrap_or_default();
             let name = vcs::sanitize_feature_branch_name(suggested.as_deref().unwrap_or(&subject));
             let c = cwd.clone();
+            let ochre = self.clone();
             let created = blocking(move || {
+                ochre.assert_checkout_idle(&c).map_err(VcsError)?;
                 let name = vcs::resolve_feature_branch_name(&c, &name)?;
                 ochre_git::create_ref(&c, &name).map_err(|e| VcsError(e.to_string()))?;
                 Ok::<_, VcsError>(name)

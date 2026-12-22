@@ -764,6 +764,7 @@ impl Ochre {
             .is_some_and(|h| h.eq_ignore_ascii_case(&r.repository));
         let mut branch = local_branch_name(&detail.head_branch, same_repository, number);
         let refspec = detail.forge.fetch_refspec(number, &detail.head_branch);
+        let ochre = self.clone();
         tokio::task::spawn_blocking(move || {
             let remote = vcs::primary_remote(&root)
                 .map_err(|e| e.0)?
@@ -777,6 +778,7 @@ impl Ochre {
                 .map_err(|e| e.0)?;
             match mode {
                 CheckoutMode::Local => {
+                    ochre.assert_checkout_idle(&root)?;
                     vcs::checkout_branch_at(&root, &branch, &sha).map_err(|e| e.0)?;
                     Ok(Checkout {
                         branch,
