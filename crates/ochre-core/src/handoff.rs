@@ -246,8 +246,15 @@ pub fn handoff_budget(
         .min(usage_window.unwrap_or(u64::MAX));
     let native = usage.map_or(native_estimate, |u| u.used);
     let current = str_json_bytes(user_text);
-    // Small windows would otherwise reserve all of themselves for work.
-    let reserve = 16_000u64.max(window.div_ceil(4)).min(window.div_ceil(2));
+    // A session whose use is known keeps compacting on its own, so it needs room for one turn,
+    // not a quarter of its window (T3 #48610). Small windows would otherwise reserve all of
+    // themselves for work.
+    let share = if usage.is_none() {
+        window.div_ceil(4)
+    } else {
+        0
+    };
+    let reserve = 16_000u64.max(share).min(window.div_ceil(2));
     let room = window as i128 - native as i128 - current as i128 - reserve as i128;
     room.clamp(0, handoff_byte_cap(token_cap) as i128) as u64
 }

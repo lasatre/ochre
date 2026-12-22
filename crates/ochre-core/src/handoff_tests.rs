@@ -545,9 +545,15 @@ fn the_budget_follows_the_window_the_session_holds_and_the_cap() {
     let u = usage(80_000, Some(128_000));
     assert_eq!(
         handoff::handoff_budget(16_000, "hi", Some(&u), 0, None),
-        128_000 - 80_000 - 4 - 32_000
+        128_000 - 80_000 - 4 - 16_000
     );
-    // The reserve is a quarter of the window, at least 16k, at most half of it.
+    // T3 #48610: a session over three quarters full still takes a pending handoff.
+    let u = usage(160_000, Some(200_000));
+    assert_eq!(
+        handoff::handoff_budget(16_000, "hi", Some(&u), 0, None),
+        200_000 - 160_000 - 4 - 16_000
+    );
+    // The reserve is a quarter of the window when nothing is reported, at least 16k, at most half.
     let small = usage(0, Some(20_000));
     assert_eq!(
         handoff::handoff_budget(16_000, "", Some(&small), 0, None),
