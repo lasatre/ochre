@@ -33,6 +33,13 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .strip_prefix("Bearer ")
 }
 
+fn direct(headers: &HeaderMap) -> bool {
+    ochre_engine::access::came_directly(
+        headers.get(header::HOST).and_then(|v| v.to_str().ok()),
+        headers.keys().map(header::HeaderName::as_str),
+    )
+}
+
 fn cookie(headers: &HeaderMap) -> Option<&str> {
     headers
         .get_all(header::COOKIE)
@@ -43,10 +50,11 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
 }
 
 impl Host {
-    /// The owner's token, a paired session's bearer token, or its cookie.
+    /// The owner's token (only on the owner's own port, straight from this machine), a paired
+    /// session's bearer token, or its cookie.
     pub(crate) fn principal(&self, headers: &HeaderMap) -> Option<Principal> {
         let token = bearer(headers).or_else(|| cookie(headers))?;
-        if same(token, &self.token) {
+        if self.owner_token.as_deref().is_some_and(|t| same(token, t)) && direct(headers) {
             return Some(Principal {
                 scopes: Scopes::owner(),
                 session_id: None,
@@ -320,12 +328,12 @@ async fn environment(State(host): State<Host>) -> Response {
     .into_response()
 }
 
-/// The owner (`endpoint.json`'s token), from this machine: network exposure is decided where the
-/// process runs, not by a paired device (T3: "must be controlled where the server process is
-/// launched").
-fn local_owner(host: &Host, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Box<Response>> {
+/// The owner, whom [`Host::principal`] only knows on this machine: network exposure is decided
+/// where the process runs, not by a paired device (T3: "must be controlled where the server
+/// process is launched").
+fn local_owner(host: &Host, headers: &HeaderMap) -> Result<(), Box<Response>> {
     let p = host.principal(headers).ok_or_else(|| Box::new(denied()))?;
-    if p.session_id.is_some() || !peer.ip().is_loopback() {
+    if p.session_id.is_some() {
         return Err(Box::new(error(
             StatusCode::FORBIDDEN,
             WireError::new(
@@ -337,12 +345,8 @@ fn local_owner(host: &Host, peer: SocketAddr, headers: &HeaderMap) -> Result<(),
     Ok(())
 }
 
-async fn network_view(
-    State(host): State<Host>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Response {
-    match local_owner(&host, peer, &headers) {
+async fn network_view(State(host): State<Host>, headers: HeaderMap) -> Response {
+    match local_owner(&host, &headers) {
         Ok(()) => Json(host.ochre.reach().view()).into_response(),
         Err(r) => *r,
     }
@@ -350,11 +354,10 @@ async fn network_view(
 
 async fn network_change(
     State(host): State<Host>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(patch): Json<ochre_engine::reach::Patch>,
 ) -> Response {
-    if let Err(r) = local_owner(&host, peer, &headers) {
+    if let Err(r) = local_owner(&host, &headers) {
         return *r;
     }
     let reach = host.ochre.reach();

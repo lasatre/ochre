@@ -1,0 +1,234 @@
+#![expect(clippy::unwrap_used, reason = "tests")]
+//! The holes the 2026-12-22 remote-access review found, each kept shut by a test.
+
+use crate::{Scopes, Session, network_router, router};
+use ochre_engine::{Config, Ochre};
+use ochre_wire::{ClientMessage, Scope, ServerMessage, WireError};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::path::Path;
+use tokio::sync::mpsc;
+
+async fn engine() -> (ochre_testdir::TempDir, Ochre) {
+    let home = ochre_testdir::tempdir().unwrap();
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(home.path().join("no-such-claude")),
+        opencode_binary: Some(home.path().join("no-such-opencode")),
+        gh_binary: Some(home.path().join("no-such-gh")),
+        glab_binary: Some(home.path().join("no-such-glab")),
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    (home, ochre)
+}
+
+/// The owner's own port, as `endpoint.json` names it.
+async fn serve(ochre: &Ochre) -> u16 {
+    listen(router(ochre.clone(), "owner-token".into())).await
+}
+
+/// The port a tunnel, Tailscale and the network reach.
+async fn serve_network(ochre: &Ochre) -> u16 {
+    listen(network_router(ochre.clone(), None)).await
+}
+
+async fn listen(app: axum::Router) -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+    });
+    port
+}
+
+/// One raw request: status and everything after the status line.
+async fn http(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, String) {
+    let mut text = format!(
+        "{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        text.push_str(&format!("Host: 127.0.0.1:{port}\r\n"));
+    }
+    for (k, v) in headers {
+        text.push_str(&format!("{k}: {v}\r\n"));
+    }
+    text.push_str("\r\n");
+    text.push_str(body);
+    tokio::task::spawn_blocking(move || {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(text.as_bytes()).unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        let out = String::from_utf8_lossy(&out).into_owned();
+        (out[9..12].parse().unwrap(), out)
+    })
+    .await
+    .unwrap()
+}
+
+/// A proxy on this machine, as `cloudflared` and `tailscale serve` are: it dials `to` over
+/// loopback. `adds` replaces the client's `Host` line; empty passes the bytes on untouched, as a
+/// plain TCP forward does.
+fn proxy(to: u16, adds: &'static str) -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let mut buf = [0u8; 8192];
+            let n = client.read(&mut buf).unwrap();
+            let mut text = String::from_utf8_lossy(&buf[..n]).into_owned();
+            if !adds.is_empty() {
+                let at = text.find("Host: ").unwrap();
+                let end = at + text[at..].find("\r\n").unwrap();
+                text.replace_range(at..end, adds);
+            }
+            let mut host = std::net::TcpStream::connect(("127.0.0.1", to)).unwrap();
+            host.write_all(text.as_bytes()).unwrap();
+            let _ = std::io::copy(&mut host, &mut client);
+        }
+    });
+    port
+}
+
+const TUNNEL: &str =
+    "Host: x.trycloudflare.com\r\nCF-Connecting-IP: 203.0.113.9\r\nX-Forwarded-Proto: https";
+const SERVE: &str = "Host: desk.tail1.ts.net\r\nX-Forwarded-For: 100.64.0.7\r\nX-Forwarded-Proto: https\r\nTailscale-User-Login: a@b";
+
+struct Client {
+    session: Session,
+    rx: mpsc::Receiver<ServerMessage>,
+}
+
+/// A paired session holding exactly `scopes`.
+fn paired(ochre: &Ochre, scopes: &[Scope]) -> Client {
+    let (out, rx) = mpsc::channel(4096);
+    Client {
+        session: Session::new(
+            ochre.clone(),
+            Scopes::only(scopes.iter().copied()),
+            Some("s_test".into()),
+            out,
+        ),
+        rx,
+    }
+}
+
+async fn ask(c: &mut Client, method: &str, params: Value) -> Result<Value, WireError> {
+    c.session
+        .client_message(ClientMessage::Request {
+            id: 1,
+            method: method.into(),
+            params,
+            key: None,
+        })
+        .await;
+    loop {
+        if let ServerMessage::Response { result, error, .. } = c.rx.recv().await.unwrap() {
+            return match error {
+                Some(e) => Err(e),
+                None => Ok(result.unwrap_or(Value::Null)),
+            };
+        }
+    }
+}
+
+/// Answers every request on a loopback port with `body`; returns the port and the requests seen.
+fn victim(body: &'static str) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for s in listener.incoming() {
+            let mut s = s.unwrap();
+            let mut buf = [0u8; 8192];
+            let n = s.read(&mut buf).unwrap_or(0);
+            log.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (port, seen)
+}
+
+#[tokio::test]
+async fn sec_the_owner_token_opens_nothing_through_a_proxy_or_from_the_network() {
+    let (_home, ochre) = engine().await;
+    let (owner, network) = (serve(&ochre).await, serve_network(&ochre).await);
+    let token = [("Authorization", "Bearer owner-token")];
+    // The window, the CLI and the hooks: straight to the owner's own port.
+    let (status, body) = http(owner, "GET", "/api/auth/session", &token, "").await;
+    assert_eq!(status, 200);
+    assert!(body.contains("\"owner\":true"), "{body}");
+    // What a tunnel, Tailscale and the LAN reach does not know the token, whatever the request
+    // says about itself, and even when it comes straight from this machine.
+    for port in [
+        network,
+        proxy(network, TUNNEL),
+        proxy(network, SERVE),
+        proxy(network, ""),
+        // Somebody pointed a proxy at the owner's port (for a webhook, say).
+        proxy(owner, TUNNEL),
+        proxy(owner, SERVE),
+    ] {
+        for (method, path) in [
+            ("GET", "/api/auth/session"),
+            ("POST", "/api/ws-ticket"),
+            ("POST", "/api/auth/grants"),
+            ("GET", "/api/network"),
+            ("POST", "/api/network"),
+        ] {
+            let body = "{\"scopes\":[\"read\"]}";
+            let (status, answer) = http(port, method, path, &token, body).await;
+            assert_eq!(status, 401, "{path} {answer}");
+        }
+    }
+    // A ticket the token bought on the owner's port opens no socket on the other.
+    let (_, minted) = http(owner, "POST", "/api/ws-ticket", &token, "").await;
+    let ticket = minted.split("\"ticket\":\"").nth(1).unwrap();
+    let ticket = ticket.split('"').next().unwrap().to_owned();
+    let open = async |port: u16| {
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/rpc?ticket={ticket}"))
+            .await
+            .is_ok()
+    };
+    assert!(!open(network).await);
+    assert!(open(owner).await);
+}
+
+#[tokio::test]
+async fn sec_no_paired_session_reads_the_owner_token() {
+    let (home, ochre) = engine().await;
+    std::fs::write(
+        home.path().join("endpoint.json"),
+        json!({"port": 9, "token": "owner-token", "pid": 1}).to_string(),
+    )
+    .unwrap();
+    let mut c = paired(&ochre, &Scope::ALL);
+    let refused = ask(&mut c, "endpoint_info", json!({})).await.unwrap_err();
+    assert_eq!(refused.code, "forbidden");
+    let (out, rx) = mpsc::channel(8);
+    let session = Session::new(ochre.clone(), Scopes::owner(), None, out);
+    let mut window = Client { session, rx };
+    let told = ask(&mut window, "endpoint_info", json!({})).await.unwrap();
+    assert_eq!(told["token"], "owner-token");
+}

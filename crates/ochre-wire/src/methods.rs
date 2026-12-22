@@ -189,7 +189,7 @@ macro_rules! method_table {
             secret_set: SecretSetMethod(SecretSet) -> Empty, Admin;
             secret_remove: SecretRemove(SecretName) -> Empty, Admin;
             secret_copy: SecretCopyMethod(SecretCopy) -> Present, Admin;
-            endpoint_info: EndpointInfoMethod(Empty) -> Option<EndpointInfo>, Admin;
+            endpoint_info: EndpointInfoMethod(Empty) -> Option<EndpointInfo>, Owner;
             usage_summary: UsageSummaryMethod(Window) -> Summary, Operate;
             usage_limits_refresh: UsageLimitsRefresh(RefreshLimits) -> Empty, Operate;
             usage_access_requests: UsageAccessRequests(Empty) -> UsageRequests, Read;

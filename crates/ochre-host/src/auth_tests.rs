@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "tests")]
 
-use crate::{Scopes, Session, pairing_allowed, router};
+use crate::{Scopes, Session, network_router, pairing_allowed, router};
 use futures_util::StreamExt;
 use ochre_engine::{Config, Ochre};
 use ochre_wire::{ClientMessage, Scope, ServerMessage};
@@ -639,7 +639,7 @@ struct Net {
 /// loopback address (the only one a test machine surely has): 127.0.0.2.
 async fn served_net() -> Net {
     let s = served().await;
-    let app = router(s.ochre.clone(), "owner-token".into());
+    let app = network_router(s.ochre.clone(), None);
     let tools = s.ochre.reach().tools().with_addresses(|| {
         vec![ochre_engine::reach::Candidate {
             ip: "127.0.0.2".parse().unwrap(),
@@ -783,21 +783,18 @@ async fn a_chosen_address_that_is_gone_is_reported() {
 #[tokio::test]
 async fn network_settings_belong_to_the_owner_on_this_machine() {
     let net = served_net().await;
-    let port = status_until(&net.s.ochre, |s| s.host_port != 0)
+    let network = status_until(&net.s.ochre, |s| s.host_port != 0)
         .await
         .host_port;
-    let s = Served {
-        _home: ochre_testdir::tempdir().unwrap(),
-        ochre: net.s.ochre.clone(),
-        port,
-    };
+    let s = &net.s;
+    let port = s.port;
     assert_eq!(
         http(port, "GET", "/api/network", &[], None).await.status,
         401
     );
     // A paired device, even with every permission, does not change what the machine exposes.
-    let g = grant(&s, &["read", "operate", "files", "admin"]).await;
-    let paired = pair(&s, g["secret"].as_str().unwrap(), None).await;
+    let g = grant(s, &["read", "operate", "files", "admin"]).await;
+    let paired = pair(s, g["secret"].as_str().unwrap(), None).await;
     let token = bearer(&paired.body["token"]);
     let r = http(
         port,
@@ -809,7 +806,10 @@ async fn network_settings_belong_to_the_owner_on_this_machine() {
     .await;
     assert_eq!(r.status, 403, "{:?}", r.body);
     assert!(!net.s.ochre.reach().settings().network_access);
-    // The owner can.
+    // Nor does the owner's token, on the port the network reaches.
+    let r = http(network, "GET", "/api/network", &[OWNER], None).await;
+    assert_eq!(r.status, 401);
+    // The owner can, on its own port.
     let r = http(
         port,
         "POST",

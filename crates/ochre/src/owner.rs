@@ -37,7 +37,7 @@ pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
     ochre.start_keep_awake();
     // The host routes ride on MCP's loopback port and are also served on their own listeners
     // (loopback for Tailscale and the tunnel, and the private networks when the user turns Network
-    // access on); MCP and the hooks are never on those.
+    // access on); MCP, the hooks and the owner's token are never on those.
     let web = ochre_host::web::locate(
         WEB_DIR
             .get()
@@ -45,15 +45,14 @@ pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
             .or_else(|| std::env::var_os("OCHRE_WEB_DIR").map(Into::into)),
         &ochre.config().home,
     );
-    let host_router = ochre_host::router_with_web(
+    let routes = ochre_host::router_with_web(
         ochre.clone(),
         ochre_mcp::load_or_create_token(&config_home(&ochre))?,
-        web,
+        web.clone(),
     );
-    let routes = host_router.clone();
     let endpoint = ochre_mcp::serve_on_with(ochre.clone(), listener, move |_| routes).await?;
     tracing::info!(url = %endpoint.url(), "MCP listening");
-    ochre_host::network::start(&ochre, host_router);
+    ochre_host::network::start(&ochre, ochre_host::network_router(ochre.clone(), web));
     ochre.reach().start();
     Ok((ochre, lock))
 }

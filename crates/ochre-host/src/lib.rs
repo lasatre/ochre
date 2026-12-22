@@ -3,7 +3,7 @@
 //! beyond the tickets, the answers to keyed requests and each socket's [`Session`].
 //!
 //! Who may connect (docs/internals/04_environment-auth.md in T3): the owner's token from
-//! `endpoint.json` is the owner, with every scope. Anyone else pairs: a one-time link made by the
+//! `endpoint.json` is the owner, with every scope, on the owner's port only. Anyone else pairs: a one-time link made by the
 //! owner (or an admin session) is exchanged at `POST /api/auth/pair` for a scoped session token,
 //! also set as an HttpOnly cookie. Either credential mints a socket ticket at
 //! `POST /api/ws-ticket`, good once for 30 seconds, and `GET /rpc?ticket=...` upgrades with it, so
@@ -34,8 +34,9 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(crate) struct Host {
     ochre: Ochre,
-    /// `endpoint.json`'s token: the owner.
-    token: Arc<str>,
+    /// `endpoint.json`'s token, on the owner's own port alone. The listeners a tunnel, Tailscale
+    /// or the network reach have none, so there it opens nothing, whoever presents it.
+    owner_token: Option<Arc<str>>,
     tickets: Tickets,
     /// Failed pairing attempts, per client.
     throttle: Arc<throttle::Throttle>,
@@ -45,7 +46,8 @@ pub(crate) struct Host {
     web: Option<Arc<std::path::Path>>,
 }
 
-/// The routes to merge into the owner's server. The server must be started with
+/// The routes to merge into the owner's server, which listens on this machine's loopback for its
+/// window, CLI and agents; nothing may forward to it (see [`network_router`]). The server must be started with
 /// `into_make_service_with_connect_info::<SocketAddr>()` so pairing can see the peer.
 pub fn router(ochre: Ochre, token: String) -> Router {
     router_with_web(ochre, token, None)
@@ -54,9 +56,20 @@ pub fn router(ochre: Ochre, token: String) -> Router {
 /// [`router`] that also serves the browser client from `web` (a folder `dev/web-build.sh` made;
 /// see [`web::locate`]). Without one, `GET /` says this build has no browser client.
 pub fn router_with_web(ochre: Ochre, token: String, web: Option<std::path::PathBuf>) -> Router {
+    build(ochre, Some(token.into()), web)
+}
+
+/// The routes of the listeners other machines can reach ([`network::start`]), directly or through
+/// a proxy on this one: the same routes, for paired sessions only. Its tickets are its own, so one
+/// the owner's token bought on the owner's port opens nothing here.
+pub fn network_router(ochre: Ochre, web: Option<std::path::PathBuf>) -> Router {
+    build(ochre, None, web)
+}
+
+fn build(ochre: Ochre, owner_token: Option<Arc<str>>, web: Option<std::path::PathBuf>) -> Router {
     let host = Host {
         ochre,
-        token: token.into(),
+        owner_token,
         tickets: Tickets::default(),
         throttle: Arc::default(),
         answers: Arc::default(),
@@ -71,6 +84,8 @@ pub fn router_with_web(ochre: Ochre, token: String, web: Option<std::path::PathB
 
 #[cfg(test)]
 mod auth_tests;
+#[cfg(test)]
+mod sec_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

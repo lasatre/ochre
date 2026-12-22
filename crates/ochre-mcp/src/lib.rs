@@ -183,6 +183,18 @@ struct Ctx {
 }
 
 async fn post_mcp(AxState(ctx): AxState<Ctx>, headers: HeaderMap, body: String) -> Response {
+    // For programs on this machine: a proxy pointed at this port (for a webhook, say) does not
+    // open the agent surface to whoever reaches the proxy.
+    if !ochre_engine::access::came_directly(
+        headers.get(header::HOST).and_then(|v| v.to_str().ok()),
+        headers.keys().map(header::HeaderName::as_str),
+    ) {
+        return (
+            StatusCode::FORBIDDEN,
+            "MCP answers programs on this machine only, not through a proxy",
+        )
+            .into_response();
+    }
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -490,6 +502,33 @@ mod tests {
         .await
         .expect("open");
         (home, ochre)
+    }
+
+    #[tokio::test]
+    async fn a_proxy_pointed_at_the_port_does_not_open_mcp() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (_home, ochre) = throwaway().await;
+        let endpoint = super::serve(ochre, 0).await.expect("serve");
+        let (port, token) = (endpoint.port, endpoint.token.clone());
+        let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let ask = async |head: String| {
+            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("connect");
+            let text = format!(
+                "POST /mcp HTTP/1.1\r\n{head}Authorization: Bearer {token}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{ping}",
+                ping.len()
+            );
+            s.write_all(text.as_bytes()).await.expect("write");
+            let mut out = String::new();
+            s.read_to_string(&mut out).await.expect("read");
+            out[9..12].to_owned()
+        };
+        assert_eq!(ask(format!("Host: 127.0.0.1:{port}\r\n")).await, "200");
+        assert_eq!(ask(format!("Host: localhost:{port}\r\n")).await, "200");
+        assert_eq!(ask("Host: hooks.example.com\r\n".into()).await, "403");
+        let forwarded = format!("Host: 127.0.0.1:{port}\r\nX-Forwarded-For: 203.0.113.9\r\n");
+        assert_eq!(ask(forwarded).await, "403");
     }
 
     #[tokio::test]

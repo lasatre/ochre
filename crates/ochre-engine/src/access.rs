@@ -83,6 +83,36 @@ pub struct Access {
 /// server and proxies and access logs never see.
 pub use ochre_wire::pairing_url;
 
+/// Whether a request that reached the owner's own loopback port also came from this machine: not
+/// through a tunnel, `tailscale serve` or another proxy pointed at that port. Which listener
+/// accepted it is what makes it the owner's; this can only take that away, so nothing a client
+/// or a proxy writes in a header gains anything. A raw TCP forward leaves no trace to see here.
+pub fn came_directly<'a>(
+    host: Option<&str>,
+    mut header_names: impl Iterator<Item = &'a str>,
+) -> bool {
+    let local = host.is_some_and(|host| {
+        let name = match host.rsplit_once(':') {
+            Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+            _ => host,
+        };
+        name.eq_ignore_ascii_case("localhost")
+            // How a container on this machine names it.
+            || name.eq_ignore_ascii_case("host.docker.internal")
+            || name
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    local
+        && !header_names.any(|name| {
+            matches!(name, "forwarded" | "via" | "x-real-ip" | "true-client-ip")
+                || ["x-forwarded-", "cf-", "tailscale-"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+        })
+}
+
 fn hash(secret: &str) -> String {
     Sha256::digest(secret.as_bytes())
         .iter()
@@ -413,6 +443,38 @@ mod tests {
     fn link(a: &Access, now: Millis, scopes: &[Scope]) -> CreatedGrant {
         a.create_grant(now, &Scopes::owner(), Some("phone".into()), scopes)
             .unwrap()
+    }
+
+    #[test]
+    fn a_proxied_request_is_told_from_a_direct_one() {
+        let ask = |host: &str, names: &[&str]| came_directly(Some(host), names.iter().copied());
+        for host in [
+            "127.0.0.1:9",
+            "localhost:9",
+            "LOCALHOST",
+            "[::1]:9",
+            "127.0.0.2",
+        ] {
+            assert!(ask(host, &["host", "authorization"]), "{host}");
+        }
+        for host in [
+            "desk.tail1.ts.net",
+            "x.trycloudflare.com",
+            "192.168.1.5:9",
+            "",
+        ] {
+            assert!(!ask(host, &["host"]), "{host}");
+        }
+        for name in [
+            "x-forwarded-for",
+            "cf-ray",
+            "tailscale-user-login",
+            "via",
+            "forwarded",
+        ] {
+            assert!(!ask("127.0.0.1:9", &["host", name]), "{name}");
+        }
+        assert!(!came_directly(None, std::iter::empty()));
     }
 
     #[test]
