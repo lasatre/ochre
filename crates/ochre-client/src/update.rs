@@ -50,4 +50,6 @@ pub enum ClientUpdate {
     Connection(ConnectionState),
     /// The replica was replaced by a fresh snapshot: read everything again.
     Resync,
+    /// The slices were read after a connection came up (settings, key rules, themes, ...).
+    Slices,
 }

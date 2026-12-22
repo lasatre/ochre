@@ -67,6 +67,8 @@ pub(crate) struct Inner {
     replica: Mutex<Replica>,
     /// How many holders watch each thread.
     watches: Mutex<HashMap<ThreadId, usize>>,
+    /// What an earlier visit of this page kept ([`Client::restore`]).
+    restored: Mutex<crate::cache::Restored>,
     /// The slices read at connect and refreshed on a `Reread` (D6 of the plan, ADR-033).
     slices: Mutex<Arc<Slices>>,
     /// The key rules with the defaults merged in, built once per read of the slices.
@@ -164,6 +166,7 @@ impl Client {
             synced: watch::channel(false).0,
             replica: Mutex::default(),
             watches: Mutex::default(),
+            restored: Mutex::default(),
             slices: Mutex::default(),
             keybindings: Mutex::default(),
             themes: Mutex::default(),
@@ -445,7 +448,7 @@ impl Client {
         }
     }
 
-    fn keep(&self, slices: Slices) {
+    pub(crate) fn keep(&self, slices: Slices) {
         self.inner.catalog_asked.store(false, Ordering::Relaxed);
         self.inner
             .probing
@@ -859,16 +862,90 @@ impl Client {
             *count == 1
         };
         if first {
-            let since = self.replica(|r| r.thread_seqs.get(thread_id).copied());
+            let since = self
+                .replica(|r| r.thread_seqs.get(thread_id).copied())
+                .or_else(|| self.open_kept(thread_id));
             let _ = self.send(ClientMessage::SubscribeThread {
                 thread_id: thread_id.clone(),
                 since,
             });
+            self.settle_kept(thread_id);
         }
         ThreadWatch {
             client: self.clone(),
             thread_id: thread_id.clone(),
         }
+    }
+
+    pub(crate) fn restored(&self) -> std::sync::MutexGuard<'_, crate::cache::Restored> {
+        self.inner.restored()
+    }
+
+    /// Shows a thread from the kept copy until the host has sent what followed: the seq the
+    /// copy is current to, or `None` without a copy (or without the thread).
+    fn open_kept(&self, thread_id: &ThreadId) -> Option<u64> {
+        let summary = self.summary(thread_id)?;
+        let mut restored = self.restored();
+        let (seq, mut view) = restored.threads.get(thread_id).cloned()?;
+        restored.behind.insert(thread_id.clone(), seq);
+        // The lists may be newer than the copy of the thread.
+        view.summary = summary;
+        self.inner
+            .replica_mut()
+            .apply(&ServerMessage::ThreadSnapshot {
+                seq,
+                thread: Box::new(view),
+            });
+        Some(seq)
+    }
+
+    /// Once the host has answered after a kept thread's subscription, everything it missed has
+    /// arrived (the host says nothing when that is nothing), so the thread follows the lists.
+    fn settle_kept(&self, thread_id: &ThreadId) {
+        if !self.connection().is_connected() || !self.restored().behind.contains_key(thread_id) {
+            return;
+        }
+        let (client, id) = (self.clone(), thread_id.clone());
+        self.spawn(async move {
+            if client
+                .call::<ochre_wire::method::Ping>(ochre_wire::Empty {})
+                .await
+                .is_ok()
+            {
+                let mut restored = client.restored();
+                restored.behind.remove(&id);
+                restored.threads.remove(&id);
+            }
+        });
+    }
+
+    /// The home this client is live with: connected, and its lists are the host's.
+    pub(crate) fn live_home(&self) -> Option<String> {
+        if !self.connection().is_connected() || !self.replica(|r| r.synchronized) {
+            return None;
+        }
+        match self.inner.hello.borrow().as_deref() {
+            Some(ServerMessage::Hello { home_id, .. }) => Some(home_id.clone()),
+            _ => None,
+        }
+    }
+
+    /// The watched threads whose history is here and current.
+    pub(crate) fn held_threads(&self) -> Vec<(ThreadId, ThreadView)> {
+        let watched: Vec<ThreadId> = self
+            .inner
+            .watches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        let restored = self.restored();
+        watched
+            .into_iter()
+            .filter(|id| !restored.behind.contains_key(id))
+            .filter_map(|id| self.thread(&id).map(|view| (id, view)))
+            .collect()
     }
 
     /// Resolves once the replica holds the thread's history, that is, once its snapshot (or a
@@ -1001,6 +1078,7 @@ impl Drop for ThreadWatch {
             let _ = self.client.send(ClientMessage::UnsubscribeThread {
                 thread_id: self.thread_id.clone(),
             });
+            self.client.restored().behind.remove(&self.thread_id);
             self.client
                 .inner
                 .replica
@@ -1024,6 +1102,14 @@ impl Drop for Waiting<'_> {
 }
 
 impl Inner {
+    fn restored(&self) -> std::sync::MutexGuard<'_, crate::cache::Restored> {
+        self.restored.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn replica_mut(&self) -> std::sync::MutexGuard<'_, Replica> {
+        self.replica.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn keyed(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Keyed>> {
         self.keyed.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1186,13 +1272,25 @@ impl Inner {
             return;
         };
         // Seqs only compare within one data folder.
-        let same = match previous {
-            Some(ServerMessage::Hello {
-                home_id: before, ..
-            }) => before == after,
+        let kept_home = self.restored().home_id.take();
+        let same = match (previous, kept_home) {
+            (
+                Some(ServerMessage::Hello {
+                    home_id: before, ..
+                }),
+                _,
+            ) => before == after,
+            (_, Some(kept)) if kept != *after => {
+                // Another Ochre answers where the kept lists came from: they are not its lists.
+                *self.restored() = Default::default();
+                *self.replica_mut() = Replica::default();
+                self.announce(ClientUpdate::Resync);
+                false
+            }
             _ => true,
         };
         let (since, thread_since) = {
+            let behind = self.restored().behind.clone();
             let replica = self.replica.lock().unwrap_or_else(|e| e.into_inner());
             let since = (same && replica.seq > 0).then_some(replica.seq);
             let watched: Vec<(ThreadId, Option<u64>)> = self
@@ -1202,9 +1300,10 @@ impl Inner {
                 .keys()
                 .map(|id| {
                     // Live events of a watched thread arrive with the shell's, so the thread is
-                    // as current as the shell cursor.
+                    // as current as the shell cursor, unless it came from a kept copy.
                     let held = replica.thread_seqs.contains_key(id);
-                    (id.clone(), since.filter(|_| held))
+                    let at = behind.get(id).copied().or(since);
+                    (id.clone(), at.filter(|_| held && since.is_some()))
                 })
                 .collect();
             (since, watched)
@@ -1220,6 +1319,10 @@ impl Inner {
         let client = Client {
             inner: self.clone(),
         };
+        let behind: Vec<ThreadId> = self.restored().behind.keys().cloned().collect();
+        for thread_id in &behind {
+            client.settle_kept(thread_id);
+        }
         client.claim_again();
         let topics: Vec<String> = self
             .topics
@@ -1239,6 +1342,7 @@ impl Inner {
         self.spawner.spawn(async move {
             // What the host holds besides the log may have changed while the socket was down.
             client.refresh_slices().await;
+            client.inner.announce(ClientUpdate::Slices);
             if preview
                 && let Ok(view) = client
                     .call::<ochre_wire::method::PreviewTabsRead>(Default::default())

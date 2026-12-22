@@ -3,6 +3,7 @@
 //! dependency, so the browser build links it. It also keeps a replica of the host's state, so
 //! reads of projects, threads and watched threads need no request.
 
+pub mod cache;
 mod client;
 mod host;
 mod host_files;

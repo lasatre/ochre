@@ -913,6 +913,7 @@ pub(crate) fn incoming(update: ochre_client::ClientUpdate) -> Option<Incoming> {
         ochre_client::ClientUpdate::Terminal { .. }
         | ochre_client::ClientUpdate::TerminalFailed(_)
         | ochre_client::ClientUpdate::HostJob { .. }
+        | ochre_client::ClientUpdate::Slices
         | ochre_client::ClientUpdate::Topic { .. } => return None,
     })
 }
