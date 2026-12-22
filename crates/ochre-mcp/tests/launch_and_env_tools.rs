@@ -181,6 +181,39 @@ async fn thread_launch_follows_t3s_arguments_and_reports_a_link() {
     let again = ok(call(&e.ochre, "thread_launch", &args).await);
     assert_eq!(again["thread_id"], out["thread_id"]);
     assert_eq!(e.ochre.read(|s| s.threads.len()), 1);
+    // `thread_list` finds it by the key without launching (T3 #57518).
+    let ids = |args: Value, caller: Caller| {
+        let ochre = e.ochre.clone();
+        async move {
+            let out = ok(call_as(&ochre, "thread_list", &args, &caller).await);
+            out["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["thread_id"].clone())
+                .collect::<Vec<_>>()
+        }
+    };
+    call(
+        &e.ochre,
+        "thread_launch",
+        &json!({ "project_id": e.project, "title": "other", "client_request_id": "other" }),
+    )
+    .await
+    .unwrap();
+    let go = json!({ "all_projects": true, "client_request_id": "go" });
+    assert_eq!(
+        ids(go.clone(), Caller::Outside).await,
+        [out["thread_id"].clone()]
+    );
+    // Not another caller's launch, an unknown key, or another project's threads.
+    assert!(ids(go, Caller::Thread(thread.clone())).await.is_empty());
+    for args in [
+        json!({ "all_projects": true, "client_request_id": "never" }),
+        json!({ "project_id": "nothing", "client_request_id": "go" }),
+    ] {
+        assert!(ids(args, Caller::Outside).await.is_empty());
+    }
     // Plan mode is the interaction mode.
     let plan = ok(call(
         &e.ochre,

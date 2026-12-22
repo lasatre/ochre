@@ -341,11 +341,12 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_list",
-            "List threads newest first, in one project or with `all_projects`. Page with `cursor`.",
+            "Newest first by project or `all_projects`. Page with `cursor`. `client_request_id` finds only your launch. A miss may still be in flight.",
             true,
             json!({
                 "project_id": { "type": "string" },
                 "all_projects": { "type": "boolean", "description": "Every project, not just one." },
+                "client_request_id": { "type": "string", "maxLength": 256 },
                 "include_archived": { "type": "boolean" },
                 "statuses": { "type": "array", "items": { "type": "string", "enum": ["idle", "running", "waiting-on-request"] }, "maxItems": 10 },
                 "title_contains": { "type": "string", "maxLength": 256 },
@@ -359,7 +360,7 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_launch",
-            "Create a top-level thread in its workspace before starting. Task in `message`. Omit `project_id`, model and modes to inherit yours (outside a thread, pass `project_id` or `scratch`); modes cannot exceed yours. On error or lost reply, reuse `client_request_id`. Follow it with `thread_read` or `thread_wait`. Mention it with its `link`.",
+            "Create a top-level thread in its workspace before starting. Task in `message`. Omit `project_id`, model and modes to inherit yours (outside a thread, pass `project_id` or `scratch`); modes cannot exceed yours. Reuse `client_request_id` to retry or check via `thread_list`. Follow it with `thread_read` or `thread_wait`. Mention it with its `link`.",
             false,
             json!({
                 "project_id": { "type": "string" },
@@ -3003,10 +3004,20 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         .collect()
                 });
             let title = args["title_contains"].as_str().map(str::to_lowercase);
+            // The thread of the caller's own `thread_launch` with this key, `None` when unknown.
+            let launched = args["client_request_id"].as_str().map(|_| {
+                replayed(args, "thread_launch")
+                    .and_then(|v| v["thread_id"].as_str().map(str::to_owned))
+            });
             let now = now_ms();
             let threads: Vec<_> = ochre
                 .list_threads(project.as_ref(), include)
                 .into_iter()
+                .filter(|t| {
+                    launched
+                        .as_ref()
+                        .is_none_or(|id| id.as_deref() == Some(t.thread.id.as_str()))
+                })
                 .filter(|t| {
                     let activity = serde_json::to_value(t.activity)
                         .ok()
