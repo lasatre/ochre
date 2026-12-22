@@ -3261,10 +3261,19 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "thread_send" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let message = args["message"].as_str().unwrap_or("");
+            // The key alone names the send, so a retry under it would drop a different message
+            // unseen.
+            let asked = json!([thread, message, args["attachments"]]);
             if let Some(done) = replayed(args, "thread_send") {
+                if replayed(args, "thread_send_message").is_some_and(|sent| sent != asked) {
+                    return Err(ToolError(format!(
+                        "client_request_id {} was already used for a different message, so this message was not sent. Use a new client_request_id.",
+                        args["client_request_id"].as_str().unwrap_or_default()
+                    )));
+                }
                 return Ok(done);
             }
-            let message = args["message"].as_str().unwrap_or("");
             if message.chars().count() > 120_000 {
                 return Err(ToolError("`message` is at most 120000 characters.".into()));
             }
@@ -3285,7 +3294,11 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             };
             let schema = args.get("output_schema").filter(|v| v.is_object()).cloned();
             let sent = ochre
-                .send_in_mode(
+                .send_from(
+                    args["current_thread_id"]
+                        .as_str()
+                        .map(ThreadId::from)
+                        .as_ref(),
                     &thread,
                     &text,
                     mode,
@@ -3304,6 +3317,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             if let Some(task) = sent.task_id {
                 out["task_id"] = json!(task);
             }
+            remember(args, "thread_send_message", &asked);
             remember(args, "thread_send", &out);
             out
         }
@@ -3410,11 +3424,25 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "thread_wait" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
-            let timeout_ms = args["timeout_ms"]
-                .as_f64()
-                .unwrap_or(ochre_engine::thread_run::DEFAULT_WAIT_MS as f64)
-                .clamp(1.0, ochre_engine::thread_run::MAX_THREAD_WAIT_MS as f64)
-                as u64;
+            let (default, max) = (
+                ochre_engine::thread_run::DEFAULT_WAIT_MS,
+                ochre_engine::thread_run::MAX_THREAD_WAIT_MS,
+            );
+            let timeout_ms = match args["timeout_ms"].as_f64() {
+                None => default,
+                Some(ms) if ms >= 1.0 && ms <= max as f64 => ms as u64,
+                // Cut short in silence, a wait looks like a thread that did not finish.
+                Some(ms) if ms > max as f64 => {
+                    return Err(ToolError(format!(
+                        "timeout_ms ({ms}) exceeds the {max} ms maximum for thread_wait. Pass timeout_ms <= {max} (default {default}) and call again on timeout."
+                    )));
+                }
+                Some(ms) => {
+                    return Err(ToolError(format!(
+                        "timeout_ms ({ms}) must be between 1 and {max} ms for thread_wait (default {default})."
+                    )));
+                }
+            };
             let waited = ochre
                 .wait_run(
                     &thread,

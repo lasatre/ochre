@@ -246,7 +246,7 @@ async fn thread_read_pages_by_position_newest_first() {
 }
 
 #[tokio::test]
-async fn thread_wait_takes_a_run_clamps_the_timeout_and_reports_the_outcome() {
+async fn thread_wait_takes_a_run_refuses_a_long_timeout_and_reports_the_outcome() {
     let e = env().await;
     let idle = e
         .thread("idle", json!({}), &[("a", "completed", false)])
@@ -263,6 +263,20 @@ async fn thread_wait_takes_a_run_clamps_the_timeout_and_reports_the_outcome() {
     )
     .await);
     assert_eq!(named["run_id"], "idle-a");
+    for (ms, why) in [
+        (60_000, "exceeds the 45000 ms maximum for thread_wait"),
+        (0, "must be between 1 and 45000 ms"),
+    ] {
+        let refused = call(
+            &e.ochre,
+            "thread_wait",
+            &json!({ "thread_id": idle, "timeout_ms": ms }),
+        )
+        .await
+        .unwrap_err()
+        .0;
+        assert!(refused.contains(why), "{refused}");
+    }
     assert!(
         call(
             &e.ochre,
@@ -815,20 +829,24 @@ async fn a_launched_thread_wakes_its_caller_when_it_ends() {
     .await);
     let child = ThreadId::from(started["thread_id"].as_str().unwrap());
     ok(call(&e.ochre, "thread_interrupt", &json!({ "thread_id": child })).await);
-    let mut woke = None;
+    // The caller is still in its turn, so the notice joins it.
+    let mut text = None;
     for _ in 0..200 {
-        woke = e.ochre.read(|s| {
-            s.turns_of(&me)
-                .find_map(|t| t.notification.clone().map(|n| (t.id.clone(), n)))
+        text = e.ochre.read(|s| {
+            s.items_of(&me).find_map(|i| match &i.kind {
+                ItemKind::UserMessage { text } if text.starts_with("The thread you launched") => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
         });
-        if woke.is_some() {
+        if text.is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let (turn, notification) = woke.expect("a wake for the caller");
-    assert_eq!(notification.summary, "Launched thread interrupted");
-    let text = e.ochre.turn_message(&turn).unwrap();
+    let text = text.expect("a notice for the caller");
+    assert_eq!(e.ochre.read(|s| s.turns_of(&me).count()), 1);
     assert!(
         text.contains(&format!(
             "ended: interrupted. Read it with thread_read thread_id {child}"
@@ -870,4 +888,57 @@ async fn a_thread_list_page_stays_under_the_output_limit_and_resumes_where_it_st
     };
     assert!(ids(&first).iter().all(|id| !ids(&second).contains(id)));
     assert_eq!(first["total"], second["total"]);
+}
+
+#[tokio::test]
+async fn a_send_retry_key_is_not_reused_for_another_message() {
+    let e = env().await;
+    let (thread, _) = e.hang(None).await;
+    let (other, _) = e.hang(None).await;
+    let send = |thread: &ThreadId, message: &str| json!({ "thread_id": thread, "message": message, "mode": "queue", "client_request_id": "k1" });
+    let first = ok(call(&e.ochre, "thread_send", &send(&thread, "one")).await);
+    let again = ok(call(&e.ochre, "thread_send", &send(&thread, "one")).await);
+    assert_eq!(
+        first["run_id"], again["run_id"],
+        "a retry is not sent twice"
+    );
+    for args in [send(&thread, "two"), send(&other, "one")] {
+        let refused = call(&e.ochre, "thread_send", &args).await.unwrap_err().0;
+        assert!(
+            refused.contains("client_request_id k1 was already used for a different message, so this message was not sent."),
+            "{refused}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_agents_messages_keep_their_order_and_a_long_queue_goes_first() {
+    let e = env().await;
+    let (target, running) = e.hang(None).await;
+    let (sender, _) = e.hang(None).await;
+    let send = async |message: &str, extra: Value| {
+        let mut args = json!({ "thread_id": target, "message": message });
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        let sent = call_as(
+            &e.ochre,
+            "thread_send",
+            &args,
+            &Caller::Thread(sender.clone()),
+        )
+        .await;
+        ok(sent)["delivery"].clone()
+    };
+    // One explicitly queued as a later turn holds nothing back.
+    assert_eq!(
+        send("a turn of its own", json!({ "mode": "queue" })).await,
+        "queued"
+    );
+    assert_eq!(send("now", json!({})).await, "steered");
+    // One that had to wait does: the next would overtake it.
+    let schema = json!({ "output_schema": { "type": "object" } });
+    assert_eq!(send("first", schema).await, "queued");
+    assert_eq!(send("second", json!({})).await, "queued");
+    assert_eq!(e.status(&running), TurnStatus::Running);
 }
