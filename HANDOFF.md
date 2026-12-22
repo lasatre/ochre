@@ -1274,7 +1274,7 @@ because the Labs switch and store live on main (`feat` small batch 2): after mer
   writer model setting as before.
 - (Done since, see "Gaps batch F".) Live command output deltas are not shown (the row gets the whole output when the command ends).
 
-## Codex gaps (branch `feat/codex-gaps`, stacked on `fix/r4`, 2026-12-22)
+## Codex gaps (branch `feat/codex-gaps`, on `integrate/dec-22`, 2026-12-22)
 Closes what the R4 section lists as still open for Codex. Tests drive `ochre-fake-codex` end to end (`ochre-engine/tests/codex.rs`); nothing has run against a real Codex.
 
 **Subagents.**
@@ -1296,7 +1296,7 @@ Closes what the R4 section lists as still open for Codex. Tests drive `ochre-fak
 
 **Fast-tier prices.** Older Codex logs name no service tier. For those requests Usage takes the tier Ochre asked for (`Turn.selection`, matched by the native turn id and the model). The scan cache is version 4: Codex logs are read once more. Not ported from T3's usage reader: `sample` requests recorded by the app.
 
-**UI.** The goal banner shows tokens, limit and time. Labs names Codex again and has Background compaction. An approval card names the subagent that asks. A notice of Ochre's written into a running turn is an `ItemKind::NoticeMessage`, shown like the news that starts a turn; if the agent never read it, it goes on as a message with its notification, as before. An Ochre older than this branch cannot read a database with the new item kinds.
+**UI.** The goal banner shows tokens, limit and time. Labs has Background compaction. An approval card names the subagent that asks. A notice of Ochre's written into a running turn is an `ItemKind::NoticeMessage`, shown like the news that starts a turn; if the agent never read it, it goes on as a message with its notification, as before. An Ochre older than this branch cannot read a database with the new item kinds.
 
 **Not built, needs a ChatGPT account:** reset credits, pooled accounts, T3's managed sign-in. **Not built otherwise:** `/feedback`, T3's "Always allow in this project" for its own MCP tools, retrying a turn after `serverOverloaded`.
 
@@ -2524,7 +2524,7 @@ The survey's R4 rows and the Codex work notes had skipped. Tests: `ochre-core/sr
 - `Command::WakeParent` sends the result and notes it as handed over in one commit. A wake whose agent never started is sent again after 5 and 30 s, not when the folder is gone (Resume sends that turn) or the provider is off. At start-up, and when the event channel overflowed, `sweep_tasks` hands over what ended in the last 24 hours and was missed.
 - `steers.rs` knows who wrote into a running turn. A session reports steers its agent never read (`SessionOutput::SteersUnread`, ahead of `TurnFinished`; with `ended: None` when the steer crossed with the end of its turn, which every provider reports and which used to lose the message). After a normal end or a restart by `thread_send`, the message moves to a turn of its own ahead of the queue. Stop drops a person's steer, as before, and tells an agent that sent one. Ochre's own notices are kept, held, after a Stop or a crash. A steer in a turn that broke stays in the transcript (the R1 rule).
 - Codex (T3 95b847df7): it can take a steer and drop it, so only its recorded user message (`clientUserMessageId`, Codex 0.166 and later) proves a read. Ochre sends an unproven steer again only after this Codex has echoed a name at least once; otherwise it would risk sending it twice. A refused steer is always sent again. Unlike T3 the restart prompt does not carry the steers: they are the next turn.
-- Launch notices join the caller's running turn; pull request news does so only while a goal keeps the turn going. As steers they show as plain messages, not as T3's notice row: `ochre-ui` has no row for a notice inside a turn. An engine restart before the agent read one loses it.
+- Launch notices join the caller's running turn; pull request news does so only while a goal keeps the turn going. As steers they show as a notice row of their own (`ItemKind::NoticeMessage`). An engine restart before the agent read one loses it.
 
 **Scheduled runs in a fresh session.** A queued one is marked with its `NewSession` item (`Command::QueueFreshRun`), goes on after the run before it failed (not after a usage limit or a Stop), and now really starts a fresh session; before, a queued one continued the old conversation.
 
@@ -2535,10 +2535,7 @@ The survey's R4 rows and the Codex work notes had skipped. Tests: `ochre-core/sr
 **Different from T3:** whose queued message an agent's automatic one waits behind is in memory, so after a restart only the five-minute rule holds. An unread steer that waits for a user stop is not offered for resending in the UI. The settle asked for by an agent is checked and applied in two steps, a moment apart. T3's note that Stop also stopped delegated tasks (`stoppedDelegatedTasksNote`) is not ported.
 
 **Codex notes corrected** (each was already done): Codex goals, MCP apps, prompt suggestions, the setup card, triage, `codex exec` text, live command output. Built now: unread steers, and a goal's tokens, token limit and time on `ProviderGoal`, which clients get with the thread.
-**Codex, still open:**
-- Small, in `ochre-ui`: the goal banner should show the counters (T3's `presentProviderGoal`: "61k / 200k tokens", the time from a minute on), and Labs' "Suggest next prompt" should use T3's text again, Codex named (`settings_view.rs`).
-- Larger: importing Codex's own sessions (T3's `AgentSessionScanner`/`AgentSessionImporter` read its rollout files; needs a source column on Welcome and in Settings); approvals and questions of a Codex subagent, which are still refused; a subagent that outlives its parent's turn; async questions; MCP OAuth sign-in notices; background terminals; background compaction (Labs, #52992); Fast-tier prices in Usage from the tier a thread ran on.
-- Needs a ChatGPT account to test, so not built: reset credits, pooled accounts, T3's managed sign-in.
+**Codex, still open:** the rest of this list is built, see "Codex gaps". Left: reset credits, pooled accounts and T3's managed sign-in, which need a ChatGPT account to test.
 
 ## Model list download (branch `feat/model-manifest`, 2026-12-22)
 T3's `ModelManifest.ts`: `model_manifest.rs` (decoder, home copy, download), `model_refresh.rs` (when), `models.rs` (what the picker and the command line make of it).
