@@ -71,8 +71,6 @@ pub(crate) struct PastedKeys {
     queued: HashMap<String, Option<Place>>,
     details: Option<Details>,
     adding: Option<Adding>,
-    /// Ctrl+Shift+V: the paste on its way goes in as it is.
-    plain: bool,
 }
 
 /// `name_edited`, `value` and `name` are the dialog's; the popover's is `name`.
@@ -121,8 +119,19 @@ impl AppState {
 
     /// Ctrl+Shift+V: pastes without looking for keys.
     pub(crate) fn paste_as_is(&mut self, tx: &mut Tx) {
-        self.keys.plain = true;
-        tx.request_paste();
+        let pane = self.subject_pane();
+        tx.read_clipboard(move |state: &mut AppState, content, _| {
+            state.as_pane(&pane, |state| state.paste_text(content));
+        });
+    }
+
+    fn paste_text(&mut self, content: &rune::ClipboardContent) {
+        if content.text().is_empty() {
+            self.composer_paste(content);
+            return;
+        }
+        self.cs_mut().edit.insert(content.text());
+        self.composer_changed();
     }
 
     /// Takes the keys out of a paste into the composer, or (`answer`) into a question's answer.
@@ -133,10 +142,7 @@ impl AppState {
         answer: bool,
         tx: &mut Tx,
     ) -> bool {
-        if std::mem::take(&mut self.keys.plain)
-            || content.image().is_some()
-            || !content.files().is_empty()
-        {
+        if content.image().is_some() || !content.files().is_empty() {
             return false;
         }
         #[cfg(target_arch = "wasm32")]
@@ -1116,10 +1122,10 @@ mod tests {
         state.paste_key_plain(id);
         assert_eq!(state.cs().edit.text, format!("here: export T={key}"));
         assert!(names(&state).is_empty());
-        // Ctrl+Shift+V leaves the paste to the field, once.
-        state.keys.plain = true;
-        assert!(!paste(&mut state, key));
-        assert!(paste(&mut state, key));
+        // Ctrl+Shift+V does not look for keys.
+        state.cs_mut().edit.replace_text("");
+        state.paste_text(&ClipboardContent::new(key.as_str()));
+        assert!(state.cs().edit.text == *key && names(&state).is_empty());
     }
 
     #[test]
