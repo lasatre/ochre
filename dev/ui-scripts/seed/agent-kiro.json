@@ -1,0 +1,1 @@
+{ "mcpServers": { "legacy": { "type": "sse", "url": "https://legacy.example/sse" }, "files": { "command": "files-mcp", "disabled": true } } }

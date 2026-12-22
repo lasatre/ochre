@@ -2,7 +2,7 @@
 //! `disabledSkills`, which T3 edits in `settings.json`; Ochre gives them a page).
 
 use ochre_i18n::{jsx, t};
-use ochre_wire::tools::{DefinedBy, McpTransport};
+use ochre_wire::tools::{AgentMcpServer, DefinedBy, McpTransport};
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch, TextArea, TextInput,
@@ -25,6 +25,8 @@ pub(crate) struct ServerEditor {
     headers: TextEdit,
     /// The variables as loaded, in order: name and whether it was a secret.
     loaded: Vec<(String, bool)>,
+    /// An agent's server being added, with what was left behind in its file.
+    import: Option<AgentMcpServer>,
     error: Option<String>,
 }
 
@@ -95,8 +97,23 @@ impl ServerEditor {
             url: edit(&url),
             headers: edit(&headers),
             loaded,
+            import: None,
             error: None,
         }
+    }
+
+    /// The Add dialog filled from an agent's config; what was written there is entered again.
+    fn import(server: &AgentMcpServer, name: String) -> Self {
+        let mut e = Self::new(None, server.transport.as_ref());
+        // Nothing is stored under this name yet, so no field shows a kept secret.
+        for field in [&mut e.env, &mut e.headers] {
+            let text = field.text.replace(REDACTED, "");
+            field.replace_text(&text);
+        }
+        e.loaded.clear();
+        e.name.replace_text(&name);
+        e.import = Some(server.clone());
+        e
     }
 
     /// The server in the shape `mcp_server_save` takes: `••••••` keeps a stored secret (the
@@ -248,6 +265,11 @@ pub(crate) fn tools_page(
             &t!("Servers every agent session gets, next to Ochre's own. Agents get a change when their next session starts."),
             servers,
         ))
+        .children(
+            project
+                .is_none()
+                .then(|| section(kit, &t!("Found in your agents"), &found_description(), found_rows(state, kit))),
+        )
         .child(section(
             kit,
             &t!("Skills"),
@@ -357,6 +379,28 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         } else {
             jsx!("One Name: value per line. ${VAR} reads Ochre's environment; ${VAR:-default} falls back. A typed value is kept in Ochre's secret store and shows as \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}.")
         }))
+        .children(e.import.iter().flat_map(|server| {
+            let mut notes = Vec::new();
+            if !server.values_to_enter.is_empty() {
+                notes.push(
+                    text(t!(
+                        "Enter these again, their values stay in the agent's config: {names}.",
+                        names = server.values_to_enter.join(", ")
+                    ))
+                    .key("mcp-enter-again")
+                    .font(kit.ty.small)
+                    .color(kit.c.warning.fg)
+                    .wrap(),
+                );
+            }
+            if !server.dropped.is_empty() {
+                notes.push(help(&t!(
+                    "Ochre doesn't keep these settings: {settings}.",
+                    settings = server.dropped.join(", ")
+                )));
+            }
+            notes
+        }))
         .children(e.error.clone().map(|error| {
             text(error)
                 .key("mcp-error")
@@ -392,11 +436,15 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         "mcp-server",
         if e.editing.is_some() {
             t!("Edit MCP server")
+        } else if let Some(server) = &e.import {
+            t!("Add {server} to Ochre", server = server.name.clone())
         } else {
             t!("Add MCP server")
         },
     )
-    .description(if state.settings_project.is_some() {
+    .description(if e.import.is_some() {
+        jsx!("Every agent gets it from Ochre. The agent's own config stays as it is.")
+    } else if state.settings_project.is_some() {
         t!("This project's threads get it, on top of the servers every project gets.")
     } else {
         t!("Every agent session gets it, next to Ochre's own.")
@@ -410,7 +458,236 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     .build(kit, overlays);
 }
 
+fn found_description() -> String {
+    jsx!(
+        "Servers from your agents' own configs. Adding one copies it to Ochre without changing their files."
+    )
+}
+
+/// What the last look at the agents' configs found.
+#[derive(Default)]
+pub(crate) enum FoundServers {
+    #[default]
+    Unasked,
+    Asking,
+    Read(Vec<AgentMcpServer>),
+    Failed(String),
+}
+
+/// T3's `formatAgentSourcesCompact` and `formatAgentSourcesDetail`.
+fn sources(server: &AgentMcpServer) -> (String, String) {
+    let mut short: Vec<String> = Vec::new();
+    let mut full: Vec<String> = Vec::new();
+    for s in &server.sources {
+        let (a, b) = match &s.project {
+            None => (s.agent.clone(), format!("{} ({})", s.agent, s.file)),
+            Some(project) => {
+                let folder = project
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(project);
+                (
+                    format!("{} \u{b7} {folder}", s.agent),
+                    format!("{} \u{b7} {project} ({})", s.agent, s.file),
+                )
+            }
+        };
+        if !short.contains(&a) {
+            short.push(a);
+        }
+        if !full.contains(&b) {
+            full.push(b);
+        }
+    }
+    (short.join(", "), full.join("\n"))
+}
+
+/// T3's `AgentMcpServerRows`: what each agent's config names, and Add for what Ochre lacks.
+fn found_rows(state: &AppState, kit: &Kit) -> Vec<El> {
+    let note = |title: String, detail: Option<String>, control: El| {
+        vec![crate::settings_view::plain_row(
+            kit,
+            &title,
+            detail.as_deref(),
+            control,
+        )]
+    };
+    let servers = match &state.extra.found_servers {
+        FoundServers::Unasked | FoundServers::Asking => {
+            return note(
+                jsx!("Reading your agents' configs…"),
+                None,
+                rune_kit::Spinner::new()
+                    .size(14.0)
+                    .color(kit.c.icon_muted)
+                    .build(kit),
+            );
+        }
+        FoundServers::Failed(error) => {
+            return note(
+                jsx!("Couldn't read your agents' configs"),
+                Some(error.clone()),
+                Button::new(jsx!("Try again"))
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(|state: &mut AppState| state.look_for_agent_servers())
+                    .build(kit),
+            );
+        }
+        FoundServers::Read(servers) if servers.is_empty() => {
+            return note(
+                jsx!("No MCP servers found"),
+                Some(jsx!(
+                    "None of Claude, Codex, Grok Build, Kiro, Antigravity or fx names one in its config."
+                )),
+                el(),
+            );
+        }
+        FoundServers::Read(servers) => servers,
+    };
+    let ours = &state.settings.mcp_servers;
+    let added = |s: &AgentMcpServer| ours.iter().any(|(name, o)| s.is_added(name, &o.transport));
+    let mut listed: Vec<(u8, usize, &AgentMcpServer)> = servers
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let rank = if s.transport.is_none() {
+                2
+            } else {
+                u8::from(added(s))
+            };
+            (rank, i, s)
+        })
+        .collect();
+    listed.sort_by_key(|(rank, _, s)| (*rank, s.name.to_lowercase()));
+    listed
+        .into_iter()
+        .map(|(rank, index, server)| {
+            let (short, full) = sources(server);
+            let quiet = |label: String, help: String| {
+                text(label)
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .help(help)
+            };
+            let action = match rank {
+                2 => quiet(
+                    t!(
+                        "Unsupported",
+                        context = "agent MCP server uses unsupported transport"
+                    ),
+                    t!("Uses SSE, which Ochre doesn't support."),
+                ),
+                1 => row()
+                    .gap(4.0)
+                    .center_y()
+                    .child(crate::view::glyph(
+                        &crate::icons::CHECK,
+                        14.0,
+                        kit.c.icon_muted,
+                    ))
+                    .child(quiet(
+                        t!(
+                            "Added",
+                            context = "agent MCP server already added to T3 Code"
+                        ),
+                        t!("Already in Ochre."),
+                    )),
+                _ => {
+                    let import = server.clone();
+                    Button::new(t!(
+                        "Add",
+                        context = "verb, adds an agent's MCP server to T3 Code"
+                    ))
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |state: &mut AppState| {
+                        let taken = &state.settings.mcp_servers;
+                        let name = ochre_wire::tools::suggest_server_name(&import.name, |n| {
+                            taken.contains_key(n)
+                        });
+                        state.server_editor = Some(ServerEditor::import(&import, name));
+                    })
+                    .build(kit)
+                    .label(t!("Add {server} to Ochre", server = server.name.clone()))
+                    .key(format!("agent-mcp-add-{index}"))
+                }
+            };
+            let address = server
+                .transport
+                .as_ref()
+                .map_or_else(|| jsx!("SSE transport"), McpTransport::summary);
+            let ink = if rank == 0 {
+                kit.c.text_base
+            } else {
+                kit.c.text_muted
+            };
+            row()
+                .key(format!("agent-mcp-{index}"))
+                .w_full()
+                .min_h(42.0)
+                .px(16.0)
+                .py(6.0)
+                .gap(16.0)
+                .center_y()
+                .child(
+                    text(server.name.clone())
+                        .font(kit.ty.ui_medium)
+                        .color(ink)
+                        .w(140.0)
+                        .truncate(),
+                )
+                .child(
+                    text(address)
+                        .font(kit.ty.mono)
+                        .color(kit.c.text_muted)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(short)
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted)
+                        .max_w(150.0)
+                        .truncate()
+                        .help(full),
+                )
+                .child(action)
+        })
+        .collect()
+}
+
 impl AppState {
+    /// The first look, however the Tools page was reached.
+    pub(crate) fn agent_servers_tick(&mut self) {
+        if self.settings_open
+            && matches!(self.extra.found_servers, FoundServers::Unasked)
+            && crate::settings_view::PAGES.get(self.settings_page) == Some(&"Tools")
+        {
+            self.look_for_agent_servers();
+        }
+    }
+
+    /// Reads the agents' configs again (the Tools page opened).
+    pub(crate) fn look_for_agent_servers(&mut self) {
+        if !matches!(self.extra.found_servers, FoundServers::Read(_)) {
+            self.extra.found_servers = FoundServers::Asking;
+        }
+        self.engine_then::<ochre_wire::method::AgentMcpServers>(
+            ochre_wire::Empty {},
+            false,
+            |state, found| {
+                state.extra.found_servers = match found {
+                    Ok(servers) => FoundServers::Read(servers),
+                    Err(error) => FoundServers::Failed(error),
+                };
+            },
+        );
+    }
+
     pub(crate) fn after_tools_change(&mut self, result: Result<(), String>) {
         match result {
             Ok(()) => {
@@ -431,7 +708,11 @@ impl AppState {
             return;
         };
         let name = e.name.text.trim().to_owned();
-        let server = e.server();
+        let mut server = e.server();
+        // Off only when every agent that names it has it switched off.
+        if let Some(import) = &e.import {
+            server["enabled"] = json!(import.sources.iter().any(|s| !s.disabled));
+        }
         let old = e.editing.clone();
         let project = self.settings_project.clone();
         self.save_mcp_server_via_client(ochre_wire::tools::SaveServer {

@@ -239,6 +239,7 @@ macro_rules! method_table {
             antigravity_api_key_set: AntigravityApiKeySet(ApiKey) -> Empty, Admin;
             tools_list: ToolsListMethod(ToolsListParams) -> ToolsListed, Read;
             mcp_server_save: McpServerSave(SaveServer) -> Empty, Admin;
+            agent_mcp_servers: AgentMcpServers(Empty) -> Vec<$crate::tools::AgentMcpServer>, Admin;
             text_generator_models: TextGeneratorModels(ListModels) -> ModelIds, Operate;
             text_generator_save: TextGeneratorSave(SaveGenerator) -> Empty, Admin;
             text_generator_remove: TextGeneratorRemove(IdParams) -> Empty, Admin;

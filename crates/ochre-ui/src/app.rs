@@ -1454,6 +1454,7 @@ impl AppState {
         changed |= self.setting_scroll_tick(tx);
         changed |= self.stop_watch_tick(tx);
         changed |= self.workspace_tick();
+        self.agent_servers_tick();
         let before = self.toasts.len();
         if let Some(at) = self.toast_tick() {
             tx.wake_at(at);

@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+toml = "1"
 ochre-core.workspace = true
 ochre-i18n = { path = "../ochre-i18n" }
 ochre-wire.workspace = true

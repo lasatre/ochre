@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "Docs": {
+      "command": "npx",
+      "args": ["-y", "docs-mcp", "--api-key", "not-a-real-secret-1"],
+      "env": { "DOCS_TOKEN": "not-a-real-secret-2", "DOCS_ORG": "${DOCS_ORG}" },
+      "timeout": 30
+    },
+    "legacy": { "type": "sse", "url": "https://legacy.example/sse" }
+  },
+  "projects": {
+    "C:/work/app": {
+      "mcpServers": {
+        "tracker": {
+          "type": "http",
+          "url": "https://tracker.example/mcp?token=not-a-real-secret-3",
+          "headers": { "Authorization": "Bearer not-a-real-secret-4" }
+        }
+      }
+    }
+  }
+}

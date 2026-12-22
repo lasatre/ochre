@@ -174,6 +174,9 @@ impl AppState {
             self.scan_scm_hosts();
         }
         self.refresh_database_storage();
+        if PAGES.get(index) == Some(&"Tools") {
+            self.look_for_agent_servers();
+        }
         if PAGES.get(index) == Some(&"Voice") {
             self.voice_page_opened();
             self.refresh_voice_microphones();

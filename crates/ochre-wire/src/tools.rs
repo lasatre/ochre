@@ -165,6 +165,140 @@ pub struct SaveServer {
     pub typed_secrets: bool,
 }
 
+/// One agent config file that names a server (T3's `AgentMcpServerSource`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentMcpSource {
+    pub agent: String,
+    pub file: String,
+    /// The folder of the one project it applies to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+}
+
+/// `agent_mcp_servers`: a server an agent loads from its own config. A value written there is
+/// never part of it, only the name of what the user enters again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentMcpServer {
+    pub name: String,
+    /// `None` for an SSE server, which Ochre cannot run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<McpTransport>,
+    #[serde(default)]
+    pub values_to_enter: Vec<String>,
+    /// Settings Ochre keeps no place for, such as a working folder or timeouts.
+    #[serde(default)]
+    pub dropped: Vec<String>,
+    pub sources: Vec<AgentMcpSource>,
+}
+
+/// The longest name `mcp_server_save` takes.
+const SERVER_NAME_MAX: usize = 48;
+
+fn name_base(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-' {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let base: String = out
+        .trim_start_matches(|c: char| !c.is_ascii_lowercase())
+        .trim_end_matches('-')
+        .chars()
+        .take(SERVER_NAME_MAX)
+        .collect();
+    if base.is_empty() {
+        "server".to_owned()
+    } else {
+        base
+    }
+}
+
+fn numbered(base: &str, n: usize) -> String {
+    let suffix = format!("-{n}");
+    let cut = base.len().min(SERVER_NAME_MAX - suffix.len());
+    format!("{}{suffix}", &base[..cut])
+}
+
+fn reserved(name: &str) -> bool {
+    matches!(name, "ochre" | "ochre-direct")
+}
+
+/// T3's `suggestMcpServerName`: a name Ochre takes for a server an agent calls `name`, unused.
+pub fn suggest_server_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let base = name_base(name);
+    let free = |candidate: &String| !taken(candidate) && !reserved(candidate);
+    std::iter::once(base.clone())
+        .chain((2..).map(|n| numbered(&base, n)))
+        .find(free)
+        .unwrap_or(base)
+}
+
+impl AgentMcpServer {
+    /// T3's `isAgentMcpServerInT3`: Ochre has it at the same address and variables under this
+    /// name, or the `-<n>` name an import picks. A written value cannot be compared.
+    pub fn is_added(&self, name: &str, saved: &McpTransport) -> bool {
+        let Some(found) = &self.transport else {
+            return false;
+        };
+        let base = name_base(&self.name);
+        let named = name == base
+            || name
+                .rsplit_once('-')
+                .and_then(|(_, n)| n.parse().ok())
+                .is_some_and(|n: usize| n >= 2 && name == numbered(&base, n));
+        // An argument left out of an import may be filled in, or gone from the saved ones.
+        let same_args = |found: &[String], saved: &[String]| {
+            if self.values_to_enter.is_empty() {
+                return found == saved;
+            }
+            let blanks = found.iter().filter(|a| a.is_empty()).count();
+            let mut kept = found.iter().filter(|a| !a.is_empty()).peekable();
+            let mut extra = 0;
+            for arg in saved {
+                let same =
+                    |f: &&String| arg == *f || (f.ends_with('=') && arg.starts_with(f.as_str()));
+                if kept.next_if(same).is_none() {
+                    extra += 1;
+                }
+            }
+            kept.peek().is_none() && extra <= blanks
+        };
+        let (theirs, ours, header) = match (found, saved) {
+            (
+                McpTransport::Stdio { command, args, env },
+                McpTransport::Stdio {
+                    command: c,
+                    args: a,
+                    env: e,
+                },
+            ) if command == c && same_args(args, a) => (env, e, false),
+            (McpTransport::Http { url, headers }, McpTransport::Http { url: u, headers: h })
+                if url == u
+                    || self
+                        .values_to_enter
+                        .iter()
+                        .any(|v| v.ends_with("in the URL")) =>
+            {
+                (headers, h, true)
+            }
+            _ => return false,
+        };
+        let same_name = |a: &str, b: &str| a == b || (header && a.eq_ignore_ascii_case(b));
+        named
+            && theirs.len() == ours.len()
+            && theirs.iter().all(|v| {
+                ours.iter().any(|own| {
+                    same_name(&own.name, &v.name) && (v.sensitive || own.value == v.value)
+                })
+            })
+    }
+}
+
 fn no_transport() -> McpTransport {
     McpTransport::Stdio {
         command: String::new(),
@@ -191,4 +325,65 @@ pub fn sent_message(name: &str, output: &str) -> Option<String> {
         .or_else(|| value.get("sentMessage"))?
         .as_str()?;
     (!text.trim().is_empty() && text.chars().count() <= SEND_TO_USER_MAX).then(|| text.to_owned())
+}
+
+#[cfg(test)]
+mod agent_server_tests {
+    use super::*;
+
+    #[test]
+    fn an_import_gets_a_name_ochre_takes_and_is_known_under_it_later() {
+        let taken = |n: &str| n == "docs" || n == "docs-2";
+        assert_eq!(suggest_server_name("Docs", taken), "docs-3");
+        assert_eq!(suggest_server_name("9 My Server!", |_| false), "my-server");
+        assert_eq!(suggest_server_name("ochre", |_| false), "ochre-2");
+        assert_eq!(suggest_server_name("\u{65e5}", |_| false), "server");
+        let long = "a".repeat(60);
+        assert_eq!(
+            suggest_server_name(&long, |n| n.len() == 48 && !n.contains('-')).len(),
+            48
+        );
+
+        let env = |value: &str, sensitive| {
+            vec![McpVar {
+                name: "KEY".into(),
+                value: value.into(),
+                sensitive,
+                ..Default::default()
+            }]
+        };
+        let run = |arg: &str, env| McpTransport::Stdio {
+            command: "npx".into(),
+            args: vec![arg.into()],
+            env,
+        };
+        let found = AgentMcpServer {
+            name: "Docs".into(),
+            transport: Some(run("docs", env("", true))),
+            values_to_enter: vec!["KEY".into()],
+            dropped: vec![],
+            sources: vec![],
+        };
+        let saved = run("docs", env("", true));
+        assert!(found.is_added("docs", &saved) && found.is_added("docs-2", &saved));
+        assert!(!found.is_added("other", &saved) && !found.is_added("docs-1", &saved));
+        assert!(!found.is_added("docs", &run("else", env("", true))));
+        assert!(!found.is_added("docs", &run("docs", vec![])));
+
+        // The key passed as an argument was left out, then typed in, or not.
+        let args = |args: &[&str]| McpTransport::Stdio {
+            command: "npx".into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            env: vec![],
+        };
+        let found = AgentMcpServer {
+            transport: Some(args(&["docs", "--key", "", "--token="])),
+            values_to_enter: vec!["--key".into(), "--token".into()],
+            ..found
+        };
+        assert!(found.is_added("docs", &args(&["docs", "--key", "k", "--token=t"])));
+        assert!(found.is_added("docs", &args(&["docs", "--key", "--token="])));
+        assert!(!found.is_added("docs", &args(&["docs", "--token=t"])));
+        assert!(!found.is_added("docs", &args(&["other", "docs", "--key", "k", "--token=t"])));
+    }
 }

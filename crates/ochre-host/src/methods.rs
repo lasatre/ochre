@@ -504,6 +504,13 @@ mod handlers {
         Ok(Empty {})
     }
 
+    pub async fn agent_mcp_servers(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<Vec<ochre_wire::tools::AgentMcpServer>, WireError> {
+        ctx.ochre.agent_mcp_servers().await.map_err(error)
+    }
+
     pub async fn thread_stop_unanswered(
         ctx: &Ctx,
         p: ThreadParams,

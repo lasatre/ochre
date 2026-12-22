@@ -2,6 +2,7 @@
 //! that the UI, MCP server and CLI all call (ADR-007).
 
 pub mod access;
+mod agent_mcp;
 mod auto_pull;
 pub mod automation;
 pub mod background;
