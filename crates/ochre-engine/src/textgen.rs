@@ -323,7 +323,7 @@ async fn run_claude(
     timeout: Duration,
     reading: bool,
 ) -> Result<Value, String> {
-    let mut cmd = tokio::process::Command::new(binary);
+    let mut cmd = crate::provider::claude_shim::command(binary);
     cmd.args([
         "-p",
         "--model",
@@ -812,7 +812,7 @@ pub async fn probe_catalog(
     cwd: &Path,
 ) -> Option<crate::provider::Catalog> {
     use tokio::io::AsyncBufReadExt;
-    let mut cmd = tokio::process::Command::new(binary);
+    let mut cmd = crate::provider::claude_shim::command(binary);
     cmd.args([
         "-p",
         "--input-format",

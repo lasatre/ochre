@@ -243,3 +243,29 @@ async fn a_thread_whose_conversation_is_gone_goes_on_with_its_history() {
         assert_eq!(e.last_text(&thread), "echo: once more [resume-at=none]");
     }
 }
+
+#[tokio::test]
+async fn claude_installed_as_an_npm_launcher_starts() {
+    let e = env().await;
+    let log = e.log_args();
+    let npm = e.dirs.0.path().join("npm & co");
+    let exe = npm.join(r"node_modules\@anthropic-ai\claude-code\bin\claude.exe");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_ochre-fake-claude"), &exe).unwrap();
+    let launcher = npm.join("claude.cmd");
+    std::fs::write(
+        &launcher,
+        "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n",
+    )
+    .unwrap();
+    let hostile = "\" & echo pwned > pwned.txt & rem %PATH%\n^| \\\"";
+    e.claude(|c| {
+        c.binary = Some(launcher);
+        c.args = vec!["--note".into(), hostile.into()];
+    });
+    let thread = e.launch("hello").await;
+    assert_eq!(e.last_text(&thread), "echo: hello [resume-at=none]");
+    let args = &logged(&log)[0];
+    assert_eq!(value_of(args, "--note").as_deref(), Some(hostile));
+    assert!(!e.dirs.1.path().join("pwned.txt").exists());
+}

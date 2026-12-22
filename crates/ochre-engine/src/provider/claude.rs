@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 
 pub const CAPABILITIES: Capabilities = ochre_wire::providers::CLAUDE_CAPABILITIES;
@@ -1605,7 +1605,7 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
             Err(e) => tracing::warn!(error = %e, "could not carry the conversation"),
         }
     }
-    let mut cmd = Command::new(&config.binary);
+    let mut cmd = super::claude_shim::command(&config.binary);
     cmd.args(args(config))
         .args(tool_args(config))
         .envs(config.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -1622,7 +1622,9 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
         // CREATE_NO_WINDOW: no console flashes from a GUI parent.
         cmd.creation_flags(0x0800_0000);
     }
-    let mut child = cmd.spawn()?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| super::claude_shim::spawn_error(&config.binary, e))?;
     if let Some(pid) = child.id() {
         crate::port_scanner::register_agent(&config.thread_id, pid);
     }
