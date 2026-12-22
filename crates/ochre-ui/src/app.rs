@@ -421,6 +421,8 @@ pub(crate) struct SettingsEdits {
     pub(crate) webhook_token: TextEdit,
     /// Per provider: binary path, extra arguments (space-separated), env (`KEY=VALUE` lines).
     pub(crate) providers: BTreeMap<ProviderKind, [TextEdit; 3]>,
+    /// Claude's "Auto-compact after".
+    pub(crate) auto_compact: TextEdit,
     /// T3's custom commit and pull request instructions, and the source control writer model.
     pub(crate) custom_instructions: TextEdit,
     /// T3's review guide instructions.
@@ -1162,6 +1164,13 @@ impl AppState {
                 branch_prefix: seeded_edit(Some(settings.branch_name_prefix.as_str())),
                 branch_instructions: seeded_edit(Some(settings.branch_name_instructions.as_str())),
                 title_instructions: seeded_edit(Some(settings.thread_title_instructions.as_str())),
+                auto_compact: seeded_edit(
+                    settings
+                        .provider(ProviderKind::ClaudeCode)
+                        .auto_compact_window
+                        .map(|n| n.to_string())
+                        .as_deref(),
+                ),
 
                 webhook_url: seeded_edit(settings.webhook.as_ref().map(|hook| hook.url.as_str())),
                 webhook_token: seeded_edit(
@@ -4923,6 +4932,15 @@ impl AppState {
             let mut p = self.settings.provider(*kind);
             p.binary = non_empty(binary.text.trim()).map(std::path::PathBuf::from);
             p.args = args.text.split_whitespace().map(str::to_owned).collect();
+            // A number still being typed, or out of range, leaves the last good one.
+            if *kind == ProviderKind::ClaudeCode
+                && let Some(window) =
+                    ochre_wire::settings::ProviderSettings::parse_auto_compact_window(
+                        &self.settings_edits.auto_compact.text,
+                    )
+            {
+                p.auto_compact_window = window;
+            }
             if p == ochre_wire::settings::ProviderSettings::default_for(*kind) {
                 self.settings.providers.remove(kind);
             } else {

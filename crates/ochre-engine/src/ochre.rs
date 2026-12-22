@@ -29,6 +29,8 @@ pub mod antigravity;
 mod checkout_guard;
 #[path = "claude_default.rs"]
 mod claude_default;
+#[path = "claude_options.rs"]
+mod claude_options;
 #[path = "cleanup.rs"]
 pub mod cleanup;
 #[path = "delegation.rs"]
@@ -1886,6 +1888,17 @@ impl Ochre {
         {
             env.push(("MCP_TOOL_TIMEOUT".into(), (65 * 60 * 1000).to_string()));
         }
+        let mut extra_args = launch.args;
+        if thread.provider == ProviderKind::ClaudeCode {
+            let window = self
+                .settings()
+                .provider(ProviderKind::ClaudeCode)
+                .auto_compact_window;
+            extra_args = claude_options::auto_compact(&extra_args, root.as_ref(), window);
+            if thread.delegated_from.is_some() {
+                env.extend(claude_options::task_cache_ttl(&env, root.as_ref()));
+            }
+        }
         if thread.provider == ProviderKind::OpenCode {
             env.extend(provider::opencode_permission_env(permission_mode));
         }
@@ -1913,7 +1926,7 @@ impl Ochre {
                 resume_at: thread.provider_resume_at.clone(),
                 fork: thread.provider_fork,
                 env,
-                extra_args: launch.args,
+                extra_args,
                 binary: launch.binary,
                 attachments: self.attachments_dir(),
                 skills: self.catalog().map(|c| c.skills).unwrap_or_default(),

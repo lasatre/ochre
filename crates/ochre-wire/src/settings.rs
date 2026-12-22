@@ -1040,6 +1040,9 @@ pub struct ProviderSettings {
     /// T3's per-instance "Compact idle threads"; `None` uses the default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle_compaction: Option<IdleCompactionMode>,
+    /// T3's "Auto-compact after": the tokens at which Claude Code compacts. `None` is its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_compact_window: Option<u32>,
     /// T3's instance "Display name" and accent color (`#rrggbb`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
@@ -1136,6 +1139,7 @@ impl Default for ProviderSettings {
             args: vec![],
             env: BTreeMap::new(),
             idle_compaction: None,
+            auto_compact_window: None,
             display_name: None,
             accent: None,
             sensitive_env: BTreeMap::new(),
@@ -1144,6 +1148,22 @@ impl Default for ProviderSettings {
 }
 
 impl ProviderSettings {
+    /// "Auto-compact after" as typed: nothing (`Some(None)`), or 100,000 to 1,000,000 tokens
+    /// (T3's `CLAUDE_AUTO_COMPACT_WINDOW_PATTERN`). `None` is anything else.
+    pub fn parse_auto_compact_window(text: &str) -> Option<Option<u32>> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Some(None);
+        }
+        if !text.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let tokens = text.parse().ok()?;
+        (100_000..=1_000_000)
+            .contains(&tokens)
+            .then_some(Some(tokens))
+    }
+
     /// What a provider has with no settings of its own (Kiro, Grok and fx start turned off).
     pub fn default_for(kind: ProviderKind) -> ProviderSettings {
         ProviderSettings {

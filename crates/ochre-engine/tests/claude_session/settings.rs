@@ -527,3 +527,62 @@ async fn two_launches_of_a_thread_start_claude_code_the_same() {
     let today = ochre_wire::thread_notify::iso(ochre_core::time::now_millis());
     assert!(!prompt.contains(&today[..10]), "a date changes every day");
 }
+
+/// Both are the user's to turn on; without them Claude Code hears nothing of either.
+#[tokio::test]
+async fn auto_compact_and_the_tasks_cache_lifetime_reach_claude_only_when_set() {
+    use ochre_engine::delegation::DelegateTask;
+    let e = env().await;
+    let (args, vars) = (e.log_args(), e.log_to("OCHRE_FAKE_CLAUDE_ENV_LOG"));
+    let config = ochre_testdir::tempdir().unwrap();
+    e.claude(|c| {
+        let dir = config.path().to_string_lossy().into_owned();
+        c.env.insert("CLAUDE_CONFIG_DIR".into(), dir);
+    });
+    let task = || DelegateTask {
+        task: "look around".into(),
+        ..Default::default()
+    };
+    let thread = e.launch("hello").await;
+    let child = e.ochre.delegate_task(&thread, task()).await.unwrap();
+    e.idle(&child.child_thread_id).await;
+    e.idle(&thread).await;
+    assert!(
+        logged(&args)
+            .iter()
+            .all(|a| value_of(a, "--settings").is_none())
+    );
+    let ttl = |line: &Value| line["CLAUDE_CODE_PROMPT_CACHE_TTL"].clone();
+    assert!(lines(&vars).iter().all(|l| ttl(l).is_null()));
+
+    // Claude Code's own setting, with a comment as it allows.
+    let own = "{\n  // cheaper\n  \"subagentPromptCacheTtl\": \"5m\"\n}";
+    std::fs::write(config.path().join("settings.json"), own).unwrap();
+    e.claude(|c| {
+        c.auto_compact_window = Some(300_000);
+        c.args = vec!["--settings".into(), r#"{"env":{"A":"b"}}"#.into()];
+    });
+    let before = lines(&vars).len();
+    let thread = e.launch("hello").await;
+    let child = e.ochre.delegate_task(&thread, task()).await.unwrap();
+    e.idle(&child.child_thread_id).await;
+    let told: Vec<Value> = lines(&vars)[before..].iter().map(ttl).collect();
+    assert_eq!(told, [Value::Null, "5m".into()], "the task only");
+    let settings: Value =
+        serde_json::from_str(&value_of(&logged(&args).pop().unwrap(), "--settings").unwrap())
+            .unwrap();
+    assert_eq!(settings["autoCompactWindow"], 300_000);
+    assert_eq!(
+        settings["env"],
+        json!({ "A": "b", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000" })
+    );
+    // An explicit lifetime wins.
+    e.claude(|c| {
+        c.env
+            .insert("CLAUDE_CODE_PROMPT_CACHE_TTL".into(), "1h".into());
+    });
+    let thread = e.launch("hello").await;
+    let child = e.ochre.delegate_task(&thread, task()).await.unwrap();
+    e.idle(&child.child_thread_id).await;
+    assert_eq!(ttl(&lines(&vars).pop().unwrap()), "1h");
+}
