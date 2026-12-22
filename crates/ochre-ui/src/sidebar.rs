@@ -2153,7 +2153,16 @@ fn thread_row(
     // T3's PR badge sits before the diff counts: the state glyph, its lead and title on hover.
     let pr = state
         .workspace_root_of(Some(&thread_id), None)
-        .and_then(|cwd| state.folder_prs.get(&cwd).and_then(|p| p.1.clone()));
+        .and_then(|cwd| state.folder_prs.get(&cwd)?.1.as_ref())
+        .filter(|pr| {
+            !crate::git_actions::pr_linked_elsewhere(
+                &state.threads,
+                &summary.thread,
+                &pr.url,
+                pr.number,
+            )
+        })
+        .cloned();
     let mut surface = if thread.slim {
         let chip = project_chip(state, kit, project, 16.0);
         row()

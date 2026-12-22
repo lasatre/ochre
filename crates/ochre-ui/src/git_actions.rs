@@ -62,6 +62,38 @@ fn run(label: &str, action: StackedAction) -> QuickAction {
     }
 }
 
+/// T3's `isBranchPullRequestLinkedElsewhere`: threads in a project's own checkout all sit on its
+/// branch, so each finds the branch's pull request. Once one of them links it, the others leave
+/// it to that thread.
+pub(crate) fn pr_linked_elsewhere(
+    threads: &[ochre_wire::ThreadSummary],
+    thread: &ochre_core::Thread,
+    url: &str,
+    number: u64,
+) -> bool {
+    let by_number = |t: &ochre_core::Thread| {
+        t.project_id == thread.project_id && t.pull_requests.iter().any(|l| l.number == number)
+    };
+    // The number alone rules out most pull requests without reading their addresses.
+    if thread.worktree.is_some() || !threads.iter().any(|t| by_number(&t.thread)) {
+        return false;
+    }
+    let Some((_, target)) = ochre_wire::pr_watch::parse_change_request_url(url) else {
+        return false;
+    };
+    let links = |t: &ochre_core::Thread| {
+        t.pull_requests.iter().any(|l| {
+            l.number == target.number
+                && l.host.eq_ignore_ascii_case(&target.host)
+                && l.repository.eq_ignore_ascii_case(&target.repository)
+        })
+    };
+    !links(thread)
+        && threads
+            .iter()
+            .any(|t| t.thread.project_id == thread.project_id && links(&t.thread))
+}
+
 /// T3's `resolveQuickAction`.
 pub(crate) fn quick_action(st: Option<&VcsStatus>, busy: bool) -> QuickAction {
     if busy {
@@ -91,7 +123,7 @@ pub(crate) fn quick_action(st: Option<&VcsStatus>, busy: bool) -> QuickAction {
         );
     }
     if st.local.has_working_tree_changes {
-        if behind || (!st.has_upstream && !has_primary_remote) {
+        if behind || !has_primary_remote {
             return run(
                 &t!("Commit", context = "verb, git action"),
                 StackedAction::Commit,
@@ -102,14 +134,15 @@ pub(crate) fn quick_action(st: Option<&VcsStatus>, busy: bool) -> QuickAction {
         }
         return run(&t!("Commit, push & PR"), StackedAction::CommitPushPr);
     }
+    let publish = || QuickAction {
+        label: t!("Publish repository"),
+        disabled: false,
+        kind: QuickKind::Publish,
+        hint: None,
+    };
     if !st.has_upstream {
         if !has_primary_remote {
-            return QuickAction {
-                label: t!("Publish repository"),
-                disabled: false,
-                kind: QuickKind::Publish,
-                hint: None,
-            };
+            return publish();
         }
         if !ahead {
             if has_open_pr {
@@ -144,6 +177,10 @@ pub(crate) fn quick_action(st: Option<&VcsStatus>, busy: bool) -> QuickAction {
             kind: QuickKind::Pull,
             hint: None,
         };
+    }
+    // An upstream can be a branch of this very repository: there is still nowhere to push.
+    if !has_primary_remote && (ahead || (default_delta && !is_default)) {
+        return publish();
     }
     if ahead {
         if has_open_pr || is_default {
@@ -193,7 +230,6 @@ pub(crate) fn menu_items(st: Option<&VcsStatus>, busy: bool) -> Vec<MenuItem> {
     let behind = st.behind > 0;
     let default_delta = st.ahead_of_default.unwrap_or(st.ahead) > 0;
     let remote = st.local.has_primary_remote;
-    let can_push_without_upstream = remote && !st.has_upstream;
     let commit = MenuItem {
         id: MenuId::Commit,
         label: t!("Commit", context = "verb, git action"),
@@ -205,11 +241,7 @@ pub(crate) fn menu_items(st: Option<&VcsStatus>, busy: bool) -> Vec<MenuItem> {
     let push = MenuItem {
         id: MenuId::Push,
         label: t!("Push", context = "verb, git action"),
-        disabled: !(!busy
-            && has_branch
-            && !behind
-            && st.ahead > 0
-            && (st.has_upstream || can_push_without_upstream)),
+        disabled: !(!busy && has_branch && !behind && st.ahead > 0),
     };
     if has_open_pr || st.forge.is_none() {
         return vec![commit, push];
@@ -217,11 +249,7 @@ pub(crate) fn menu_items(st: Option<&VcsStatus>, busy: bool) -> Vec<MenuItem> {
     let pr = MenuItem {
         id: MenuId::Pr,
         label: t!("Create PR"),
-        disabled: !(!busy
-            && has_branch
-            && default_delta
-            && !behind
-            && (st.has_upstream || can_push_without_upstream)),
+        disabled: !(!busy && has_branch && default_delta && !behind),
     };
     vec![commit, push, pr]
 }
@@ -251,7 +279,7 @@ pub(crate) fn menu_disabled_reason(
         MenuId::Commit => t!("Commit is currently unavailable."),
         MenuId::Push if !has_branch => t!("Detached HEAD: check out a branch before pushing."),
         MenuId::Push if behind => t!("Branch is behind upstream. Pull/rebase before pushing."),
-        MenuId::Push if !st.has_upstream && !remote => {
+        MenuId::Push if !remote => {
             t!("Add an \"origin\" remote before pushing.")
         }
         MenuId::Push if st.ahead == 0 => t!("No local commits to push."),
@@ -259,7 +287,7 @@ pub(crate) fn menu_disabled_reason(
         MenuId::Pr if !has_branch => {
             t!("Detached HEAD: check out a branch before creating a pull request.")
         }
-        MenuId::Pr if !st.has_upstream && !remote => {
+        MenuId::Pr if !remote => {
             t!("Add an \"origin\" remote before creating a pull request.")
         }
         MenuId::Pr if st.ahead_of_default.unwrap_or(st.ahead) == 0 => {
@@ -819,6 +847,14 @@ impl AppState {
         });
     }
 
+    /// The open thread's branch pull request, unless another thread of its checkout linked it.
+    pub(crate) fn branch_pr(&self) -> Option<&ochre_wire::github::PullRequest> {
+        let pr = self.git.status.as_ref()?.pr.as_ref()?;
+        let here = self.thread.as_ref().map(|t| &t.summary.thread);
+        (!here.is_some_and(|t| pr_linked_elsewhere(&self.threads, t, &pr.url, pr.number)))
+            .then_some(pr)
+    }
+
     /// The pointer entered or left the PR or Changes row: its card shows while it is over it,
     /// and the PR card loads the pull request's detail once (T3 reads it on hover).
     pub(crate) fn git_hover(&mut self, on: HoverOn, over: bool) {
@@ -832,14 +868,8 @@ impl AppState {
         if on != HoverOn::Pr {
             return;
         }
-        let (Some(cwd), Some(number)) = (
-            self.git_folder(),
-            self.git
-                .status
-                .as_ref()
-                .and_then(|s| s.pr.as_ref())
-                .map(|p| p.number),
-        ) else {
+        let (Some(cwd), Some(number)) = (self.git_folder(), self.branch_pr().map(|p| p.number))
+        else {
             return;
         };
         if self
@@ -1454,7 +1484,9 @@ fn rows_scoped(state: &AppState, kit: &Kit, offer_init: bool) -> Option<El> {
     let quiet = state.thread.as_ref().is_some_and(|t| t.turns.is_empty())
         && !st.local.has_working_tree_changes;
     let mut rows = col().key("git-rows").w_full();
-    if let Some(pr) = &st.pr {
+    // A pull request another thread of this checkout linked is left to that thread.
+    let pr = state.branch_pr();
+    if let Some(pr) = pr {
         let (icon, color) = pr_icon(pr);
         let url = pr.url.clone();
         let watched = crate::pr_watch_ui::link_for(state, &pr.url)
@@ -1487,9 +1519,7 @@ fn rows_scoped(state: &AppState, kit: &Kit, offer_init: bool) -> Option<El> {
                 ),
         );
     }
-    if let Some(linked) =
-        crate::pr_watch_ui::linked_rows(state, kit, st.pr.as_ref().map(|p| p.url.as_str()))
-    {
+    if let Some(linked) = crate::pr_watch_ui::linked_rows(state, kit, pr.map(|p| p.url.as_str())) {
         rows = rows.child(linked);
     }
     if quiet {
@@ -1952,7 +1982,7 @@ fn hover_cards_scoped(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             )
         }
         HoverOn::Pr => {
-            let Some(pr) = st.pr.as_ref() else {
+            let Some(pr) = state.branch_pr() else {
                 return;
             };
             let detail = state
@@ -3173,6 +3203,26 @@ mod tests {
             quick_action(Some(&no_remote), false).label,
             "Publish repository"
         );
+        // Tracking a local branch is no remote to push to (T3's #61715).
+        let local_tracking = |f: fn(&mut VcsStatus)| {
+            status(|s| {
+                s.local.has_primary_remote = false;
+                s.has_upstream = true;
+                s.ahead = 1;
+                f(s);
+            })
+        };
+        for st in [
+            local_tracking(|_| {}),
+            local_tracking(|s| {
+                s.ahead = 0;
+                s.ahead_of_default = Some(1);
+            }),
+        ] {
+            assert_eq!(quick_action(Some(&st), false).label, "Publish repository");
+        }
+        let changed = local_tracking(|s| s.local.has_working_tree_changes = true);
+        assert_eq!(quick_action(Some(&changed), false).label, "Commit");
         let diverged = status(|s| {
             s.has_upstream = true;
             s.ahead = 1;
@@ -3183,6 +3233,56 @@ mod tests {
             quick_action(None, true).hint.as_deref(),
             Some("Git action in progress.")
         );
+    }
+
+    #[test]
+    fn a_shared_checkouts_pull_request_is_left_to_the_thread_that_linked_it() {
+        let url = "https://github.com/pingdotgg/t3code/pull/42";
+        let thread = |id: &str, linked: bool, worktree: bool| {
+            let mut t = crate::side_chat_ui::tests::fixture(id);
+            t.side_chat = None;
+            if linked {
+                t.pull_requests.push(ochre_core::PullRequestLink {
+                    url: url.into(),
+                    host: "github.com".into(),
+                    repository: "pingdotgg/t3code".into(),
+                    number: 42,
+                    linked_at: 0,
+                    state: None,
+                    title: None,
+                    watch: None,
+                    ended_watch: None,
+                });
+            }
+            if worktree {
+                t.worktree = Some(ochre_core::WorktreeRef {
+                    path: "/worktrees/feature".into(),
+                    branch: "feature".into(),
+                    ..Default::default()
+                });
+            }
+            t
+        };
+        let elsewhere = |target: &ochre_core::Thread, other: &ochre_core::Thread| {
+            let all: Vec<_> = [target, other]
+                .map(|t| {
+                    crate::relationships_ui::tests::summary(
+                        t.clone(),
+                        ochre_core::ThreadActivity::Idle,
+                    )
+                })
+                .into();
+            pr_linked_elsewhere(&all, target, url, 42)
+        };
+        let owner = thread("owner", true, false);
+        let bystander = thread("bystander", false, false);
+        assert!(elsewhere(&bystander, &owner));
+        assert!(!elsewhere(&owner, &bystander));
+        assert!(!elsewhere(&bystander, &thread("third", false, false)));
+        assert!(!elsewhere(&thread("tree", false, true), &owner));
+        let mut other = owner.clone();
+        other.project_id = ochre_core::ProjectId::from("other");
+        assert!(!elsewhere(&bystander, &other));
     }
 
     #[test]

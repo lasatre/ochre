@@ -469,7 +469,7 @@ fn actions(state: &AppState) -> Vec<Row> {
             );
         }
         {
-            let pr = state.git.status.as_ref().and_then(|s| s.pr.as_ref());
+            let pr = state.branch_pr();
             let surface = state.surface_reference();
             let (title, detail, keywords) = match (&surface, pr) {
                 (Some(found), _) => (found.palette.clone(), found.value.clone(), found.keywords),

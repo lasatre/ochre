@@ -1019,11 +1019,11 @@ impl AppState {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::side_chat_ui::tests::fixture;
 
-    fn summary(thread: Thread, activity: ThreadActivity) -> ThreadSummary {
+    pub(crate) fn summary(thread: Thread, activity: ThreadActivity) -> ThreadSummary {
         ThreadSummary {
             thread,
             activity,
