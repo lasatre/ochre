@@ -1015,7 +1015,8 @@ impl Ochre {
         });
     }
 
-    /// The icon a page named, saved under `<home>/browser/favicons`; fetched once. Blocks, so
+    /// The icon a page named, saved under `<home>/browser/favicons`; fetched once, and nothing but
+    /// an image is kept or answered. Blocks, so
     /// call it off the UI thread. `href` is an http(s) or `data:` address.
     pub fn browser_favicon(&self, href: &str) -> Option<PathBuf> {
         use sha2::{Digest, Sha256};
@@ -1032,10 +1033,8 @@ impl Ochre {
             }
         }
         let bytes = crate::preview::fetch_favicon(href)?;
-        let path = dir.join(format!(
-            "{name}.{}",
-            crate::preview::sniff_image_extension(&bytes)
-        ));
+        let ext = crate::preview::sniff_image_extension(&bytes)?;
+        let path = dir.join(format!("{name}.{ext}"));
         std::fs::create_dir_all(&dir).ok()?;
         std::fs::write(&path, bytes).ok()?;
         Some(path)

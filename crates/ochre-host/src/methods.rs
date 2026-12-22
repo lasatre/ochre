@@ -2035,6 +2035,12 @@ mod handlers {
                 (bytes.0, bytes.1)
             }
             AssetRef::BrowserIcon { href } => {
+                // The host fetches it, from wherever it points, so not on a remote client's word
+                // alone: a preview tab must be showing the page that named it. (The addresses are
+                // often loopback ones, a page under development, so they cannot be told apart.)
+                if ctx.session_id.is_some() && !ochre.preview_view().names_icon(&href) {
+                    return Err(WireError::new(ochre_wire::workspace::MISSING, "icon"));
+                }
                 let path = tokio::task::spawn_blocking(move || ochre.browser_favicon(&href))
                     .await
                     .map_err(|e| WireError::new("internal", e.to_string()))?
@@ -2053,6 +2059,10 @@ mod handlers {
                     ochre_engine::workspace::read_bytes(&dir, &file, ASSET_MAX_BYTES)
                 })
                 .await?;
+                // An older Ochre kept whatever came back.
+                if ochre_wire::preview::sniff_image_extension(&bytes).is_none() {
+                    return Err(WireError::new(ochre_wire::workspace::MISSING, "icon"));
+                }
                 (name, bytes)
             }
             AssetRef::Favicon { project, .. } => {

@@ -446,3 +446,50 @@ async fn sec_a_session_never_makes_the_host_dial_a_share() {
     assert_eq!(listed.await.unwrap()["folders"], json!([".claude"]));
     assert!(Path::new(&unc).is_dir(), "the share is there to be dialled");
 }
+
+#[tokio::test]
+async fn sec_a_session_gets_only_icons_an_open_page_named() {
+    let (_home, ochre) = engine().await;
+    let (port, seen) = victim("internal page CANARY-SSRF");
+    let href = format!("http://127.0.0.1:{port}/admin");
+    let icon = |href: &str| json!({"kind": "browser-icon", "href": href});
+    let mut c = paired(&ochre, &[Scope::Read, Scope::Files]);
+    let refused = ask(&mut c, "asset_get", icon(&href)).await.unwrap_err();
+    assert_eq!(refused.code, ochre_wire::workspace::MISSING);
+    assert!(seen.lock().unwrap().is_empty(), "nothing was asked");
+    // A page a preview tab shows named it: fetched, and answered only when it is an image.
+    let project = ochre
+        .create_project("p", _home.path().to_str().unwrap())
+        .await;
+    let thread = ochre
+        .launch_thread(ochre_engine::LaunchThread {
+            project_id: project.unwrap(),
+            title: "t".into(),
+            provider: ochre_core::ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: ochre_core::PermissionMode::Supervised,
+            prompt: None,
+            delegated_from: None,
+        })
+        .await
+        .unwrap()
+        .0;
+    let mut desk = paired(&ochre, &[Scope::Operate, Scope::Files]);
+    let open = json!({"thread": thread, "input": "http://127.0.0.1:9/"});
+    let tab = ask(&mut desk, "preview_open", open).await.unwrap();
+    let named = async |desk: &mut Client, href: &str| {
+        let report = json!({"thread": thread, "tab": tab["tab_id"], "favicon": href});
+        ask(desk, "preview_favicon_set", report).await.unwrap();
+    };
+    named(&mut desk, &href).await;
+    let refused = ask(&mut c, "asset_get", icon(&href)).await.unwrap_err();
+    assert_eq!(refused.code, ochre_wire::workspace::MISSING);
+    assert_eq!(seen.lock().unwrap().len(), 1, "asked, and not an image");
+    let (port, _) = victim("<svg xmlns='http://www.w3.org/2000/svg'/>");
+    let href = format!("http://127.0.0.1:{port}/icon.svg");
+    named(&mut desk, &href).await;
+    let got = ask(&mut c, "asset_get", icon(&href)).await.unwrap();
+    assert!(got["name"].as_str().unwrap().ends_with(".svg"));
+}

@@ -343,9 +343,10 @@ pub fn history_label(url: &str) -> String {
 
 pub const FAVICON_EXTENSIONS: [&str; 6] = ["png", "ico", "jpg", "gif", "webp", "svg"];
 
-/// The file extension an icon's bytes call for, so a decoder finds its format.
-pub fn sniff_image_extension(bytes: &[u8]) -> &'static str {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+/// The file extension an icon's bytes call for, so a decoder finds its format; none for what is
+/// not an image a browser would show.
+pub fn sniff_image_extension(bytes: &[u8]) -> Option<&'static str> {
+    Some(if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         "png"
     } else if bytes.starts_with(&[0, 0, 1, 0]) {
         "ico"
@@ -353,13 +354,13 @@ pub fn sniff_image_extension(bytes: &[u8]) -> &'static str {
         "jpg"
     } else if bytes.starts_with(b"GIF8") {
         "gif"
-    } else if bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
+    } else if bytes.len() > 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         "webp"
     } else if bytes.windows(4).take(256).any(|w| w == b"<svg") {
         "svg"
     } else {
-        "png"
-    }
+        return None;
+    })
 }
 
 /// A local server the empty state offers (T3's `PreviewableServer`).
@@ -1519,6 +1520,13 @@ pub struct TabsView {
     pub recording: Vec<RecordingTab>,
 }
 
+impl TabsView {
+    /// Whether a page open now names `href` as its icon.
+    pub fn names_icon(&self, href: &str) -> bool {
+        self.tabs.iter().any(|t| t.favicon.as_deref() == Some(href))
+    }
+}
+
 /// `preview_open`: a tab in the thread on what the address bar would open for `input`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenParams {
@@ -1895,11 +1903,15 @@ mod tests {
 
     #[test]
     fn icons_are_named_for_what_they_are() {
-        assert_eq!(sniff_image_extension(&[0x89, b'P', b'N', b'G', 1]), "png");
-        assert_eq!(sniff_image_extension(&[0, 0, 1, 0, 1, 0]), "ico");
+        assert_eq!(
+            sniff_image_extension(&[0x89, b'P', b'N', b'G', 1]),
+            Some("png")
+        );
+        assert_eq!(sniff_image_extension(&[0, 0, 1, 0, 1, 0]), Some("ico"));
+        assert_eq!(sniff_image_extension(b"<!doctype html><p>private"), None);
         assert_eq!(
             sniff_image_extension(b"<?xml version='1.0'?><svg xmlns=''/>"),
-            "svg"
+            Some("svg")
         );
         assert_eq!(
             url_origin("https://a.dev:8443/x?y").as_deref(),
