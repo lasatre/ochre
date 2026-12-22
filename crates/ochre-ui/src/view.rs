@@ -1106,6 +1106,7 @@ enum TimelineRow {
     /// T3's turn fold: "Worked for 3m 10s" over a finished turn's narration and tool calls.
     Fold {
         turn_id: TurnId,
+        key: String,
         label: String,
         expanded: bool,
     },
@@ -1155,7 +1156,7 @@ impl TimelineRow {
         match self {
             Self::Item(item) => item.id.to_string(),
             Self::Streaming { item_id, .. } => format!("stream-{item_id}"),
-            Self::Fold { turn_id, .. } => format!("fold-{turn_id}"),
+            Self::Fold { key, .. } => key.clone(),
             Self::Group { items, .. } => format!("group-{}", items[0].id),
             Self::Diff(turn_id) => format!("diff-{turn_id}"),
             Self::Outcome { turn_id, .. } => format!("outcome-{turn_id}"),
@@ -1176,10 +1177,11 @@ impl TimelineRow {
                 text: source,
             } => assistant_markdown(state, item_id, source, true, Vec::new(), None, kit),
             Self::Fold {
-                turn_id,
+                key,
                 label,
                 expanded,
-            } => render_fold(turn_id, label, *expanded, kit),
+                ..
+            } => render_fold(key, label, *expanded, kit),
             Self::Group { items, live } => render_group(items, *live, state, kit),
             Self::Diff(turn_id) => state.turn_diff(turn_id).map_or_else(el, |cache| {
                 let empty = matches!(&cache.load, crate::diff_sources::DiffLoad::Loaded(files) if files.is_empty());
@@ -1282,6 +1284,28 @@ enum TimelineEntry {
         reference: ochre_wire::html_render::Reference,
         app: Option<crate::mcp_app_ui::AppRow>,
     },
+}
+
+impl TimelineEntry {
+    fn id(&self) -> &ItemId {
+        match self {
+            Self::Item(item) => &item.id,
+            Self::Streaming { item_id, .. } | Self::Html { item_id, .. } => item_id,
+        }
+    }
+
+    fn is_compaction(&self) -> bool {
+        matches!(self, Self::Item(item) if matches!(item.kind, ItemKind::Compaction { .. }))
+    }
+
+    fn is_reply(&self) -> bool {
+        matches!(self, Self::Item(item) if matches!(item.kind, ItemKind::AssistantText { .. }))
+    }
+
+    fn says_something(&self) -> bool {
+        matches!(self, Self::Item(Item { kind: ItemKind::AssistantText { text }, .. })
+            if !text.trim().is_empty())
+    }
 }
 
 /// T3's chat lane padding (48) while an inline details card narrows the column, else `normal`.
@@ -1547,7 +1571,6 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
         }
     }
 
-    let mode = state.settings.tool_calls;
     let side_chat = thread.summary.thread.side_chat.as_ref();
     let parent = side_chat
         .map(|side| side.parent_thread_id.clone())
@@ -1582,27 +1605,32 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
     // Queued messages show above the composer (T3's queue), not in the timeline.
     for turn in thread.turns.iter().filter(|t| !t.waiting) {
         let mut entries = by_turn.remove(&turn.id).unwrap_or_default();
-        if turn.status.is_open() {
+        if turn.status.is_open() && !streaming.is_empty() {
+            // A reply that was being written when a steer came stays above it.
             entries.append(&mut streaming);
+            entries.sort_by(|a, b| a.id().cmp(b.id()));
         }
-        let open = turn.status.is_open();
-        let items: Vec<Item> = entries
-            .iter()
-            .filter_map(|e| match e {
-                TimelineEntry::Item(item) => Some(item.clone()),
-                TimelineEntry::Streaming { .. } | TimelineEntry::Html { .. } => None,
-            })
-            .collect();
-        let compacted = items
-            .iter()
-            .any(|i| matches!(i.kind, ItemKind::Compaction { .. }));
-        for item in items.iter().filter(|i| match i.kind {
-            ItemKind::NewSession | ItemKind::Notice { .. } => true,
-            // A side chat's "Context from" divider already marks the context it was handed.
-            ItemKind::Handoff { .. } => side_chat.is_none(),
-            _ => false,
-        }) {
-            rows.push(TimelineRow::Item(item.clone()));
+        let mut body = Vec::with_capacity(entries.len());
+        for entry in entries {
+            match entry {
+                // A side chat's "Context from" divider already marks the context it was handed.
+                TimelineEntry::Item(Item {
+                    kind: ItemKind::Handoff { .. },
+                    ..
+                }) if side_chat.is_some() => {}
+                TimelineEntry::Item(
+                    item @ Item {
+                        kind:
+                            ItemKind::NewSession | ItemKind::Notice { .. } | ItemKind::Handoff { .. },
+                        ..
+                    },
+                ) => rows.push(TimelineRow::Item(item)),
+                TimelineEntry::Item(Item {
+                    kind: ItemKind::Interrupt { .. },
+                    ..
+                }) => {}
+                other => body.push(other),
+            }
         }
         if let Some(label) = switches.get(&turn.id) {
             rows.push(TimelineRow::ModelSwitch {
@@ -1610,147 +1638,19 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                 label: label.clone(),
             });
         }
-        for item in items
-            .iter()
-            .filter(|i| matches!(i.kind, ItemKind::UserMessage { .. }))
-        {
-            // T3 shows the compaction row in place of a bare "/compact".
-            if compacted
-                && matches!(&item.kind, ItemKind::UserMessage { text } if text.trim() == "/compact")
-            {
-                continue;
-            }
-            rows.push(TimelineRow::Item(item.clone()));
+        TurnRows {
+            turn,
+            state,
+            unfold,
+            now,
+            rows: &mut rows,
+            stretch: Vec::new(),
+            steer: None,
+            start: None,
+            top_fold: false,
+            steer_fold: false,
         }
-        for item in items
-            .iter()
-            .filter(|i| matches!(i.kind, ItemKind::Compaction { .. }))
-        {
-            rows.push(TimelineRow::Item(item.clone()));
-        }
-        // A finished turn's last reply is its answer; everything before it folds away.
-        let answer = (!open)
-            .then(|| {
-                items
-                    .iter()
-                    .rposition(|i| matches!(i.kind, ItemKind::AssistantText { .. }))
-            })
-            .flatten();
-        let mut inner = Vec::new();
-        for (index, entry) in entries.into_iter().enumerate() {
-            match entry {
-                TimelineEntry::Item(item) => {
-                    let position = items.iter().position(|i| i.id == item.id);
-                    if matches!(
-                        item.kind,
-                        ItemKind::UserMessage { .. }
-                            | ItemKind::ProposedPlan { .. }
-                            | ItemKind::Compaction { .. }
-                            | ItemKind::NewSession
-                            | ItemKind::Handoff { .. }
-                            | ItemKind::Notice { .. }
-                            | ItemKind::Interrupt { .. }
-                            | ItemKind::SecretRequest { .. }
-                    ) || is_subagent(&item)
-                        || position == answer
-                    {
-                        continue;
-                    }
-                    // The page shows in place of the tool call whatever the tool-call setting.
-                    if let Some(reference) = crate::html_row::reference_of(&item) {
-                        inner.push(TimelineEntry::Html {
-                            item_id: item.id.clone(),
-                            reference,
-                            app: None,
-                        });
-                        continue;
-                    }
-                    // What `send_to_user` showed is the agent's own words, whatever the setting.
-                    if sent_message_of(&item).is_some() {
-                        inner.push(TimelineEntry::Item(item));
-                        continue;
-                    }
-                    // So does an MCP app a tool call carries.
-                    if let Some((reference, app)) = crate::mcp_app_ui::row_of(&item) {
-                        inner.push(TimelineEntry::Html {
-                            item_id: item.id.clone(),
-                            reference,
-                            app: Some(app),
-                        });
-                        continue;
-                    }
-                    if crate::work_log::hidden(&item, mode, &state.settings.hidden_tools) {
-                        continue;
-                    }
-                    inner.push(TimelineEntry::Item(item));
-                }
-                other => {
-                    let _ = index;
-                    inner.push(other);
-                }
-            }
-        }
-        if mode == ochre_wire::settings::ToolCalls::Zen {
-            inner.retain(|e| match e {
-                TimelineEntry::Item(item) => sent_message_of(item).is_some(),
-                _ => true,
-            });
-        }
-        let mut inner_rows = group_rows(inner, open);
-        // A finished turn's pages and sent messages stay out of its "Worked for" fold, before the reply; while it
-        // runs they sit where they happened.
-        let pages: Vec<TimelineRow> = if open {
-            Vec::new()
-        } else {
-            let (pages, rest) =
-                std::mem::take(&mut inner_rows)
-                    .into_iter()
-                    .partition(|r| match r {
-                        TimelineRow::HtmlRender { .. } => true,
-                        TimelineRow::Item(item) => sent_message_of(item).is_some(),
-                        _ => false,
-                    });
-            inner_rows = rest;
-            pages
-        };
-        if !open && !inner_rows.is_empty() && mode != ochre_wire::settings::ToolCalls::Zen {
-            let started = turn.started_at.unwrap_or(turn.created_at);
-            let elapsed = format_duration(turn.ended_at.unwrap_or(now).saturating_sub(started));
-            let label = if turn.status == ochre_core::TurnStatus::Interrupted {
-                t!("You stopped after {duration}", duration = elapsed)
-            } else {
-                t!("Worked for {duration}", duration = elapsed)
-            };
-            let expanded = unfold || state.expanded.contains(&format!("fold-{}", turn.id));
-            rows.push(TimelineRow::Fold {
-                turn_id: turn.id.clone(),
-                label,
-                expanded,
-            });
-            if expanded {
-                rows.extend(inner_rows);
-            }
-        } else {
-            rows.extend(inner_rows);
-        }
-        rows.extend(pages);
-        // Subagent rows and secret cards stay in view, never folded into the work log, before
-        // the reply (T3's lifecycle rows).
-        for card in items
-            .iter()
-            .filter(|i| matches!(i.kind, ItemKind::SecretRequest { .. }) || is_subagent(i))
-        {
-            rows.push(TimelineRow::Item(card.clone()));
-        }
-        if let Some(index) = answer {
-            rows.push(TimelineRow::Item(items[index].clone()));
-        }
-        for plan in items
-            .iter()
-            .filter(|i| matches!(i.kind, ItemKind::ProposedPlan { .. }))
-        {
-            rows.push(TimelineRow::Item(plan.clone()));
-        }
+        .fill(body);
     }
     for turn in thread
         .turns
@@ -1823,6 +1723,278 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
         ));
     }
     rows
+}
+
+/// The replies of a turn, by position, that stay in view although they are not its last one.
+fn kept_replies(body: &[TimelineEntry], open: bool, zen: bool) -> Vec<usize> {
+    use crate::turn_fold::Entry;
+    let replies = body.iter().filter(|e| e.is_reply()).count();
+    if replies < 2 || (open && !zen) {
+        return Vec::new();
+    }
+    let mut worked = false;
+    let entries: Vec<Entry> = body
+        .iter()
+        .map(|entry| {
+            let TimelineEntry::Item(item) = entry else {
+                return Entry::Notice;
+            };
+            let entry = match &item.kind {
+                ItemKind::AssistantText { text } if text.trim().is_empty() => Entry::Notice,
+                ItemKind::AssistantText { text } => Entry::Reply(text),
+                ItemKind::UserMessage { .. } if worked => Entry::Steer,
+                ItemKind::UserMessage { .. } => return Entry::Notice,
+                ItemKind::Reasoning { .. } => Entry::Reasoning,
+                ItemKind::SecretRequest { .. } => Entry::Pause,
+                ItemKind::ToolCall { .. } if sent_message_of(item).is_some() => Entry::Notice,
+                ItemKind::ToolCall {
+                    name,
+                    output: Some(_),
+                    is_error: false,
+                    ..
+                } if crate::turn_fold::is_question(name) => Entry::Answered,
+                ItemKind::ToolCall { name, .. } => Entry::Work(name),
+                _ => Entry::Work(""),
+            };
+            worked = true;
+            entry
+        })
+        .collect();
+    let mut kept = if open {
+        Vec::new()
+    } else {
+        crate::turn_fold::retained(&entries)
+    };
+    if zen {
+        kept.extend(crate::turn_fold::steer_answers(&entries));
+    }
+    kept
+}
+
+/// A turn's rows in the order things happened: its message, its work, each steer where it came.
+/// Once the turn has ended its narration and tool calls fold under "Worked for…", and what came
+/// after a steer under a fold of its own below that steer (T3's `deriveTurnFolds`).
+struct TurnRows<'a> {
+    turn: &'a ochre_core::Turn,
+    state: &'a AppState,
+    unfold: bool,
+    now: Millis,
+    rows: &'a mut Vec<TimelineRow>,
+    /// The work since the last steer, and whether a fold hides it.
+    stretch: Vec<(TimelineEntry, bool)>,
+    /// The steer the stretch follows, and when it came.
+    steer: Option<(ItemId, Millis)>,
+    /// Where the turn's work starts, once it has any.
+    start: Option<usize>,
+    top_fold: bool,
+    steer_fold: bool,
+}
+
+impl TurnRows<'_> {
+    fn fill(&mut self, body: Vec<TimelineEntry>) {
+        let open = self.turn.status.is_open();
+        let mode = self.state.settings.tool_calls;
+        let zen = mode == ochre_wire::settings::ToolCalls::Zen;
+        let compacted = body.iter().any(TimelineEntry::is_compaction);
+        // T3's "(empty response)" shows only when the turn said nothing else.
+        let has_reply = body.iter().any(TimelineEntry::says_something);
+        let answer = (!open)
+            .then(|| {
+                body.iter().rposition(|e| {
+                    if has_reply {
+                        e.says_something()
+                    } else {
+                        e.is_reply()
+                    }
+                })
+            })
+            .flatten();
+        let kept = kept_replies(&body, open, zen);
+        let last_compaction = body.iter().rposition(TimelineEntry::is_compaction);
+        for (index, entry) in body.into_iter().enumerate() {
+            let item = match entry {
+                TimelineEntry::Item(item) => item,
+                streaming => {
+                    if !zen {
+                        self.stretch.push((streaming, false));
+                    }
+                    continue;
+                }
+            };
+            match &item.kind {
+                ItemKind::UserMessage { text } => {
+                    // T3 shows the compaction row in place of a bare "/compact".
+                    if compacted && text.trim() == "/compact" {
+                        continue;
+                    }
+                    self.flush(Some(item.created_at));
+                    if self.start.is_some() {
+                        self.steer = Some((item.id.clone(), item.created_at));
+                    }
+                    self.rows.push(TimelineRow::Item(item));
+                    continue;
+                }
+                ItemKind::AssistantText { text } => {
+                    if Some(index) == answer || kept.contains(&index) {
+                        self.stretch.push((TimelineEntry::Item(item), false));
+                    } else if !zen && !(has_reply && text.trim().is_empty()) {
+                        self.stretch.push((TimelineEntry::Item(item), !open));
+                    }
+                    continue;
+                }
+                // A fold keeps only the latest compaction: the others lose their place.
+                ItemKind::Compaction { .. } => {
+                    let hidden = !open && !zen && Some(index) != last_compaction;
+                    self.stretch.push((TimelineEntry::Item(item), hidden));
+                    continue;
+                }
+                // Subagent rows, secret cards and plans stay in view.
+                ItemKind::SecretRequest { .. } | ItemKind::ProposedPlan { .. } => {
+                    self.stretch.push((TimelineEntry::Item(item), false));
+                    continue;
+                }
+                _ if is_subagent(&item) => {
+                    self.stretch.push((TimelineEntry::Item(item), false));
+                    continue;
+                }
+                _ => {}
+            }
+            // The page shows in place of the tool call whatever the tool-call setting.
+            if let Some(reference) = crate::html_row::reference_of(&item) {
+                let page = TimelineEntry::Html {
+                    item_id: item.id.clone(),
+                    reference,
+                    app: None,
+                };
+                self.stretch.push((page, false));
+                continue;
+            }
+            // What `send_to_user` showed is the agent's own words, whatever the setting.
+            if sent_message_of(&item).is_some() {
+                self.stretch.push((TimelineEntry::Item(item), false));
+                continue;
+            }
+            // So does an MCP app a tool call carries.
+            if let Some((reference, app)) = crate::mcp_app_ui::row_of(&item) {
+                let page = TimelineEntry::Html {
+                    item_id: item.id.clone(),
+                    reference,
+                    app: Some(app),
+                };
+                self.stretch.push((page, false));
+                continue;
+            }
+            if zen || crate::work_log::hidden(&item, mode, &self.state.settings.hidden_tools) {
+                continue;
+            }
+            // A call that failed after the answer is news the answer does not have.
+            let late_failure = answer.is_some_and(|a| index > a) && crate::work_log::failed(&item);
+            self.stretch
+                .push((TimelineEntry::Item(item), !open && !late_failure));
+        }
+        self.flush(None);
+        // The top row holds the whole turn's time, even when only work after a steer folds.
+        if self.steer_fold
+            && !self.top_fold
+            && let Some(start) = self.start
+        {
+            let fold = self.fold(None, None);
+            self.rows.insert(start, fold);
+        }
+    }
+
+    /// Ends the stretch, `at` the next steer or with the turn.
+    fn flush(&mut self, at: Option<Millis>) {
+        if self.stretch.is_empty() {
+            return;
+        }
+        let first = self.start.is_none();
+        self.start.get_or_insert(self.rows.len());
+        let mut entries = std::mem::take(&mut self.stretch);
+        let hides = entries
+            .iter()
+            .any(|(entry, hidden)| *hidden && !entry.is_compaction());
+        if hides {
+            let steer = self.steer.clone().filter(|_| !first);
+            let fold = self.fold(steer, at);
+            if !matches!(fold, TimelineRow::Fold { expanded: true, .. }) {
+                entries.retain(|(_, hidden)| !hidden);
+            }
+            self.rows.push(fold);
+            self.top_fold |= first;
+            self.steer_fold |= !first;
+        }
+        let live = at.is_none() && self.turn.status.is_open();
+        for row in group_rows(entries.into_iter().map(|(entry, _)| entry), live) {
+            push_row(self.rows, row);
+        }
+    }
+
+    /// The fold over the turn, or over what followed `steer` until `at`.
+    fn fold(&self, steer: Option<(ItemId, Millis)>, at: Option<Millis>) -> TimelineRow {
+        let turn = self.turn;
+        let ended = turn.ended_at.unwrap_or(self.now);
+        let (key, label) = match steer {
+            Some((id, since)) => (
+                format!("fold-{}-{id}", turn.id),
+                t!(
+                    "Continued for {duration}",
+                    duration = format_duration(at.unwrap_or(ended).saturating_sub(since))
+                ),
+            ),
+            None => {
+                let started = turn.started_at.unwrap_or(turn.created_at);
+                let elapsed = format_duration(ended.saturating_sub(started));
+                (
+                    format!("fold-{}", turn.id),
+                    if turn.status == ochre_core::TurnStatus::Interrupted {
+                        t!("You stopped after {duration}", duration = elapsed)
+                    } else {
+                        t!("Worked for {duration}", duration = elapsed)
+                    },
+                )
+            }
+        };
+        TimelineRow::Fold {
+            turn_id: turn.id.clone(),
+            expanded: self.unfold || self.state.expanded.contains(&key),
+            key,
+            label,
+        }
+    }
+}
+
+/// Adds a row; a compaction right after another of the same turn takes its place, unless that
+/// one failed (T3's #62339).
+fn push_row(rows: &mut Vec<TimelineRow>, row: TimelineRow) {
+    if let TimelineRow::Item(Item {
+        kind: ItemKind::Compaction { .. },
+        turn_id,
+        ..
+    }) = &row
+        && let Some(TimelineRow::Item(Item {
+            kind: ItemKind::Compaction { failed: None, .. },
+            turn_id: before,
+            ..
+        })) = rows.last()
+        && turn_id == before
+    {
+        rows.pop();
+    }
+    rows.push(row);
+}
+
+/// The key of the fold an item sits under, if a fold hides it.
+pub(crate) fn fold_over(thread: &ThreadView, state: &AppState, id: &ItemId) -> Option<String> {
+    let mut fold = None;
+    for row in timeline_rows_with(thread, state, true) {
+        match row {
+            TimelineRow::Fold { key, .. } => fold = Some(key),
+            TimelineRow::Item(item) if &item.id == id => return fold,
+            _ => {}
+        }
+    }
+    None
 }
 
 fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
@@ -2257,7 +2429,7 @@ fn assistant_markdown(
 
 /// Splits a turn's narration from its tool work: runs of tool calls and reasoning become one
 /// group each; subagents and replies stay rows of their own.
-fn group_rows(entries: Vec<TimelineEntry>, open: bool) -> Vec<TimelineRow> {
+fn group_rows(entries: impl Iterator<Item = TimelineEntry>, open: bool) -> Vec<TimelineRow> {
     let mut rows = Vec::new();
     let mut run: Vec<Item> = Vec::new();
     let flush = |run: &mut Vec<Item>, rows: &mut Vec<TimelineRow>| {
@@ -2306,11 +2478,10 @@ fn group_rows(entries: Vec<TimelineEntry>, open: bool) -> Vec<TimelineRow> {
     rows
 }
 
-fn render_fold(turn_id: &TurnId, label: &str, expanded: bool, kit: &Kit) -> El {
-    let key = format!("fold-{turn_id}");
-    let toggle = key.clone();
+fn render_fold(key: &str, label: &str, expanded: bool, kit: &Kit) -> El {
+    let toggle = key.to_owned();
     row()
-        .key(key)
+        .key(key.to_owned())
         .role("button")
         .label(label.to_owned())
         .focusable(true)
@@ -5333,6 +5504,124 @@ mod tests {
         assert_eq!(
             super::question_topic("Questions about tests"),
             Some("Questions about tests")
+        );
+    }
+
+    fn wrote(id: &str, at: i64, text: &str) -> Item {
+        item(id, at, ItemKind::AssistantText { text: text.into() })
+    }
+
+    /// The keys of the rows with every fold closed.
+    fn folded_keys(items: Vec<Item>, status: TurnStatus) -> Vec<String> {
+        let state = crate::browser_ui::tests::state();
+        super::timeline_rows_with(&view_of(items, status), &state, false)
+            .iter()
+            .map(super::TimelineRow::key)
+            .collect()
+    }
+
+    const ANSWER: &str = "The login failed because the token was read before the settings \
+        file had been loaded. I moved the read behind the load, and added a test that starts \
+        with an empty cache, which is the case that broke for people on a fresh install.";
+
+    #[test]
+    fn an_answer_that_housekeeping_and_done_followed_stays_in_view() {
+        let mut watch = bash("d-watch", 4);
+        if let ItemKind::ToolCall { name, .. } = &mut watch.kind {
+            *name = "mcp__ochre__watch_pull_request".into();
+        }
+        let keys = folded_keys(
+            vec![
+                said("a-ask", 1, "why?"),
+                bash("b-bash", 2),
+                wrote("c-answer", 3, ANSWER),
+                watch,
+                wrote("e-done", 5, "Done."),
+            ],
+            TurnStatus::Completed,
+        );
+        assert_eq!(keys, ["a-ask", "fold-turn-1", "c-answer", "e-done"]);
+    }
+
+    #[test]
+    fn a_steer_stays_where_it_came_and_later_work_folds_under_it() {
+        let items = || {
+            vec![
+                said("a-ask", 1, "go"),
+                bash("b-bash", 2),
+                said("c-steer", 3, "also this"),
+                bash("d-bash", 4),
+                wrote("e-done", 5, "Both are done."),
+            ]
+        };
+        assert_eq!(
+            keys_of(items(), TurnStatus::Running),
+            ["a-ask", "group-b-bash", "c-steer", "group-d-bash", "e-done"]
+        );
+        assert_eq!(
+            folded_keys(items(), TurnStatus::Completed),
+            [
+                "a-ask",
+                "fold-turn-1",
+                "c-steer",
+                "fold-turn-1-c-steer",
+                "e-done"
+            ]
+        );
+        let state = crate::browser_ui::tests::state();
+        let view = view_of(items(), TurnStatus::Completed);
+        assert_eq!(
+            super::fold_over(&view, &state, &ItemId::from("e-done")).as_deref(),
+            Some("fold-turn-1-c-steer")
+        );
+    }
+
+    #[test]
+    fn repeated_compactions_show_as_one_row() {
+        let compact = |id: &str, at, failed: Option<&str>| {
+            item(
+                id,
+                at,
+                ItemKind::Compaction {
+                    before: None,
+                    after: None,
+                    running: false,
+                    failed: failed.map(str::to_owned),
+                    stopped: false,
+                },
+            )
+        };
+        assert_eq!(
+            keys_of(
+                vec![compact("a", 1, None), compact("b", 2, None)],
+                TurnStatus::Running
+            ),
+            ["b"]
+        );
+        assert_eq!(
+            keys_of(
+                vec![compact("a", 1, Some("no")), compact("b", 2, None)],
+                TurnStatus::Running
+            ),
+            ["a", "b"]
+        );
+        // Apart, they keep their places while the turn runs; its fold keeps the latest.
+        let apart = || {
+            vec![
+                bash("a", 1),
+                compact("b", 2, None),
+                bash("c", 3),
+                compact("d", 4, None),
+                wrote("e", 5, "Done."),
+            ]
+        };
+        assert_eq!(
+            keys_of(apart(), TurnStatus::Running),
+            ["group-a", "b", "group-c", "d", "e"]
+        );
+        assert_eq!(
+            folded_keys(apart(), TurnStatus::Completed),
+            ["fold-turn-1", "d", "e"]
         );
     }
 

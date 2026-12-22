@@ -6605,13 +6605,9 @@ impl AppState {
             && !crate::view::shown_items(thread, self, false)
                 .iter()
                 .any(|i| i.id == item)
-            && let Some(turn) = thread
-                .items
-                .iter()
-                .find(|i| i.id == item)
-                .map(|i| i.turn_id.clone())
+            && let Some(fold) = crate::view::fold_over(thread, self, &item)
         {
-            self.expanded.insert(format!("fold-{turn}"));
+            self.expanded.insert(fold);
         }
         tx.scroll_into_view(item.to_string());
     }

@@ -525,13 +525,15 @@ pub(crate) fn user_body(
 pub(crate) fn steer_marker(state: &AppState, item: &ochre_core::Item, kit: &Kit) -> Option<El> {
     use ochre_core::ItemKind;
     let thread = state.thread.as_ref()?;
-    let position = thread
-        .items
-        .iter()
-        .filter(|i| i.turn_id == item.turn_id && matches!(i.kind, ItemKind::UserMessage { .. }))
-        .position(|i| i.id == item.id)?;
+    let said = |i: &ochre_core::Item| matches!(i.kind, ItemKind::UserMessage { .. });
+    let mut turn = thread.items.iter().filter(|i| i.turn_id == item.turn_id);
+    let first = turn.clone().find(|i| said(i))?;
+    if first.id == item.id {
+        return None;
+    }
     // Only the first of consecutive steers is labelled, as T3's `continuesSteer`.
-    if position != 1 {
+    let above = turn.by_ref().take_while(|i| i.id != item.id).last()?;
+    if said(above) && above.id != first.id {
         return None;
     }
     let label = t!("Steered the active turn");
