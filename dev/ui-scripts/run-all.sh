@@ -11,6 +11,7 @@
 # holds ochre.exe and the ochre-fake-* binaries; OCHRE_RUN_DIR is where the scratch home and
 # the binary copies go (default: a new directory under $TEMP, removed at the end). A directory an
 # earlier run left is emptied first, so every run starts from the same world.
+# OCHRE_SUITE=<file> runs that file's list of scripts on the same homes instead (run-narrow.sh).
 # OCHRE_SNAP=1 also draws each tree to <run dir>/out/<tag>.png, to look at.
 # Only scripts that run on a home with one project and one thread are included; the rest need
 # seeding of their own (see README.md). Snapshots are not kept: the trees are the oracle.
@@ -51,7 +52,8 @@ winpath() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$
 if [ -f "$run/.run-all" ] || { [ -d "$run/home" ] && [ -d "$run/out" ] && [ -d "$run/bin" ]; }; then
   clear_dir "${run:?}"/*
 fi
-mkdir -p "$run/bin" "$run/home" "$run/out" "$run/repo" "$here/baseline"
+baseline="$here/${OCHRE_BASELINE:-baseline}"
+mkdir -p "$run/bin" "$run/home" "$run/out" "$run/repo" "$baseline"
 : > "$run/.run-all"
 cp "$target"/ochre.exe "$target"/ochre-fake-*.exe "$run/bin/" 2>/dev/null || cp "$target"/ochre "$target"/ochre-fake-* "$run/bin/"
 exe="$run/bin/ochre"; [ -f "$exe.exe" ] && exe="$exe.exe"
@@ -301,14 +303,14 @@ fail=0
 # run_script <script file> <home> <project> <thread>
 run_script() {
   local script="$1" home="$2" project="$3" thread="$4" mark="${5:-}" name tag
-  name="$(basename "$script" .json)"; tag="$name${mark:+@$mark}"
+  name="$(basename "$script" .json)"; tag="$name${mark:+@$mark}${tag_suffix:-}"
   # OCHRE_ONLY=<regex> runs only the scripts whose name matches (for iterating on one).
   if [ -n "${OCHRE_ONLY:-}" ] && ! [[ "$name" =~ $OCHRE_ONLY ]]; then return; fi
   sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g; s|PICK_DIR|$(dirname "${files_dir:-none}")/pick|g; s/TASK_ITEM/${task_item:-none}/g; s/SUB_ITEM/${sub_item:-none}/g" "$script" > "$run/out/$name.json"
   # Wait for the host's answers (git state) where the baseline shows them, not for the clock.
-  python3 -I "$here/seed/await_keys.py" "$run/out/$name.json" "$here/baseline/$tag.tree.json" "$mark"
+  python3 -I "$here/seed/await_keys.py" "$run/out/$name.json" "$baseline/$tag.tree.json" "$mark"
   # The scripts that send and then look at the timeline wait for the empty changed-files row.
-  settle="keys"; case "$name" in attachments|clear-compact|new-thread|prompt-suggestion) settle=1 ;; esac
+  settle="keys"; case "$name" in attachments|clear-compact|new-thread|prompt-suggestion|thread) settle=1 ;; esac
   rm -f "$run/out/$tag.terms.raw.json"
   # T3 hides Git actions in the thread details by default; the baseline trees show them, so the
   # scratch homes turn them on (the Settings > Appearance trees show that switch).
@@ -321,10 +323,12 @@ json.dump(d, open(p, "w", encoding="utf-8", newline="\n"))' "$(winpath "$home/se
   # Under OCHRE_PARITY=ws the window is a client of an `ochre serve` on the same home (S32).
   [ "${OCHRE_PARITY:-}" = ws ] && serve_start "$home"
   OCHRE_UI_SETTLE_MARKS="$settle" OCHRE_UI_LINK="${OCHRE_PARITY:-local}" OCHRE_UI_TERMINAL_DUMP="$(winpath "$run/out/$tag.terms.raw.json")" OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
-    ${OCHRE_SNAP:+--snap "$(winpath "$run/out/$tag.png")"} ${mark:+--at mark:$mark} --size 1280x800 >/dev/null 2>"$run/out/$tag.err"
+    ${OCHRE_SNAP:+--snap "$(winpath "$run/out/$tag.png")"} ${mark:+--at mark:$mark} ${theme:+--theme $theme} --size "${size:-1280x800}" >/dev/null 2>"$run/out/$tag.err"
   [ "${OCHRE_PARITY:-}" = ws ] && stop_owner "$home"
   if [ ! -f "$run/out/$tag.tree.json" ]; then
     echo "SKIP  $tag ($(tail -1 "$run/out/$tag.err"))"
+    # Every script of a suite can run: one that did not has found something.
+    [ -n "${OCHRE_SUITE:-}" ] && fail=1
     return
   fi
   # Ids, clock times and sub-point layout jitter differ between runs.
@@ -332,7 +336,7 @@ json.dump(d, open(p, "w", encoding="utf-8", newline="\n"))' "$(winpath "$home/se
   rundir_json="$(winpath "$run" | sed 's/\\/\\\\\\\\/g')"
   rundir_slash="$(cygpath -m "$run" 2>/dev/null || echo "$run")"
   sed -E "s|$rundir_json|RUNDIR|g; s|$rundir_slash|RUNDIR|g; s/$thread/THREAD/g; s/$project/PROJECT/g; s/wfr_[0-9a-f]+/RUN/g; s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/UUID/g; s/(127\.0\.0\.[0-9]+|localhost):[0-9]{5}/\1:PORT/g; s/[0-9]{13}/MILLIS/g; s/[0-9]{1,2}:[0-9]{2}( [AP]M)?/CLOCK/g" \
-    "$run/out/$tag.tree.json" | FOCUSLESS="$([ "$name" = workflows ] && echo 1)" python3 -c '
+    "$run/out/$tag.tree.json" | FOCUSLESS="$([ "$name" = workflows ] && echo 1)" SUITE="${OCHRE_SUITE:-}" python3 -c '
 import os, re, sys
 # Fractional layout values, memory sizes and relative times differ between runs; the tree:
 # structure, keys, text and whole-point sizes are what is compared.
@@ -356,6 +360,10 @@ text = re.sub(r"\b[0-9]{1,2}(?:st|nd|rd|th) [A-Z][a-z]+ 20[0-9]{2}", "DATE", tex
 text = re.sub(r"[0-9.]+ ?ms\b|\bN ms\b", "AMOUNT", text)
 text = re.sub(r"\"name\": \"[0-9]+\"", "\"name\": \"NUM\"", text)
 text = re.sub(r"-?[0-9]+\.[0-9]+", "N", re.sub(r"[0-9.]+ ?[MKG]?B(/s)?\b|\b[0-9.]+[smhd]\b|\bnow\b", "AMOUNT", text))
+# How long ago something was, in words (run-narrow.sh has German).
+if os.environ.get("SUITE"):
+    text = re.sub(r"\bjust AMOUNT\b|\bvor (?:[0-9]+|N) (?:Sek|Min|Std)\.|\bgerade eben\b", "AMOUNT ago", text)
+    text = re.sub(r"\b[0-9]+ (?:Sek|Min|Std)\.|\bjetzt\b", "AMOUNT", text)
 # The newest Claude Code version comes from the network and moves on its own.
 sys.stdout.buffer.write(re.sub(r"install N\.[0-9]+\.", "install VERSION.", text).encode("utf-8"))
 ' > "$run/out/$tag.norm.json"
@@ -363,7 +371,7 @@ sys.stdout.buffer.write(re.sub(r"install N\.[0-9]+\.", "install VERSION.", text)
   if [ -f "$run/out/$tag.terms.raw.json" ]; then
     # The Welcome terminal's id ends in the time it was opened.
     sed -E 's/[0-9]{13}/MILLIS/g' "$run/out/$tag.terms.raw.json" > "$run/out/$tag.terms.json"
-    tbase="$here/baseline/$tag.terms.json"
+    tbase="$baseline/$tag.terms.json"
     if [ "$mode" = "--record" ]; then
       cp "$run/out/$tag.terms.json" "$tbase"; echo "RECORD $tag (terminals)"
     elif [ ! -f "$tbase" ]; then
@@ -374,7 +382,7 @@ sys.stdout.buffer.write(re.sub(r"install N\.[0-9]+\.", "install VERSION.", text)
       echo "DIFF  $tag (terminals)"; fail=1
     fi
   fi
-  base="$here/baseline/$tag.tree.json"
+  base="$baseline/$tag.tree.json"
   if [ "$mode" = "--record" ]; then
     cp "$run/out/$tag.norm.json" "$base"; echo "RECORD $tag"
   elif [ ! -f "$base" ]; then
@@ -385,6 +393,7 @@ sys.stdout.buffer.write(re.sub(r"install N\.[0-9]+\.", "install VERSION.", text)
     echo "DIFF  $tag"; fail=1
   fi
 }
+if [ -n "${OCHRE_SUITE:-}" ]; then . "$OCHRE_SUITE"; exit $fail; fi
 for script in "$here"/*.json; do
   name="$(basename "$script" .json)"
   # The ones that name an element of the seeded thread are filled in; those that need more

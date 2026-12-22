@@ -130,3 +130,10 @@ The window reaches the engine over one of two links: the in-process one (`OCHRE_
   (as JSON on stderr). Counters are `ochre_client::trace`.
 - `dev/synth-home/measure.sh` builds a synthetic home with the `synth_home` example of `ochre-engine` (for example `synth_home <dir> 40 2000 100`: 40 projects, 2,000 threads, 100 items each) and measures start-up on both links. Never point it at a real home.
 - Isolation, as always: homes and config dirs are scratch ones, the forge CLIs and providers are fakes, and the runs bind loopback only.
+
+## The compact layout
+
+`run-narrow.sh` takes `run-all.sh`'s options and homes (`OCHRE_SUITE`) and runs `narrow/*.json` at a
+phone's size, on its side, with the keyboard up, on a small phone in German and in a narrow desktop
+window (`narrow/suite.sh`); its baselines are in `baseline-narrow/`, not committed, like the others.
+`OCHRE_UI_PHONE="touch insets=47,0,34,0 keyboard=336"` is what makes a headless window a phone.

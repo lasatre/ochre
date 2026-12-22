@@ -3,3 +3,4 @@ dist/
 # Reference pictures, kept local.
 research/ui-reference/
 dev/ui-scripts/baseline/
+dev/ui-scripts/baseline-narrow/

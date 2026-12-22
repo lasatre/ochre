@@ -1,0 +1,5 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY","wait_s":10},
+{"t":0.8,"type":"tap","key":"composer","wait_s":10},
+{"t":0.9,"type":"type","text":"write:b.txt=two","every":0.01},
+{"t":1.4,"type":"key","name":"Enter"},
+{"t":4.0,"type":"mark","name":"pending","key":"request-allow","wait_s":30}]}

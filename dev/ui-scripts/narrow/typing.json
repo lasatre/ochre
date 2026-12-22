@@ -1,0 +1,6 @@
+{"events":[{"t":0.5,"type":"tap","key":"THREAD_KEY","wait_s":10},
+{"t":1.5,"type":"tap","key":"composer","wait_s":10},
+{"t":1.6,"type":"type","text":"Tell me about the main function","every":0.01},
+{"t":4.0,"type":"mark","name":"typing"},
+{"t":4.2,"type":"tap","key":"model-picker-trigger"},
+{"t":5.4,"type":"mark","name":"models"}]}

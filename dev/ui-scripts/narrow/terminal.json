@@ -1,0 +1,6 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY","wait_s":10},
+{"t":1.0,"type":"tap","key":"toggle-right-panel","wait_s":10},
+{"t":2.0,"type":"tap","key":"surface-terminal"},
+{"t":7.0,"type":"mark","name":"terminal"},
+{"t":7.2,"type":"tap","key":"terminal-new"},
+{"t":11.0,"type":"mark","name":"terminals"}]}

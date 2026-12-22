@@ -1,0 +1,6 @@
+{"events":[{"t":0.5,"type":"tap","key":"open-pull-requests","wait_s":10},
+{"t":20,"type":"mark","name":"pulls"},
+{"t":21,"type":"tap","key":"pr-row-github.com/o/r#1","wait_s":10},
+{"t":45,"type":"mark","name":"pull"},
+{"t":46,"type":"tap","key":"segment2"},
+{"t":70,"type":"mark","name":"pull-code"}]}

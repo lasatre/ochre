@@ -1,0 +1,6 @@
+{"events":[{"t":0.5,"type":"tap","key":"THREAD_KEY","wait_s":10},
+{"t":1.0,"type":"tap","key":"toggle-right-panel","wait_s":10},
+{"t":2.0,"type":"tap","key":"surface-diff"},
+{"t":7.0,"type":"mark","name":"diff","key":"diff-totals","wait_s":30},
+{"t":7.2,"type":"tap","key":"diff-file-tree"},
+{"t":8.0,"type":"mark","name":"diff-tree"}]}
