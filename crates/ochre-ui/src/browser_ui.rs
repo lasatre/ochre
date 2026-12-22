@@ -1536,7 +1536,10 @@ pub(crate) mod tests {
         assert_eq!(state.files.tabs, vec![Tab::Browser(id.clone())]);
         assert!(state.browser.has_page(&id));
         let view = fake(&state).view(0).expect("view");
-        assert_eq!(view.calls(), vec!["load http://localhost:3000/"]);
+        assert_eq!(
+            view.calls(),
+            vec!["load http://localhost:3000/", "muted true"]
+        );
         // An empty tab wants the address bar and has no page.
         let (empty, focus) = state.open_tab_core(None).expect("opens");
         assert!(focus && !state.browser.has_page(&empty));
@@ -1988,7 +1991,7 @@ pub(crate) mod tests {
         assert!(state.browser.has_page(&id));
         assert_eq!(
             fake(&state).view(0).expect("view").calls(),
-            vec!["load http://localhost:3000/"]
+            vec!["load http://localhost:3000/", "muted true"]
         );
         // Settings > Browser floats what an agent opens; the panel does not take it too.
         assert_eq!(

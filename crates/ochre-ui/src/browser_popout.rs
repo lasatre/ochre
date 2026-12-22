@@ -315,7 +315,7 @@ mod tests {
         };
         assert_eq!(sound(), ["muted true"], "quiet until it shows");
         let show = |state: &crate::app::AppState| {
-            state.browser.shown.borrow_mut().insert(tab.clone());
+            state.browser.shown.borrow_mut().push(tab.clone());
             state.browser_sync_visibility();
         };
         show(&state);

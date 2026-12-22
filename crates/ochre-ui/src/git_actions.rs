@@ -1204,7 +1204,26 @@ impl AppState {
             error: None,
             result: None,
         });
+        // The hosts' logins say which can publish; the list may be from before a sign-in.
+        self.scan_scm_hosts();
         self.load_publish_host();
+    }
+
+    /// The hosts were read: a host that is not signed in gives way to one that is (T3's
+    /// `firstReadyPublishProvider`).
+    pub(crate) fn publish_hosts_loaded(&mut self) {
+        use ochre_wire::forge::ForgeKind::{GitHub, GitLab};
+        let Some((step, kind)) = self.git.publish.as_ref().map(|p| (p.step, p.kind)) else {
+            return;
+        };
+        if step == 0
+            && (publish_hint(self, kind).is_some() || !offered(self, kind))
+            && let Some(ready) = [GitHub, GitLab]
+                .into_iter()
+                .find(|k| offered(self, *k) && publish_hint(self, *k).is_none())
+        {
+            self.pick_publish_host(ready);
+        }
     }
 
     /// The signed-in account (it names the owner) and, for GitLab, the namespaces to pick from.
@@ -1800,15 +1819,9 @@ fn menu_scoped(state: &AppState, kit: &Kit) -> El {
         );
     }
     // T3's "Offer when adding or publishing a project": a host turned off is not offered.
-    let offered = ["github.com", "gitlab.com"].iter().any(|host| {
-        state
-            .settings
-            .offered_scm
-            .get(*host)
-            .copied()
-            .unwrap_or(true)
-    });
-    if offered && st.is_some_and(|s| !s.local.has_primary_remote) {
+    let any_host = offered(state, ochre_wire::forge::ForgeKind::GitHub)
+        || offered(state, ochre_wire::forge::ForgeKind::GitLab);
+    if any_host && st.is_some_and(|s| !s.local.has_primary_remote) {
         list = list.child(
             row()
                 .key("git-menu-publish")
@@ -2561,7 +2574,42 @@ fn confirm_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .build(kit, overlays);
 }
 
+/// T3's "Offer when adding or publishing a project" of a host.
+fn offered(state: &AppState, kind: ochre_wire::forge::ForgeKind) -> bool {
+    let host = match kind {
+        ochre_wire::forge::ForgeKind::GitLab => "gitlab.com",
+        _ => "github.com",
+    };
+    state
+        .settings
+        .offered_scm
+        .get(host)
+        .copied()
+        .unwrap_or(true)
+}
+
+/// Why nothing can be published to `kind` now; `None` when it can, or is not known yet (T3's
+/// `getPublishProviderReadiness`).
+fn publish_hint(state: &AppState, kind: ochre_wire::forge::ForgeKind) -> Option<String> {
+    use ochre_wire::scm_hosts::Provider;
+    let provider = match kind {
+        ochre_wire::forge::ForgeKind::GitLab => Provider::GitLab,
+        _ => Provider::GitHub,
+    };
+    let hosts = state.extra.scm.list.as_ref()?;
+    let ready = hosts
+        .iter()
+        .any(|h| h.provider == provider && h.authenticated());
+    (!ready).then(|| {
+        t!(
+            "{provider} is not authenticated. Open Settings -> Source control & issues for setup guidance.",
+            provider = kind.label()
+        )
+    })
+}
+
 fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    use ochre_wire::forge::ForgeKind::{GitHub, GitLab};
     let Some(p) = &state.git.publish else {
         return;
     };
@@ -2570,6 +2618,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let stepper = row()
         .w_full()
         .px(16.0)
+        .pb(8.0)
         .gap(12.0)
         .children(steps.iter().enumerate().map(|(i, s)| {
             text(format!("{}. {s}", i + 1))
@@ -2586,6 +2635,40 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                          label: &'static str,
                          kind: ochre_wire::forge::ForgeKind,
                          icon: &'static Icon| {
+                if let Some(hint) = publish_hint(state, kind) {
+                    return row()
+                        .key(key)
+                        .label(label)
+                        .w_full()
+                        .padding(12.0)
+                        .gap(10.0)
+                        .center_y()
+                        .radius(kit.radius.md)
+                        .border(1.0, kit.c.border_muted)
+                        .child(glyph(icon, 18.0, kit.c.icon_faint))
+                        .child(
+                            text(label)
+                                .font(kit.ty.ui_medium)
+                                .color(kit.c.text_muted)
+                                .grow(1.0),
+                        )
+                        .child(
+                            crate::pr_detail::xs_button(
+                                format!("{key}-setup"),
+                                None,
+                                jsx!("Setup Required"),
+                                crate::pr_detail::Tone::Warning,
+                                kit,
+                            )
+                            .help(hint)
+                            .on_press(|state: &mut AppState| {
+                                state.git.publish = None;
+                                state.settings_page =
+                                    crate::settings_view::page_index("Source control");
+                                state.open_settings();
+                            }),
+                        );
+                }
                 row()
                     .key(key)
                     .role("radio")
@@ -2613,18 +2696,14 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .w_full()
                 .px(16.0)
                 .gap(8.0)
-                .child(radio(
-                    "git-publish-github",
-                    "GitHub",
-                    ochre_wire::forge::ForgeKind::GitHub,
-                    &icons::GITHUB,
-                ))
-                .child(radio(
-                    "git-publish-gitlab",
-                    "GitLab",
-                    ochre_wire::forge::ForgeKind::GitLab,
-                    &icons::CLOUD_UPLOAD,
-                ))
+                .children(
+                    offered(state, GitHub)
+                        .then(|| radio("git-publish-github", "GitHub", GitHub, &icons::GITHUB)),
+                )
+                .children(
+                    offered(state, GitLab)
+                        .then(|| radio("git-publish-gitlab", "GitLab", GitLab, &icons::GITLAB)),
+                )
         }
         1 => {
             let card = |key: &'static str, label: &str, desc: &str, on: bool, private: bool| {
@@ -2666,7 +2745,10 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .child(
                     rune_kit::TextInput::new(&p.repo)
                         .label(t!("Repository"))
-                        .placeholder("owner/repository")
+                        .placeholder(match p.kind {
+                            ochre_wire::forge::ForgeKind::GitLab => "group/project",
+                            _ => "owner/repo",
+                        })
                         .width(None)
                         .on_edit(|state: &mut AppState| {
                             &mut state.git.publish.as_mut().expect("publish").repo
@@ -2810,9 +2892,12 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             }
             if p.running {
                 c = c.child(
-                    text(t!("Publishing repository to GitHub..."))
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted),
+                    text(t!(
+                        "Publishing repository to {provider}...",
+                        provider = p.kind.label()
+                    ))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
                 );
             }
             if let Some(e) = &p.error {
@@ -2859,7 +2944,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     )
                     .child(
                         text(match pushed {
-                            Some(b) => t!("{b} is now live on GitHub.", b = b),
+                            Some(b) => t!("{branch} is now live on {provider}.", branch = b, provider = p.kind.label()),
                             None => t!("Remote \"{remote}\" is set up. Make a commit and push it to share your code.", remote = remote),
                         })
                         .font(kit.ty.small)
@@ -2868,7 +2953,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     )
                     .child(text(name.clone()).font(kit.ty.mono).color(kit.c.text_base))
                     .child(
-                        Button::new(t!("Open on GitHub"))
+                        Button::new(t!("Open on {provider}", provider = p.kind.label()))
                             .variant(ButtonVariant::Outline)
                             .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
                                 let _ = tx.open_url(&url);
@@ -2902,6 +2987,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .child(el().grow(1.0))
                 .child(
                     Button::new(jsx!("Next"))
+                        .disabled(publish_hint(state, p.kind).is_some())
                         .on_press(|state: &mut AppState| {
                             if let Some(p) = &mut state.git.publish {
                                 p.step = 1;

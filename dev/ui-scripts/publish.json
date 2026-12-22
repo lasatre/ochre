@@ -1,0 +1,1 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":4.0,"type":"tap","key":"git-menu-trigger","wait_s":30},{"t":5.0,"type":"tap","key":"git-menu-publish","wait_s":30},{"t":20.0,"type":"mark","name":"hosts"},{"t":20.2,"type":"tap","key":"git-publish-gitlab"},{"t":30,"type":"tap","key":"git-publish-next"},{"t":31,"type":"mark","name":"repository"}]}

@@ -40,6 +40,7 @@ impl AppState {
             let apply: Box<dyn FnOnce(&mut AppState) + Send> = Box::new(move |state| {
                 state.extra.scm.scanning = false;
                 state.extra.scm.list = Some(hosts);
+                state.publish_hosts_loaded();
             });
             if sender.send(Incoming::Settings(apply)).is_ok() {
                 wake();
