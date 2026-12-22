@@ -3128,10 +3128,11 @@ pub(crate) fn render_questions(
             .wrap(),
     );
     let key = AppState::answer_key(&request.id, &q.question);
-    let typed = state
-        .question_answers
-        .get(&key)
-        .is_some_and(|t| !t.text.trim().is_empty());
+    let typed = q.min_selections.is_none()
+        && state
+            .question_answers
+            .get(&key)
+            .is_some_and(|t| !t.text.trim().is_empty());
     let picks = state.question_picks.get(&key);
     for (index, option) in q.options.iter().enumerate() {
         // Typed text overrides the options, so none reads as chosen while it is there.
@@ -3223,27 +3224,30 @@ pub(crate) fn render_questions(
     }) {
         card = card.child(strip);
     }
-    card = card.child(
-        TextInput::new(edit)
-            .label(t!("Answer"))
-            .placeholder(if q.options.is_empty() {
-                t!("Type your answer")
-            } else {
-                t!("Type your own answer, or leave this blank to use the selected option")
-            })
-            .width(None)
-            .on_edit(move |state: &mut AppState| {
-                state.question_answers.entry(edit_key.clone()).or_default()
-            })
-            .on_submit(move |state: &mut AppState, _| {
-                state.advance_question(submit_id.clone(), submit_texts.clone())
-            })
-            .on_input_paste(move |state: &mut AppState, content, _| {
-                state.as_pane(&paste_pane, |state| state.composer_paste(content))
-            })
-            .build(kit)
-            .key(format!("answer-{key}")),
-    );
+    // Text does not stand in where a form needs a number of its options.
+    if q.min_selections.is_none() {
+        card = card.child(
+            TextInput::new(edit)
+                .label(t!("Answer"))
+                .placeholder(if q.options.is_empty() {
+                    t!("Type your answer")
+                } else {
+                    t!("Type your own answer, or leave this blank to use the selected option")
+                })
+                .width(None)
+                .on_edit(move |state: &mut AppState| {
+                    state.question_answers.entry(edit_key.clone()).or_default()
+                })
+                .on_submit(move |state: &mut AppState, _| {
+                    state.advance_question(submit_id.clone(), submit_texts.clone())
+                })
+                .on_input_paste(move |state: &mut AppState, content, _| {
+                    state.as_pane(&paste_pane, |state| state.composer_paste(content))
+                })
+                .build(kit)
+                .key(format!("answer-{key}")),
+        );
+    }
     let answered = state.answered(&request.id, &q.question);
     let complete = texts.iter().all(|t| state.answered(&request.id, t));
     let attach_pane = pane.clone();

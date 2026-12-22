@@ -1176,6 +1176,7 @@ fn answering_questions_and_pinning_wake_a_snoozed_thread() {
         options: vec![],
         multi_select: false,
         initial_answer: None,
+        min_selections: None,
     };
     run(
         &mut s,
@@ -1205,6 +1206,57 @@ fn answering_questions_and_pinning_wake_a_snoozed_thread() {
     assert_eq!(s.threads[&t].shelf.snooze, None);
     let shelf = Shelf::default().snoozed(None, 5).pinned(0);
     assert_eq!(shelf.snooze, None, "pinning wakes it");
+}
+
+#[test]
+fn a_question_that_needs_two_options_refuses_one() {
+    let (mut s, t) = setup();
+    let (turn, _) = send(&mut s, &t);
+    run(
+        &mut s,
+        Command::MarkTurnStarted {
+            turn_id: turn.clone(),
+        },
+    );
+    let req = RequestId::new();
+    let option = |label: &str| QuestionOption {
+        label: label.into(),
+        description: String::new(),
+    };
+    let question = Question {
+        question: "Which?".into(),
+        options: vec![option("Web"), option("Web, old"), option("Mobile")],
+        multi_select: true,
+        min_selections: Some(2),
+        ..Default::default()
+    };
+    run(
+        &mut s,
+        Command::OpenRequest {
+            request: Request {
+                id: req.clone(),
+                thread_id: t.clone(),
+                turn_id: turn,
+                native_id: "n1".into(),
+                kind: RequestKind::Questions {
+                    questions: vec![question],
+                },
+                decision: None,
+                created_at: 9,
+            },
+        },
+    );
+    let answer = |text: &str| Command::RespondRequest {
+        request_id: req.clone(),
+        decision: RequestDecision::Answer {
+            answers: [("Which?".to_owned(), text.to_owned())].into(),
+        },
+    };
+    for few in ["Web", "something else, and more"] {
+        let error = decide(&s, &answer(few), 1).unwrap_err().to_string();
+        assert!(error.contains("pick at least 2"), "{few}: {error}");
+    }
+    assert!(decide(&s, &answer("Web, Mobile"), 1).is_ok());
 }
 
 #[test]

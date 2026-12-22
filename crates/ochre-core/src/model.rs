@@ -1138,6 +1138,9 @@ pub struct Question {
     /// What the answer field starts with (Pi's editor dialog prefill).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_answer: Option<String>,
+    /// The fewest options a multi-select answer must pick; typed text does not stand in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_selections: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1526,6 +1526,7 @@ impl Translator {
                     .collect(),
                 multi_select: q["selection"]["mode"] == "multiple",
                 initial_answer: None,
+                min_selections: None,
             });
         }
         let request = Request {

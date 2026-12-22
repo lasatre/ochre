@@ -3986,7 +3986,7 @@ impl AppState {
             .get(&key)
             .map(|t| t.text.trim().to_owned())
             .unwrap_or_default();
-        if !typed.is_empty() {
+        if !typed.is_empty() && self.min_selections(request_id, question).is_none() {
             return typed;
         }
         self.question_picks
@@ -3995,8 +3995,31 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    fn min_selections(&self, request_id: &RequestId, question: &str) -> Option<u32> {
+        self.thread
+            .as_ref()?
+            .requests
+            .iter()
+            .find_map(|r| match &r.kind {
+                ochre_core::RequestKind::Questions { questions } if r.id == *request_id => {
+                    questions
+                        .iter()
+                        .find(|q| q.question == question)?
+                        .min_selections
+                }
+                _ => None,
+            })
+    }
+
     /// Whether a question has an answer: text, a pick, or (T3) attached files alone.
     pub(crate) fn answered(&self, request_id: &RequestId, question: &str) -> bool {
+        // Text or files do not stand in for the options a form needs.
+        if let Some(least) = self.min_selections(request_id, question) {
+            return self
+                .question_picks
+                .get(&Self::answer_key(request_id, question))
+                .is_some_and(|p| p.len() >= least as usize);
+        }
         !self.answer_text(request_id, question).is_empty()
             || !self
                 .question_pending(&Self::answer_key(request_id, question))

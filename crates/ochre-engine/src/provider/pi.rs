@@ -1129,6 +1129,7 @@ impl Translator {
                                                 .collect(),
                                             multi_select: false,
                                             initial_answer: None,
+                                            min_selections: None,
                                         }],
                                     },
                                     Served::ConfirmQuestion(question),
@@ -1170,6 +1171,7 @@ impl Translator {
                                     initial_answer: (method == "editor").then(|| {
                                         v["prefill"].as_str().unwrap_or_default().to_owned()
                                     }),
+                                    min_selections: None,
                                 }],
                             },
                             Served::Question(question),

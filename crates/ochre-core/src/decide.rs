@@ -1308,6 +1308,22 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                             q.question
                         )));
                     }
+                    if let Some((q, least)) = questions.iter().find_map(|q| {
+                        let least = q.min_selections.filter(|least| {
+                            let answer = format!(", {}, ", answers[&q.question].trim());
+                            let picked = q
+                                .options
+                                .iter()
+                                .filter(|o| answer.contains(&format!(", {}, ", o.label)));
+                            picked.count() < *least as usize
+                        })?;
+                        Some((q, least))
+                    }) {
+                        return Err(CommandError::Invalid(format!(
+                            "pick at least {least} of the options for \"{}\"",
+                            q.question
+                        )));
+                    }
                 }
                 (RequestKind::ToolApproval { .. }, RequestDecision::Answer { .. }) => {
                     return Err(CommandError::Invalid(

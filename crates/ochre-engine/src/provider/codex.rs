@@ -2052,6 +2052,7 @@ impl Translator {
                                 .collect(),
                             multi_select: false,
                             initial_answer: None,
+                            min_selections: None,
                         }
                     })
                     .collect();

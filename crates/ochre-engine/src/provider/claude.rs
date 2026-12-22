@@ -1388,6 +1388,7 @@ fn questions(tool_name: &str, input: &Value) -> Option<Vec<Question>> {
                     .collect(),
                 multi_select: q["multiSelect"].as_bool().unwrap_or(false),
                 initial_answer: None,
+                min_selections: None,
             })
         })
         .collect();

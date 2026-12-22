@@ -31,6 +31,8 @@ enum Field {
     Multi {
         options: Vec<(String, Value)>,
         other: Option<String>,
+        /// The fewest and most choices the agent takes.
+        count: (usize, usize),
     },
     Text,
     Bool,
@@ -64,31 +66,93 @@ fn natural(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 fn choices(schema: &Value) -> Vec<(String, Value)> {
+    let shown = |v: &Value| match v.as_str() {
+        Some(text) if !text.trim().is_empty() => text.to_owned(),
+        // An empty choice shows as a pair of quotes.
+        _ => v.to_string(),
+    };
     if let Some(one_of) = schema["oneOf"].as_array().or(schema["anyOf"].as_array()) {
-        return one_of
-            .iter()
-            .filter_map(|o| {
-                let value = o.get("const")?.clone();
-                let label = o["title"].as_str().map(str::to_owned).unwrap_or_else(|| {
-                    value
-                        .as_str()
-                        .map_or_else(|| value.to_string(), str::to_owned)
-                });
-                Some((label, value))
-            })
-            .collect();
+        return distinct(
+            one_of
+                .iter()
+                .filter_map(|o| {
+                    let value = o.get("const")?.clone();
+                    let title = o["title"].as_str().filter(|t| !t.trim().is_empty());
+                    let label = title.map_or_else(|| shown(&value), str::to_owned);
+                    Some((label, value))
+                })
+                .collect(),
+        );
     }
-    schema["enum"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|v| {
-            (
-                v.as_str().map_or_else(|| v.to_string(), str::to_owned),
-                v.clone(),
-            )
+    distinct(
+        schema["enum"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|v| (shown(v), v.clone()))
+            .collect(),
+    )
+}
+
+/// T3's `distinctLabels`: an answer names its choice by label, so choices that share one show
+/// their values; every choice does when that still leaves two alike.
+fn distinct(options: Vec<(String, Value)>) -> Vec<(String, Value)> {
+    let unique = |options: &[(String, Value)]| {
+        let labels: std::collections::HashSet<&str> =
+            options.iter().map(|(label, _)| label.as_str()).collect();
+        labels.len() == options.len()
+    };
+    if unique(&options) {
+        return options;
+    }
+    let by_value = |(_, value): &(String, Value)| (value.to_string(), value.clone());
+    let relabeled: Vec<_> = options
+        .iter()
+        .map(|option| {
+            if options.iter().filter(|o| o.0 == option.0).count() > 1 {
+                by_value(option)
+            } else {
+                option.clone()
+            }
         })
-        .collect()
+        .collect();
+    if unique(&relabeled) {
+        relabeled
+    } else {
+        options.iter().map(by_value).collect()
+    }
+}
+
+/// The choices and the typed answers in a multi-select's answer, which joins them with ", ". A
+/// label may hold a comma of its own.
+fn picks<'a>(answer: &'a str, options: &[(String, Value)]) -> (Vec<Value>, Vec<&'a str>) {
+    let (mut picked, mut typed) = (vec![], vec![]);
+    let mut rest = answer;
+    while !rest.is_empty() {
+        let found = options
+            .iter()
+            .filter(|(label, _)| {
+                rest.strip_prefix(label.as_str())
+                    .is_some_and(|after| after.is_empty() || after.starts_with(", "))
+            })
+            .max_by_key(|(label, _)| label.len());
+        let taken = match found {
+            Some((label, value)) => {
+                if !picked.contains(value) {
+                    picked.push(value.clone());
+                }
+                label.len()
+            }
+            None => {
+                let end = rest.find(", ").unwrap_or(rest.len());
+                typed.push(&rest[..end]);
+                end
+            }
+        };
+        rest = &rest[taken..];
+        rest = rest.strip_prefix(", ").unwrap_or(rest);
+    }
+    (picked, typed)
 }
 
 /// The questions of a form request, or `None` when it cannot be shown (T3 declines those).
@@ -137,9 +201,18 @@ pub fn parse(params: &Value, flavor: FormFlavor) -> Option<Vec<FormQuestion>> {
                 if options.is_empty() {
                     return None;
                 }
+                let limit = |key: &str| p[key].as_u64().map(|n| n as usize);
+                let count = (
+                    limit("minItems").unwrap_or(0),
+                    limit("maxItems").unwrap_or(usize::MAX),
+                );
+                if count.1 == 0 || count.0 > count.1.min(options.len()) {
+                    return None;
+                }
                 Field::Multi {
                     options,
                     other: companion(key).filter(|_| flavor == FormFlavor::Antigravity),
+                    count,
                 }
             }
             Some("boolean") => Field::Bool,
@@ -189,6 +262,13 @@ pub fn parse(params: &Value, flavor: FormFlavor) -> Option<Vec<FormQuestion>> {
                 options,
                 multi_select: matches!(kind, Field::Multi { .. }),
                 initial_answer: None,
+                // A typed answer may stand in where the form has a field for it.
+                min_selections: match &kind {
+                    Field::Multi {
+                        other: None, count, ..
+                    } if count.0 > 1 => u32::try_from(count.0).ok(),
+                    _ => None,
+                },
             },
             field_kind: kind,
         });
@@ -230,15 +310,12 @@ pub fn content(
                     }
                 }
             }
-            Field::Multi { options, other } => {
-                let mut picked: Vec<Value> = vec![];
-                let mut typed: Vec<&str> = vec![];
-                for a in answer.split(", ") {
-                    match options.iter().find(|(label, _)| label == a) {
-                        Some((_, v)) => picked.push(v.clone()),
-                        None => typed.push(a),
-                    }
-                }
+            Field::Multi {
+                options,
+                other,
+                count,
+            } => {
+                let (picked, typed) = picks(&answer, options);
                 match other {
                     // Typed answers go to the text field; the choices stay.
                     Some(other) => {
@@ -256,6 +333,9 @@ pub fn content(
                         }
                     }
                     None => {
+                        if picked.is_empty() || !(count.0..=count.1).contains(&picked.len()) {
+                            return None;
+                        }
                         content.insert(q.field.clone(), Value::Array(picked));
                     }
                 }
@@ -386,5 +466,73 @@ mod tests {
             ),
             ("Release", "Ship it?")
         );
+    }
+
+    fn one(field: Value) -> Vec<FormQuestion> {
+        let params = json!({ "message": "Pick", "requestedSchema": { "properties": { "q": field }, "required": ["q"] } });
+        parse(&params, FormFlavor::Generic).unwrap()
+    }
+
+    fn pick(qs: &[FormQuestion], label: &str) -> Option<Value> {
+        let answers = BTreeMap::from([(qs[0].question.question.clone(), label.to_owned())]);
+        content(qs, &answers, FormFlavor::Generic)
+    }
+
+    fn labels(qs: &[FormQuestion]) -> Vec<&str> {
+        qs[0]
+            .question
+            .options
+            .iter()
+            .map(|o| o.label.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn choices_with_one_title_keep_their_own_values() {
+        let qs = one(json!({ "type": "string", "oneOf": [
+            { "const": "eu-1", "title": "Europe" }, { "const": "eu-2", "title": "Europe" }, { "const": "us", "title": "US" }
+        ] }));
+        assert_eq!(labels(&qs), ["\"eu-1\"", "\"eu-2\"", "US"]);
+        assert_eq!(pick(&qs, "\"eu-2\""), Some(json!({ "q": "eu-2" })));
+        // A value that reads as another's title: every one shows its value.
+        let qs = one(json!({ "type": "string", "oneOf": [
+            { "const": "a", "title": "A" }, { "const": "b", "title": "A" }, { "const": "c", "title": "\"a\"" }
+        ] }));
+        assert_eq!(labels(&qs), ["\"a\"", "\"b\"", "\"c\""]);
+    }
+
+    #[test]
+    fn an_empty_choice_can_be_picked() {
+        for field in [
+            json!({ "type": "string", "oneOf": [{ "const": "", "title": "" }, { "const": "x", "title": "X" }] }),
+            json!({ "type": "string", "enum": ["", "X"] }),
+        ] {
+            let qs = one(field);
+            assert_eq!(labels(&qs), ["\"\"", "X"]);
+            assert_eq!(pick(&qs, "\"\""), Some(json!({ "q": "" })));
+        }
+    }
+
+    #[test]
+    fn a_form_that_needs_two_choices_says_so_and_takes_no_fewer() {
+        let targets = |min: u64, max: u64| {
+            json!({ "type": "array", "title": "Targets", "minItems": min, "maxItems": max,
+                "items": { "type": "string", "enum": ["Web", "Desktop, Linux", "Mobile"] } })
+        };
+        let qs = one(targets(2, 2));
+        assert_eq!(qs[0].question.min_selections, Some(2));
+        assert_eq!(pick(&qs, "Web"), None);
+        assert_eq!(pick(&qs, "something else"), None);
+        assert_eq!(pick(&qs, "Web, Desktop, Linux, Mobile"), None);
+        assert_eq!(
+            pick(&qs, "Web, Desktop, Linux"),
+            Some(json!({ "q": ["Web", "Desktop, Linux"] }))
+        );
+        assert_eq!(one(targets(1, 3))[0].question.min_selections, None);
+        // More than there are, or none at all: nothing worth asking.
+        for (min, max) in [(4, 9), (2, 1), (0, 0)] {
+            let params = json!({ "requestedSchema": { "properties": { "q": targets(min, max) } } });
+            assert!(parse(&params, FormFlavor::Generic).is_none());
+        }
     }
 }
