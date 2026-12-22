@@ -989,3 +989,176 @@ fn a_tag_named_like_the_base_branch_is_not_the_base() {
     .expect("diff");
     assert_eq!(current.files, []);
 }
+
+/// A repository with a worktree on `ochre/deadbeef`, which has a folder of its own.
+fn with_worktree() -> ([tempfile::TempDir; 2], PathBuf, PathBuf) {
+    let (dir, ws) = repo();
+    write_file(&ws, "a.txt", "one\n");
+    write_file(&ws, "z/last.txt", "last\n");
+    write_file(&ws, ".gitignore", "ignored/\n");
+    commit_all(&ws);
+    let outer = tempfile::TempDir::new().expect("temp dir");
+    let made = create_worktree(&ws, outer.path(), "main", Some("ochre/deadbeef")).expect("made");
+    let path = made.path;
+    write_file(&path, "loose/new.txt", "untracked\n");
+    write_file(&path, "ignored/cache.txt", "ignored\n");
+    ([dir, outer], ws, path)
+}
+
+fn is_listed(ws: &Path, path: &Path) -> bool {
+    list_worktrees(ws)
+        .expect("list")
+        .iter()
+        .any(|w| same_path(&w.path, path) || w.path == path)
+}
+
+/// T3 #53508: with a file held open, a removal used to delete half the folder and forget it.
+#[cfg(windows)]
+#[test]
+fn a_removal_stopped_by_an_open_file_leaves_the_worktree_as_it_was() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_dir, ws, path) = with_worktree();
+    let everything = |path: &Path| {
+        [
+            "a.txt",
+            "z/last.txt",
+            "loose/new.txt",
+            "ignored/cache.txt",
+            ".git",
+        ]
+        .map(|f| fs::read_to_string(path.join(f)).ok())
+    };
+    let before = everything(&path);
+    assert!(before.iter().all(Option::is_some));
+    let remove: [&dyn Fn() -> bool; 3] = [
+        &|| remove_worktree(&ws, &path, true, true).is_ok(),
+        &|| remove_worktree(&ws, &path, true, false).is_ok(),
+        &|| ochre_git::cleanup::remove_for_cleanup(&ws, &path, true).is_ok(),
+    ];
+    for held in ["z/last.txt", "ignored/cache.txt", "a.txt"] {
+        // Shared for reading and writing but not for deleting, as most programs open files.
+        let open = fs::File::options()
+            .read(true)
+            .share_mode(3)
+            .open(path.join(held))
+            .expect("open");
+        for remove in &remove {
+            assert!(!remove(), "{held} is open");
+            assert_eq!(everything(&path), before, "{held} is open");
+            assert!(is_listed(&ws, &path));
+            run_git(&path, &["status", "--porcelain"]);
+        }
+        drop(open);
+    }
+    let parent = path.parent().expect("parent").to_path_buf();
+    assert_eq!(
+        fs::read_dir(&parent).expect("ok").count(),
+        1,
+        "no leftovers"
+    );
+    remove_worktree(&ws, &path, true, true).expect("nothing is open now");
+    assert!(!path.exists() && !is_listed(&ws, &path));
+    assert!(!branches(&ws).contains(&"ochre/deadbeef".to_owned()));
+    assert_eq!(
+        fs::read_dir(&parent).expect("ok").count(),
+        0,
+        "no leftovers"
+    );
+}
+
+/// A process working in the folder keeps the folder, not only its files.
+#[cfg(windows)]
+#[test]
+fn a_removal_stopped_by_a_working_directory_leaves_the_worktree_as_it_was() {
+    let (_dir, ws, path) = with_worktree();
+    let mut shell = Command::new("cmd")
+        .args(["/c", "pause"])
+        .current_dir(path.join("z"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("cmd runs");
+    let refused = remove_worktree(&ws, &path, true, true);
+    let kept = fs::read_to_string(path.join("z/last.txt")).ok();
+    let listed = is_listed(&ws, &path);
+    drop(shell.stdin.take());
+    let _ = shell.wait();
+    assert!(refused.is_err());
+    assert_eq!(kept.as_deref(), Some("last\n"));
+    assert!(listed);
+    remove_worktree(&ws, &path, true, true).expect("the shell is gone");
+}
+
+/// Git for Windows before 2.54 deletes what a junction leads to along with the worktree.
+#[cfg(windows)]
+#[test]
+fn a_removal_takes_links_away_and_not_what_they_lead_to() {
+    let outside = tempfile::TempDir::new().expect("temp dir");
+    write_file(outside.path(), "deep/keep.txt", "keep\n");
+    let link = |link: &Path, target: &Path| {
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([link, target].map(|p| p.to_string_lossy().replace('/', "\\")))
+            .output()
+            .expect("cmd runs");
+        assert!(made.status.success(), "{made:?}");
+    };
+    for cleanup in [false, true] {
+        let (_dir, ws, path) = with_worktree();
+        link(&path.join("link"), outside.path());
+        link(&path.join("ignored/link"), &outside.path().join("deep"));
+        // One into the worktree itself leads nowhere once the folder has moved.
+        link(&path.join("ignored/self"), &path.join("z"));
+        let mut readonly = fs::metadata(path.join("a.txt")).expect("ok").permissions();
+        readonly.set_readonly(true);
+        fs::set_permissions(path.join("a.txt"), readonly).expect("ok");
+        if cleanup {
+            ochre_git::cleanup::remove_for_cleanup(&ws, &path, true).expect("removed");
+        } else {
+            remove_worktree(&ws, &path, false, true).expect("removed");
+        }
+        assert!(!path.exists() && !is_listed(&ws, &path));
+        assert_eq!(
+            fs::read_to_string(outside.path().join("deep/keep.txt")).expect("kept"),
+            "keep\n"
+        );
+    }
+}
+
+/// What Git refuses is still refused, before any file moves.
+#[test]
+fn a_removal_keeps_locked_and_foreign_and_dirty_worktrees() {
+    let (_dir, ws, path) = with_worktree();
+    let (_other_dir, other) = repo();
+    write_file(&other, "b.txt", "one\n");
+    commit_all(&other);
+    let clean = |ws: &Path| ochre_git::cleanup::remove_for_cleanup(ws, &path, false);
+    let dirty = clean(&ws).expect_err("untracked files");
+    assert!(dirty.contains("modified or untracked files"), "{dirty}");
+    let foreign = remove_worktree(&other, &path, false, true).expect_err("another repository's");
+    assert!(
+        foreign.to_string().contains("is not a working tree"),
+        "{foreign}"
+    );
+    run_git(
+        &ws,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "mine",
+            &path.to_string_lossy(),
+        ],
+    );
+    let locked = remove_worktree(&ws, &path, false, true).expect_err("locked");
+    assert!(locked.to_string().contains("lock reason: mine"), "{locked}");
+    assert!(path.join("loose/new.txt").exists() && path.join("ignored/cache.txt").exists());
+    run_git(&ws, &["worktree", "unlock", &path.to_string_lossy()]);
+    // The project's own checkout is never a worktree to remove.
+    assert!(remove_worktree(&ws, &ws, false, true).is_err());
+    assert!(ws.join("a.txt").exists());
+    // A folder someone else deleted is only forgotten.
+    fs::remove_dir_all(&path).expect("ok");
+    remove_worktree(&ws, &path, true, false).expect("already gone");
+    assert!(!is_listed(&ws, &path));
+}

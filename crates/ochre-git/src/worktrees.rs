@@ -21,6 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{CheckpointError, WorktreeError};
 use crate::process::{GitOutput, RepoInfo, git, os_args};
+use crate::removal::remove_linked_worktree;
 pub use ochre_wire::git::BranchNamingMode;
 
 /// Where T3 spells temporary worktree branches `t3/…`, Ochre spells them `ochre/…`.
@@ -328,7 +329,8 @@ fn rename_branch_with(
 
 /// Removes the worktree at `path`, refusing uncommitted changes unless `force`. When
 /// `delete_branch_if_temporary` is set, a temporary branch the worktree had is deleted too.
-/// Removing a worktree that is already gone is a no-op, as outside Git can remove worktrees.
+/// Removing a worktree that is already gone is a no-op, as outside Git can remove worktrees. One
+/// that cannot be removed whole, as when a program has a file in it open, stays as it was.
 pub fn remove_worktree(
     repo: &Path,
     path: &Path,
@@ -364,22 +366,17 @@ pub fn remove_worktree(
         }
     }
 
-    let mut remove = os_args(&["worktree", "remove"]);
-    if force {
-        remove.push(OsString::from("--force"));
-    }
-    remove.extend(os_args(&["--"]));
-    remove.push(OsString::from(target.as_os_str()));
-    let removed = git(repo, &remove, &[], None, true)?;
-    if removed.code != 0 {
-        let stderr = removed.stderr_text().to_lowercase();
-        let missing = stderr.contains("is not a working tree")
-            || stderr.contains("cannot remove working tree");
-        if missing && !target.exists() {
+    if let Err(stderr) = remove_linked_worktree(repo, &target, force) {
+        if target.symlink_metadata().is_err() && stderr.contains("is not a working tree") {
             let _ = git(repo, &os_args(&["worktree", "prune"]), &[], None, true);
             return Ok(());
         }
-        return Err(git_failure("git worktree remove", &removed));
+        return Err(CheckpointError::Git {
+            operation: "worktree remove".to_owned(),
+            code: 128,
+            stderr,
+        }
+        .into());
     }
 
     if delete_branch_if_temporary

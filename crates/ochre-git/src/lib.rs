@@ -39,6 +39,7 @@ mod error;
 mod process;
 mod projects;
 mod refs;
+mod removal;
 mod restore;
 mod review;
 pub mod vcs;

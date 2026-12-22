@@ -193,28 +193,13 @@ pub fn remove_for_cleanup(repo: &Path, path: &Path, clean: bool) -> Result<(), S
             return Err("has uncommitted changes".to_owned());
         }
     }
-    let mut args = os_args(&[
-        "-c",
-        "status.showUntrackedFiles=normal",
-        "worktree",
-        "remove",
-    ]);
-    if clean {
-        args.push(OsString::from("--force"));
-    }
-    args.push(OsString::from("--"));
-    args.push(OsString::from(path.as_os_str()));
-    let out = git(repo, &args, &[], None, true).map_err(|e| e.to_string())?;
-    if out.code != 0 {
-        return Err(out.stderr_text().trim().to_owned());
-    }
-    if path.exists() {
-        return Err(format!(
-            "'{}' is still there after deleting it",
-            path.display()
-        ));
-    }
-    Ok(())
+    crate::removal::remove_linked_worktree(repo, path, clean)
+}
+
+/// Deletes a folder that is no worktree whole, or leaves it as it was when a program has
+/// something in it open. Links go, not what they lead to.
+pub fn remove_folder(path: &Path) -> std::io::Result<()> {
+    crate::removal::remove_folder(path)
 }
 
 /// The size of everything under `path`, symbolic links counted but not followed.
@@ -321,8 +306,14 @@ pub fn recreate_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), R
             return run(add(&["-b", branch]), &pushed);
         }
     }
-    let start = if let Some(current) = crate::vcs::current_branch(repo).ok().flatten() {
-        format!("refs/heads/{current}")
+    // A project folder on a branch without commits says nothing (T3 #62016).
+    let current = crate::vcs::current_branch(repo)
+        .ok()
+        .flatten()
+        .map(|b| format!("refs/heads/{b}"))
+        .filter(|full| resolve_commit(repo, full).is_some());
+    let start = if let Some(current) = current {
+        current
     } else if let Some(sha) = remote
         .as_ref()
         .and_then(|r| resolve_commit(repo, &format!("refs/remotes/{r}/HEAD")))

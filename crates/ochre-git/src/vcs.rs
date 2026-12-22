@@ -1306,14 +1306,7 @@ pub struct ReviewCheckout {
 
 impl Drop for ReviewCheckout {
     fn drop(&mut self) {
-        let path = self.path.to_string_lossy().into_owned();
-        let _ = git(
-            &self.repo,
-            &os_args(&["worktree", "remove", "--force", &path]),
-            &[],
-            None,
-            true,
-        );
+        let _ = crate::removal::remove_linked_worktree(&self.repo, &self.path, true);
         let _ = git(
             &self.repo,
             &os_args(&["update-ref", "-d", &self.base_ref]),

@@ -686,7 +686,7 @@ impl Ochre {
         if &self.settings().cleanup_for(c.thread.project_id.as_str()) != rules {
             return keep("settings changed since check");
         }
-        match std::fs::remove_dir_all(path) {
+        match git::remove_folder(path) {
             Ok(()) => {
                 tracing::info!(thread = %c.thread.id, "storage cleanup removed scratch folder");
                 Some(entry(CleanupOutcome::Removed, removal, Some(bytes)))
