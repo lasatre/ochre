@@ -702,3 +702,12 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - (R7) Close Ochre while a new task's first run is starting, then open it: the next run posts in the same thread.
 - (R7) A daily task or workflow over a real clock change (last Sunday of March or October in Europe) runs at the same wall time.
 - (R7) A workflow with an "issue opened" trigger on a repository with more than 50 open issues: commenting on an old issue starts nothing.
+
+## N1, R2 and R3 (branch `fix/r2-r3`)
+- (N1) Opus 5.6 and Sonnet 5.6 with a real account: pick each, send a message, and check Claude Code accepts the id and the effort levels, and the context meter counts against 1M.
+- (N1) A real Claude Code thread that writes a long file: the row names the file while it is still being written, and ends as one row.
+- (N1) Bitbucket with a real token: a pull request with a failed pipeline. `ci_logs` shows the failed step's last lines; `ci_rerun` starts it again. Without the pipeline scopes the reply names the scope that is missing.
+- (N1) `ochre usage limits` on a machine with allowed agents: accounts, remaining percent and reset times match the Usage page.
+- (R2) Commit selected files with a real formatter hook (husky with lint-staged): the checkout is clean afterwards and other staged files are still staged.
+- (R3) Delete a thread with its worktree while an editor or a dev server runs in the folder: it is refused, and the folder, `git status` in it and `git worktree list` are as before. After closing the program it works.
+- (R3) Cleanup of a merged pull request from a fork that was squash-merged, on a real host, with "on merge" on.

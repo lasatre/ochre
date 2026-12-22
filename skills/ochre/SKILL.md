@@ -61,6 +61,7 @@ ochre request list --thread <id>
 ochre request allow <request-id>     # or: ochre request deny <request-id> --message "..."
 ochre thread wait <thread-id>
 ochre thread read <thread-id> --last 5
+ochre usage limits                   # also: usage tokens|cost --since 2026-09-01 --until 2026-09-26
 ```
 
 ## Rules

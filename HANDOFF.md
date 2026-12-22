@@ -2369,3 +2369,29 @@ From the second T3 delta survey; built on `fix/r0-r1`. Each fix has a test that 
 - Webhooks: the query is kept as sent and decoded when a value is looked up, so `{{request}}` still shows the original line. Form names are flat; a repeated name gives its first value everywhere. A JSON body sent with a form content type (curl's default) is still read as JSON, which T3 does not do.
 - Workflows: new issues and pull requests must be newer than the trigger's first look (`since`, `newest` in its state), not just unseen; T3 instead pages back by update time. A cancel during an agent's start stops the agent. Infinite sleeps are an error and an infinite signal ttl never expires. Helper files are part of a definition's stamp. Also fixed, not in the survey: `daily` used today's UTC offset for the next day, so the run after a clock change was an hour off, and a missed day skipped a time that was due now.
 - Not done: a steer Codex never read is lost after a stop (T3 #54670); Codex is deferred.
+
+## N1: new models and tools (branch `fix/r2-r3`, 2026-12-21)
+- `claude-models.json` is T3's manifest as of 2026-12-21 (#62362): Opus 5.6 and Sonnet 5.6, Opus 5.6 the default, `opus` and `sonnet` now mean 5.6. The file also carries each model's context window, which now wins over the one Claude Code reports. T3's manifest has no prices; both apps take them from LiteLLM's table.
+- A thread with no model chosen still starts Claude Code without `--model`, so Claude Code's own default runs, while the picker shows Opus 5.6. T3 always passes the model. Left alone because it would override `ANTHROPIC_MODEL` in a provider's environment; worth a decision.
+- `thread_list` with `client_request_id` (T3 #57518) knows only launches since Ochre started, like the retries it shares its memory with.
+- `ochre usage limits|tokens|cost` and the MCP tool `usage_read` (T3 #13920) count days in this computer's time zone, where T3 takes UTC: Ochre's usage cache is summed by local day.
+- Bitbucket Pipelines logs and re-runs (T3 #58527): `CheckRef` carries no commit, so `BitbucketHost` remembers the commit of each check it read, by link.
+- Tool rows while Claude writes the call (T3 #58583): Claude only. Not for `mcp__ochre__*`, whose rows are pages, messages and cards. T3 does the same for Codex file changes and Pi; not ported.
+
+## R2: revert and commits (branch `fix/r2-r3`, 2026-12-21)
+Every item was reproduced by a failing test first, with real git (`crates/ochre-git/tests`).
+- The commit step is `ochre-git/src/commit.rs`. It stages into the real index, as T3 does, so hooks see what they expect; `IndexSnapshot` puts the index back when nothing was committed and keeps what others staged meanwhile. After a commit of selected files the index follows what hooks changed, except files the user had staged.
+- **Junctions (not from a T3 commit).** Git for Windows walks through a junction as if it were a folder. A revert deleted files in whatever an agent had linked into the worktree. `restore.rs` `settle_links`: a junction younger than the checkpoint, or with nothing behind it in the checkpoint, is taken off first; an older one is left alone with everything behind it, so changes made through it are not reverted. The age is compared in whole seconds. Captures still record files behind a junction, as before.
+- A turn without a closing checkpoint ends where a later turn began; a Claude process that dies now takes one.
+- `refs/ochre/fetch/*` are short-lived refs for fetched pull request heads.
+- Found on the way: `symbolic-ref --short` says `heads/main` when a tag is called `main`.
+
+## R3: worktrees (branch `fix/r2-r3`, 2026-12-21)
+Tests: `ochre-git/tests/worktrees.rs` and `cleanup.rs`, `ochre-engine/tests/worktree_safety.rs`.
+- **Never call `git worktree remove` on a folder that still exists**: it forgets a worktree it could only half delete, and before Git 2.54 it deletes what a junction leads to (on an older Git, the test lost the linked file before the fix). `ochre-git/src/removal.rs` makes Git's checks, renames the folder aside, or moves its files one by one when something in it is open (T3's way), undoes that when a file is held, deletes the copy, and then lets Git drop its record. A crash in between leaves a `<worktree>.removing-*` folder, which the cleanup report lists as unused.
+- `checkout_guard.rs`: branch switches, "commit on new branch" and "check out here" wait for every thread in the checkout. `git pull` is not guarded, as in T3.
+- Held settle actions are in memory: a restart drops them (T3 stores them).
+- The "Delete the worktree too?" answer for a multi-repository thread still removes only its project checkout, since the task folder's record went with the thread. T3 removes the whole folder. Not in the survey; not fixed.
+- Folders an older build left half deleted are not repaired: `restore_worktree` still leaves a folder that exists alone.
+- A squash-merged fork checkout is recognized by its branch name `pr-<n>-<branch>` and the head commit; T3 records the pull request in the branch's Git config.
+- Harness after this branch: trees that name the default model or list models read 5.6 instead of 5.5 and need a new baseline (`model-picker`, `new-thread-picker`, `muse`, `settings-scroll` and others with the composer). `provider-switch.json` names a model by its id. A run that crosses midnight differs in every timestamp, and on a busy machine the seeds can stop the owner before the first turn's closing checkpoint, which drops the `diff-<turn>` row from the first home's trees.
