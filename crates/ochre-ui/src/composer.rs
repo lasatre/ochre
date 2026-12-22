@@ -38,6 +38,19 @@ pub(crate) struct Picker {
     pub(crate) provider_pick: Option<crate::provider_switch::ProviderPick>,
 }
 
+impl Picker {
+    /// The thread's model changed under the composer (Claude Code fell back to another, or said
+    /// which one it runs): the picker follows unless it holds another pick.
+    pub(crate) fn follow_model(&mut self, before: Option<&str>, now: Option<&str>) {
+        if before != now
+            && self.provider_pick.is_none()
+            && self.model.text.trim() == before.unwrap_or("")
+        {
+            self.model.replace_text(now.unwrap_or(""));
+        }
+    }
+}
+
 /// Everything one composer owns.
 #[derive(Default)]
 pub(crate) struct ComposerState {

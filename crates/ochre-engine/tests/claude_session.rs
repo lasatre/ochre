@@ -582,3 +582,153 @@ async fn a_fork_whose_folder_is_gone_still_branches_the_conversation_when_it_is_
         "no history was handed over: {last}"
     );
 }
+
+/// What `--model` was for each process, `None` where none was passed.
+fn models(log: &std::path::Path) -> Vec<Option<String>> {
+    logged(log).iter().map(|a| value_of(a, "--model")).collect()
+}
+
+const DEFAULT: &str = "claude-opus-5-6";
+
+/// T3 always passes the model, so what runs is what the picker shows.
+#[tokio::test]
+async fn claude_is_told_the_default_model_however_a_thread_starts() {
+    use ochre_engine::scheduled_tasks::{Schedule, TaskInput, ThreadMode};
+    let e = env().await;
+    let log = e.log_args();
+    let told = |n: usize| {
+        let models = models(&log);
+        assert_eq!(models.len(), n, "{models:?}");
+        assert!(
+            models.iter().all(|m| m.as_deref() == Some(DEFAULT)),
+            "{models:?}"
+        );
+    };
+    let shown = e.ochre.models(ProviderKind::ClaudeCode);
+    assert_eq!(shown.iter().find(|m| m.default).unwrap().slug, DEFAULT);
+
+    // Launch, and a new process that resumes the conversation.
+    let thread = e.launch("hello").await;
+    assert_eq!(e.thread(&thread).model.as_deref(), Some(DEFAULT));
+    e.ochre
+        .set_thread_settings(&thread, None, Default::default(), PermissionMode::Plan)
+        .await
+        .unwrap();
+    e.send(&thread, "again").await;
+    told(2);
+    assert!(value_of(&logged(&log)[1], "--resume").is_some());
+
+    let task = ochre_engine::delegation::DelegateTask {
+        task: "look around".into(),
+        ..Default::default()
+    };
+    let child = e
+        .ochre
+        .delegate_task(&thread, task)
+        .await
+        .unwrap()
+        .child_thread_id;
+    e.idle(&child).await;
+    told(3);
+
+    let side = e.ochre.start_side_chat(&thread, None, None).await.unwrap();
+    e.send(&side, "a question").await;
+    told(4);
+
+    let task = e
+        .ochre
+        .upsert_scheduled_task(TaskInput {
+            prompt: Some("check".into()),
+            schedule: Some(Schedule::Interval {
+                every_ms: 3_600_000,
+            }),
+            project_id: Some(e.project.clone()),
+            thread_mode: Some(ThreadMode::NewThread),
+            ..Default::default()
+        })
+        .unwrap();
+    let run = e.ochre.run_scheduled_task_now(&task.id).await.unwrap();
+    e.idle(&run.unwrap()).await;
+    told(5);
+}
+
+#[tokio::test]
+async fn the_environments_model_is_left_to_claude_code() {
+    let e = env().await;
+    let log = e.log_args();
+    let default_shown = || {
+        let models = e.ochre.models(ProviderKind::ClaudeCode);
+        let default: Vec<_> = models.into_iter().filter(|m| m.default).collect();
+        assert_eq!(default.len(), 1);
+        default[0].slug.clone()
+    };
+    for (value, shown) in [
+        ("sonnet", "claude-sonnet-5-6"),
+        ("my-gateway/model", "my-gateway/model"),
+    ] {
+        e.claude(|c| {
+            c.env.insert("ANTHROPIC_MODEL".into(), value.into());
+        });
+        assert_eq!(default_shown(), shown);
+        let before = models(&log).len();
+        let thread = e.launch("hello").await;
+        e.send(&thread, "die").await;
+        e.send(&thread, "again").await;
+        assert_eq!(e.thread(&thread).model, None);
+        assert_eq!(models(&log)[before..], [None, None]);
+        let side = e.ochre.start_side_chat(&thread, None, None).await.unwrap();
+        e.send(&side, "a question").await;
+        assert_eq!(models(&log)[before + 2..], [None]);
+        // A pick still counts.
+        let picked = e.start("hello", Some("claude-haiku-5-5")).await;
+        e.idle(&picked).await;
+        assert_eq!(
+            models(&log).pop().unwrap().as_deref(),
+            Some("claude-haiku-5-5")
+        );
+    }
+    // A value kept in the secret store is not shown.
+    e.claude(|c| {
+        c.env.remove("ANTHROPIC_MODEL");
+        c.sensitive_env.insert(
+            "ANTHROPIC_MODEL".into(),
+            ochre_engine::settings::SensitiveVar::Local,
+        );
+    });
+    assert_eq!(default_shown(), "");
+}
+
+/// A conversation from before threads were given a default model goes on with the one it has.
+#[tokio::test]
+async fn an_older_conversation_keeps_the_model_claude_code_picked() {
+    let e = env().await;
+    let log = e.log_args();
+    e.claude(|c| {
+        c.env
+            .insert("ANTHROPIC_MODEL".into(), "claude-haiku-5-5".into());
+    });
+    let thread = e.launch("hello").await;
+    assert_eq!(e.thread(&thread).model, None);
+    // Without the variable nothing says what it runs on: as a thread an older Ochre left.
+    e.claude(|c| {
+        c.env.remove("ANTHROPIC_MODEL");
+    });
+    e.ochre
+        .set_thread_settings(&thread, None, Default::default(), PermissionMode::Plan)
+        .await
+        .unwrap();
+    assert_eq!(e.thread(&thread).model, None);
+    e.send(&thread, "again").await;
+    assert_eq!(models(&log), [None, None]);
+    // The fake's own pick. The picker shows it from here on, and it is passed from here on.
+    assert_eq!(
+        e.thread(&thread).model.as_deref(),
+        Some("claude-sonnet-5-5")
+    );
+    e.send(&thread, "die").await;
+    e.send(&thread, "again").await;
+    assert_eq!(
+        models(&log).pop().unwrap().as_deref(),
+        Some("claude-sonnet-5-5")
+    );
+}

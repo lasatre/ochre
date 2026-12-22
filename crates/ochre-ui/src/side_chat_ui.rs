@@ -546,7 +546,17 @@ impl AppState {
                 });
             }
             match self.side_chats.panes.get_mut(&id) {
-                Some(pane) => pane.view = view,
+                Some(pane) => {
+                    if let (Some(slot), Some(old), Some(new)) =
+                        (self.side_chats.slots.get_mut(&id), &pane.view, &view)
+                    {
+                        slot.picker.follow_model(
+                            old.summary.thread.model.as_deref(),
+                            new.summary.thread.model.as_deref(),
+                        );
+                    }
+                    pane.view = view;
+                }
                 None => {
                     let watch = self.watch_thread(&id);
                     self.side_chats.panes.insert(

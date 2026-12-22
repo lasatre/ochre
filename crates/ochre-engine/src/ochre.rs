@@ -27,6 +27,8 @@ pub mod agent_tools;
 pub mod antigravity;
 #[path = "checkout_guard.rs"]
 mod checkout_guard;
+#[path = "claude_default.rs"]
+mod claude_default;
 #[path = "cleanup.rs"]
 pub mod cleanup;
 #[path = "delegation.rs"]
@@ -1205,6 +1207,7 @@ impl Ochre {
 
     async fn dispatch_command(&self, mut command: Command) -> Result<(), OchreError> {
         self.check_groups(&mut command)?;
+        self.choose_claude_model(&mut command).await?;
         // The managed policy's ceiling: no thread is created in, or switched to, a mode above it.
         if let Command::CreateThread {
             permission_mode, ..
@@ -3782,7 +3785,13 @@ impl Ochre {
         probe: bool,
     ) -> Vec<crate::models::ModelInfo> {
         let Some(catalog) = self.acp_catalog_with(kind, instance, probe) else {
-            return crate::models::catalog(kind);
+            let mut models = crate::models::catalog(kind);
+            if kind == ProviderKind::ClaudeCode
+                && let Some(model) = self.claude_env_model()
+            {
+                crate::models::set_claude_default(&mut models, &model);
+            }
+            return models;
         };
         // An agent that offers no model choice (Copilot) still has its session options.
         let mut models: Vec<crate::models::ModelInfo> = if catalog.models.is_empty() {
@@ -3887,6 +3896,8 @@ impl Ochre {
                     unfiltered: self.models_unfiltered_with(kind, instance_ref, false),
                     names: (*self.model_names_with(kind, instance_ref, false)).clone(),
                     known: self.model_list_known(kind, instance_ref),
+                    default_from_env: kind == ProviderKind::ClaudeCode
+                        && self.claude_env_model().is_some(),
                     instance,
                 }
             })

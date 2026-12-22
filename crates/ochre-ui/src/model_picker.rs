@@ -223,6 +223,7 @@ pub(crate) fn current_model(state: &AppState) -> Option<ModelInfo> {
         .models_for(state.picker_provider(), state.picker_instance().as_deref());
     match state.picker_model_value() {
         Some(slug) => list.into_iter().find(|m| m.slug == slug),
+        None if state.model_unknown() => None,
         None => list.into_iter().find(|m| m.default),
     }
 }

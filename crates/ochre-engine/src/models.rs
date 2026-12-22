@@ -301,6 +301,38 @@ pub fn claude_slug(reported: Option<&str>) -> String {
         .map_or_else(|| id.to_owned(), |x| x.slug.clone())
 }
 
+/// The variable that names the model Claude Code runs when it is told none.
+pub const ANTHROPIC_MODEL: &str = "ANTHROPIC_MODEL";
+
+/// The default model Claude Code's environment names: `env` is what a provider's settings add to
+/// this process's own.
+pub fn env_model<'a>(mut env: impl Iterator<Item = (&'a str, &'a str)>) -> Option<String> {
+    env.find(|(name, _)| *name == ANTHROPIC_MODEL)
+        .map(|(_, value)| value.to_owned())
+        .or_else(|| std::env::var(ANTHROPIC_MODEL).ok())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Marks the model the environment names as the default, and lists one the catalog lacks.
+pub fn set_claude_default(models: &mut Vec<ModelInfo>, model: &str) {
+    let slug = claude_slug(Some(model));
+    let listed = models.iter().any(|m| m.slug == slug);
+    for m in models.iter_mut() {
+        m.default = m.slug == slug;
+    }
+    if !listed {
+        let default = ModelInfo {
+            slug: model.to_owned(),
+            name: if model.is_empty() { "Default" } else { model }.to_owned(),
+            current: true,
+            default: true,
+            options: vec![],
+        };
+        models.insert(0, default);
+    }
+}
+
 /// The model id Claude Code is started with: the model plus the suffix its chosen options add
 /// (T3's `resolveClaudeCatalogApiModelId`: Opus 4.6's 1M context window is `[1m]`).
 pub fn claude_model_arg(model: &str, options: &BTreeMap<String, String>) -> String {

@@ -86,7 +86,7 @@ impl ModelName {
 
 /// One provider's (or added ACP agent's) models: what a picker offers, what Settings lists with
 /// the hidden ones, and the display names. `known` is false while the agent's catalog probe has
-/// not answered.
+/// not answered. `default_from_env`: the default is what `ANTHROPIC_MODEL` names on the host.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModelList {
     pub kind: ProviderKind,
@@ -95,6 +95,8 @@ pub struct ModelList {
     pub unfiltered: Vec<ModelInfo>,
     pub names: Vec<ModelName>,
     pub known: bool,
+    #[serde(default)]
+    pub default_from_env: bool,
 }
 
 /// `models_load`: which list to start the probe of.

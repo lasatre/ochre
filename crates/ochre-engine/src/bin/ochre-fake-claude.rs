@@ -1026,6 +1026,9 @@ fn main() {
         "type": "system",
         "subtype": "init",
         "session_id": fake.session,
+        "model": arg("--model")
+            .or_else(|| std::env::var("ANTHROPIC_MODEL").ok())
+            .unwrap_or_else(|| "claude-sonnet-5-5".into()),
         "slash_commands": ["compact", "init", "review", "context", "doc-writer"],
         "skills": ["doc-writer"],
     });

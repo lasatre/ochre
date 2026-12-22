@@ -511,6 +511,12 @@ impl Client {
             .unwrap_or_default()
     }
 
+    /// Whether the host's `ANTHROPIC_MODEL` names the default model of the list.
+    pub fn default_model_from_env(&self, kind: ochre_core::ProviderKind) -> bool {
+        self.model_list(kind, None, |l| l.default_from_env)
+            .unwrap_or_default()
+    }
+
     /// Every model a provider lists, hidden ones too.
     pub fn models_unfiltered(
         &self,

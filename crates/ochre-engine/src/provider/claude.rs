@@ -54,7 +54,7 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
         ]);
     }
     a.extend(crate::models::claude_option_args(
-        config.model.as_deref(),
+        running_model(config).as_deref(),
         &config.model_options,
     ));
     if config.prompt_suggestions {
@@ -71,6 +71,15 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
         }
     }
     a
+}
+
+/// The model the session runs: the thread's, else the one `ANTHROPIC_MODEL` names. `None` is
+/// whatever Claude Code picks.
+fn running_model(config: &SessionConfig) -> Option<String> {
+    config.model.clone().or_else(|| {
+        let env = config.env.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        crate::models::env_model(env)
+    })
 }
 
 /// The user's extra arguments with T3's agent tools added: `--mcp-config` for the servers, and
@@ -134,7 +143,7 @@ pub fn tool_args(config: &SessionConfig) -> Vec<String> {
 fn system_prompt_addition(config: &SessionConfig) -> String {
     let mut parts = vec![crate::thread_mcp::runtime_info(
         "Claude Code",
-        config.model.as_deref(),
+        running_model(config).as_deref(),
         config.model_options.get("effort").map(String::as_str),
     )];
     if let Some(ochre) = &config.tools.ochre {
@@ -166,6 +175,8 @@ pub struct Translator {
     usage: Value,
     /// Last context size reported, so a window learned later can be sent with it.
     context: u64,
+    /// The thread has no model and Claude Code picked one: the next `init` says which.
+    pub adopt_model: bool,
     /// The model's context window, when the catalog knows it.
     pub window: Option<u64>,
     /// A usage limit Claude Code reported as reached: reset time and T3's label.
@@ -442,6 +453,7 @@ impl Translator {
             steers: Default::default(),
             usage: Value::Null,
             context: 0,
+            adopt_model: false,
             window: None,
             limit: None,
             compaction: None,
@@ -704,6 +716,15 @@ impl Translator {
                 };
                 self.skills = catalog.skills.clone();
                 out.push(Action::Out(SessionOutput::Catalog(catalog)));
+                if self.adopt_model
+                    && let Some(model) = v["model"].as_str()
+                {
+                    self.adopt_model = false;
+                    out.push(Action::Out(SessionOutput::ModelChanged {
+                        from: None,
+                        to: model.to_owned(),
+                    }));
+                }
             }
             "control_request" => self.on_control_request(&v, now, &mut out),
             "control_response" => {
@@ -2021,8 +2042,11 @@ async fn run(
     let mut queue: VecDeque<(TurnId, String)> = VecDeque::new();
     let mut tr = Translator::new(thread_id.clone());
     tr.goal = config.goal.clone();
-    tr.window =
-        crate::models::claude_context_window(config.model.as_deref(), &config.model_options);
+    tr.window = crate::models::claude_context_window(
+        running_model(&config).as_deref(),
+        &config.model_options,
+    );
+    tr.adopt_model = running_model(&config).is_none();
     let mut proc: Option<Proc> = None;
     let mut controls: Controls = HashMap::new();
     let mut wanted_tools: Option<crate::tools::AgentTools> = None;
@@ -2106,7 +2130,7 @@ async fn run(
                 offered = now_offered.filter(|_| !ochre_core::handoff::is_slash_command(&text));
                 let prompt = crate::models::apply_prompt_effort_prefix(
                     &text,
-                    config.model.as_deref(),
+                    running_model(&config).as_deref(),
                     &config.model_options,
                 );
                 if let Err(e) = write(
@@ -2271,11 +2295,21 @@ async fn run(
                                 send(SessionOutput::SessionId(id));
                             }
                             Action::Out(SessionOutput::ModelChanged { from, to }) => {
-                                use crate::models::claude_slug;
-                                let to = claude_slug(Some(&to));
-                                let current = claude_slug(config.model.as_deref());
+                                use crate::models::{claude_context_window, claude_slug};
+                                let slug = claude_slug(Some(&to));
+                                // The thread's options do not say which window it had.
+                                let window = claude_context_window(Some(&slug), &config.model_options);
+                                let adopted = from.is_none();
+                                let to = if adopted && to.ends_with("[1m]") && window != Some(1_000_000) {
+                                    to
+                                } else {
+                                    slug
+                                };
+                                let current = claude_slug(running_model(&config).as_deref());
                                 // A process started later uses the model Claude Code settled on.
-                                if claude_slug(from.as_deref()) == current && to != current {
+                                if adopted
+                                    || claude_slug(from.as_deref()) == current && to != current
+                                {
                                     let from = config.model.replace(to.clone());
                                     tr.window = crate::models::claude_context_window(
                                         Some(&to),

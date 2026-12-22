@@ -101,7 +101,11 @@ pub(crate) fn model_switch_label(
         return None;
     }
     let (before, after) = (facts(from), facts(to));
-    let model_changed = before.model != after.model;
+    // A conversation from before threads were given a default model: what it ran on is unknown.
+    let unknown = |s: &ProviderSelection, f: &SelectionFacts| {
+        s.provider == ProviderKind::ClaudeCode && s.model.is_none() && f.model.is_empty()
+    };
+    let model_changed = before.model != after.model && !unknown(from, &before);
     let effort = match (&before.effort, &after.effort) {
         (Some(a), Some(b)) if a.0 != b.0 => Some((a.1.clone(), b.1.clone())),
         _ => None,
@@ -286,6 +290,24 @@ impl AppState {
         pending_handoff(&thread.turns, !thread.items.is_empty(), &mine, &to)
     }
 
+    /// A Claude conversation without a model runs on whatever Claude Code picked, unless the
+    /// host's environment names it.
+    fn default_unknown(&self, provider: ProviderKind) -> bool {
+        provider == ProviderKind::ClaudeCode && !self.client.default_model_from_env(provider)
+    }
+
+    /// Whether nobody knows yet which model the composer's thread runs on: its conversation is
+    /// from before threads were given a default model, and Claude Code says with its next answer.
+    pub(crate) fn model_unknown(&self) -> bool {
+        self.provider_pick().is_none()
+            && self.view().is_some_and(|t| {
+                let thread = &t.summary.thread;
+                thread.model.is_none()
+                    && thread.provider_session_id.is_some()
+                    && self.default_unknown(thread.provider)
+            })
+    }
+
     /// The facts a divider shows of a selection, from the model catalog.
     pub(crate) fn selection_facts(&self, selection: &ProviderSelection) -> SelectionFacts {
         let models = self
@@ -293,6 +315,7 @@ impl AppState {
             .models_for(selection.provider, selection.instance.as_deref());
         let model = match &selection.model {
             Some(slug) => models.into_iter().find(|m| &m.slug == slug),
+            None if self.default_unknown(selection.provider) => None,
             None => models.into_iter().find(|m| m.default),
         };
         let slug = model
@@ -553,6 +576,25 @@ mod tests {
             &facts,
         );
         assert_eq!(label.as_deref(), Some("High \u{2192} Extra High"));
+    }
+
+    #[test]
+    fn a_conversation_whose_model_was_unknown_did_not_change_it() {
+        let mut before = selection("opus", None);
+        before.model = None;
+        let after = selection("sonnet", None);
+        assert_eq!(model_switch_label(&before, &after, &facts), None);
+        assert!(model_switch_label(&after, &selection("opus", None), &facts).is_some());
+    }
+
+    #[test]
+    fn the_picker_follows_the_threads_model_unless_it_holds_another() {
+        let mut picker = crate::composer::Picker::default();
+        picker.follow_model(None, Some("opus"));
+        assert_eq!(picker.model.text, "opus");
+        picker.model.replace_text("haiku");
+        picker.follow_model(Some("opus"), Some("sonnet"));
+        assert_eq!(picker.model.text, "haiku");
     }
 
     #[test]
