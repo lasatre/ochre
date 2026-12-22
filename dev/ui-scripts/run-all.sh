@@ -103,9 +103,9 @@ stop_owner() {
 registry_pid=""
 trap 'for home in "$run"/home*; do stop_owner "$home"; done; [ -n "$registry_pid" ] && kill "$registry_pid" 2>/dev/null' EXIT
 trap 'exit 130' INT TERM
-# The turn's checkpoint, which its changed-files row needs, comes a moment after the turn.
-sleep 3
-stop_owner "$run/home"
+# The generated titles come a moment after a turn, and so does the checkpoint its changed-files row needs.
+settle_home() { sleep 3; [ ! -f "$1/ochre.sqlite" ] || python3 -I "$here/seed/await_turns.py" "$(winpath "$1/ochre.sqlite")"; stop_owner "$1"; }
+settle_home "$run/home"
 # Starts the owner a ws-linked window attaches to, and waits until it answers.
 serve_start() {
   local home="$1" tries=0
@@ -128,8 +128,7 @@ two workflow start my-workflow --key demo --input '{"name":"Ada"}'
 two schedule add --project "$project2" --title "Daily review" --at 09:00 "Review the open pull requests"
 two schedule add --project "$project2" --title "Hook" --webhook "Handle it"
 two schedule add --project "$project2" --title "Later" --once 2030-01-01T09:00:00Z "Plan the year"
-sleep 3
-stop_owner "$home2"
+settle_home "$home2"
 python3 -I "$here/seed/fix_tasks.py" "$(winpath "$home2/scheduled-tasks.json")"
 run_key="$(OCHRE_HOME="$(winpath "$home2")" python3 -I -c "
 import sqlite3, sys
@@ -144,8 +143,7 @@ cp "$here/seed/icon.png" "$here/seed/logo.svg" "$run/repo-img/"
 project3="$(OCHRE_HOME="$(winpath "$home3")" env "${iso[@]}" "$exe" project create "$(winpath "$run/repo-img")" 2>/dev/null | field project_id)"
 thread3="$(OCHRE_HOME="$(winpath "$home3")" env "${iso[@]}" "$exe" thread launch --project "$project3" --wait "hello" 2>/dev/null | field thread_id)"
 thread4="$(OCHRE_HOME="$(winpath "$home3")" env "${iso[@]}" "$exe" thread launch --project "$project3" --permission-mode plan "plan" 2>/dev/null | field thread_id)"
-sleep 3
-stop_owner "$home3"
+settle_home "$home3"
 # The plan card's key holds the id of its item, which is new on every seed: find it once.
 printf '{"events":[{"t":0.3,"type":"tap","key":"thread-%s"},{"t":4.0,"type":"mark","name":"plan"}]}' "$thread4" > "$run/out/plan-find.json"
 OCHRE_HOME="$(winpath "$home3")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/plan-find.json")" --tree "$(winpath "$run/out/plan-find.tree.json")" \
@@ -164,8 +162,7 @@ printf 'readme\n' > "$run/shop/README.md"
 printf '{"scripts":[{"name":"test","command":"echo ran-test"}]}' > "$run/shop/t3.json"
 project4="$(OCHRE_HOME="$(winpath "$home4")" env "${iso[@]}" "$exe" project create "$(winpath "$run/shop")" 2>/dev/null | field project_id)"
 thread5="$(OCHRE_HOME="$(winpath "$home4")" env "${iso[@]}" "$exe" thread launch --project "$project4" --worktree --wait "hello" 2>/dev/null | field thread_id)"
-sleep 3
-stop_owner "$home4"
+settle_home "$home4"
 # The layout comes after the thread: an unapproved layout refuses a worktree thread.
 printf '{"scripts":[{"name":"test","command":"echo ran-test"}],"worktreeLayout":{"create":"echo laid-out","remove":"echo taken-down"}}' > "$run/shop/t3.json"
 
@@ -177,8 +174,7 @@ cp "$here/seed/pr-guide.json" "$home5/review-guides/github.com/o/r/1.json"
 (cd "$run/repo-pr" && git init -q -b main . && printf 'hi\n' > readme.txt && git add . && git -c user.name=t -c user.email=t@t commit -qm init &&
   git remote add origin https://github.com/o/r.git)
 project5="$(OCHRE_HOME="$(winpath "$home5")" env "${iso[@]}" "$exe" project create "$(winpath "$run/repo-pr")" 2>/dev/null | field project_id)"
-sleep 3
-stop_owner "$home5"
+settle_home "$home5"
 
 # A sixth home for the HTML and MCP app rows: one thread whose tool calls are an html_render and
 # an MCP app (replayed by the fake Claude), with the two stored pages beside them. The row keys
@@ -188,8 +184,7 @@ cp "$here/seed/html-page.html" "$home6/attachments/demo-page-1.html"
 cp "$here/seed/html-page.html" "$home6/attachments/weather-app-1.html"
 project6="$(OCHRE_HOME="$(winpath "$home6")" env "${iso[@]}" "$exe" project create "$(winpath "$run/repo")" 2>/dev/null | field project_id)"
 thread6="$(OCHRE_HOME="$(winpath "$home6")" env "${iso[@]}" "$exe" thread launch --project "$project6" --wait "replay-tools:$(winpath "$here/seed/html-replay.json")" 2>/dev/null | field thread_id)"
-sleep 3
-stop_owner "$home6"
+settle_home "$home6"
 python3 -I "$here/seed/fix_app.py" "$(winpath "$home6/ochre.sqlite")"
 printf '{"events":[{"t":0.3,"type":"tap","key":"thread-%s"},{"t":4.0,"type":"mark","name":"find"}]}' "$thread6" > "$run/out/rows-find.json"
 OCHRE_HOME="$(winpath "$home6")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/rows-find.json")" --tree "$(winpath "$run/out/rows-find.tree.json")" \
@@ -211,8 +206,7 @@ seven thread wait "$thread7" >/dev/null
 seven thread send "$thread7" "second message" >/dev/null
 seven thread wait "$thread7" >/dev/null
 thread7b="$(seven thread launch --project "$project7" --permission-mode supervised --wait "hello" | field thread_id)"
-sleep 3
-stop_owner "$home7"
+settle_home "$home7"
 # The fork button's key holds the id of its item, which is new on every seed: find it once.
 printf '{"events":[{"t":0.3,"type":"tap","key":"thread-%s"},{"t":4.0,"type":"mark","name":"find"}]}' "$thread7" > "$run/out/fork-find.json"
 OCHRE_HOME="$(winpath "$home7")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/fork-find.json")" --tree "$(winpath "$run/out/fork-find.tree.json")" \
@@ -241,8 +235,7 @@ sleep 2
 request8="$(eight request list | field id)"
 eight request allow "$request8" >/dev/null
 eight thread wait "$plan8" >/dev/null
-sleep 2
-stop_owner "$home8"
+settle_home "$home8"
 files_dir="$(cygpath -m "$run/files" 2>/dev/null || echo "$run/files")"
 
 # A ninth home for tasks and subagents: a thread that delegated a task (a child thread), a thread
@@ -256,8 +249,7 @@ project9="$(nine project create "$(winpath "$run/repo-dg")" | field project_id)"
 thread9="$(nine thread launch --project "$project9" --wait "delegate:look around the repository" | field thread_id)"
 thread9s="$(nine thread launch --project "$project9" --wait "subagent" | field thread_id)"
 thread9w="$(nine thread launch --project "$project9" --permission-mode supervised --wait "hello" | field thread_id)"
-sleep 3
-stop_owner "$home9"
+settle_home "$home9"
 # The task rows' keys hold the ids of their items, which are new on every seed: find them once.
 child_row() {
   printf '{"events":[{"t":0.3,"type":"tap","key":"thread-%s"},{"t":4.0,"type":"mark","name":"find"}]}' "$1" > "$run/out/child-find.json"
@@ -278,8 +270,7 @@ host_project() {
 }
 project10="$(host_project repo-fj https://codeberg.org/o/r.git)"
 host_project repo-az https://dev.azure.com/acme/proj/_git/web >/dev/null
-sleep 3
-stop_owner "$home10"
+settle_home "$home10"
 
 fail=0
 # run_script <script file> <home> <project> <thread>
@@ -292,7 +283,7 @@ run_script() {
   # Wait for the host's answers (git state) where the baseline shows them, not for the clock.
   python3 -I "$here/seed/await_keys.py" "$run/out/$name.json" "$here/baseline/$tag.tree.json" "$mark"
   # The scripts that send and then look at the timeline wait for the empty changed-files row.
-  settle=""; case "$name" in attachments) settle=1 ;; esac
+  settle=""; case "$name" in attachments|clear-compact) settle=1 ;; esac
   rm -f "$run/out/$tag.terms.raw.json"
   # T3 hides Git actions in the thread details by default; the baseline trees show them, so the
   # scratch homes turn them on (the Settings > Appearance trees show that switch).

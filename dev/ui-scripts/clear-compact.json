@@ -1,4 +1,6 @@
 {"events":[{"t":0.3,"type":"tap","key":"composer"},{"t":0.5,"type":"type","text":"/cle","every":0.02},{"t":0.8,"type":"key","name":"Enter"},
 {"t":1.0,"type":"type","text":"fresh start","every":0.02},{"t":1.5,"type":"key","name":"Enter"},
+{"t":2.9,"type":"mark","name":"settled","key":"diff-settled","wait_s":60},
 {"t":3.0,"type":"type","text":"/compact","every":0.02},{"t":3.4,"type":"key","name":"Escape"},{"t":3.5,"type":"key","name":"Enter"},
+{"t":5.9,"type":"mark","name":"settled","key":"diff-settled","wait_s":60},
 {"t":6.0,"type":"mark","name":"end"}]}

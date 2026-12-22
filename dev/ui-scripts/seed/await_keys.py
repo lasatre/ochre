@@ -16,6 +16,7 @@ import sys
 KEYS = {
     "git-quick": "git-quick",
     "repository-branch-0": "repository-section-0",
+    "repository-branch-1": "repository-branch-1",
     # The diff panel's header comes with the branch the host reads.
     "diff-head": "diff-head",
     # The composer offers Send again once the turn it started is over.
