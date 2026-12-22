@@ -252,13 +252,15 @@ fn extra_options(model: &Option<ModelInfo>) -> Vec<&ModelOption> {
         .collect()
 }
 
-/// The chosen value of an option, else its default choice.
+/// The chosen value of an option, else its default choice, which also runs when the model does
+/// not offer the choice made for another one.
 fn chosen(state: &AppState, option: &ModelOption) -> Option<String> {
     state
         .cs()
         .picker
         .options
         .get(&option.id)
+        .filter(|v| option.choices.is_empty() || option.choices.iter().any(|c| &c.id == *v))
         .cloned()
         .or_else(|| {
             option

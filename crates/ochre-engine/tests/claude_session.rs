@@ -7,6 +7,9 @@ use ochre_engine::{Config, LaunchThread, Ochre};
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[path = "claude_session/settings.rs"]
+mod settings;
+
 const WAIT: Duration = Duration::from_secs(60);
 
 struct Env {

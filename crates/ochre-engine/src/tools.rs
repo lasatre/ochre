@@ -288,35 +288,62 @@ pub fn acp_mcp_servers(servers: &[(String, McpTransport)], http: bool) -> Vec<se
         .collect()
 }
 
-/// Claude Code's `--settings`: the user's own settings argument with `skillOverrides` turning
-/// the disabled skills off (T3's `withThreadSkillSettings`).
-pub fn claude_skill_settings(user: Option<&str>, disabled: &[String]) -> Option<String> {
-    if disabled.is_empty() {
-        return None;
+/// `args` with one `--settings`: the user's own (JSON or a file, relative to `cwd`) with `extra`
+/// over it, objects merged. Claude Code reads only one, so two would drop the first.
+pub fn with_claude_settings(
+    args: &[String],
+    cwd: &std::path::Path,
+    extra: serde_json::Map<String, serde_json::Value>,
+) -> Vec<String> {
+    if extra.is_empty() {
+        return args.to_vec();
     }
-    let mut base: serde_json::Value = match user {
-        Some(text) if text.trim_start().starts_with('{') => {
-            serde_json::from_str(text).unwrap_or_else(|_| serde_json::json!({}))
+    let mut out = Vec::new();
+    let mut user = None;
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        if a == "--settings" {
+            user = rest.next().cloned();
+        } else if let Some(v) = a.strip_prefix("--settings=") {
+            user = Some(v.to_owned());
+        } else {
+            out.push(a.clone());
         }
-        Some(path) => std::fs::read_to_string(path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_else(|| serde_json::json!({})),
-        None => serde_json::json!({}),
+    }
+    let text = match user {
+        Some(text) if text.trim_start().starts_with('{') => Some(text),
+        Some(path) => std::fs::read_to_string(cwd.join(&path))
+            .map_err(|e| tracing::warn!(error = %e, %path, "could not read Claude's --settings"))
+            .ok(),
+        None => None,
     };
-    if !base.is_object() {
-        base = serde_json::json!({});
-    }
-    let overrides = base["skillOverrides"]
-        .as_object()
-        .cloned()
+    let mut base: serde_json::Map<String, serde_json::Value> = text
+        .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    let mut overrides = overrides;
-    for skill in disabled {
-        overrides.insert(skill.clone(), serde_json::Value::String("off".into()));
+    for (key, value) in extra {
+        match (base.get_mut(&key).and_then(|b| b.as_object_mut()), value) {
+            (Some(old), serde_json::Value::Object(new)) => old.extend(new),
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
     }
-    base["skillOverrides"] = serde_json::Value::Object(overrides);
-    Some(base.to_string())
+    out.extend([
+        "--settings".into(),
+        serde_json::Value::Object(base).to_string(),
+    ]);
+    out
+}
+
+/// The `skillOverrides` that turn the disabled skills off (T3's `withThreadSkillSettings`).
+pub fn skill_overrides(disabled: &[String]) -> Option<serde_json::Value> {
+    (!disabled.is_empty()).then(|| {
+        disabled
+            .iter()
+            .map(|skill| (skill.clone(), serde_json::Value::String("off".into())))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    })
 }
 
 /// The skills a listing offers, deduplicated by lowercased name.
@@ -424,10 +451,42 @@ mod tests {
 
     #[test]
     fn skill_settings_merge_into_the_users_own() {
-        let merged = claude_skill_settings(Some(r#"{"model":"x"}"#), &["deploy".into()]).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&merged).unwrap();
-        assert_eq!(v["model"], "x");
-        assert_eq!(v["skillOverrides"]["deploy"], "off");
-        assert_eq!(claude_skill_settings(None, &[]), None);
+        let dir = ochre_testdir::tempdir().unwrap();
+        let user = r#"{"model":"x","skillOverrides":{"docs":"off"}}"#;
+        std::fs::write(dir.path().join("mine.json"), user).unwrap();
+        let own = |a: &str| vec!["--verbose".to_owned(), a.to_owned(), "--debug".to_owned()];
+        for args in [
+            own(&format!("--settings={user}")),
+            own("--settings=mine.json"),
+            [own("--settings"), vec![user.to_owned()]].concat(),
+        ] {
+            // `--settings` last takes the value that follows it.
+            let args = match args.len() {
+                3 => args,
+                _ => vec![
+                    args[0].clone(),
+                    args[1].clone(),
+                    args[3].clone(),
+                    args[2].clone(),
+                ],
+            };
+            let mut extra = serde_json::Map::new();
+            assert_eq!(with_claude_settings(&args, dir.path(), extra.clone()), args);
+            extra.insert("fastMode".into(), false.into());
+            extra.insert(
+                "skillOverrides".into(),
+                skill_overrides(&["deploy".into()]).unwrap(),
+            );
+            assert_eq!(
+                with_claude_settings(&args, dir.path(), extra),
+                [
+                    "--verbose",
+                    "--debug",
+                    "--settings",
+                    r#"{"fastMode":false,"model":"x","skillOverrides":{"deploy":"off","docs":"off"}}"#
+                ]
+            );
+        }
+        assert_eq!(skill_overrides(&[]), None);
     }
 }

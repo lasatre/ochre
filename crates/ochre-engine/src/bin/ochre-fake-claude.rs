@@ -25,6 +25,14 @@
 //! - `fallback[:local|:other]` and `restricted`: Claude Code switches models, for a safeguard or by the
 //!   organization's rules.
 //! - `OCHRE_FAKE_CLAUDE_ARGS_LOG=<file>`: appends each conversation's arguments as a JSON line.
+//! - `OCHRE_FAKE_CLAUDE_ENV_LOG=<file>`: appends the variables of `LOGGED_ENV` each conversation got, as
+//!   a JSON line.
+//! - `OCHRE_FAKE_CLAUDE_CONTROL_LOG=<file>`: appends each `set_model`, `set_permission_mode` and
+//!   `apply_flag_settings` request, with the process id and whether a turn ran. A session started without
+//!   `--allow-dangerously-skip-permissions` refuses `bypassPermissions`, as Claude Code does.
+//! - `OCHRE_FAKE_CLAUDE_REFUSE=<subtype>`: refuses that request; `OCHRE_FAKE_CLAUDE_CONTROL_DELAY=<ms>`
+//!   answers those three late.
+//! - `OCHRE_FAKE_CLAUDE_ONESHOTS=<file>`: appends the arguments and folder of every one-shot.
 //! - `OCHRE_FAKE_CLAUDE_LOST=result|stderr`: `--resume` finds no conversation, and says so there.
 //! - `OCHRE_FAKE_CLAUDE_LIMIT_UNTIL=<epoch s>`: every turn is refused by a usage limit with that reset.
 //! - `mcp-script:<file>`: runs the tool calls of a JSON list (`{name, arguments}` or
@@ -118,8 +126,63 @@ fn note_call(file: &str, request: &Value) {
     }
 }
 
+/// What the environment log holds. Named one by one: others can be secrets.
+const LOGGED_ENV: [&str; 3] = [
+    "MCP_CONNECTION_NONBLOCKING",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+    "CLAUDE_CODE_PROMPT_CACHE_TTL",
+];
+
+/// Whether a turn runs, for the control log.
+static IN_TURN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Appends a JSON line to the file `variable` names, in one write: fakes can share the file.
+fn log_line(variable: &str, line: &Value) {
+    if let Some(file) = std::env::var_os(variable)
+        && let Ok(mut log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+    {
+        let _ = log.write_all(format!("{line}\n").as_bytes());
+    }
+}
+
+/// The requests that change a running session. The shapes are the Claude Agent SDK's.
+fn settings_answer(subtype: &str, request: &Value) -> Result<Value, String> {
+    let in_turn = IN_TURN.load(std::sync::atomic::Ordering::Relaxed);
+    log_line(
+        "OCHRE_FAKE_CLAUDE_CONTROL_LOG",
+        &json!({ "pid": std::process::id(), "in_turn": in_turn, "request": request }),
+    );
+    if let Ok(ms) = std::env::var("OCHRE_FAKE_CLAUDE_CONTROL_DELAY") {
+        std::thread::sleep(std::time::Duration::from_millis(ms.parse().unwrap_or(0)));
+    }
+    if std::env::var("OCHRE_FAKE_CLAUDE_REFUSE").is_ok_and(|s| s == subtype) {
+        return Err(format!("{subtype} was refused"));
+    }
+    if request["mode"] == "bypassPermissions"
+        && !std::env::args().any(|a| a == "--allow-dangerously-skip-permissions")
+    {
+        return Err("Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions".into());
+    }
+    if subtype == "set_model" {
+        emit(&json!({
+            "type": "user", "isReplay": true, "parent_tool_use_id": null, "uuid": uuid(),
+            "message": { "role": "user",
+                "content": format!("<local-command-stdout>Set model to {}</local-command-stdout>", request["model"]) },
+        }));
+    }
+    Ok(json!({}))
+}
+
 /// The body or error of an answer to one of the host's control requests.
 fn control_answer(request: &Value) -> Result<Value, String> {
+    if let Some(subtype @ ("set_model" | "set_permission_mode" | "apply_flag_settings")) =
+        request["subtype"].as_str()
+    {
+        return settings_answer(subtype, request);
+    }
     let Some((file, scenario)) = scenario() else {
         return Ok(json!({}));
     };
@@ -335,6 +398,9 @@ impl Fake {
             let v: Value = serde_json::from_str(&line).unwrap_or_default();
             if v["type"] == "control_request" && v["request"]["subtype"] == "interrupt" {
                 break;
+            }
+            if v["type"] == "control_request" {
+                emit(&control_response(&v["request_id"], &v["request"]));
             }
         }
     }
@@ -937,6 +1003,13 @@ fn main() {
     if std::env::args().any(|a| a == "--json-schema") {
         let mut prompt = String::new();
         let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut prompt);
+        log_line(
+            "OCHRE_FAKE_CLAUDE_ONESHOTS",
+            &json!({
+                "args": std::env::args().skip(1).collect::<Vec<_>>(),
+                "cwd": std::env::current_dir().unwrap_or_default(),
+            }),
+        );
         // Branch names: the first message's first three words, so seeded names are readable.
         if let Some(file) = std::env::var_os("OCHRE_FAKE_CLAUDE_ONESHOT_LOG")
             && prompt.contains("You prepare a guided tour of change request")
@@ -996,16 +1069,15 @@ fn main() {
         eprintln!("No conversation found with session ID");
         std::process::exit(1);
     }
-    if let Ok(file) = std::env::var("OCHRE_FAKE_CLAUDE_ARGS_LOG")
-        && let Ok(mut log) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(file)
-    {
-        // In one write: two fakes that start together append to the same file.
-        let line = json!(std::env::args().skip(1).collect::<Vec<_>>()).to_string() + "\n";
-        let _ = log.write_all(line.as_bytes());
-    }
+    log_line(
+        "OCHRE_FAKE_CLAUDE_ARGS_LOG",
+        &json!(std::env::args().skip(1).collect::<Vec<_>>()),
+    );
+    let env: std::collections::BTreeMap<String, String> = LOGGED_ENV
+        .iter()
+        .filter_map(|name| Some(((*name).to_owned(), std::env::var(name).ok()?)))
+        .collect();
+    log_line("OCHRE_FAKE_CLAUDE_ENV_LOG", &json!(env));
     if let (Ok(how), Some(id)) = (std::env::var("OCHRE_FAKE_CLAUDE_LOST"), arg("--resume")) {
         let message = format!("No conversation found with session ID: {id}");
         if how == "result" {
@@ -1078,7 +1150,9 @@ fn main() {
                 if !notes.is_empty() {
                     prompt.push_str(&format!(" [notes={}]", notes.join("|")));
                 }
+                IN_TURN.store(true, std::sync::atomic::Ordering::Relaxed);
                 fake.turn(&prompt);
+                IN_TURN.store(false, std::sync::atomic::Ordering::Relaxed);
             }
             Some("control_request") => emit(&control_response(&v["request_id"], &v["request"])),
             _ => {}

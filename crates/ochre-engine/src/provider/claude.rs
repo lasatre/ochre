@@ -48,17 +48,11 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
     for root in &config.extra_roots {
         a.extend(["--add-dir".into(), root.to_string_lossy().into_owned()]);
     }
-    if let Some(model) = &config.model {
-        a.extend([
-            "--model".into(),
-            crate::models::claude_model_arg(&config.manifest, model, &config.model_options),
-        ]);
+    let selection = selection(config);
+    a.extend(selection.effort_args());
+    if let Some(model) = selection.model {
+        a.extend(["--model".into(), model]);
     }
-    a.extend(crate::models::claude_option_args(
-        &config.manifest,
-        running_model(config).as_deref(),
-        &config.model_options,
-    ));
     if config.prompt_suggestions {
         // `--prompt-suggestions [value]` is optional-valued, so the value is joined to it.
         a.push("--prompt-suggestions=true".into());
@@ -84,30 +78,24 @@ fn running_model(config: &SessionConfig) -> Option<String> {
     })
 }
 
+fn selection(config: &SessionConfig) -> crate::models::ClaudeSelection {
+    crate::models::claude_selection(
+        &config.manifest,
+        config.model.as_deref(),
+        running_model(config).as_deref(),
+        &config.model_options,
+    )
+}
+
 /// The user's extra arguments with T3's agent tools added: `--mcp-config` for the servers, and
-/// the disabled skills as `skillOverrides` merged into the user's own `--settings`.
+/// what Ochre sets merged into the user's own `--settings`.
 pub fn tool_args(config: &SessionConfig) -> Vec<String> {
     let tools = &config.tools;
-    let mut out = Vec::new();
-    let mut user_settings = None;
-    let mut args = config.extra_args.iter();
-    while let Some(a) = args.next() {
-        if a == "--settings" && !tools.disabled_skills.is_empty() {
-            user_settings = args.next().cloned();
-        } else if let Some(v) = a
-            .strip_prefix("--settings=")
-            .filter(|_| !tools.disabled_skills.is_empty())
-        {
-            user_settings = Some(v.to_owned());
-        } else {
-            out.push(a.clone());
-        }
+    let mut settings = selection(config).settings();
+    if let Some(overrides) = crate::tools::skill_overrides(&tools.disabled_skills) {
+        settings.insert("skillOverrides".into(), overrides);
     }
-    if let Some(settings) =
-        crate::tools::claude_skill_settings(user_settings.as_deref(), &tools.disabled_skills)
-    {
-        out.extend(["--settings".into(), settings]);
-    }
+    let mut out = crate::tools::with_claude_settings(&config.extra_args, &config.cwd, settings);
     let mut servers = tools.servers.clone();
     if let Some(ochre) = &tools.ochre {
         servers.push((
@@ -145,8 +133,9 @@ pub fn tool_args(config: &SessionConfig) -> Vec<String> {
 fn system_prompt_addition(config: &SessionConfig) -> String {
     let mut parts = vec![crate::thread_mcp::runtime_info(
         "Claude Code",
-        running_model(config).as_deref(),
-        config.model_options.get("effort").map(String::as_str),
+        // As T3: the model and effort can change while the session lives.
+        None,
+        None,
     )];
     if let Some(ochre) = &config.tools.ochre {
         parts.push(ochre.instructions(true));
@@ -3432,7 +3421,7 @@ mod tests {
             a[at + 1].clone()
         };
         let plain = prompt_of(&c);
-        assert!(plain.starts_with("<runtime_info>In case you're asked: you are running in Ochre through the Claude Code harness, as claude-sonnet-5-5 with high reasoning effort."));
+        assert!(plain.starts_with("<runtime_info>In case you're asked: you are running in Ochre through the Claude Code harness. No need"));
         assert!(
             !plain.contains("## Ochre"),
             "no Ochre tools in this session"
@@ -3515,7 +3504,7 @@ mod tests {
         assert!(
             a.contains("--permission-mode bypassPermissions --allow-dangerously-skip-permissions")
         );
-        assert!(a.ends_with("--model haiku --resume s1"));
+        assert!(a.ends_with("--effort medium --model haiku --resume s1"));
         c.permission_mode = PermissionMode::Supervised;
         assert!(args(&c).join(" ").contains("--permission-mode default"));
     }

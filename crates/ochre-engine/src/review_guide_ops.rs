@@ -312,6 +312,12 @@ impl Ochre {
             } else {
                 crate::textgen::generate_reading(
                     &spec.binary,
+                    &crate::textgen::claude_flags(
+                        &self.model_manifest(),
+                        &model,
+                        &spec.args,
+                        &path,
+                    ),
                     &spec.env,
                     &path,
                     &prompt,

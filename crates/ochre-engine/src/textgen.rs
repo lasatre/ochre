@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
-/// The cheapest model alias; titles need no more.
+/// The cheapest model alias, for a process that never asks a model anything.
 const MODEL: &str = "haiku";
 const TIMEOUT: Duration = Duration::from_secs(60);
 /// Longest slice of a message or thread the prompt carries, keeping its end (T3 keeps 8,000).
@@ -234,59 +234,32 @@ pub(crate) fn branch_schema() -> Value {
     })
 }
 
-/// A branch name fragment for `prompt` (see [`branch_name_prompt`]), from the cheap model.
-pub async fn branch_name(
-    binary: &Path,
-    env: &[(String, String)],
+/// The flags of a one-shot by Claude Code's `model`: the effort the catalog gives it, and the
+/// user's own `--settings` from the launch arguments `args` without their hooks, which would add
+/// to the prompt or keep the model going (T3's `ClaudeTextGeneration`).
+pub fn claude_flags(
+    manifest: &crate::model_manifest::Manifest,
+    model: &str,
+    args: &[String],
     cwd: &Path,
-    prompt: &str,
-) -> Option<String> {
-    let schema = json!({
-        "type": "object",
-        "properties": { "branch": { "type": "string" } },
-        "required": ["branch"],
-    });
-    let out = structured(binary, env, cwd, prompt, &schema).await?;
-    let branch = out["branch"].as_str()?.trim();
-    (!branch.is_empty()).then(|| branch.to_owned())
-}
-
-/// Runs `prompt` through Claude Code with no tools, no MCP servers and no saved session, and
-/// returns the structured `title`. `None` (logged) when the CLI is missing or answers oddly:
-/// a title is a nicety, never a reason to fail a turn.
-pub async fn title(
-    binary: &Path,
-    env: &[(String, String)],
-    cwd: &Path,
-    prompt: &str,
-) -> Option<String> {
-    let schema = json!({
-        "type": "object",
-        "properties": { "title": { "type": "string" }, "needsRefinement": { "type": "boolean" } },
-        "required": ["title", "needsRefinement"],
-    });
-    let structured = structured(binary, env, cwd, prompt, &schema).await?;
-    clean(structured["title"].as_str()?)
-}
-
-/// One cheap-model run that answers `prompt` with JSON matching `schema`.
-async fn structured(
-    binary: &Path,
-    env: &[(String, String)],
-    cwd: &Path,
-    prompt: &str,
-    schema: &Value,
-) -> Option<Value> {
-    generate(binary, env, cwd, prompt, schema, MODEL, TIMEOUT)
-        .await
-        .map_err(|e| tracing::debug!(error = %e, "text generation failed"))
-        .ok()
+) -> Vec<String> {
+    let selection =
+        crate::models::claude_selection(manifest, Some(model), Some(model), &Default::default());
+    let mut flags = selection.effort_args();
+    let mut settings = selection.settings();
+    settings.insert("disableAllHooks".into(), true.into());
+    let merged = crate::tools::with_claude_settings(args, cwd, settings);
+    // Only the settings: the other launch arguments are for conversations.
+    flags.extend_from_slice(&merged[merged.len() - 2..]);
+    flags
 }
 
 /// One tool-less Claude Code run of `model` that answers `prompt` with JSON matching `schema`,
-/// or why it could not.
+/// or why it could not. `flags` are [`claude_flags`].
+#[allow(clippy::too_many_arguments)]
 pub async fn generate(
     binary: &Path,
+    flags: &[String],
     env: &[(String, String)],
     cwd: &Path,
     prompt: &str,
@@ -294,14 +267,19 @@ pub async fn generate(
     model: &str,
     timeout: Duration,
 ) -> Result<Value, String> {
-    run_claude(binary, env, cwd, prompt, schema, model, timeout, false).await
+    run_claude(
+        binary, flags, env, cwd, prompt, schema, model, timeout, false,
+    )
+    .await
 }
 
 /// Like [`generate`], but the run may read the checkout in `cwd`: Read, Grep, Glob and the
 /// read-only git commands, nothing else (T3's investigation tools for review guides; in
 /// `dontAsk` mode every other call is refused).
+#[allow(clippy::too_many_arguments)]
 pub async fn generate_reading(
     binary: &Path,
+    flags: &[String],
     env: &[(String, String)],
     cwd: &Path,
     prompt: &str,
@@ -309,12 +287,16 @@ pub async fn generate_reading(
     model: &str,
     timeout: Duration,
 ) -> Result<Value, String> {
-    run_claude(binary, env, cwd, prompt, schema, model, timeout, true).await
+    run_claude(
+        binary, flags, env, cwd, prompt, schema, model, timeout, true,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn run_claude(
     binary: &Path,
+    flags: &[String],
     env: &[(String, String)],
     cwd: &Path,
     prompt: &str,
@@ -332,7 +314,8 @@ async fn run_claude(
         "json",
         "--json-schema",
     ])
-    .arg(schema.to_string());
+    .arg(schema.to_string())
+    .args(flags);
     if reading {
         cmd.args([
             "--tools",
@@ -343,13 +326,13 @@ async fn run_claude(
             "Bash(git * --output*),Bash(git * -o *)",
             "--setting-sources",
             "",
-            "--permission-mode",
-            "dontAsk",
         ]);
     } else {
         cmd.args(["--tools", ""]);
     }
     cmd.args([
+        "--permission-mode",
+        "dontAsk",
         "--strict-mcp-config",
         "--no-session-persistence",
         "--disable-slash-commands",
@@ -619,7 +602,7 @@ impl Writer {
 }
 
 /// One generation by `writer`, with the JSON object the reply holds. `args` are the provider's
-/// own launch arguments (Pi and Muse take them).
+/// own launch arguments (Pi and Muse take them), for Claude Code its [`claude_flags`].
 #[allow(clippy::too_many_arguments)]
 pub async fn generate_by(
     writer: Writer,
@@ -633,7 +616,7 @@ pub async fn generate_by(
     timeout: Duration,
 ) -> Result<Value, String> {
     match writer {
-        Writer::Claude => generate(binary, env, cwd, prompt, schema, model, timeout).await,
+        Writer::Claude => generate(binary, args, env, cwd, prompt, schema, model, timeout).await,
         Writer::Codex => generate_codex(binary, env, cwd, prompt, schema, model, timeout).await,
         Writer::OpenCode => generate_acp(binary, env, cwd, prompt, model, timeout).await,
         Writer::Pi => {
@@ -851,6 +834,8 @@ pub async fn probe_catalog(
         "--verbose",
         "--model",
         MODEL,
+        "--settings",
+        r#"{"disableAllHooks":true}"#,
         "--tools",
         "",
         "--strict-mcp-config",
