@@ -114,6 +114,10 @@ macro_rules! method_table {
             thread_visit: ThreadVisit(ThreadParams) -> Empty, Operate;
             thread_shelve: ThreadShelve($crate::threads::ShelveParams) -> ochre_core::Shelf, Operate;
             thread_set_shelf: ThreadSetShelf($crate::threads::SetShelfParams) -> Empty, Operate;
+            thread_group_set: ThreadGroupSet($crate::threads::GroupSetParams) -> Empty, Operate;
+            thread_group_edit: ThreadGroupEdit($crate::threads::GroupEditParams) -> Empty, Operate;
+            thread_move_workspace: ThreadMoveWorkspace($crate::threads::MoveWorkspaceParams) -> $crate::threads::MovedWorkspace, Operate;
+            thread_workspace_check: ThreadWorkspaceCheck(ThreadParams) -> $crate::threads::WorkspaceCheck, Read;
             thread_fork: ThreadFork($crate::threads::ForkParams) -> $crate::threads::ThreadCreated, Operate;
             thread_side_chat: ThreadSideChat($crate::threads::SideChatParams) -> $crate::threads::ThreadCreated, Operate;
             thread_launch: ThreadLaunch($crate::threads::LaunchParams) -> $crate::threads::Launched, Operate;

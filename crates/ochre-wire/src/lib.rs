@@ -70,6 +70,7 @@ mod terminal;
 pub mod terminal_keys;
 pub mod text_generators;
 pub mod themes;
+pub mod thread_groups;
 pub mod thread_notify;
 pub mod thread_search;
 pub mod threads;

@@ -144,6 +144,14 @@ impl Replica {
         self.summaries.get(thread_id)
     }
 
+    /// The missing folder a thread's latest turn found, while the thread still works there: a
+    /// project that got another folder clears it without a word about its threads.
+    pub fn missing_workspace(&self, thread_id: &ThreadId) -> Option<&crate::WorkspaceMissing> {
+        let missing = self.summaries.get(thread_id)?.workspace_missing.as_ref()?;
+        let cwd = self.state.thread_cwd(thread_id)?;
+        ochre_core::same_path(&missing.path, &cwd).then_some(missing)
+    }
+
     /// A thread's history, if the client watches it (the replica holds no items of the rest).
     pub fn thread_view(&self, thread_id: &ThreadId) -> Option<ThreadView> {
         self.thread_seqs.get(thread_id)?;

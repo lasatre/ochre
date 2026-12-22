@@ -140,6 +140,17 @@ pub struct Settings {
     /// T3's `boringSidebarEnabled` (off by default): the sidebar groups active threads into
     /// project folders.
     pub boring_sidebar: bool,
+    /// T3's `threadGroupsEnabled` (Labs, off by default): threads can be put in groups, by the
+    /// user and by agents. Off hides groups; threads keep theirs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub thread_groups_enabled: bool,
+    /// T3's `sidebarThreadGroupTint` (off by default): a group's rows take its icon's color.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub thread_group_tint: bool,
+    /// Groups switched away from how their sidebar section starts
+    /// (`crate::thread_groups::toggle_collapsed`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub thread_groups_toggled: Vec<String>,
     /// T3's `workflowsEnabled` (Labs, off by default): durable workflow scripts run.
     pub workflows_enabled: bool,
     /// T3's `workflowSkippedRunsKept` (500): skipped top-level runs kept per workflow.
@@ -1318,6 +1329,9 @@ impl Default for Settings {
             notification_mode: crate::thread_notify::NotificationMode::Off,
             in_app_notifications: false,
             boring_sidebar: false,
+            thread_groups_enabled: false,
+            thread_group_tint: false,
+            thread_groups_toggled: Vec::new(),
             workflows_enabled: false,
             workflow_skipped_runs_kept: 500,
             boring_sidebar_multiline: false,

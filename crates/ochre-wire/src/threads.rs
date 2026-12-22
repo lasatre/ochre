@@ -3,7 +3,7 @@
 
 use ochre_core::{
     Delegation, IdleCompaction, Millis, PermissionMode, ProjectId, ProviderKind, ProviderSelection,
-    Request, RequestId, ThreadId, TurnId, merge::SourcePoint,
+    Request, RequestId, ThreadGroup, ThreadId, TurnId, merge::SourcePoint,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -149,6 +149,80 @@ pub struct SetShelfParams {
     pub shelf: ochre_core::Shelf,
 }
 
+/// `thread_group_set`: joins a group, or leaves (`None`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupSetParams {
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub group: Option<ThreadGroup>,
+    /// The group the client saw the thread in (`null`: none); a thread that is in another one by
+    /// now is left there and the call fails with `conflict`. Absent: not checked.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected: Option<Option<ThreadGroup>>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<ThreadGroup>>, D::Error> {
+    Option::deserialize(d).map(Some)
+}
+
+/// `thread_group_edit`: a new name or icon for every member of a group (its id stays), or no
+/// group for any of them (`None`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupEditParams {
+    pub group_id: String,
+    #[serde(default)]
+    pub group: Option<ThreadGroup>,
+}
+
+/// Where a thread moves (T3's `ThreadWorkspaceDestination`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum WorkspaceTarget {
+    /// The project's own folder.
+    Project { project_id: ProjectId },
+    /// "Continue without project": an empty folder of its own.
+    Scratch,
+    /// "Choose folder": this thread works there, in the same project.
+    Directory { path: String },
+    /// "Change project folder": the project's missing folder is replaced, for every thread in it.
+    ProjectDirectory { path: String },
+}
+
+/// `thread_move_workspace`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveWorkspaceParams {
+    pub thread_id: ThreadId,
+    pub target: WorkspaceTarget,
+}
+
+/// Where the thread works now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovedWorkspace {
+    pub project_id: ProjectId,
+    pub cwd: String,
+}
+
+/// `thread_workspace_check`'s answer: "Check again", and what the warning may offer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceCheck {
+    pub path: String,
+    /// The folder is gone. A folder that cannot be read is not missing, so it blocks nothing.
+    pub missing: bool,
+    /// Offer "Change project folder" (`project-directory`) instead of "Choose folder"
+    /// (`directory`).
+    pub change_project: bool,
+    /// The thread may change its workspace at all (not archived, not a subagent).
+    pub can_move: bool,
+    /// Offer "Continue without project".
+    pub can_leave_project: bool,
+}
+
 /// `thread_fork`: a new thread from the conversation up to `turn_id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkParams {
@@ -183,6 +257,9 @@ pub struct LaunchParams {
     pub worktree: Option<NewWorktree>,
     #[serde(default)]
     pub thread_id: Option<ThreadId>,
+    /// The group the thread starts in; ignored while Thread groups is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<ThreadGroup>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

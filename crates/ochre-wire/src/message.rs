@@ -459,6 +459,9 @@ pub struct Slices {
     /// The effective settings; `None` for a session that may not read them (they hold tokens).
     #[serde(default)]
     pub settings: Option<crate::settings::Settings>,
+    /// Thread groups is on here. Beside `settings`, which a session without `admin` does not get.
+    #[serde(default)]
+    pub thread_groups: bool,
     #[serde(default)]
     pub settings_revision: u64,
     #[serde(default)]

@@ -31,6 +31,7 @@ fn sample() -> (State, ThreadId) {
             worktree: None,
             model_options: Default::default(),
             delegated_from: None,
+            group: None,
         },
     ] {
         for event in decide(&state, &command, 1).unwrap().events {
@@ -60,6 +61,7 @@ fn summary(state: &State, id: &ThreadId) -> ThreadSummary {
         fork_turn: None,
         diff_turn: None,
         last_reply: None,
+        workspace_missing: None,
     }
 }
 
@@ -76,6 +78,8 @@ fn the_derived_summary_fields_round_trip_and_stay_off_the_wire_when_empty() {
         "fork_turn",
         "diff_turn",
         "last_reply",
+        "workspace_missing",
+        "group",
     ] {
         assert!(!text.contains(field), "{field} in {text}");
     }
@@ -477,4 +481,146 @@ fn rows_with_other_text_or_style_have_other_fingerprints() {
     assert_ne!(one, row_hash(&[run("ac", 0)]));
     assert_ne!(one, row_hash(&[run("ab", FLAG_BOLD)]));
     assert_ne!(one, row_hash(&[run("a", 0), run("b", 0)]));
+}
+
+mod groups {
+    use super::*;
+    use crate::thread_groups::*;
+    use ochre_core::{PullRequestLink, ThreadGroup};
+    use std::collections::{BTreeSet, HashMap};
+
+    fn member(id: &str, group: Option<&str>) -> ThreadSummary {
+        let (state, sample) = sample();
+        let mut s = summary(&state, &sample);
+        s.thread.id = id.into();
+        s.thread.group = group.map(|g| ThreadGroup {
+            id: g.into(),
+            name: g.to_uppercase(),
+            icon: None,
+        });
+        s
+    }
+
+    fn ids(list: &[&ThreadSummary]) -> Vec<String> {
+        list.iter().map(|s| s.thread.id.to_string()).collect()
+    }
+
+    #[test]
+    fn members_list_together_and_a_pin_brings_its_group() {
+        let (a, b, c, d) = (
+            member("a", Some("g")),
+            member("b", None),
+            member("c", Some("h")),
+            member("d", Some("g")),
+        );
+        assert_eq!(
+            ids(&adjacent(vec![&a, &b, &c, &d], false)),
+            ["a", "d", "b", "c"]
+        );
+        assert_eq!(
+            ids(&adjacent(vec![&b, &a, &c, &d], true)),
+            ["a", "d", "c", "b"]
+        );
+        let (mut pinned, mut active) = (vec![&a], vec![&b, &c, &d]);
+        place_pinned(&mut pinned, &mut active);
+        assert_eq!(ids(&pinned), ["a", "d"]);
+        assert_eq!(ids(&active), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_settled_group_is_not_offered_and_an_icon_is_found_on_any_member() {
+        let icon = ochre_core::ProjectIcon::Emoji { emoji: "x".into() };
+        let (mut a, mut b, mut c) = (
+            member("a", Some("g")),
+            member("b", Some("g")),
+            member("c", Some("h")),
+        );
+        a.thread.shelf.settled_at = Some(1);
+        b.thread.group.as_mut().unwrap().icon = Some(icon.clone());
+        c.thread.shelf.settled_at = Some(1);
+        let offered = listed([&a, &b, &c]);
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].icon, Some(icon));
+        b.thread.archived = true;
+        assert!(listed([&a, &b, &c]).is_empty());
+        assert!(icons([&a, &b, &c]).is_empty());
+    }
+
+    #[test]
+    fn toggles_keep_pinned_and_active_together_and_are_capped() {
+        let mut toggled = Vec::new();
+        assert!(!is_collapsed(Section::Active, "g", &toggled));
+        assert!(is_collapsed(Section::Settled, "g", &toggled));
+        toggle_collapsed(Section::Active, "g", &mut toggled);
+        assert!(is_collapsed(Section::Pinned, "g", &toggled));
+        toggle_collapsed(Section::Settled, "g", &mut toggled);
+        assert!(!is_collapsed(Section::Settled, "g", &toggled));
+        assert!(is_collapsed(Section::Snoozed, "g", &toggled));
+        toggle_collapsed(Section::Pinned, "g", &mut toggled);
+        assert_eq!(toggled, ["settled:g"]);
+        for n in 0..250 {
+            toggle_collapsed(Section::Active, &n.to_string(), &mut toggled);
+        }
+        assert_eq!(toggled.len(), 200);
+    }
+
+    #[test]
+    fn a_collapsed_heading_shows_the_most_urgent_status_and_counts_each_pull_request_once() {
+        let link = |number| PullRequestLink {
+            url: String::new(),
+            host: "GitHub.com".into(),
+            repository: "o/r".into(),
+            number,
+            linked_at: 1,
+            state: None,
+            title: None,
+            watch: None,
+            ended_watch: None,
+        };
+        let (mut a, mut b, mut c) = (
+            member("a", Some("g")),
+            member("b", Some("g")),
+            member("c", None),
+        );
+        a.thread.pull_requests = vec![link(1), link(2)];
+        b.thread.pull_requests = vec![link(2)];
+        a.unread = true;
+        b.activity = ThreadActivity::Running;
+        c.failed = true;
+        let rows = |toggled: &[String], open: Option<&ThreadId>| {
+            let list = [&a, &b, &c];
+            let icons = HashMap::new();
+            layout(
+                Section::Active,
+                &list,
+                &Context {
+                    icons: &icons,
+                    toggled,
+                    open,
+                    partial: &BTreeSet::new(),
+                    rolled: |_: &ThreadSummary| Rolled::default(),
+                },
+            )
+            .into_iter()
+            .map(|r| match r {
+                Row::Heading(h) => (h.key(), h.status, h.pull_requests),
+                Row::Thread { summary, .. } => (summary.thread.id.to_string(), None, 0),
+            })
+            .collect::<Vec<_>>()
+        };
+        let heading = |status| ("group:active:g".to_owned(), status, 2);
+        let row = |id: &str| (id.to_owned(), None, 0);
+        assert_eq!(
+            rows(&[], None),
+            [heading(None), row("a"), row("b"), row("c")]
+        );
+        let closed = ["g".to_owned()];
+        // T3: working and waiting come before unread results.
+        let working = Some(GroupStatus::Working);
+        assert_eq!(rows(&closed, None), [heading(working), row("c")]);
+        assert_eq!(
+            rows(&closed, Some(&"a".into())),
+            [heading(working), row("a"), row("c")]
+        );
+    }
 }

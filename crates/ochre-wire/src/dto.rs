@@ -58,6 +58,19 @@ pub struct ThreadSummary {
     /// The words a delegated task or a provider's subagent last said (the start of them).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reply: Option<String>,
+    /// The latest turn could not start because the thread's folder is gone: sending pauses
+    /// (see [`WorkspaceMissing`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_missing: Option<WorkspaceMissing>,
+}
+
+/// The folder a thread's latest turn found gone (T3's `t3_workspace_missing`). It is a fact of
+/// that turn: a client compares `path` with the folder the thread works in now, and asks
+/// `thread_workspace_check` whether the folder is back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMissing {
+    pub turn_id: TurnId,
+    pub path: String,
 }
 
 /// A turn whose changes can be diffed, and the signature of its checkpoints (it changes when
