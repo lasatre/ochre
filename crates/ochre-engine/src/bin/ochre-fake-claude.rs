@@ -997,11 +997,9 @@ fn main() {
             .append(true)
             .open(file)
     {
-        let _ = writeln!(
-            log,
-            "{}",
-            json!(std::env::args().skip(1).collect::<Vec<_>>())
-        );
+        // In one write: two fakes that start together append to the same file.
+        let line = json!(std::env::args().skip(1).collect::<Vec<_>>()).to_string() + "\n";
+        let _ = log.write_all(line.as_bytes());
     }
     if let (Ok(how), Some(id)) = (std::env::var("OCHRE_FAKE_CLAUDE_LOST"), arg("--resume")) {
         let message = format!("No conversation found with session ID: {id}");
