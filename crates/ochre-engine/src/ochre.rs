@@ -352,6 +352,9 @@ struct Inner {
     stop_on_settle: Mutex<HashMap<ThreadId, std::collections::HashSet<String>>>,
     /// Settle actions run one at a time (T3's settle script semaphore).
     settle_slot: tokio::sync::Mutex<()>,
+    /// Settled threads whose settle action waits for the last open thread in their worktree, by
+    /// the worktree's path.
+    held_settle_actions: Mutex<HashMap<ThreadId, String>>,
     /// Threads without a project: the availability probe's answer.
     scratch: scratch::State,
     /// The `provider.turn` trace span of each open turn, closed when the turn finishes.
@@ -512,6 +515,7 @@ impl Ochre {
                 favicons: Default::default(),
                 stop_on_settle: Mutex::new(HashMap::new()),
                 settle_slot: tokio::sync::Mutex::new(()),
+                held_settle_actions: Default::default(),
                 scratch: Default::default(),
                 turn_spans: Mutex::new(HashMap::new()),
                 deliveries: Mutex::new(HashMap::new()),
@@ -1212,6 +1216,7 @@ impl Ochre {
         {
             return Err(OchreError::Policy(denial));
         }
+        let threads_changed;
         let effects = {
             let mut store = self.inner.store.lock().await;
             let now = provider::now_ms();
@@ -1226,6 +1231,14 @@ impl Ochre {
                     state.apply(e);
                 }
             }
+            // A thread that settles runs the held actions with its own.
+            threads_changed = !matches!(command, Command::SetThreadShelf { .. })
+                && decision.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        Event::ThreadUpserted { .. } | Event::ThreadDeleted { .. }
+                    )
+                });
             let _ = self
                 .inner
                 .updates
@@ -1237,6 +1250,9 @@ impl Ochre {
         };
         for effect in effects {
             self.run_effect(effect);
+        }
+        if threads_changed {
+            self.retry_held_settle_actions();
         }
         Ok(())
     }
@@ -4404,6 +4420,7 @@ impl Ochre {
         .await?;
         if settles && !was_settled {
             self.on_settled(thread_id);
+            self.retry_held_settle_actions();
         }
         Ok(())
     }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ochre_core::{ProjectScript, ThreadId};
 
-use super::{CommandError, Ochre, OchreError, Update};
+use super::{CommandError, Ochre, OchreError, Update, cleanup};
 
 /// How long a settle action may hold the queue before the next one runs anyway.
 const SETTLE_SLOT: Duration = Duration::from_secs(300);
@@ -157,22 +157,70 @@ impl Ochre {
         for terminal in stops {
             self.inner.terminals.close(thread_id, &terminal);
         }
-        let Some(script) = self.read(|s| {
+        self.run_settle_action(thread_id);
+    }
+
+    fn held_settle_actions(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, String>> {
+        self.inner
+            .held_settle_actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Runs the project's settle action in the thread's worktree, once for all who settled
+    /// there. It may tear down what another open thread in the worktree still needs, so it waits
+    /// for the last one to leave (T3 #55841). A subagent or side chat leaves it to its parent.
+    fn run_settle_action(&self, thread_id: &ThreadId) {
+        let Some((script, path)) = self.read(|s| {
             let t = s.threads.get(thread_id)?;
-            let w = t.worktree.as_ref()?;
-            if !std::path::Path::new(&w.path).is_dir() {
-                tracing::warn!(path = %w.path, "settle action skipped: the worktree is gone");
-                return None;
-            }
-            s.projects
+            let path = t.worktree.as_ref()?.path.clone();
+            let script = s
+                .projects
                 .get(&t.project_id)?
                 .scripts
                 .iter()
-                .find(|x| x.run_on_settle)
-                .cloned()
+                .find(|x| x.run_on_settle)?;
+            Some((script.clone(), path))
         }) else {
             return;
         };
+        if !std::path::Path::new(&path).is_dir() {
+            tracing::warn!(%path, "settle action skipped: the worktree is gone");
+            return;
+        }
+        let key = cleanup::worktree_key(&path);
+        let (has_parent, in_use) = self.read(|s| {
+            let sharing: Vec<_> = s
+                .threads
+                .values()
+                .filter(|t| {
+                    t.worktree
+                        .as_ref()
+                        .is_some_and(|w| cleanup::worktree_key(&w.path) == key)
+                })
+                .collect();
+            let parent_here = |t: &ochre_core::Thread| {
+                cleanup::parent_of(t).is_some_and(|p| sharing.iter().any(|x| x.id == p))
+            };
+            (
+                sharing.iter().any(|t| &t.id == thread_id && parent_here(t)),
+                sharing.iter().any(|t| {
+                    &t.id != thread_id
+                        && !t.archived
+                        && t.shelf.settled_at.is_none()
+                        && !parent_here(t)
+                }),
+            )
+        });
+        if has_parent {
+            return;
+        }
+        if in_use {
+            self.held_settle_actions().insert(thread_id.clone(), path);
+            return;
+        }
+        self.held_settle_actions()
+            .retain(|_, held| cleanup::worktree_key(held) != key);
         let (ochre, thread_id) = (self.clone(), thread_id.clone());
         self.inner.runtime.spawn(async move {
             let _slot = tokio::time::timeout(SETTLE_SLOT, ochre.inner.settle_slot.lock()).await;
@@ -184,5 +232,24 @@ impl Ochre {
                 Err(error) => tracing::warn!(%error, "settle action did not start"),
             }
         });
+    }
+
+    /// A thread settled, moved or went: it may be the last one a held settle action waited for.
+    pub(crate) fn retry_held_settle_actions(&self) {
+        let held = self.held_settle_actions().clone();
+        for (thread_id, path) in held {
+            // One that was unsettled or moved since has nothing to wait for.
+            let current = self.read(|s| {
+                s.threads.get(&thread_id).is_some_and(|t| {
+                    t.shelf.settled_at.is_some()
+                        && t.worktree.as_ref().is_some_and(|w| w.path == path)
+                })
+            });
+            if !current {
+                self.held_settle_actions().remove(&thread_id);
+            } else if self.held_settle_actions().contains_key(&thread_id) {
+                self.run_settle_action(&thread_id);
+            }
+        }
     }
 }
