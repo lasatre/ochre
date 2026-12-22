@@ -871,7 +871,7 @@ fn call_ochre_raw(name: &str, arguments: Value) -> Result<Value, String> {
     let mut stream = std::net::TcpStream::connect(&addr).map_err(|e| e.to_string())?;
     write!(
         stream,
-        "POST /mcp HTTP/1.0\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST /mcp HTTP/1.0\r\nHost: {addr}\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     )
     .map_err(|e| e.to_string())?;

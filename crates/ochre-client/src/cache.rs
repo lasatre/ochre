@@ -214,6 +214,9 @@ fn looks(slices: &Slices) -> Slices {
         composer_rich_text: s.composer_rich_text,
         send_shortcut: s.send_shortcut,
         snooze_presets: s.snooze_presets.clone(),
+        hidden_navigation: s.hidden_navigation.clone(),
+        usage_limits_show_used: s.usage_limits_show_used,
+        usage_limits_open: s.usage_limits_open.clone(),
         ..Settings::default()
     });
     Slices {
