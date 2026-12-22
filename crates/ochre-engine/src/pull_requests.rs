@@ -15,7 +15,7 @@ use crate::github_pr::{
     state_name,
 };
 use crate::pr_watch::{Target, TargetInput, change_request_url, parse_change_request_url};
-use crate::source_control::{forget_pr_cache, lookup_pr};
+use crate::source_control::{forget_pr_cache, lookup_pr, open_pr_into};
 
 pub use ochre_wire::pull_requests::ReviewLine;
 
@@ -677,9 +677,22 @@ impl Ochre {
                     stack,
                 },
             )?;
-            let after = gh.pull_request(&t.host, &t.repository, t.number)?;
             let mut v = identity(&t);
-            v["state"] = json!(state_name(after.state));
+            match gh.pull_request(&t.host, &t.repository, t.number) {
+                Ok(after) => v["state"] = json!(state_name(after.state)),
+                // The host has acted by now: an error here would invite a second merge.
+                Err(e) => {
+                    let (done, again) = if args.auto {
+                        ("Auto-merge is on", "enable it")
+                    } else {
+                        ("The host accepted the merge", "merge")
+                    };
+                    v["state"] = Value::Null;
+                    v["note"] = json!(format!(
+                        "{done}, but reading the PR afterwards failed: {e} Do not {again} again. pull_request_read shows its state."
+                    ));
+                }
+            }
             Ok(v)
         })
         .await
@@ -1101,7 +1114,7 @@ fn create_pull_request(
         repository: repo.clone(),
         number,
     };
-    let (pr, created) = match lookup_pr(&gh.env, &cwd, &branch, true)? {
+    let (pr, created) = match open_pr_into(&gh.env, &cwd, &branch, &base)? {
         Some(existing) => (existing, false),
         None => (
             gh.open_pull_request(

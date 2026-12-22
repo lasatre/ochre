@@ -1022,7 +1022,8 @@ impl Ochre {
         .await
     }
 
-    /// Links pull requests to the thread; already linked ones stay as they are.
+    /// Links pull requests to the thread. Already linked ones are read again, which is how an
+    /// agent refreshes one whose thread the sweep skips; a watched one is left to its watch.
     pub async fn link_pull_requests(
         &self,
         thread_id: &ThreadId,
@@ -1031,7 +1032,7 @@ impl Ochre {
         let existing = self.pull_request_links(thread_id)?;
         let fresh: Vec<Target> = targets
             .iter()
-            .filter(|t| !existing.iter().any(|l| same(l, t)))
+            .filter(|t| !existing.iter().any(|l| same(l, t) && l.watch.is_some()))
             .cloned()
             .collect();
         // Their title and state for the list, when GitHub answers; the sweep keeps watched ones
@@ -1055,10 +1056,14 @@ impl Ochre {
         };
         let mut links = self.pull_request_links(thread_id)?;
         for (i, t) in fresh.iter().enumerate() {
-            if links.iter().any(|l| same(l, t)) {
+            let read = reads.get(i).cloned().flatten();
+            if let Some(link) = links.iter_mut().find(|l| same(l, t)) {
+                if let Some(read) = read.filter(|_| link.watch.is_none()) {
+                    link.state = Some(state_name(read.state).to_owned());
+                    link.title = Some(read.title);
+                }
                 continue;
             }
-            let read = reads.get(i).cloned().flatten();
             links.push(PullRequestLink {
                 url: t.url.clone(),
                 host: t.host.clone(),

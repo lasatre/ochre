@@ -6,7 +6,8 @@
 //! keys (all optional): `pulls` (each with `comments`, `review_comments`, `reviews`,
 //! `review_threads`, `labels`, `requested_reviewers`, `diff`, `files`, `auto_merge`, ...),
 //! `check_runs`, `jobs`, `stacks`, `repo`, `known_users`, `merge_queue`; what the fake did is
-//! recorded under `submitted_reviews`, `merges`, `reruns`, `auto_merges`.
+//! recorded under `submitted_reviews`, `merges`, `reruns`, `auto_merges`. `no_read_after_merge`
+//! refuses reading a pull request once it is merged.
 //!
 //! Issues are kept under `issues` (each with `repo`, `number`, `title`, `body`, `state`,
 //! `state_reason`, `created_at`, `updated_at`, `author`, `assignees`, `labels`, `comments`,
@@ -603,6 +604,9 @@ fn rest(call: &Call) -> Value {
                     .as_str()
                     .map_or_else(|| default_diff(&pr), str::to_owned),
             );
+        }
+        if state["no_read_after_merge"] == true && pr["merged_at"].is_string() {
+            refuse(502, "Bad Gateway");
         }
         for (key, default) in [("additions", 10), ("deletions", 3), ("changed_files", 3)] {
             if pr[key].is_null() {

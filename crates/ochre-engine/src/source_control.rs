@@ -77,6 +77,27 @@ pub(crate) fn lookup_pr(
     branch: &str,
     open_only: bool,
 ) -> Result<Option<PullRequest>, String> {
+    find_pr(env, cwd, branch, open_only, None)
+}
+
+/// The open pull request from the checkout's branch into `base`: a branch can have several open
+/// ones, each into a base of its own.
+pub(crate) fn open_pr_into(
+    env: &ForgeEnv,
+    cwd: &Path,
+    branch: &str,
+    base: &str,
+) -> Result<Option<PullRequest>, String> {
+    find_pr(env, cwd, branch, true, Some(base))
+}
+
+fn find_pr(
+    env: &ForgeEnv,
+    cwd: &Path,
+    branch: &str,
+    open_only: bool,
+    base: Option<&str>,
+) -> Result<Option<PullRequest>, String> {
     let Some(target) = env.target(cwd) else {
         return Ok(None);
     };
@@ -87,7 +108,9 @@ pub(crate) fn lookup_pr(
         &format!("{owner}:{branch}"),
         open_only,
     )?;
-    Ok(prs.into_iter().find(|p| p.head_ref == branch))
+    Ok(prs
+        .into_iter()
+        .find(|p| p.head_ref == branch && base.is_none_or(|b| p.base_ref == b)))
 }
 
 pub use ochre_wire::source_control::publish_host;

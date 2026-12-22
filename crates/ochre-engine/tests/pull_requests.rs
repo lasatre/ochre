@@ -962,3 +962,74 @@ async fn a_scope_needs_a_thread_or_project() {
     );
     assert!(e.ochre.thread_has_forge(&e.thread));
 }
+
+#[tokio::test]
+async fn an_open_pr_into_another_base_is_left_alone() {
+    let e = env().await;
+    e.open_pr().await;
+    let created = e
+        .ochre
+        .pr_create(
+            &e.thread,
+            &CreateArgs {
+                title: "Backport".into(),
+                base: Some("release".into()),
+                draft: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(created["number"], 2, "{created}");
+    assert_eq!(created["created"], true);
+    let state = e.state();
+    assert_eq!(state["pulls"][0]["draft"], false, "the PR into main stays");
+    assert_eq!(state["pulls"][1]["base"]["ref"], "release");
+}
+
+#[tokio::test]
+async fn a_merge_that_cannot_be_read_back_is_not_a_failed_merge() {
+    let e = env().await;
+    e.open_pr().await;
+    let mut state = e.state();
+    state["no_read_after_merge"] = json!(true);
+    e.set_state(state);
+    let merged = e
+        .ochre
+        .pr_merge(
+            &e.scope,
+            &target(1),
+            &MergeArgs {
+                expected_head_sha: "abc123".into(),
+                method: None,
+                auto: false,
+                stack: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(e.state()["pulls"][0]["merged_at"].is_string());
+    assert_eq!(merged["state"], Value::Null);
+    let note = merged["note"].as_str().unwrap();
+    assert!(note.contains("Do not merge again."), "{note}");
+}
+
+#[tokio::test]
+async fn linking_a_linked_pull_request_again_reads_its_state() {
+    let e = env().await;
+    e.open_pr().await;
+    e.edit(1, |p| {
+        p["state"] = json!("closed");
+        p["merged_at"] = json!("2026-12-10T00:00:00Z");
+        p["title"] = json!("Renamed");
+    });
+    let to = e.ochre.resolve_pull_request(&e.thread, &target(1)).unwrap();
+    e.ochre
+        .link_pull_requests(&e.thread, std::slice::from_ref(&to))
+        .await
+        .unwrap();
+    let links = e.ochre.thread_pull_requests(&e.thread).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].state.as_deref(), Some("merged"));
+    assert_eq!(links[0].title.as_deref(), Some("Renamed"));
+}
