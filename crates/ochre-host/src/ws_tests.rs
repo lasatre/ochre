@@ -243,6 +243,7 @@ async fn make_thread(ochre: &Ochre, project_id: &ProjectId) -> ThreadId {
             worktree: None,
             model_options: Default::default(),
             delegated_from: None,
+            group: None,
         })
         .await
         .unwrap();

@@ -614,6 +614,7 @@ impl Client {
         match saved {
             Ok(saved) => {
                 let mut slices = (*self.slices()).clone();
+                slices.thread_groups = saved.settings.thread_groups_enabled;
                 slices.settings = Some(saved.settings);
                 slices.settings_revision = saved.revision;
                 self.keep(slices);
@@ -786,7 +787,7 @@ impl Client {
         });
     }
 
-    fn replica<T>(&self, read: impl FnOnce(&Replica) -> T) -> T {
+    pub(crate) fn replica<T>(&self, read: impl FnOnce(&Replica) -> T) -> T {
         read(&self.inner.replica.lock().unwrap_or_else(|e| e.into_inner()))
     }
 

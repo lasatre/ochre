@@ -74,6 +74,7 @@ async fn thread(ochre: &Ochre, project_id: &ProjectId) -> ThreadId {
             worktree: None,
             model_options: Default::default(),
             delegated_from: None,
+            group: None,
         })
         .await
         .unwrap();
@@ -3761,4 +3762,86 @@ fn skill_descriptions_come_from_front_matter_and_the_first_root_wins() {
     assert_eq!(skills.descriptions.len(), 2);
     assert_eq!(skills.descriptions["review"], "Reviews code");
     assert_eq!(skills.descriptions["deploy"], "Ships it");
+}
+
+#[tokio::test]
+async fn group_and_workspace_changes_travel_as_the_threads_that_changed() {
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "groups").await;
+    let gone = tempfile::tempdir().unwrap();
+    let missing = gone.path().join("gone");
+    ochre
+        .update_project(
+            &p,
+            ochre_core::ProjectPatch {
+                root: Some(missing.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let (a, b) = (thread(&ochre, &p).await, thread(&ochre, &p).await);
+    for _ in 0..5 {
+        thread(&ochre, &p).await;
+    }
+    let mut settings = ochre.settings();
+    settings.thread_groups_enabled = true;
+    ochre.update_settings(settings).unwrap();
+    let (mut s, mut rx) = session(&ochre, Scopes::owner());
+    let mut replica = Replica::default();
+    s.client_message(ClientMessage::Subscribe { since: None })
+        .await;
+    feed(&mut replica, &take(&mut rx));
+
+    let ctx = Ctx::new(ochre.clone(), Scopes::owner(), None, mpsc::channel(8).0);
+    let group = json!({ "id": "g", "name": "Billing" });
+    for t in [&a, &b] {
+        let params = json!({ "thread_id": t, "group": group, "expected": null });
+        call(&ctx, "thread_group_set", params).await.unwrap();
+    }
+    let again = json!({ "thread_id": a, "group": null, "expected": null });
+    let refused = call(&ctx, "thread_group_set", again).await.unwrap_err();
+    assert_eq!(refused.code, "conflict");
+    s.update(Update::Committed(Default::default())).await;
+    let next = take(&mut rx);
+    assert_eq!(kinds(&next), ["events", "summaries"]);
+    let ServerMessage::ThreadSummaries { summaries } = &next[1] else {
+        panic!("{next:?}");
+    };
+    assert_eq!(summaries.len(), 2, "only the two that changed");
+    feed(&mut replica, &next);
+    let grouped = replica
+        .summaries
+        .values()
+        .filter(|s| s.thread.group.is_some())
+        .count();
+    assert_eq!(grouped, 2);
+
+    // A turn that finds the folder gone, then the project gets another one: the client sees the
+    // warning end from the project's own event.
+    say(&ochre, &a).await;
+    ochre
+        .wait(&a, std::time::Duration::from_secs(20))
+        .await
+        .unwrap();
+    s.update(Update::Committed(Default::default())).await;
+    feed(&mut replica, &take(&mut rx));
+    assert!(replica.missing_workspace(&a).is_some());
+    let check = call(&ctx, "thread_workspace_check", json!({ "thread_id": a }))
+        .await
+        .unwrap();
+    assert_eq!(check["missing"], true);
+    let target = json!({ "type": "project-directory", "path": gone.path() });
+    call(
+        &ctx,
+        "thread_move_workspace",
+        json!({ "thread_id": a, "target": target }),
+    )
+    .await
+    .unwrap();
+    s.update(Update::Committed(Default::default())).await;
+    let next = take(&mut rx);
+    assert_eq!(kinds(&next), ["events"]);
+    feed(&mut replica, &next);
+    assert!(replica.missing_workspace(&a).is_none());
 }

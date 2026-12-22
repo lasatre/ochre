@@ -4,17 +4,18 @@
 use crate::client::{Client, ClientError};
 use ochre_core::{
     IdleCompaction, ItemId, PermissionMode, ProviderSelection, RequestDecision, RequestId, Shelf,
-    ThreadId, TurnId, merge::SourcePoint,
+    ThreadGroup, ThreadId, TurnId, merge::SourcePoint,
 };
 use ochre_wire::method;
 use ochre_wire::threads::{
     AnswerFile, AnswerParams, ArchiveParams, AutoResumeParams, CompactionParams, ForkParams,
-    ImplementParams, LaunchParams, LaunchThread, Launched, MergeBackParams, NewWorktree,
-    QueuedParams, RenameParams, RewindReport, RollbackParams, SecretAnswer, SecretAnswerParams,
-    SendToParams, SetShelfParams, SettingsParams, ShelfAction, ShelveParams, SideChatParams,
-    SwitchParams, TaskCancelParams, ToolOverridesParams,
+    GroupEditParams, GroupSetParams, ImplementParams, LaunchParams, LaunchThread, Launched,
+    MergeBackParams, MoveWorkspaceParams, MovedWorkspace, NewWorktree, QueuedParams, RenameParams,
+    RewindReport, RollbackParams, SecretAnswer, SecretAnswerParams, SendToParams, SetShelfParams,
+    SettingsParams, ShelfAction, ShelveParams, SideChatParams, SwitchParams, TaskCancelParams,
+    ToolOverridesParams, WorkspaceCheck, WorkspaceTarget,
 };
-use ochre_wire::{Empty, RespondParams, SendParams, ThreadParams};
+use ochre_wire::{Empty, RespondParams, SendParams, ThreadParams, WorkspaceMissing};
 use std::collections::BTreeMap;
 
 fn thread(id: &ThreadId) -> ThreadParams {
@@ -194,12 +195,89 @@ impl Client {
         worktree: Option<NewWorktree>,
         thread_id: Option<ThreadId>,
     ) -> Result<Launched, ClientError> {
+        self.launch_thread_in_group(launch, worktree, thread_id, None)
+            .await
+    }
+
+    /// A new thread that starts in a group ("New thread in group").
+    pub async fn launch_thread_in_group(
+        &self,
+        launch: LaunchThread,
+        worktree: Option<NewWorktree>,
+        thread_id: Option<ThreadId>,
+        group: Option<ThreadGroup>,
+    ) -> Result<Launched, ClientError> {
         self.call::<method::ThreadLaunch>(LaunchParams {
             launch,
             worktree,
             thread_id,
+            group,
         })
         .await
+    }
+
+    /// Whether threads can be put in groups on this host; a client hides groups while they
+    /// cannot. Read with the slices, also by a session that may not read the settings.
+    pub fn thread_groups_enabled(&self) -> bool {
+        self.slices().thread_groups
+    }
+
+    /// Puts the thread in `group` or takes it out. `seen` is the group the page showed it in: a
+    /// thread that changed groups since keeps its newer one, and the call fails.
+    pub async fn set_thread_group(
+        &self,
+        thread_id: &ThreadId,
+        group: Option<ThreadGroup>,
+        seen: Option<ThreadGroup>,
+    ) -> Result<(), ClientError> {
+        self.call::<method::ThreadGroupSet>(GroupSetParams {
+            thread_id: thread_id.clone(),
+            group,
+            expected: Some(seen),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// Renames a group, changes its icon, or ungroups its threads (`None`).
+    pub async fn edit_thread_group(
+        &self,
+        group_id: &str,
+        group: Option<ThreadGroup>,
+    ) -> Result<(), ClientError> {
+        self.call::<method::ThreadGroupEdit>(GroupEditParams {
+            group_id: group_id.to_owned(),
+            group,
+        })
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn move_thread_workspace(
+        &self,
+        thread_id: &ThreadId,
+        target: WorkspaceTarget,
+    ) -> Result<MovedWorkspace, ClientError> {
+        self.call::<method::ThreadMoveWorkspace>(MoveWorkspaceParams {
+            thread_id: thread_id.clone(),
+            target,
+        })
+        .await
+    }
+
+    /// The missing folder that pauses sending in this thread, from what the client holds. Before
+    /// showing the warning ask [`Self::check_thread_workspace`]: the folder may be back.
+    pub fn missing_workspace(&self, thread_id: &ThreadId) -> Option<WorkspaceMissing> {
+        self.replica(|replica| replica.missing_workspace(thread_id).cloned())
+    }
+
+    /// "Check again".
+    pub async fn check_thread_workspace(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<WorkspaceCheck, ClientError> {
+        self.call::<method::ThreadWorkspaceCheck>(thread(thread_id))
+            .await
     }
 
     pub async fn fork_thread(

@@ -193,6 +193,7 @@ mod handlers {
                 .scopes
                 .allows(ochre_wire::Scope::Admin)
                 .then(|| ctx.ochre.settings()),
+            thread_groups: ctx.ochre.thread_groups_enabled(),
             settings_revision: ctx.ochre.settings_revision(),
             usage_limits: ctx.ochre.usage_limits(),
             models: ctx.ochre.model_lists(),
@@ -358,6 +359,48 @@ mod handlers {
         Ok(Empty {})
     }
 
+    pub async fn thread_group_set(
+        ctx: &Ctx,
+        p: threads::GroupSetParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .set_thread_group(&p.thread_id, p.group, p.expected)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_group_edit(
+        ctx: &Ctx,
+        p: threads::GroupEditParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .edit_thread_group(&p.group_id, p.group)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_move_workspace(
+        ctx: &Ctx,
+        p: threads::MoveWorkspaceParams,
+    ) -> Result<threads::MovedWorkspace, WireError> {
+        ctx.ochre
+            .move_thread_workspace(&p.thread_id, p.target)
+            .await
+            .map_err(error)
+    }
+
+    pub async fn thread_workspace_check(
+        ctx: &Ctx,
+        p: ThreadParams,
+    ) -> Result<threads::WorkspaceCheck, WireError> {
+        ctx.ochre
+            .check_thread_workspace(&p.thread_id)
+            .await
+            .map_err(error)
+    }
+
     pub async fn thread_fork(
         ctx: &Ctx,
         p: threads::ForkParams,
@@ -392,11 +435,12 @@ mod handlers {
         if let Some(worktree) = &mut p.worktree {
             worktree.requested_by = None;
         }
-        let (thread_id, turn_id) = match p.thread_id {
-            Some(id) => ctx.ochre.launch_thread_as(id, p.launch, p.worktree).await,
-            None => ctx.ochre.launch_thread_in(p.launch, p.worktree).await,
-        }
-        .map_err(error)?;
+        let id = p.thread_id.unwrap_or_default();
+        let (thread_id, turn_id) = ctx
+            .ochre
+            .launch_thread_grouped(id, p.launch, p.worktree, p.group)
+            .await
+            .map_err(error)?;
         Ok(threads::Launched { thread_id, turn_id })
     }
 
