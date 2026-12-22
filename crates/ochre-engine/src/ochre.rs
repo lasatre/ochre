@@ -350,6 +350,8 @@ struct Inner {
     /// Turns whose session branches a native fork that has not reported a session yet, with the
     /// prompt they started with: a failure before then falls back to a portable fork.
     fork_starts: Mutex<HashMap<TurnId, (ThreadId, String)>>,
+    /// How many times in a row Ochre resumed a thread after a usage limit and got no turn done.
+    limit_resumes: Mutex<HashMap<ThreadId, usize>>,
     /// Woken when settings are saved, for tasks that follow a setting.
     settings_changed: tokio::sync::Notify,
     feeds: crate::feeds::Feeds,
@@ -503,6 +505,7 @@ impl Ochre {
                 turn_spans: Mutex::new(HashMap::new()),
                 deliveries: Mutex::new(HashMap::new()),
                 fork_starts: Mutex::new(HashMap::new()),
+                limit_resumes: Mutex::new(HashMap::new()),
                 settings_changed: tokio::sync::Notify::new(),
                 feeds: Default::default(),
                 prompt_links: Mutex::new(Vec::new()),
@@ -1753,6 +1756,20 @@ impl Ochre {
                     continue;
                 }
                 SessionOutput::UsageLimit { reset_at, label } => {
+                    let now = provider::now_ms();
+                    // T3 #33737: right after a reset the provider can refuse again, naming the
+                    // reset that just passed or none. Resuming at that time would resend at once,
+                    // over and over.
+                    let ahead = reset_at.filter(|at| *at > now);
+                    let retry = if ahead.is_none() {
+                        self.limit_resumes()
+                            .get(&thread_id)
+                            .and_then(|refused| limit_retry_delay(*refused))
+                            .map(|delay| now + delay)
+                    } else {
+                        None
+                    };
+                    let reset_at = retry.or(reset_at);
                     let command = Command::RecordUsageLimit {
                         thread_id: thread_id.clone(),
                         reset_at,
@@ -1761,8 +1778,16 @@ impl Ochre {
                     if let Err(e) = self.dispatch(command).await {
                         tracing::debug!(error = %e, "dropped usage limit");
                     }
-                    self.arm_limit_recovery(&thread_id).await;
-                    self.schedule_resume(&thread_id);
+                    if reset_at.is_some_and(|at| at > now) {
+                        self.arm_limit_recovery(&thread_id).await;
+                        if self.settings().auto_resume_limited {
+                            // Armed and scheduled above.
+                        } else if retry.is_some() {
+                            let _ = self.set_auto_resume(&thread_id, true).await;
+                        } else {
+                            self.schedule_resume(&thread_id);
+                        }
+                    }
                     continue;
                 }
                 SessionOutput::Item(item) => Command::RecordItem { item },
@@ -1821,6 +1846,7 @@ impl Ochre {
                         tracing::debug!(error = %e, "dropped turn finish");
                     }
                     if completed {
+                        self.limit_resumes().remove(&thread_id);
                         self.schedule_idle_compaction(&thread_id);
                     }
                     continue;
@@ -4262,6 +4288,13 @@ impl Ochre {
         });
     }
 
+    fn limit_resumes(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, usize>> {
+        self.inner
+            .limit_resumes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Sleeps until an armed thread's limit resets, then sends T3's continuation text.
     fn schedule_resume(&self, thread_id: &ThreadId) {
         let Some(reset_at) = self.read(|s| {
@@ -4288,6 +4321,7 @@ impl Ochre {
                 }) && s.activity(&thread_id) == ThreadActivity::Idle
             });
             if still_armed {
+                *ochre.limit_resumes().entry(thread_id.clone()).or_default() += 1;
                 let _ = ochre.send(&thread_id, RESUME_PROMPT).await;
             }
         });
@@ -6761,6 +6795,13 @@ pub use ochre_wire::threads::PromptSuggestion;
 
 pub use ochre_wire::threads::RESUME_PROMPT;
 
+/// T3's `refusedContinuationRetryAt`: how long to wait after the `refused`th resume in a row the
+/// provider refused. It gives up after three.
+fn limit_retry_delay(refused: usize) -> Option<Millis> {
+    const MINUTES: [Millis; 3] = [2, 5, 15];
+    Some(MINUTES.get(refused.checked_sub(1)?)? * 60_000)
+}
+
 /// T3's `SHARED_WORKSPACE_RESTORE_MESSAGE`.
 pub const SHARED_WORKSPACE_RESTORE: &str = "File restore requires an isolated worktree. This workspace may contain changes from another thread or a side chat. Rewind the conversation without restoring files instead, or delete side chats you no longer need.";
 
@@ -6845,5 +6886,18 @@ mod inside_tests {
         ));
         assert!(!super::is_inside(Path::new("C:/src/app-hand-made"), dir));
         assert!(!super::is_inside(dir, dir));
+    }
+}
+
+#[cfg(test)]
+mod limit_retry_tests {
+    use super::limit_retry_delay;
+
+    #[test]
+    fn a_refused_resume_waits_longer_each_time_and_gives_up() {
+        let minutes: Vec<_> = (0..=4)
+            .map(|refused| limit_retry_delay(refused).map(|ms| ms / 60_000))
+            .collect();
+        assert_eq!(minutes, [None, Some(2), Some(5), Some(15), None]);
     }
 }

@@ -211,6 +211,7 @@ async fn a_steer_claude_never_read_does_not_outlive_its_process() {
     assert_eq!(e.last_text(&thread), "echo: after [resume-at=none]");
 }
 
+/// Both ways Claude Code says it: as a `result` error, and only on stderr as it exits.
 #[tokio::test]
 async fn a_thread_whose_conversation_is_gone_goes_on_with_its_history() {
     for how in ["result", "stderr"] {
@@ -394,6 +395,8 @@ async fn an_open_thread_gets_changed_mcp_servers_with_its_next_message() {
     assert!(value_of(&runs[2], "--mcp-config").unwrap().contains("/v2"));
 }
 
+/// `claude.cmd` as npm installs it, with arguments `cmd.exe` would act on.
+#[cfg(windows)]
 #[tokio::test]
 async fn claude_installed_as_an_npm_launcher_starts() {
     let e = env().await;
@@ -418,4 +421,44 @@ async fn claude_installed_as_an_npm_launcher_starts() {
     let args = &logged(&log)[0];
     assert_eq!(value_of(args, "--note").as_deref(), Some(hostile));
     assert!(!e.dirs.1.path().join("pwned.txt").exists());
+}
+
+/// T3 #33737: the provider refuses the resumed turn too, naming the reset that just passed.
+#[tokio::test]
+async fn a_resume_refused_right_after_the_reset_waits_before_the_next() {
+    let e = env().await;
+    let mut settings = e.ochre.settings();
+    settings.auto_resume_limited = true;
+    e.ochre.update_settings(settings).unwrap();
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as Millis
+    };
+    // Long enough for the first turn to be refused before it on a busy machine.
+    let reset = now() / 1000 + 10;
+    e.claude(|c| {
+        c.env
+            .insert("OCHRE_FAKE_CLAUDE_LIMIT_UNTIL".into(), reset.to_string());
+    });
+    let thread = e.launch("hello").await;
+    assert_eq!(
+        e.thread(&thread).usage_limit.unwrap().reset_at,
+        Some(reset * 1000)
+    );
+    e.until("the resumed turn's refusal", |s| {
+        s.turns_of(&thread)
+            .nth(1)
+            .filter(|t| !t.status.is_open())
+            .map(|_| ())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let turns = e.turns(&thread).len();
+    assert_eq!(turns, 2, "resent at once");
+    let limit = e.thread(&thread).usage_limit.unwrap();
+    assert!(limit.auto_resume);
+    let wait = limit.reset_at.unwrap() - now();
+    assert!((100_000..=120_000).contains(&wait), "{wait}");
 }

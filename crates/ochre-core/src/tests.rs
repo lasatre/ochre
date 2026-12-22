@@ -2106,3 +2106,36 @@ fn a_threads_rows_come_from_the_index_and_match_a_scan() {
     assert_eq!(s.turns_of(&t).count(), 0);
     assert!(s.turns.is_empty() && s.items.is_empty());
 }
+
+#[test]
+fn a_providers_own_model_change_leaves_a_newer_pick() {
+    let (mut s, t) = setup();
+    let pick = |s: &mut State, model: &str| {
+        run(
+            s,
+            Command::SetThreadSettings {
+                thread_id: t.clone(),
+                model: Some(model.into()),
+                permission_mode: PermissionMode::Supervised,
+                model_options: Default::default(),
+            },
+        );
+    };
+    let changed = |s: &mut State| {
+        run(
+            s,
+            Command::RecordModelChange {
+                thread_id: t.clone(),
+                from: Some("a".into()),
+                to: "b".into(),
+            },
+        )
+    };
+    pick(&mut s, "a");
+    let d = changed(&mut s);
+    assert_eq!(s.threads[&t].model.as_deref(), Some("b"));
+    assert!(d.effects.is_empty(), "the session goes on");
+    pick(&mut s, "c");
+    changed(&mut s);
+    assert_eq!(s.threads[&t].model.as_deref(), Some("c"));
+}

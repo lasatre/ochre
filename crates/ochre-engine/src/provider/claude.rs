@@ -1606,6 +1606,7 @@ struct Proc {
     stdin: ChildStdin,
     lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
     stderr_tail: std::sync::Arc<std::sync::Mutex<VecDeque<String>>>,
+    stderr_ended: tokio::task::JoinHandle<()>,
 }
 
 /// Claude's folder name for a project under `<config>/projects`: every character outside
@@ -1732,7 +1733,7 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
     let stderr = child.stderr.take().ok_or_else(missing)?;
     let stderr_tail = std::sync::Arc::new(std::sync::Mutex::new(VecDeque::new()));
     let tail = stderr_tail.clone();
-    tokio::spawn(async move {
+    let stderr_ended = tokio::spawn(async move {
         let mut lines = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             tracing::debug!(%line, "claude stderr");
@@ -1749,6 +1750,7 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
         stdin,
         lines: BufReader::new(stdout).lines(),
         stderr_tail,
+        stderr_ended,
     })
 }
 
@@ -2160,7 +2162,17 @@ async fn run(
                     }
                     let mut p = proc.take();
                     let code = match p.as_mut() {
-                        Some(p) => p.child.wait().await.ok().and_then(|s| s.code()),
+                        Some(p) => {
+                            let code = p.child.wait().await.ok().and_then(|s| s.code());
+                            // Its last words are still being read. A child it left behind can
+                            // hold the pipe open, so not for long.
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_millis(500),
+                                &mut p.stderr_ended,
+                            )
+                            .await;
+                            code
+                        }
                         None => None,
                     };
                     let tail = p
@@ -2584,6 +2596,48 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_ends_a_turn_that_only_waited_on_a_background_task() {
+        let started = r#"{"type":"system","subtype":"task_started","task_id":"bg1"}"#;
+        let result = r#"{"type":"result","subtype":"success","is_error":false}"#;
+        let mut tr = Translator::new(ThreadId::new());
+        let turn = TurnId::new();
+        tr.begin_turn(turn.clone());
+        tr.on_line(started, 1);
+        tr.await_background(&["bg1".into()], true, 1);
+        tr.on_line(result, 2);
+        // Claude Code already ended the turn, so no result will answer the interrupt.
+        let (writes, ended) = tr.interrupt();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0]["request"]["subtype"], "interrupt");
+        assert_eq!(ended, Some(turn));
+        assert!(tr.current_turn().is_none());
+        // A running turn is ended by its result.
+        tr.begin_turn(TurnId::new());
+        assert_eq!(tr.interrupt().1, None);
+    }
+
+    #[test]
+    fn what_is_not_the_main_agent_answering_starts_no_turn() {
+        let mut tr = Translator::new(ThreadId::new());
+        for line in [
+            r#"{"type":"system","subtype":"init","session_id":"s"}"#,
+            r#"{"type":"system","subtype":"task_notification","task_id":"bg1","status":"completed"}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"t1","message":{"content":[{"type":"text","text":"sub"}]}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"model":"<synthetic>","content":[]}}"#,
+            r#"{"type":"user","parent_tool_use_id":null,"message":{"content":[]}}"#,
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"","num_turns":0,"origin":{"kind":"task-notification"}}"#,
+        ] {
+            tr.on_line(line, 1);
+            assert!(tr.current_turn().is_none(), "{line}");
+        }
+        // The empty result ends no turn either.
+        let turn = TurnId::new();
+        tr.begin_turn(turn.clone());
+        tr.on_line(r#"{"type":"result","subtype":"success","is_error":false,"result":"","num_turns":0,"origin":{"kind":"task-notification"}}"#, 1);
+        assert_eq!(tr.current_turn(), Some(&turn));
+    }
+
+    #[test]
     fn a_result_waits_for_a_steer_to_land() {
         let mut tr = Translator::new(ThreadId::new());
         let turn = TurnId::new();
@@ -2871,6 +2925,8 @@ mod tests {
         assert_eq!(with["message"]["content"][1]["text"], "hello");
         let command = user_message("/compact", dir, &[], &notes);
         assert_eq!(text(&command), "/compact");
+        let path = user_message("/src/main.rs is broken", dir, &[], &notes);
+        assert_eq!(text(&path), notes[0], "a path is not a command");
         let steer = steer_message("more", "u1", dir, &[], &notes);
         assert_eq!(text(&steer), notes[0]);
     }
