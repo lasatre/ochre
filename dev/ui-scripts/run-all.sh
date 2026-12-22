@@ -283,7 +283,7 @@ run_script() {
   # Wait for the host's answers (git state) where the baseline shows them, not for the clock.
   python3 -I "$here/seed/await_keys.py" "$run/out/$name.json" "$here/baseline/$tag.tree.json" "$mark"
   # The scripts that send and then look at the timeline wait for the empty changed-files row.
-  settle=""; case "$name" in attachments|clear-compact) settle=1 ;; esac
+  settle=""; case "$name" in attachments|clear-compact|prompt-suggestion) settle=1 ;; esac
   rm -f "$run/out/$tag.terms.raw.json"
   # T3 hides Git actions in the thread details by default; the baseline trees show them, so the
   # scratch homes turn them on (the Settings > Appearance trees show that switch).
