@@ -15,6 +15,7 @@ pub mod local;
 mod methods;
 mod named;
 pub mod network;
+mod redact;
 mod relay;
 mod session;
 mod socket;

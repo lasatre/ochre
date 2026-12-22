@@ -108,6 +108,10 @@ impl Ctx {
 }
 
 impl Ctx {
+    pub fn is_admin(&self) -> bool {
+        self.scopes.allows(ochre_wire::Scope::Admin)
+    }
+
     /// Waits until this socket's stream has sent everything up to log seq `head`, so the answer
     /// that follows arrives after the events it caused. A socket that has not subscribed to the
     /// shell, or one that does not get there in time, is not waited for; false then.
@@ -192,10 +196,7 @@ mod handlers {
             keybindings: (*ctx.ochre.keybindings()).clone(),
             custom_themes: (*ctx.ochre.custom_themes()).clone(),
             // Settings hold webhook tokens: only a session that may change them reads them.
-            settings: ctx
-                .scopes
-                .allows(ochre_wire::Scope::Admin)
-                .then(|| ctx.ochre.settings()),
+            settings: ctx.is_admin().then(|| ctx.ochre.settings()),
             thread_groups: ctx.ochre.thread_groups_enabled(),
             settings_revision: ctx.ochre.settings_revision(),
             usage_limits: ctx.ochre.usage_limits(),
@@ -203,9 +204,8 @@ mod handlers {
             catalog: ctx.ochre.catalog_known(),
             // A webhook task's token is its credential: only a session that may change tasks sees it.
             scheduled_tasks: {
-                let admin = ctx.scopes.allows(ochre_wire::Scope::Admin);
                 let mut tasks = ctx.ochre.scheduled_tasks();
-                if !admin {
+                if !ctx.is_admin() {
                     for task in &mut tasks {
                         task.webhook_token = None;
                     }
@@ -214,7 +214,10 @@ mod handlers {
             },
             policy: PolicyState {
                 path: policy.path().to_owned(),
-                document: policy.document().cloned(),
+                document: match ctx.is_admin() {
+                    true => policy.document().cloned(),
+                    false => policy.document().cloned().map(crate::redact::policy),
+                },
             },
             host: HostInfo {
                 home: ctx.ochre.config().home.display().to_string(),
@@ -234,9 +237,10 @@ mod handlers {
             let guard = feeds
                 .acquire(slot.key())
                 .map_err(|e| WireError::new("not-found", format!("topic {}", e.0)))?;
-            let pump = feeds
-                .source(slot.key())
-                .map(|source| tokio::spawn(pump(slot.key().clone(), source, ctx.out.clone())));
+            let pump = feeds.source(slot.key()).map(|source| {
+                let topic = slot.key().clone();
+                tokio::spawn(pump(topic, source, ctx.out.clone(), ctx.is_admin()))
+            });
             slot.insert(Watch {
                 _guard: guard,
                 pump,
@@ -2339,10 +2343,14 @@ mod handlers {
     }
 
     pub async fn process_history(ctx: &Ctx, p: HistoryParams) -> Result<History, WireError> {
-        Ok(ctx
+        let history = ctx
             .ochre
             .process_monitor()
-            .history(p.window_ms, p.bucket_ms))
+            .history(p.window_ms, p.bucket_ms);
+        Ok(match ctx.is_admin() {
+            true => history,
+            false => crate::redact::history(history),
+        })
     }
 
     pub async fn process_signal(ctx: &Ctx, p: SignalParams) -> Result<SignalResult, WireError> {
@@ -2734,7 +2742,11 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::auth::TargetParams,
     ) -> Result<ochre_wire::auth::AuthState, WireError> {
-        Ok(ctx.ochre.auth_state(&p.target))
+        let state = ctx.ochre.auth_state(&p.target);
+        Ok(match ctx.is_admin() {
+            true => state,
+            false => crate::redact::sign_in(state),
+        })
     }
 
     pub async fn auth_discover(
@@ -2928,10 +2940,14 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::tools::ToolsListParams,
     ) -> Result<ochre_wire::tools::ToolsListed, WireError> {
-        Ok(ochre_wire::tools::ToolsListed::new(
+        let listed = ochre_wire::tools::ToolsListed::new(
             ctx.ochre
                 .tools_list(p.thread_id.as_ref(), p.project_id.as_ref()),
-        ))
+        );
+        Ok(match ctx.is_admin() {
+            true => listed,
+            false => crate::redact::tools(listed),
+        })
     }
 
     pub async fn mcp_server_save(
@@ -3387,15 +3403,20 @@ async fn pump(
     topic: String,
     source: ochre_engine::feeds::Source,
     out: mpsc::Sender<ServerMessage>,
+    admin: bool,
 ) {
     let mut sent = None;
     loop {
         let version = (source.version)();
         if sent != Some(version) {
             sent = Some(version);
+            let mut data = (source.read)();
+            if !admin {
+                crate::redact::topic(&topic, &mut data);
+            }
             let push = Push::Topic {
                 topic: topic.clone(),
-                data: (source.read)(),
+                data,
             };
             if out.send(ServerMessage::Push { push }).await.is_err() {
                 return;
@@ -3405,13 +3426,17 @@ async fn pump(
     }
 }
 
-/// A terminal by address: a thread's, Welcome's setup shell, or a provider's login terminal.
+/// A terminal by address: a thread's, Welcome's setup shell, or a provider's login terminal
+/// (for an admin, who alone starts a sign-in: the screen shows its link and code).
 pub fn terminal_of(
     ctx: &Ctx,
     thread_id: &ThreadId,
     terminal_id: &str,
 ) -> Option<Arc<ochre_engine::terminal::Terminal>> {
     if thread_id.as_str() == AUTH_THREAD_ID {
+        if !ctx.is_admin() {
+            return None;
+        }
         let target = ochre_wire::auth::Target::from_key(terminal_id.strip_prefix("auth:")?)?;
         return ctx.ochre.auth_terminal(&target);
     }

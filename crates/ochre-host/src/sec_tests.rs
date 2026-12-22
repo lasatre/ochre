@@ -297,3 +297,41 @@ async fn probe_runs_ssh_command(share: bool) {
         assert!(!marked());
     }
 }
+
+#[tokio::test]
+async fn sec_only_an_admin_sees_child_command_lines() {
+    let (_home, ochre) = engine().await;
+    // As the owner does at start: the monitor lists the job object's processes on Windows.
+    ochre_engine::process::contain_child_processes();
+    let mut child = std::process::Command::new("cmd")
+        .args(["/k", "rem --mcp-config Authorization:Bearer-CANARY123"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let watch = async |scope: Scope| {
+        let mut c = paired(&ochre, &[Scope::Read, scope]);
+        let topic = json!({"topic": "process-monitor"});
+        ask(&mut c, "topic_subscribe", topic).await.unwrap();
+        // The topic's pushes and the answers, until the child is among the processes.
+        let mut seen = String::new();
+        for _ in 0..40 {
+            ask(&mut c, "process_sample_now", json!({})).await.unwrap();
+            let window = json!({"window_ms": 60_000, "bucket_ms": 1_000});
+            let history = ask(&mut c, "process_history", window).await.unwrap();
+            seen.push_str(&history.to_string());
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            while let Ok(message) = c.rx.try_recv() {
+                seen.push_str(&serde_json::to_string(&message).unwrap());
+            }
+            if history.to_string().contains("cmd.exe") && seen.contains("\"topic\"") {
+                return seen;
+            }
+        }
+        panic!("the child never showed: {seen}");
+    };
+    let reader = watch(Scope::Read).await;
+    assert!(!reader.contains("CANARY123"));
+    let admin = watch(Scope::Admin).await;
+    let _ = child.kill();
+    assert!(admin.contains("CANARY123"));
+}
