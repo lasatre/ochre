@@ -150,12 +150,15 @@ pub fn evaluate(
         .map(|c| (*c).clone())
         .collect();
     let pending = |c: &&WatchCheck| c.status == CheckStatus::Pending;
+    let mut told_failed = false;
     if !checks.is_empty() {
         // A run awaiting approval waits on a person, like a review, so only running checks count.
         checks_pending = checks.iter().any(|c| pending(&c));
         // The baseline hides failures from before the watch, but CI running at the start can
         // fail before the first read.
-        if !newly_failed.is_empty() && (!checks_baseline || watch.checks_pending == Some(true)) {
+        told_failed =
+            !newly_failed.is_empty() && (!checks_baseline || watch.checks_pending == Some(true));
+        if told_failed {
             changes.push(Change::ChecksFailed(newly_failed.clone()));
         }
         if !approval_announced && !awaiting.is_empty() {
@@ -226,7 +229,9 @@ pub fn evaluate(
         let gate_grew = gate_names.iter().any(|n| !told.contains(n));
         // Other checks still pending when required ones passed are owed one wake when all
         // settle. Only those are owed, so later advisory churn never wakes.
-        let owed: Vec<String> = if passed_now && passed {
+        // A pass told on this head stays told through reruns until a gate check fails.
+        let gate_failed = gate.iter().any(|c| is_failed(c));
+        let owed: Vec<String> = if !gate_failed && !told.is_empty() {
             checks
                 .iter()
                 .filter(|c| !c.required && owed_checks.contains(&c.name))
@@ -239,7 +244,7 @@ pub fn evaluate(
             && awaiting_approval.is_empty()
             && checks.iter().all(|c| c.status != CheckStatus::Pending);
         owed_checks = owed.clone();
-        if passed_now && (!passed || gate_grew) {
+        if passed_now && (told.is_empty() || gate_grew) {
             // CI running at the start that has since settled green is news. The start rollup
             // can be pending only on optional checks, so a passed gate alone is not.
             if !checks_baseline || (watch.checks_pending == Some(true) && settled) {
@@ -263,9 +268,11 @@ pub fn evaluate(
                 required: false,
             });
             owed_checks = vec![];
-        } else if gate.iter().any(|c| is_failed(c)) {
+        } else if gate_failed {
             // A failed gate never sends the passed wake. A failure seen while other checks still
-            // run, or a failed check that ran again, owes one wake once every check finished.
+            // run, or a failed check that ran again, owes one wake once every check finished;
+            // one first told after the others finished gets it now. When every check failed,
+            // the failed wake already lists all of them.
             let rerun = failed_before.iter().any(|n| !failed_checks.contains(n));
             let running = !awaiting_approval.is_empty()
                 || checks.iter().any(|c| {
@@ -275,7 +282,10 @@ pub fn evaluate(
                 if !owed_before.is_empty() || rerun || !newly_failed.is_empty() {
                     owed_checks = failed_checks.clone();
                 }
-            } else if !owed_before.is_empty() || rerun {
+            } else if !owed_before.is_empty()
+                || rerun
+                || (told_failed && failed.len() < checks.len())
+            {
                 changes.push(Change::ChecksFinished {
                     passed: checks
                         .iter()
@@ -287,8 +297,10 @@ pub fn evaluate(
         }
         passed = passed_now;
         // Without required checks, told names add up, so a varying check list cannot wake twice.
-        passed_checks = if !passed_now {
+        passed_checks = if gate_failed {
             vec![]
+        } else if !passed_now {
+            told
         } else if !required.is_empty() {
             gate_names
         } else {
@@ -387,7 +399,10 @@ pub fn evaluate(
             remarks_through: latest,
             remark_ids,
             conflicting,
-            rebase_required: read.rebase_required.or(watch.rebase_required),
+            // A push makes the host work it out again: an unknown answer is not the old one.
+            rebase_required: read
+                .rebase_required
+                .or(watch.rebase_required.filter(|_| !head_moved)),
             wakes,
             // Only a read that cannot show the checks leaves the baseline to the next one.
             awaiting_baseline: (checks_baseline && read.head_sha.is_none() && checks.is_empty())
@@ -1790,5 +1805,68 @@ mod tests {
             snippet("<!-- hidden --> <details><summary>Hi</summary>there</details>"),
             "Hi there"
         );
+    }
+
+    fn watching(head: &str) -> PullRequestWatch {
+        PullRequestWatch {
+            awaiting_baseline: None,
+            head_sha: Some(head.into()),
+            ..fresh()
+        }
+    }
+
+    fn next(w: &PullRequestWatch, rd: &WatchRead) -> Report {
+        evaluate(w, rd, None, None, 2_000)
+    }
+
+    #[test]
+    fn a_rebase_needed_again_after_a_push_is_news() {
+        let mut w = watching("a");
+        w.rebase_required = Some(true);
+        // The push: the host has not worked it out yet.
+        let mut rd = read("b", vec![]);
+        rd.rebase_required = None;
+        let r = next(&w, &rd);
+        assert!(r.changes.is_empty());
+        rd.rebase_required = Some(true);
+        let r = next(&r.next, &rd);
+        assert_eq!(r.changes, vec![Change::NeedsRebase]);
+        assert!(next(&r.next, &rd).changes.is_empty());
+    }
+
+    #[test]
+    fn a_pass_is_told_once_per_head_through_reruns() {
+        use CheckStatus::*;
+        let r = next(&watching("a"), &read("a", vec![check("ci", Success)]));
+        assert!(matches!(&r.changes[..], [Change::ChecksPassed { .. }]));
+        let r = next(&r.next, &read("a", vec![check("ci", Pending)]));
+        let r = next(&r.next, &read("a", vec![check("ci", Success)]));
+        assert!(r.changes.is_empty(), "{:?}", r.changes);
+        // After a failure it is news again.
+        let r = next(&r.next, &read("a", vec![check("ci", Failure)]));
+        let r = next(&r.next, &read("a", vec![check("ci", Success)]));
+        assert!(matches!(&r.changes[..], [Change::ChecksPassed { .. }]));
+    }
+
+    #[test]
+    fn a_failure_first_seen_with_everything_finished_says_so() {
+        use CheckStatus::*;
+        let rd = read("a", vec![check("ci", Failure), check("lint", Success)]);
+        let r = next(&watching("a"), &rd);
+        assert!(
+            matches!(
+                &r.changes[..],
+                [
+                    Change::ChecksFailed(_),
+                    Change::ChecksFinished { passed: 1, .. }
+                ]
+            ),
+            "{:?}",
+            r.changes
+        );
+        assert!(next(&r.next, &rd).changes.is_empty());
+        // The failed wake lists every check when all failed.
+        let all = next(&watching("a"), &read("a", vec![check("ci", Failure)]));
+        assert!(matches!(&all.changes[..], [Change::ChecksFailed(_)]));
     }
 }
