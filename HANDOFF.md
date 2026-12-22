@@ -2524,3 +2524,14 @@ T3's `ModelManifest.ts`: `model_manifest.rs` (decoder, home copy, download), `mo
 - Not ported: `compatibility` (it rates CLI versions against releases of T3 Code, which Ochre's versions do not match); the "too old for" text in the provider's status, since a status message here means the provider is not ready (the picker's notice says it); the notice's "newest this install can update to" forms and Homebrew hint; a second provider check right after a new list (the cached latest CLI versions are dropped, so the next check asks again); mapping Antigravity's old model ids to the listed ones; refusing an MCP launch with a model the CLI is too old for.
 - `ochre-fake-claude --version` says 2.9.0 (was 2.1.0), or the version rules would hide most models.
 - Harness: `model-picker`, `new-thread-picker`, `muse`, `settings-scroll` and the three `auth-terminal@*` trees need a new baseline: the 5.5 models listed as current, the text of the setting, and no "Update available" row. That row was there only because every run asked npm for the real latest Claude Code, which it still does; `background-activity` covers the row with a version of its own.
+
+## The six branches together (branch `integrate/dec-22`, 2026-12-22)
+- **Outside servers: `ochre-engine/src/outside.rs`.** Every HTTP client of the engine starts from `outside::agent()`, which stays on this machine until `outside::allow`, and only `owner.rs` calls that. With a fake Claude Code or
+  `OCHRE_OFFLINE=1` it stays shut. So a new lookup is quiet in tests by itself; do not build a `ureq` client another way. Git is separate: a test repository with a real host as its remote also sets `http.proxy` to a closed port.
+  A logging proxy (`HTTPS_PROXY`, `NO_PROXY` for loopback) around `cargo test` or the harness shows whether anything gets out.
+- **A lost session is reset with the end of its turn.** An adapter sends `SessionOutput::ResetSession` ahead of `TurnFinished`, and the engine does both while it holds the store. They used to be two steps, and a message between
+  them went to the old session and failed once more.
+- **A Claude turn does not end before its tool rows.** A row whose MCP app is still being read shows what the tool said when the turn ends; the app joins it when it has come.
+- **Harness.** `OCHRE_UI_SETTLE_MARKS=keys` (set for every script) keeps a branch button's key back until the host has named the branch, and `await_keys.py` waits for it. That showed that the thread a window opens on never asked
+  for its branches; it does now (`AppState::setup`).
+- **"Only when a thread needs you"** silences sounds and system notices only, as in T3; the in-app notice has its own switch. A page's attach menu has Files and Secret, no Folder.

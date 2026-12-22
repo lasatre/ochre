@@ -337,6 +337,11 @@ async function main() {
     ]);
     check('a sent file opens as a download, with its own bytes', readFileSync(await download.path(), 'utf8') === 'picked by hand');
 
+    const [picture] = await Promise.all([context.waitForEvent('page', { timeout: 20000 }), tap(page.getByText('photo', { exact: true }))]);
+    await picture.waitForURL(/^blob:/, { timeout: 20000 });
+    check('a sent picture opens in a tab of its own', await picture.evaluate(() => document.images[0]?.naturalWidth === 64));
+    await picture.close();
+
     // -- a short break (W12) --------------------------------------------------------------------
     const mine = async (what) => JSON.stringify(JSON.parse(cli('thread', 'read', thread))).split(`"${what}"`).length - 1;
     await stopOwner();
