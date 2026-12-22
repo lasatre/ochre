@@ -15,6 +15,7 @@ use crate::app::AppState;
 use crate::boring_sidebar::{self, Dot, Listing};
 use crate::groups_ui::Lists;
 use crate::icons;
+use crate::status_icon::StatusIcon;
 use crate::theme::{Look, Side};
 use crate::view::{
     compact_elapsed, glyph, input_color, non_empty_title, now_millis, project_chip,
@@ -1761,13 +1762,13 @@ fn section_row(
         ))
 }
 
-/// What a row's status slot says, and in which colour; `None` shows the time instead.
+/// What a row's status slot says, in which colour, and with which of T3's filled icons.
 fn status(
     summary: &ThreadSummary,
     now: Millis,
     look: &Look,
     rolled: Option<crate::side_chat_ui::Need>,
-) -> (String, Color) {
+) -> (String, Color, Option<StatusIcon>) {
     use crate::side_chat_ui::Need;
     let c = &look.kit.c;
     // A side chat's approval or question outranks everything else the row could say, as T3's
@@ -1779,10 +1780,12 @@ fn status(
             Need::Approval => (
                 t!("Approval", context = "thread status: needs approval"),
                 c.warning.fg,
+                Some(StatusIcon::Approval),
             ),
             Need::Input => (
                 t!("Input", context = "thread status: needs user input"),
                 input_color(),
+                Some(StatusIcon::Input),
             ),
         };
     }
@@ -1802,6 +1805,7 @@ fn status(
                     compact_elapsed(now.saturating_sub(summary.thread.updated_at))
                 ),
                 c.info.fg,
+                None,
             )
         }
         ThreadActivity::Running => (
@@ -1810,26 +1814,34 @@ fn status(
                 elapsed = compact_elapsed(now.saturating_sub(summary.thread.updated_at))
             ),
             c.info.fg,
+            None,
         ),
         ThreadActivity::WaitingOnRequest if summary.pending_questions > 0 => (
             t!("Input", context = "thread status: needs user input"),
             input_color(),
+            Some(StatusIcon::Input),
         ),
         ThreadActivity::WaitingOnRequest => (
             t!("Approval", context = "thread status: needs approval"),
             c.warning.fg,
+            Some(StatusIcon::Approval),
         ),
         // T3's "Failed": the latest turn failed since the user last looked. A usage limit has
         // its own words.
         ThreadActivity::Idle
             if summary.failed && summary.thread.usage_limit.is_none() && !summary.plan_ready =>
         {
-            (t!("Failed", context = "thread status"), c.danger.fg)
+            (
+                t!("Failed", context = "thread status"),
+                c.danger.fg,
+                Some(StatusIcon::Failed),
+            )
         }
         // T3's violet "Plan Ready" (`text-violet-300/90` dark, `text-violet-600` light).
         ThreadActivity::Idle if crate::shelf::woke(summary, now) => (
             t!("Woke", context = "thread status: woke from snooze"),
             c.info.fg,
+            Some(StatusIcon::Woke),
         ),
         ThreadActivity::Idle if summary.thread.shelf.sleeping(now) => (
             crate::shelf::wake_label(
@@ -1837,6 +1849,7 @@ fn status(
                 now,
             ),
             look.secondary_label,
+            None,
         ),
         ThreadActivity::Idle if summary.plan_ready => (
             t!("Plan Ready"),
@@ -1845,14 +1858,18 @@ fn status(
             } else {
                 "#7c3aed"
             }),
+            None,
         ),
         // T3's "Done": a turn finished since the user last looked.
-        ThreadActivity::Idle if summary.unread => {
-            (t!("Done", context = "thread status"), c.success.fg)
-        }
+        ThreadActivity::Idle if summary.unread => (
+            t!("Done", context = "thread status"),
+            c.success.fg,
+            Some(StatusIcon::Done),
+        ),
         ThreadActivity::Idle => (
             compact_elapsed(now.saturating_sub(summary.thread.updated_at)),
             look.secondary_label,
+            None,
         ),
     }
 }
@@ -1906,7 +1923,7 @@ fn thread_row(
         && summary.activity != ThreadActivity::WaitingOnRequest
         && !summary.plan_ready
         && rolled.is_none();
-    let (mut status_text, status_color) = status(summary, now, look, rolled);
+    let (mut status_text, status_color, status_icon) = status(summary, now, look, rolled);
     // T3's rows under a heading name a status, never a plain time.
     if thread.group.is_some()
         && status_color == look.secondary_label
@@ -2054,38 +2071,17 @@ fn thread_row(
     });
     let status_el = || -> El {
         let mut slot = row().gap(4.0).center_y();
-        let rolled_mark = rolled.filter(|_| summary.activity != ThreadActivity::WaitingOnRequest);
         match summary.activity {
-            _ if rolled_mark.is_some() => {
-                slot = slot.child(glyph(
-                    if rolled_mark == Some(crate::side_chat_ui::Need::Input) {
-                        &icons::MESSAGE
-                    } else {
-                        &icons::ALERT
-                    },
-                    12.0,
-                    status_color,
-                ))
-            }
+            _ if status_icon.is_some() => {}
             ThreadActivity::Running => {
                 slot = slot.child(Spinner::new().size(12.0).color(kit.c.info.icon).build(kit))
-            }
-            ThreadActivity::WaitingOnRequest => {
-                slot = slot.child(glyph(
-                    if summary.pending_questions > 0 {
-                        &icons::MESSAGE
-                    } else {
-                        &icons::ALERT
-                    },
-                    12.0,
-                    status_color,
-                ))
             }
             ThreadActivity::Idle if summary.thread.shelf.sleeping(now) => {
                 slot = slot.child(glyph(&icons::CLOCK, 12.0, status_color))
             }
-            ThreadActivity::Idle => {}
+            _ => {}
         }
+        let mark = status_icon.map(|icon| icon.draw(14.0, status_color, side.bg));
         // T3's running-subagents badge (its own item in full rows).
         let running = if thread.slim {
             running_subagents(state, &thread_id)
@@ -2140,11 +2136,12 @@ fn thread_row(
                     .on_press(move |state: &mut AppState| {
                         state.shelve(id.clone(), ochre_wire::threads::ShelfAction::Wake)
                     })
-                    .child(glyph(&icons::ALARM_OFF, 12.0, status_color))
+                    .children(mark)
                     .child(text(status_text.clone()).font(weight).color(status_color)),
             );
         }
-        slot.child(text(status_text.clone()).font(weight).color(status_color))
+        slot.children(mark)
+            .child(text(status_text.clone()).font(weight).color(status_color))
     };
 
     // T3's provider mark (60% opacity) ends the meta line, or the title line without one.

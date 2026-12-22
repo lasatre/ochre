@@ -17,6 +17,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Spinner, TextInp
 use crate::app::AppState;
 use crate::icons;
 use crate::projects::{IconPicker, custom_icon, icon_color, icon_fields, lucide_icon};
+use crate::status_icon::StatusIcon;
 use crate::theme::Look;
 use crate::view::{glyph, input_color, now_millis};
 
@@ -532,23 +533,25 @@ fn group_glyph(group: &ThreadGroup, kit: &Kit, size: f32) -> El {
 }
 
 /// What stands in place of a collapsed group's count: its most urgent thread.
-fn status_mark(status: GroupStatus, kit: &Kit) -> El {
+fn status_mark(status: GroupStatus, look: &Look) -> El {
+    let kit = &look.kit;
     let c = &kit.c;
+    let filled = |icon: StatusIcon, color| icon.draw(14.0, color, look.side.bg);
     let (mark, label) = match status {
         GroupStatus::Input => (
-            glyph(&icons::MESSAGE, 12.0, input_color()),
+            filled(StatusIcon::Input, input_color()),
             t!("Input", context = "thread status: needs user input"),
         ),
         GroupStatus::Approval | GroupStatus::Request => (
-            glyph(&icons::ALERT, 12.0, c.warning.fg),
+            filled(StatusIcon::Approval, c.warning.fg),
             t!("Approval", context = "thread status: needs approval"),
         ),
         GroupStatus::Limited => (
-            glyph(&icons::GAUGE, 12.0, c.warning.fg),
+            filled(StatusIcon::Failed, c.warning.fg),
             t!("Usage limit reached"),
         ),
         GroupStatus::Failed => (
-            glyph(&icons::CIRCLE_ALERT, 12.0, c.danger.fg),
+            filled(StatusIcon::Failed, c.danger.fg),
             t!("Failed", context = "thread status"),
         ),
         GroupStatus::Working => (
@@ -560,7 +563,7 @@ fn status_mark(status: GroupStatus, kit: &Kit) -> El {
             t!("Waiting", context = "thread status"),
         ),
         GroupStatus::Done => (
-            glyph(&icons::CIRCLE_CHECK, 12.0, c.success.fg),
+            filled(StatusIcon::Done, c.success.fg),
             t!("Done", context = "thread status"),
         ),
     };
@@ -674,7 +677,7 @@ pub(crate) fn heading_row(state: &AppState, heading: &Heading, lit: bool, look: 
             .child(glyph(&icons::ELLIPSIS, 14.0, side.muted))
     } else {
         match heading.status {
-            Some(status) => status_mark(status, kit),
+            Some(status) => status_mark(status, look),
             None => small(format!("{count}{plus}"), look.secondary_label),
         }
     });
