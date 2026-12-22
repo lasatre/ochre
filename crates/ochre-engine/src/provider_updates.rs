@@ -307,7 +307,7 @@ pub fn fetch(url: &str) -> Result<String, String> {
     if let Some(tool) = url.strip_prefix(MISE_LOOKUP) {
         return mise_latest(tool);
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::outside::agent()
         .timeout_global(Some(LOOKUP_TIMEOUT))
         .build()
         .into();

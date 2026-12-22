@@ -162,7 +162,7 @@ impl JiraTracker {
             base64::engine::general_purpose::STANDARD
                 .encode(format!("{}:{}", site.email, site.token))
         );
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = crate::outside::agent()
             .timeout_global(Some(Duration::from_secs(30)))
             .http_status_as_error(false)
             .build()

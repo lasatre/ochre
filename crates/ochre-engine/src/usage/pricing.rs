@@ -555,7 +555,7 @@ pub fn load(home: &Path) -> Option<(i64, Value)> {
 
 /// LiteLLM's table from GitHub (raw, else the API), saved for the next day.
 pub fn fetch(home: &Path, now: i64) -> Result<Value, String> {
-    let agent = ureq::Agent::config_builder()
+    let agent = crate::outside::agent()
         .timeout_global(Some(Duration::from_secs(10)))
         .build()
         .new_agent();

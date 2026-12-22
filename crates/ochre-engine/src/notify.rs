@@ -83,7 +83,7 @@ pub(crate) async fn run(ochre: Ochre) {
 }
 
 fn post(url: &str, token: Option<&str>, body: &serde_json::Value) {
-    let agent = ureq::Agent::config_builder()
+    let agent = crate::outside::agent()
         .timeout_global(Some(std::time::Duration::from_secs(10)))
         .build()
         .new_agent();

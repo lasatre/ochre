@@ -10,7 +10,7 @@ pub use ochre_wire::text_generators::{
 use serde_json::{Value, json};
 
 fn agent(timeout: u64) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    crate::outside::agent()
         .timeout_global(Some(Duration::from_secs(timeout)))
         .http_status_as_error(false)
         .build()

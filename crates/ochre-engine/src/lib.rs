@@ -30,6 +30,7 @@ pub mod models;
 mod notify;
 mod ochre;
 pub mod output;
+pub mod outside;
 pub mod paths;
 pub mod policy;
 pub mod port_scanner;

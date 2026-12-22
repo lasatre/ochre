@@ -177,7 +177,7 @@ pub(crate) fn fetch_url(
     if !url.starts_with("https://") {
         return Err(format!("{url} is not an https URL."));
     }
-    let agent = ureq::Agent::config_builder()
+    let agent = crate::outside::agent()
         .timeout_global(Some(timeout))
         .build()
         .new_agent();

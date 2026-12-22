@@ -22,7 +22,7 @@ pub fn fetch_favicon(href: &str) -> Option<Vec<u8>> {
     if !(href.starts_with("http://") || href.starts_with("https://")) {
         return None;
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::outside::agent()
         .timeout_global(Some(std::time::Duration::from_secs(4)))
         .build()
         .into();

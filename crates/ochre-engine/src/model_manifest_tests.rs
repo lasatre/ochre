@@ -408,6 +408,7 @@ async fn one_download_runs_at_a_time_and_reading_never_waits_for_it() {
 #[test]
 #[ignore = "reads GitHub"]
 fn the_live_manifest_decodes() {
+    crate::outside::allow(None);
     let (json, read) = fetch(URL).unwrap();
     println!(
         "updatedAt {}, {} bytes, default {}, {:?}",

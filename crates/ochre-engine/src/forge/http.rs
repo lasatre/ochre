@@ -174,7 +174,7 @@ impl Http {
         };
         let origin = url.origin().ascii_serialization();
         let _permit = acquire(&origin, self.max_in_flight);
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = crate::outside::agent()
             .timeout_global(Some(self.timeout))
             .http_status_as_error(false)
             .max_redirects(0)

@@ -263,7 +263,7 @@ impl Outcome {
 /// Asks `url` once, answering its status and body; `None` when nothing answered in time.
 async fn http_get(url: String, limit: Duration) -> Option<(u16, String)> {
     tokio::task::spawn_blocking(move || {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = crate::outside::agent()
             .timeout_global(Some(limit))
             .http_status_as_error(false)
             .build()

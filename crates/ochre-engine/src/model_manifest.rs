@@ -552,12 +552,7 @@ impl Source {
         match named.map(str::trim) {
             Some("" | "off") => Self::Off,
             Some(url) => Self::Url(url.to_owned()),
-            None if claude_binary
-                .and_then(Path::file_name)
-                .is_some_and(|n| n.to_string_lossy().starts_with("ochre-fake-")) =>
-            {
-                Self::Off
-            }
+            None if crate::outside::is_fake(claude_binary) => Self::Off,
             None => Self::Url(URL.to_owned()),
         }
     }
@@ -711,7 +706,7 @@ fn save(cache: &Path, now: i64, manifest: Value) -> std::io::Result<()> {
 
 /// A plain GET that says nothing about this machine.
 fn fetch(url: &str) -> Result<(Value, Manifest), String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::outside::agent()
         .timeout_global(Some(FETCH_TIMEOUT))
         // No redirect leads from https to http.
         .https_only(url.starts_with("https://"))

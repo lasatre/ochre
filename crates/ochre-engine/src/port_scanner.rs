@@ -578,7 +578,7 @@ fn project(snapshot: &WebSnapshot, configured_urls: &[String]) -> Vec<Discovered
 
 /// T3's `probeWebUrl`: a navigation redirect, or a 2xx HTML page. Redirects are not followed.
 fn probe_web_url(url: &str) -> bool {
-    let agent = ureq::Agent::config_builder()
+    let agent = crate::outside::agent()
         .timeout_global(Some(WEB_PROBE_TIMEOUT))
         .http_status_as_error(false)
         .max_redirects(0)

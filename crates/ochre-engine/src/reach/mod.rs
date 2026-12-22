@@ -158,7 +158,7 @@ impl Tools {
 /// `GET <base>.well-known/ochre/environment`: only the Ochre of this data folder counts, since
 /// another app or another Ochre can hold a Serve port or a tunnel's name.
 fn probe_environment(base: &str, home_id: &str) -> bool {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::outside::agent()
         .timeout_global(Some(Duration::from_millis(2_500)))
         .http_status_as_error(false)
         .build()

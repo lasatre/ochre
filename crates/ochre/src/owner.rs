@@ -33,6 +33,7 @@ pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
     // Bound before the engine opens, so a turn it resumes at once gets Ochre's server too.
     let listener = ochre_mcp::bind(port).await?;
     config.mcp_port = listener.local_addr()?.port();
+    ochre_engine::outside::allow(config.claude_binary.as_deref());
     let manifest = ochre_engine::model_manifest::Source::from_env(config.claude_binary.as_deref());
     let ochre = Ochre::open(config).await?;
     ochre.use_model_manifest(manifest);

@@ -3710,6 +3710,7 @@ async fn antigravitys_runtime_installs_checked_and_comes_off() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "downloads Google's Antigravity runtime"]
 async fn live_antigravity_install() {
+    ochre_engine::outside::allow(None);
     use ochre_engine::antigravity::InstallPhase;
     let home = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
@@ -4151,6 +4152,7 @@ async fn antigravity_signs_in_with_a_google_code_a_key_or_enterprise() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "reads this computer's agent logs"]
 async fn live_usage_summary() {
+    ochre_engine::outside::allow(None);
     let home = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
@@ -4219,6 +4221,7 @@ async fn live_usage_summary() {
 #[test]
 #[ignore = "asks Anthropic for this account's limits"]
 fn live_claude_limits() {
+    ochre_engine::outside::allow(None);
     let l = ochre_engine::usage::limits::claude(None, chrono::Utc::now().timestamp_millis());
     for w in &l.windows {
         eprintln!(

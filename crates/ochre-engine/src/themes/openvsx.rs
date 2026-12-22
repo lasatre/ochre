@@ -176,7 +176,7 @@ fn public_source(value: Option<&Value>) -> Option<String> {
 }
 
 fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    crate::outside::agent()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .build()
