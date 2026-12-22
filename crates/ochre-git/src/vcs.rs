@@ -11,6 +11,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+pub use crate::commit::{commit, commit_context, message_body};
 pub use ochre_wire::git::{ChangedFile, LocalStatus, PullOutcome};
 
 use crate::process::{STRIPPED_ENV, git, os_args};
@@ -27,14 +28,14 @@ impl From<crate::CheckpointError> for VcsError {
     }
 }
 
-type Result<T> = std::result::Result<T, VcsError>;
+pub(crate) type Result<T> = std::result::Result<T, VcsError>;
 
-fn run(cwd: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn run(cwd: &Path, args: &[&str]) -> Result<String> {
     let out = git(cwd, &os_args(args), &[], None, false)?;
     Ok(out.text())
 }
 
-fn run_ok(cwd: &Path, args: &[&str]) -> Result<Option<String>> {
+pub(crate) fn run_ok(cwd: &Path, args: &[&str]) -> Result<Option<String>> {
     let out = git(cwd, &os_args(args), &[], None, true)?;
     Ok((out.code == 0).then(|| out.text()))
 }
@@ -44,7 +45,7 @@ pub fn current_branch(cwd: &Path) -> Result<Option<String>> {
     Ok(run_ok(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"])?.filter(|b| !b.is_empty()))
 }
 
-fn has_head(cwd: &Path) -> Result<bool> {
+pub(crate) fn has_head(cwd: &Path) -> Result<bool> {
     Ok(run_ok(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"])?.is_some())
 }
 
@@ -296,127 +297,12 @@ pub fn init(cwd: &Path) -> Result<()> {
         .map_err(|_| VcsError("git init failed".into()))
 }
 
-fn literal_pathspecs(files: &[String]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for f in files {
-        out.extend_from_slice(format!(":(top,literal){f}").as_bytes());
-        out.push(0);
-    }
-    out
-}
-
-fn git_dir_file(cwd: &Path, name: &str) -> Result<PathBuf> {
+pub(crate) fn git_dir_file(cwd: &Path, name: &str) -> Result<PathBuf> {
     let p = run(cwd, &["rev-parse", "--git-path", name])?;
     Ok(cwd.join(p))
 }
 
-fn operation_in_progress(cwd: &Path) -> Result<Option<&'static str>> {
-    for (file, op) in [
-        ("MERGE_HEAD", "merge"),
-        ("CHERRY_PICK_HEAD", "cherry-pick"),
-        ("REVERT_HEAD", "revert"),
-    ] {
-        if git_dir_file(cwd, file)?.exists() {
-            return Ok(Some(op));
-        }
-    }
-    Ok(None)
-}
-
-/// Stages what a commit takes (T3's `stageCommitChanges`): every change, or only `files`.
-fn stage(cwd: &Path, files: Option<&[String]>, env: &[(&'static str, OsString)]) -> Result<()> {
-    match files {
-        None => {
-            let unmerged = git(
-                cwd,
-                &os_args(&["diff", "--name-only", "--diff-filter=U"]),
-                env,
-                None,
-                false,
-            )?
-            .text();
-            let unmerged: Vec<&str> = unmerged.lines().filter(|l| !l.is_empty()).collect();
-            if !unmerged.is_empty() {
-                let mut args = vec!["diff", "--check", "--"];
-                args.extend(unmerged.iter().copied());
-                let check = git(cwd, &os_args(&args), env, None, true)?;
-                if check.code != 0 {
-                    return Err(VcsError(format!(
-                        "Cannot commit with unresolved merge conflicts in {}. Resolve them, then commit.",
-                        unmerged.join(", ")
-                    )));
-                }
-            }
-            git(cwd, &os_args(&["add", "-A"]), env, None, false)?;
-        }
-        Some(files) => {
-            if let Some(op) = operation_in_progress(cwd)? {
-                return Err(VcsError(format!(
-                    "Cannot commit selected files during a {op}. Commit all files to finish the {op}."
-                )));
-            }
-            if has_head(cwd)? {
-                git(cwd, &os_args(&["reset", "--quiet"]), env, None, false)?;
-            }
-            git(
-                cwd,
-                &os_args(&["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"]),
-                env,
-                Some(literal_pathspecs(files)),
-                false,
-            )?;
-        }
-    }
-    Ok(())
-}
-
-/// What a commit of `files` (or everything) would contain, for its message: the staged
-/// name-status summary and patch, read from a copy of the index so nothing stays staged.
-pub fn commit_context(cwd: &Path, files: Option<&[String]>) -> Result<(String, String)> {
-    let index = git_dir_file(cwd, "index")?;
-    let temp = std::env::temp_dir().join(format!(
-        "ochre-commit-index-{}-{}",
-        std::process::id(),
-        uuid_like()
-    ));
-    if index.exists() {
-        std::fs::copy(&index, &temp).map_err(|e| VcsError(e.to_string()))?;
-    }
-    let env = [("GIT_INDEX_FILE", temp.clone().into_os_string())];
-    let result = (|| {
-        stage(cwd, files, &env)?;
-        let summary = git(
-            cwd,
-            &os_args(&["diff", "--cached", "--name-status"]),
-            &env,
-            None,
-            false,
-        )?
-        .text();
-        let patch = git(
-            cwd,
-            &os_args(&[
-                "-c",
-                "diff.relative=false",
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--cached",
-                "--patch",
-                "--minimal",
-            ]),
-            &env,
-            None,
-            false,
-        )?;
-        Ok((summary, String::from_utf8_lossy(&patch.stdout).into_owned()))
-    })();
-    let _ = std::fs::remove_file(&temp);
-    result
-}
-
-fn uuid_like() -> String {
+pub(crate) fn uuid_like() -> String {
     format!(
         "{:x}",
         std::time::SystemTime::now()
@@ -440,64 +326,10 @@ pub enum CommitOutcome {
     NothingToCommit,
 }
 
-/// Commits every change or only `files` with `subject` and `body` (T3's commit step), hooks
-/// running as usual and reported through `on_event` (from git's trace2 events).
-pub fn commit(
-    cwd: &Path,
-    subject: &str,
-    body: &str,
-    files: Option<&[String]>,
-    on_event: &mut dyn FnMut(CommitEvent),
-) -> Result<CommitOutcome> {
-    stage(cwd, files, &[])?;
-    let staged = git(
-        cwd,
-        &os_args(&[
-            "-c",
-            "diff.relative=false",
-            "diff",
-            "--cached",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--quiet",
-        ]),
-        &[],
-        None,
-        true,
-    )?;
-    if staged.code == 0 && operation_in_progress(cwd)? != Some("merge") {
-        return Ok(CommitOutcome::NothingToCommit);
-    }
-    // Git labels the UTF-8 bytes passed to -m with i18n.commitEncoding without converting them.
-    let mut args: Vec<String> = ["-c", "i18n.commitEncoding=UTF-8", "commit", "-m"]
-        .map(String::from)
-        .into();
-    args.push(subject.into());
-    if !body.trim().is_empty() {
-        args.push("-m".into());
-        args.push(body.into());
-    }
-    let stdin = files.map(|f| {
-        args.extend(["--only", "--pathspec-from-file=-", "--pathspec-file-nul"].map(String::from));
-        literal_pathspecs(f)
-    });
-    let out = run_traced(cwd, &args, &[], stdin, on_event)?;
-    if out.code != 0 {
-        let detail = out.output.trim();
-        return Err(VcsError(if detail.is_empty() {
-            "git commit failed".to_owned()
-        } else {
-            detail.to_owned()
-        }));
-    }
-    let sha = run(cwd, &["rev-parse", "HEAD"])?;
-    Ok(CommitOutcome::Created { sha })
-}
-
 /// What a traced git run produced.
-struct Traced {
-    code: i32,
-    output: String,
+pub(crate) struct Traced {
+    pub(crate) code: i32,
+    pub(crate) output: String,
     /// Set when a pre-push hook run by the command itself exited non-zero (T3 #56389).
     pre_push_failure: Option<String>,
 }
@@ -557,7 +389,7 @@ impl HookWatch {
 
 /// Runs git with `GIT_TRACE2_EVENT` pointed at a file it tails for hook starts and ends, and
 /// passes each output line on while a hook runs.
-fn run_traced(
+pub(crate) fn run_traced(
     cwd: &Path,
     args: &[String],
     env: &[(&'static str, OsString)],

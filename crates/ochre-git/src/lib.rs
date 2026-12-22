@@ -33,6 +33,7 @@
 
 mod capture;
 pub mod cleanup;
+mod commit;
 mod diff;
 mod error;
 mod process;

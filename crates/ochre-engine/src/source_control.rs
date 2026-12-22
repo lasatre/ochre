@@ -698,7 +698,11 @@ impl Ochre {
             .filter(|m| !m.is_empty())
             .map(|m| {
                 let (subject, body) = m.split_once('\n').unwrap_or((m, ""));
-                (subject.trim().to_owned(), body.trim().to_owned(), None)
+                (
+                    subject.trim().to_owned(),
+                    vcs::message_body(body).to_owned(),
+                    None,
+                )
             });
         let generate_message = |include_branch: bool| {
             let (c, files, wcwd) = (cwd.clone(), request.files.clone(), cwd.clone());
