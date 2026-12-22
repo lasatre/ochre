@@ -1459,6 +1459,7 @@ impl Translator {
 }
 
 fn goal_of(goal: &Value) -> Option<ProviderGoal> {
+    let count = |v: &Value| v.as_f64().map(|n| n.max(0.0) as u64);
     let objective = goal["objective"].as_str()?.trim();
     if objective.is_empty() {
         return None;
@@ -1477,6 +1478,9 @@ fn goal_of(goal: &Value) -> Option<ProviderGoal> {
         status,
         checks: 0,
         last_check: None,
+        tokens_used: count(&goal["tokensUsed"]),
+        token_budget: count(&goal["tokenBudget"]),
+        time_used_seconds: count(&goal["timeUsedSeconds"]),
     })
 }
 

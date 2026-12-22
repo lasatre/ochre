@@ -438,6 +438,11 @@ impl Fake {
                 }
                 if let Some(s) = p["status"].as_str() {
                     goal["status"] = json!(s);
+                    if s == "active" {
+                        goal["tokensUsed"] = json!(61_500);
+                        goal["tokenBudget"] = json!(200_000);
+                        goal["timeUsedSeconds"] = json!(125);
+                    }
                 }
                 t.goal = Some(goal.clone());
                 respond(&id, json!({ "goal": goal }));

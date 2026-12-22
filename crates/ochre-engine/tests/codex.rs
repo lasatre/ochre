@@ -698,6 +698,10 @@ async fn goals_are_set_shown_paused_resumed_and_cleared_through_the_app_server()
         (goal.objective.as_str(), goal.status),
         ("ship the release", GoalStatus::Complete)
     );
+    assert_eq!(
+        (goal.tokens_used, goal.token_budget, goal.time_used_seconds),
+        (Some(61_500), Some(200_000), Some(125))
+    );
     let sent = e.sent();
     let sets: Vec<_> = sent
         .iter()

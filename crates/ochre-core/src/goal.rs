@@ -46,8 +46,8 @@ pub enum GoalStatus {
     Complete,
 }
 
-/// A thread's goal as its provider last reported it (T3's `OrchestrationV2ProviderGoal`; the
-/// token and time counters are Codex's and are not kept).
+/// A thread's goal as its provider last reported it (T3's `OrchestrationV2ProviderGoal`). Claude
+/// Code counts checks; Codex counts tokens and time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderGoal {
     pub objective: String,
@@ -58,6 +58,13 @@ pub struct ProviderGoal {
     /// What the last unmet check said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_used: Option<u64>,
+    /// The tokens the goal may use, when it has a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_used_seconds: Option<u64>,
 }
 
 impl ProviderGoal {
@@ -67,6 +74,9 @@ impl ProviderGoal {
             status: GoalStatus::Active,
             checks,
             last_check: None,
+            tokens_used: None,
+            token_budget: None,
+            time_used_seconds: None,
         }
     }
 
