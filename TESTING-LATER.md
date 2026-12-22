@@ -756,3 +756,8 @@ Needs a real mouse, real agents or real accounts; everything else was looked at 
 - `delegate_task` with `role` and a task like `/code-review`: a real Claude should run the command.
 - A delegated task that fails with a follow-up queued: the parent should hear of the failure, and of the follow-up after "Resume" in the task's thread.
 - `pull_request_merge` by an agent on a pull request it watches: no wake about the merge.
+
+## Model list download (branch `feat/model-manifest`)
+- Leave Ochre open until T3 publishes a new Claude model. Within about an hour, or on opening the model picker, it is listed without a restart, in a browser client too, and `<home>/model-manifest.json` has the new `updatedAt`. A thread that is open keeps its model.
+- With a real Claude Code older than a listed model needs: the model is missing from the picker, the notice names the version, and after "Update now" the model appears.
+- A real Codex older than 0.177.3: the picker says GPT-6.3 Astra needs an update, and older GPT models are under "Show more".
