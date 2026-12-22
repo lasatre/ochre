@@ -9,6 +9,7 @@ use rune::{El, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
 
 use crate::app::AppState;
+use crate::layout::tap;
 use crate::settings_view::settings_row;
 
 const KIND: ProviderKind = ProviderKind::Antigravity;
@@ -96,7 +97,7 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
                     .label(t!("Remove downloaded runtime"))
                     .help(t!("Remove downloaded runtime"))
                     .focusable(true)
-                    .size(28.0, 28.0)
+                    .size(tap(28.0), tap(28.0))
                     .center()
                     .radius(kit.radius.md)
                     .hover(kit.c.hover)

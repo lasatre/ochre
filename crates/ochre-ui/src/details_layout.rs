@@ -77,6 +77,12 @@ pub(crate) fn popover(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     else {
         return;
     };
+    if state.compact() {
+        if state.top_screen() == crate::layout::Screen::Chat {
+            sheet(state, card, kit, overlays);
+        }
+        return;
+    }
     overlays.push(
         el().key("details-popover-dismiss")
             .absolute(0.0, 0.0)
@@ -93,6 +99,53 @@ pub(crate) fn popover(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .pr(CARD_GAP)
             .child(el().grow(1.0))
             .child(card),
+    );
+}
+
+/// A compact window shows the card as a sheet from the bottom, within reach of a thumb.
+fn sheet(state: &AppState, card: El, kit: &Kit, overlays: &mut Vec<El>) {
+    let layout = state.phone.layout.get();
+    let [_, right, bottom, left] = layout.insets;
+    overlays.push(
+        el().key("details-popover-dismiss")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .fill(kit.c.scrim)
+            .on_press(|state: &mut AppState| state.details_popover = false)
+            .a11y_hidden(),
+    );
+    overlays.push(
+        rune::col()
+            .key("details-sheet")
+            .pin(Some(0.0), None, Some(0.0), Some(0.0))
+            .max_h(layout.height * 0.8)
+            .pl(left + 4.0)
+            .pr(right + 4.0)
+            .pb(bottom)
+            .corners([16.0, 16.0, 0.0, 0.0])
+            .fill(kit.c.bg_base)
+            .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
+            .child(
+                row()
+                    .w_full()
+                    .h(20.0)
+                    .center()
+                    .child(el().w(36.0).h(4.0).radius(2.0).fill(kit.c.border_strong)),
+            )
+            .child(
+                rune::col()
+                    .key("details-sheet-scroll")
+                    .w_full()
+                    .shrink()
+                    .min_h(0.0)
+                    .scroll(rune::ScrollSpec::default())
+                    .child(
+                        card.w_full()
+                            .fill(rune::Color::TRANSPARENT)
+                            .border(0.0, rune::Color::TRANSPARENT),
+                    ),
+            ),
     );
 }
 

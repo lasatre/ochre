@@ -14,6 +14,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 /// What the window and the machine are doing, and the provider updates found.
@@ -413,7 +414,7 @@ pub(crate) fn activity_row(state: &AppState, kit: &Kit) -> El {
             .label(t!("Reset background activity to default"))
             .help(t!("Reset to default"))
             .focusable(true)
-            .size(24.0, 24.0)
+            .size(tap(24.0), tap(24.0))
             .center()
             .radius(kit.radius.md)
             .hover(kit.c.hover)
@@ -428,7 +429,7 @@ pub(crate) fn activity_row(state: &AppState, kit: &Kit) -> El {
             .label(t!("Configure advanced background activity"))
             .help(jsx!("Configure background activity"))
             .focusable(true)
-            .size(28.0, 28.0)
+            .size(tap(28.0), tap(28.0))
             .center()
             .radius(kit.radius.md)
             .border(1.0, kit.c.border_strong)
@@ -483,7 +484,7 @@ fn interval_field(
             .label(label)
             .help(label)
             .focusable(true)
-            .size(28.0, 28.0)
+            .size(tap(28.0), tap(28.0))
             .center()
             .radius(kit.radius.md)
             .border(1.0, kit.c.border_strong)

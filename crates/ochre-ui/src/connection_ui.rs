@@ -129,6 +129,67 @@ fn page_band(
     );
 }
 
+/// A compact window's notice, in the flow under the bar so it covers nothing: the state, how old
+/// what is on screen is, and the button that helps.
+pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
+    if !state.compact() {
+        return None;
+    }
+    let (title, detail, action) = match state.page() {
+        Some(page) => {
+            let (title, detail, action) =
+                page_words(state, page).filter(|_| state.outage_shows())?;
+            (title, detail, Some(action))
+        }
+        None => {
+            let (title, can_retry) = words(&state.client.connection())?;
+            (title, None, can_retry.then(|| t!("Reconnect")))
+        }
+    };
+    let reload = matches!(
+        state.client.connection(),
+        ConnectionState::Incompatible { .. }
+    );
+    Some(
+        row()
+            .key("connection-band")
+            .role("alert")
+            .w_full()
+            .px(12.0)
+            .py(6.0)
+            .gap(8.0)
+            .center_y()
+            .fill(kit.c.warning.bg)
+            .child(glyph(&icons::ALERT, 16.0, kit.c.warning.fg))
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .child(
+                        text(title)
+                            .font(kit.ty.small_medium)
+                            .color(kit.c.warning.fg)
+                            .wrap(),
+                    )
+                    .children(
+                        detail.map(|d| text(d).font(kit.ty.small).color(kit.c.warning.fg).wrap()),
+                    ),
+            )
+            .children(action.map(|action| {
+                Button::new(action)
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Outline)
+                    .on_press(move |state: &mut AppState| match state.page() {
+                        Some(page) if reload => page.reload(),
+                        _ => state.client.reconnect(),
+                    })
+                    .build(kit)
+                    .key("connection-reconnect")
+            })),
+    )
+}
+
 /// The whole page once the host refused this browser: nothing it showed before may stay.
 pub(crate) fn signed_out(state: &AppState, kit: &Kit) -> El {
     let _ = state;

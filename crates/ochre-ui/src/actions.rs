@@ -13,6 +13,7 @@ use rune_kit::{Button, ButtonVariant, Dialog, Kit, Placement, Switch, TextInput,
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 /// One of T3's switch rows in the action editor; dimmed and off while `enabled` is false.
@@ -548,7 +549,7 @@ pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
     let base = |key: &'static str| {
         row()
             .key(key)
-            .h(32.0)
+            .h(tap(32.0))
             .px(10.0)
             .gap(10.0)
             .center_y()
@@ -563,7 +564,7 @@ pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
             .label(label)
             .help(label)
             .focusable(true)
-            .size(32.0, 32.0)
+            .size(tap(32.0), tap(32.0))
             .center()
             .radius(8.0)
             .fill(if open {
@@ -707,7 +708,7 @@ fn menu(state: &AppState, kit: &Kit) -> El {
                         .label(t!("Edit {name}", name = script.name))
                         .help(t!("Edit {name}", name = script.name))
                         .focusable(true)
-                        .size(24.0, 24.0)
+                        .size(tap(24.0), tap(24.0))
                         .center()
                         .radius(kit.radius.sm)
                         .hover(kit.c.hover)
@@ -822,7 +823,7 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .label(t!("Choose icon"))
         .help(t!("Choose icon"))
         .focusable(true)
-        .size(36.0, 36.0)
+        .size(tap(36.0), tap(36.0))
         .center()
         .radius(kit.radius.md)
         .border(1.0, kit.c.border_muted)
@@ -874,7 +875,7 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                         .label(kind.label())
                         .focusable(true)
                         .grow(1.0)
-                        .h(32.0)
+                        .h(tap(32.0))
                         .px(8.0)
                         .gap(6.0)
                         .center_y()

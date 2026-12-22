@@ -15,6 +15,7 @@ use rune_kit::{
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::pr_detail::DetailView;
 use crate::view::glyph;
 
@@ -707,7 +708,7 @@ fn comments_section(
                 .role("button")
                 .label(t!("Filter comments"))
                 .focusable(true)
-                .h(24.0)
+                .h(tap(24.0))
                 .px(6.0)
                 .gap(4.0)
                 .center_y()
@@ -773,7 +774,7 @@ fn comments_section(
             t!("Show oldest comments first")
         })
         .focusable(true)
-        .h(24.0)
+        .h(tap(24.0))
         .px(6.0)
         .gap(4.0)
         .center_y()

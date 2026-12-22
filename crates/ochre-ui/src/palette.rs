@@ -9,6 +9,7 @@ use rune::{Color, El, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea};
 
 use crate::app::AppState;
+use crate::layout::tap;
 use crate::view::{non_empty_title, project_chip};
 use crate::{folders, fuzzy, icons, theme};
 
@@ -1126,7 +1127,7 @@ fn input_row(state: &AppState, kit: &Kit, input: El, trailing: Option<El>) -> El
                 "{} (Backspace)",
                 t!("Back", context = "browser navigation")
             ))
-            .size(24.0, 24.0)
+            .size(tap(24.0), tap(24.0))
             .center()
             .radius(kit.radius.md)
             .hover(kit.c.hover)
@@ -1255,7 +1256,8 @@ fn palette_row(state: &AppState, kit: &Kit, r: &Row, index: usize, active: bool)
         Glyph::Project(project) => project_chip(state, kit, project, 16.0),
         Glyph::Theme(_, _) => rune::icon(&icons::PALETTE, 16.0).color(kit.c.icon_muted),
     };
-    let trailing = match (&r.glyph, &r.shortcut) {
+    let shortcut = r.shortcut.as_ref().filter(|_| !state.touch());
+    let trailing = match (&r.glyph, shortcut) {
         (Glyph::Theme(light, dark), _) => Some(
             row()
                 .gap(3.0)
@@ -1353,7 +1355,7 @@ fn panel_frame(kit: &Kit, label: &str, input: El, list: El, footer: El) -> El {
         .key("palette-panel")
         .role("dialog")
         .label(label.to_owned())
-        .w(576.0)
+        .w(crate::layout::fit(576.0))
         .radius(kit.radius.xl)
         .fill(kit.c.surface_float)
         .border(1.0, kit.c.border_muted)
@@ -1362,7 +1364,7 @@ fn panel_frame(kit: &Kit, label: &str, input: El, list: El, footer: El) -> El {
             col()
                 .key("palette-list")
                 .w_full()
-                .max_h(380.0)
+                .max_h(crate::layout::hang_height(380.0))
                 .scroll(ScrollSpec::default())
                 .px(8.0)
                 .py(6.0)
@@ -1372,6 +1374,7 @@ fn panel_frame(kit: &Kit, label: &str, input: El, list: El, footer: El) -> El {
 }
 
 pub(crate) fn footer(kit: &Kit, hints: &[(&str, String)], trailing: Option<El>) -> El {
+    let hints = if crate::layout::narrow() { &[] } else { hints };
     let mut bar = row()
         .w_full()
         .px(14.0)
@@ -1407,7 +1410,7 @@ fn push_layers(kit: &Kit, overlays: &mut Vec<El>, panel: El) {
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
-            .pt(72.0)
+            .pt(crate::layout::hang(72.0))
             .items_center()
             .child(panel),
     );
@@ -1641,7 +1644,7 @@ fn hint(kit: &Kit, keys: &str, label: &str) -> El {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{PaletteAction, Target, View, groups, no_project_index, rows};
     use crate::app::AppState;
     use ochre_core::{PermissionMode, Project, ProjectId, ProviderKind, ThreadActivity, ThreadId};
@@ -1720,7 +1723,7 @@ mod tests {
         }
     }
 
-    fn state_with_threads() -> AppState {
+    pub(crate) fn state_with_threads() -> AppState {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()

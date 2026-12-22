@@ -14,6 +14,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, TextInpu
 use crate::app::{AppState, Incoming};
 use crate::icons;
 use crate::issue_page::Reply;
+use crate::layout::tap;
 use crate::settings_view::{plain_row, section};
 use crate::view::glyph;
 
@@ -344,7 +345,7 @@ fn tracker_row(
                     tracker = c.descriptor.display_name
                 ))
                 .focusable(true)
-                .size(28.0, 28.0)
+                .size(tap(28.0), tap(28.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
@@ -629,7 +630,7 @@ fn bindings_rows(
             ))
             .focusable(true)
             .w(input_width())
-            .h(28.0)
+            .h(tap(28.0))
             .px(10.0)
             .gap(6.0)
             .center_y()

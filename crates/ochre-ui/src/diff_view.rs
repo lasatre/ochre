@@ -14,6 +14,7 @@ use crate::diff_sources::{
     short_timestamp,
 };
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 pub(crate) fn changed_files_card(
@@ -99,7 +100,7 @@ fn open_diff_button(turn_id: TurnId, file: Option<usize>, retry: bool, kit: &Kit
         .role("button")
         .label(&label)
         .help(&label)
-        .h(28.0)
+        .h(tap(28.0))
         .px(5.0)
         .gap(5.0)
         .center_y()
@@ -572,7 +573,7 @@ fn file_header(state: &AppState, file: usize, collapsed: bool, kit: &Kit) -> El 
                 .help(label)
                 .expanded(!collapsed)
                 .focusable(true)
-                .size(24.0, 24.0)
+                .size(tap(24.0), tap(24.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
@@ -620,7 +621,7 @@ fn file_header(state: &AppState, file: usize, collapsed: bool, kit: &Kit) -> El 
                     t!("Copy path")
                 })
                 .focusable(true)
-                .size(24.0, 24.0)
+                .size(tap(24.0), tap(24.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
@@ -701,7 +702,7 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
                 row()
                     .role("button")
                     .label(t!("Retry diff"))
-                    .h(30.0)
+                    .h(tap(30.0))
                     .px(12.0)
                     .center()
                     .radius(kit.radius.md)
@@ -746,7 +747,7 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
                         .key("diff-show-tests")
                         .role("button")
                         .label(t!("Show test files"))
-                        .h(24.0)
+                        .h(tap(24.0))
                         .px(8.0)
                         .center()
                         .radius(kit.radius.md)
@@ -763,6 +764,7 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
         _ => {
             let files = files.unwrap_or_default();
             let shown = state.diff_shown(&files);
+            let tree = state.diff_tree_open();
             let list = changes_list(state, panel, &files, &shown, kit);
             let diff = DiffView::new(
                 |state: &AppState| &state.diff_panel.as_ref().expect("mounted diff panel").view,
@@ -798,8 +800,11 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
                 .shrink()
                 .min_h(0.0)
                 .min_w(0.0)
-                .child(col().grow(1.0).shrink().min_w(0.0).min_h(0.0).child(diff))
-                .children(state.settings.diffs.file_tree.then_some(list))
+                .children(
+                    (!state.compact() || !tree)
+                        .then(|| col().grow(1.0).shrink().min_w(0.0).min_h(0.0).child(diff)),
+                )
+                .children(tree.then(|| if state.compact() { list.w_full() } else { list }))
         }
     };
 
@@ -930,7 +935,7 @@ fn panel_header(
             .help(label)
             .checked(pressed)
             .focusable(true)
-            .h(24.0)
+            .h(tap(24.0))
             .px(10.0)
             .center()
             .radius(kit.radius.md)
@@ -951,7 +956,7 @@ fn panel_header(
             ))
     };
     right = right
-        .child(
+        .children((!state.compact()).then(|| {
             row()
                 .key("diff-layout")
                 .role("radiogroup")
@@ -971,8 +976,8 @@ fn panel_header(
                     &icons::COLUMNS_2,
                     &t!("Split diff view"),
                     DiffLayout::Split,
-                )),
-        )
+                ))
+        }))
         .child(tool(
             "diff-wrap",
             &icons::TEXT_WRAP,
@@ -1017,7 +1022,7 @@ fn panel_header(
         ));
     }
     if files.is_some_and(|files| !files.is_empty()) {
-        let open = state.settings.diffs.file_tree;
+        let open = state.diff_tree_open();
         right = right.child(tool(
             "diff-file-tree",
             &icons::FOLDER_TREE,
@@ -1032,13 +1037,15 @@ fn panel_header(
         ));
     }
 
-    row()
-        .w_full()
-        .h(40.0)
-        .pl(16.0)
-        .pr(8.0)
-        .gap(12.0)
-        .center_y()
+    let bar = row().w_full();
+    let bar = if state.compact() {
+        // The two halves stand under each other when they do not fit beside each other.
+        left = row().w_full().child(left);
+        bar.flex_wrap().py(4.0).pl(8.0).pr(4.0).gap(4.0)
+    } else {
+        bar.h(40.0).pl(16.0).pr(8.0).gap(12.0)
+    };
+    bar.center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
         .child(left)
         .child(right)
@@ -1065,7 +1072,7 @@ fn tool(
         .label(label)
         .help(label)
         .focusable(true)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(kit.radius.md)
         .fill(if pressed {
@@ -1093,7 +1100,7 @@ fn menu_trigger(key: &'static str, label: String, a11y: String, secondary: bool,
         .role("button")
         .label(a11y)
         .focusable(true)
-        .h(24.0)
+        .h(tap(24.0))
         .px(7.0)
         .gap(6.0)
         .center_y()

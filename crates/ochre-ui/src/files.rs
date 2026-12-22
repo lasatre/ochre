@@ -16,6 +16,7 @@ use rune_kit::{
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::{MouseDrag as _, tap};
 use crate::view::glyph;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -337,6 +338,11 @@ impl AppState {
 
     /// Shows a tab, adding it after the active one when it is new.
     pub(crate) fn show_tab(&mut self, tab: Tab) {
+        if self.compact() {
+            // One screen at a time: the tab comes to the front of what it was opened from.
+            self.details_popover = false;
+            self.terminal_open &= tab == Tab::Terminal;
+        }
         self.surfaces_open = false;
         self.files.add_menu = false;
         self.files.hidden = false;
@@ -912,7 +918,9 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
     for (index, tab) in state.files.tabs.iter().enumerate() {
         let id = tab.id();
         let active = index == state.files.active;
-        let hovered = state.files.hover.as_deref() == Some(id.as_str());
+        // A finger cannot hover: the open tab always shows its close button.
+        let hovered =
+            state.files.hover.as_deref() == Some(id.as_str()) || (state.touch() && active);
         let mut title = tab.title();
         let mut dot = None;
         if let Tab::Side(side) = tab {
@@ -958,7 +966,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                 })
                 .checked(active)
                 .focusable(true)
-                .h(24.0)
+                .h(tap(24.0))
                 .max_w(144.0)
                 .shrink()
                 .min_w(96.0)
@@ -996,7 +1004,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                     state.tab_menu(index, press, tx)
                 })
                 // Drag a tab sideways to move it; T3's tabs reorder by drag.
-                .on_drag(
+                .on_mouse_drag(
                     move |state: &mut AppState, drag: &mut rune::Drag, _tx: &mut Tx| {
                         if drag.phase == rune::Phase::Up && !drag.cancelled() {
                             let steps = (drag.dx / TAB_STEP).round() as isize;
@@ -1136,21 +1144,22 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                 state.files.hover = None;
             }
         })
+        .children(state.compact().then(|| crate::compact::back(kit)))
         .child(strip)
-        .child(maximize_button(state, kit))
-        .child(
+        .children((!state.compact()).then(|| maximize_button(state, kit)))
+        .children((!state.compact()).then(|| {
             el().key("right-panel-close")
                 .role("button")
                 .label(t!("Close panel"))
                 .help(t!("Close panel"))
                 .focusable(true)
-                .size(28.0, 28.0)
+                .size(tap(28.0), tap(28.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
                 .on_press(|state: &mut AppState| state.hide_right_panel())
-                .child(glyph(&icons::CLOSE, 14.0, kit.c.icon_muted)),
-        );
+                .child(glyph(&icons::CLOSE, 14.0, kit.c.icon_muted))
+        }));
     let body = match state.active_tab() {
         Some(Tab::Diff) => crate::diff_view::diff_panel(state, kit, overlays),
         Some(Tab::Files) => files_surface(state, kit),
@@ -1164,6 +1173,16 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         Some(Tab::Subagents) => crate::relationships_ui::subagents_surface(state, kit),
         None => el(),
     };
+    if state.compact() {
+        return col()
+            .key("right-panel")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .fill(kit.c.bg_base)
+            .child(header.h(52.0))
+            .child(col().w_full().grow(1.0).shrink().min_h(0.0).child(body));
+    }
     let wide = state.right_panel_maximized();
     // T3 shows the panel as a sheet over the chat below 980 px (`RightPanelSheet`).
     let window = state.browser.window_size()[0];
@@ -1216,7 +1235,7 @@ fn maximize_button(state: &AppState, kit: &Kit) -> El {
         .help(help)
         .checked(maximized)
         .focusable(true)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(kit.radius.md)
         .hover(kit.c.hover)
@@ -1294,7 +1313,7 @@ fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 .label(t!("Add panel surface"))
                 .help(t!("Add panel surface"))
                 .focusable(true)
-                .size(24.0, 24.0)
+                .size(tap(24.0), tap(24.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
@@ -1468,7 +1487,7 @@ fn action(
         .label(label.clone())
         .help(label)
         .focusable(true)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(kit.radius.md)
         .hover(kit.c.hover)
@@ -1583,6 +1602,7 @@ fn tree_view(state: &AppState, kit: &Kit) -> El {
                 _ => item,
             }
         })
+        .style(crate::layout::tree_style(kit))
         .scroll_bar(true)
         .on_menu(|state: &mut AppState, id: &str, press, tx: &mut Tx| {
             state.tree_menu(id, press, tx)
@@ -1932,7 +1952,8 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         .shrink()
         .min_h(0.0)
         .child(content)
-        .children(state.files.explorer.then(|| {
+        // A compact window's tree is the Files tab, a step back.
+        .children((state.files.explorer && !state.compact()).then(|| {
             col()
                 .key("file-explorer")
                 .w(state.panel_width(crate::resize::Panel::Explorer))

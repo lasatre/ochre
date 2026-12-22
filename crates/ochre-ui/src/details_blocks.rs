@@ -9,6 +9,7 @@ use rune_kit::{Kit, Switch};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::relationships_ui::section;
 use crate::view::glyph;
 
@@ -117,7 +118,7 @@ pub(crate) fn tasks(state: &AppState, kit: &Kit) -> Option<El> {
         .focusable(true)
         .gap(4.0)
         .px(6.0)
-        .h(24.0)
+        .h(tap(24.0))
         .center_y()
         .radius(6.0)
         .hover(kit.c.hover)
@@ -211,7 +212,7 @@ fn icon_button(
         .role("button")
         .label(label)
         .help(help)
-        .size(24.0, 24.0)
+        .size(tap(24.0), tap(24.0))
         .center()
         .radius(6.0)
         .child(glyph(icon, 14.0, kit.c.text_muted));

@@ -287,6 +287,17 @@ impl Browser {
         });
     }
 
+    /// Whether the frame drew a dialog, menu or picker: something Back closes first. Toasts and
+    /// hover cards go by themselves, and the panel is a screen of its own.
+    pub(crate) fn shows_overlay(&self) -> bool {
+        self.overlay_entries.borrow().iter().any(|e| {
+            !matches!(
+                e.id.as_str(),
+                "toasts" | "git-hover-cards" | "right-panel" | "crate::details_layout::popover"
+            )
+        })
+    }
+
     /// Forgets the rects of overlays that are gone.
     fn prune_overlay_rects(&self) {
         let entries = self.overlay_entries.borrow();

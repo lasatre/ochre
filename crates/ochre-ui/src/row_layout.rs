@@ -11,6 +11,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 
 pub(crate) const LINES: [(&str, Msg); 4] = [
     ("top", msg!("Top", context = "sidebar row line")),
@@ -436,7 +437,7 @@ pub(crate) fn settings_control(state: &AppState, kit: &Kit) -> El {
                 .label(t!("Reset sidebar thread rows to default"))
                 .help(t!("Reset to default"))
                 .focusable(true)
-                .size(24.0, 24.0)
+                .size(tap(24.0), tap(24.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
@@ -469,7 +470,7 @@ fn chip(state: &AppState, kit: &Kit, line: usize, index: usize, e: &Entry) -> El
         .label(t!("Move {item}", item = name.clone()))
         .help(name.clone())
         .focusable(true)
-        .h(28.0)
+        .h(tap(28.0))
         .px(8.0)
         .gap(6.0)
         .center_y()
@@ -546,7 +547,7 @@ fn chip(state: &AppState, kit: &Kit, line: usize, index: usize, e: &Entry) -> El
             .role("button")
             .label(t!("Show {item} as", item = name.clone()))
             .focusable(true)
-            .h(28.0)
+            .h(tap(28.0))
             .w(22.0)
             .center()
             .radius(kit.radius.md)
@@ -626,7 +627,7 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .label(label.clone())
             .focusable(true)
             .grow(1.0)
-            .h(40.0)
+            .h(tap(40.0))
             .px(12.0)
             .center_y()
             .radius(kit.radius.lg)

@@ -12,6 +12,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 
 /// T3's `max-w-6xl` page less its side padding.
 pub(crate) const PAGE_WIDTH: f32 = 1104.0;
@@ -261,7 +262,7 @@ pub(crate) fn header_icon(
         .role("button")
         .label(label.to_owned())
         .help(label.to_owned())
-        .size(24.0, 24.0)
+        .size(tap(24.0), tap(24.0))
         .center()
         .radius(kit.radius.sm)
         .focusable(true)

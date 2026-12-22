@@ -34,6 +34,7 @@ mod client_calls;
 mod clock;
 mod code_block;
 mod commands;
+mod compact;
 mod composer;
 mod composer_extras;
 mod composer_memory;
@@ -70,6 +71,7 @@ mod issue_settings;
 mod keybindings_ui;
 mod keys;
 mod labels;
+mod layout;
 mod licenses_ui;
 
 mod cli_path;
@@ -153,6 +155,7 @@ mod snap_shot_ui;
 mod snooze_ui;
 mod status_icon;
 mod stream_filter;
+mod terminal_keys;
 mod terminal_links;
 
 mod source_hosts_ui;

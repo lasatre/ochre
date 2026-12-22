@@ -15,6 +15,7 @@ use crate::app::{AppState, Incoming};
 use crate::attachments::Pending;
 use crate::files::Tab;
 use crate::icons;
+use crate::layout::tap;
 use crate::view::{glyph, non_empty_title};
 
 pub(crate) const DEFAULT_TITLE: Msg = msg!("Side chat");
@@ -949,7 +950,7 @@ pub(crate) fn pane(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
         el().role("button")
             .label(label.clone())
             .help(label)
-            .size(24.0, 24.0)
+            .size(tap(24.0), tap(24.0))
             .center()
             .radius(kit.radius.md)
             .focusable(true)

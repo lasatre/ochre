@@ -10,6 +10,7 @@ use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app::AppState;
+use crate::layout::tap;
 
 /// This computer's time zone, in which a usage window's days are cut.
 pub(crate) struct LocalZone;
@@ -272,7 +273,7 @@ fn limits_card(
         .expanded(open)
         .focusable(true)
         .w_full()
-        .h(28.0)
+        .h(tap(28.0))
         .px(10.0)
         .gap(8.0)
         .center_y()
@@ -392,7 +393,7 @@ fn limit_pill(
         .grow(1.0)
         .w(0.0)
         .min_w(0.0)
-        .h(32.0)
+        .h(tap(32.0))
         .px(8.0)
         .gap(4.0)
         .center_y()

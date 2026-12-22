@@ -12,6 +12,7 @@ use rune_kit::Kit;
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 /// T3's `ANCHORED_COPY_TOAST_TIMEOUT_MS`: how long a copy button shows its check mark.
@@ -117,7 +118,7 @@ pub(crate) fn copy_button(
         .role("button")
         .label(label.clone())
         .help(label)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(kit.radius.md)
         .focusable(true)
@@ -148,7 +149,7 @@ pub(crate) fn fork_button(state: &AppState, item_id: &ItemId, turn_id: &TurnId, 
         .role("button")
         .label(label.clone())
         .help(label)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(kit.radius.md)
         .focusable(true)
@@ -170,7 +171,7 @@ fn reply_button(item_id: &ItemId, kit: &Kit) -> El {
         .role("button")
         .label(label.clone())
         .help(label)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(kit.radius.md)
         .focusable(true)
@@ -185,7 +186,7 @@ pub(crate) fn assistant_meta(buttons: Vec<El>, time: El) -> El {
         .h(28.0)
         .center_y()
         .gap(2.0)
-        .group_opacity(0.0, 1.0)
+        .group_opacity(crate::layout::at_rest(), 1.0)
         .children(buttons)
         .child(time)
 }
@@ -348,7 +349,7 @@ pub(crate) fn reply_banner(state: &AppState, kit: &Kit) -> Option<El> {
                     .role("button")
                     .label(t!("Cancel reply"))
                     .help(t!("Cancel reply"))
-                    .size(24.0, 24.0)
+                    .size(tap(24.0), tap(24.0))
                     .center()
                     .radius(kit.radius.sm)
                     .focusable(true)
@@ -587,7 +588,7 @@ pub(crate) fn scroll_to_end(state: &AppState, key: &str, kit: &Kit) -> El {
                 .role("button")
                 .label(jsx!("Scroll to end"))
                 .focusable(true)
-                .h(28.0)
+                .h(tap(28.0))
                 .px(10.0)
                 .gap(6.0)
                 .center_y()

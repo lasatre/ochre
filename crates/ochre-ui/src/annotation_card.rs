@@ -166,7 +166,7 @@ fn card(
     col()
         .key(format!("annotation-card-{}", record.context_id))
         .w_fit()
-        .w(380.0)
+        .w(crate::layout::fit(380.0))
         .max_w(380.0)
         .shrink()
         .radius(10.0)

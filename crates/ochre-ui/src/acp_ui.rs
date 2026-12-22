@@ -11,6 +11,7 @@ use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Switch, TextInput};
 
 use crate::app::AppState;
+use crate::layout::tap;
 
 /// The Add provider dialog (T3's `AddProviderInstanceDialog` with its registry search step).
 #[derive(Default)]
@@ -764,7 +765,7 @@ pub(crate) fn sessions_rows(state: &AppState, kit: &Kit, agent: &AcpAgent) -> Ve
         .role("button")
         .label(t!("Project for ACP sessions"))
         .focusable(true)
-        .h(28.0)
+        .h(tap(28.0))
         .px(8.0)
         .gap(6.0)
         .center_y()

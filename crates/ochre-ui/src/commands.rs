@@ -10,6 +10,7 @@ use rune::{El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app::AppState;
+use crate::layout::tap;
 use crate::platform::Platform;
 use crate::view::glyph;
 
@@ -309,7 +310,7 @@ pub(crate) fn menu(
                 .role("option")
                 .label(entry.name.clone())
                 .w_full()
-                .h(28.0)
+                .h(tap(28.0))
                 .px(8.0)
                 .gap(8.0)
                 .center_y()

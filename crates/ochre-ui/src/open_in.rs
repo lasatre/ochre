@@ -13,6 +13,7 @@ use rune_kit::Kit;
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 /// An editor's name in the UI: the host's own, since the editor opens on the host.
@@ -177,6 +178,10 @@ fn choose_menu(
 /// the details card while the thread has a folder.
 pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
     state.thread.as_ref()?;
+    // The host's programs open on the host's screen, not where a page is read.
+    if !state.platform.capabilities().reveal_path {
+        return None;
+    }
     let folder = state.workspace_root();
     let (available, preferred) = state.editor_choices();
     let name = match &preferred {
@@ -187,7 +192,7 @@ pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
     let base = |key: &'static str| {
         row()
             .key(key)
-            .h(32.0)
+            .h(tap(32.0))
             .px(10.0)
             .gap(10.0)
             .center_y()
@@ -224,7 +229,7 @@ pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
         .label(chooser.clone())
         .help(chooser)
         .focusable(true)
-        .size(32.0, 32.0)
+        .size(tap(32.0), tap(32.0))
         .center()
         .radius(8.0)
         .hover(kit.c.text_base.alpha(0.08))
@@ -259,7 +264,7 @@ pub(crate) fn file_picker(state: &AppState, kit: &Kit, absolute: PathBuf) -> El 
         .label(tip.clone())
         .help(tip)
         .focusable(true)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(kit.radius.md)
         .hover(kit.c.hover)

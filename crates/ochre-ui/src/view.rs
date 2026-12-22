@@ -16,6 +16,7 @@ use rune_kit::{
 
 use crate::app::AppState;
 use crate::composer::{Pane, act, act_key, act_tx};
+use crate::layout::{tap, touch_or};
 use crate::{diff_view, icons, terminal_view, theme};
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -63,8 +64,13 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     state
         .browser
         .begin_frame(cx.layout("app-root").map_or([0.0, 0.0], |r| [r[2], r[3]]));
+    state.measure(cx);
+    let compact = state.compact();
     crate::theme_editor::sync_preview(state);
-    let look = theme::look(&state.settings.appearance, cx.system_dark());
+    let mut look = theme::look(&state.settings.appearance, cx.system_dark());
+    if state.touch() {
+        theme::for_touch(&mut look.kit, &state.settings.appearance);
+    }
     let kit = look.kit.clone();
     if state.signed_out() {
         return crate::connection_ui::signed_out(state, &kit);
@@ -97,15 +103,19 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 state.paste_terminal(source);
             }
         })
-        .children((!state.sidebar_hidden && !welcome_shown).then(|| {
-            crate::appearance_ui::panel_motion(
-                crate::sidebar::sidebar(state, &look),
-                state,
-                rune::Edge::Leading,
-            )
-        }));
+        .children(
+            (!compact && !state.sidebar_hidden && !welcome_shown).then(|| {
+                crate::appearance_ui::panel_motion(
+                    crate::sidebar::sidebar(state, &look),
+                    state,
+                    rune::Edge::Leading,
+                )
+            }),
+        );
     let mut overlays = Vec::new();
-    root = if state.usage_page.open {
+    root = if compact && !welcome_shown {
+        root.child(crate::compact::screen(state, &look, &mut overlays))
+    } else if state.usage_page.open {
         root.child(crate::usage_page::page(state, &kit, &mut overlays))
     } else if state.pr.open {
         root.child(crate::pr_page::page(state, &kit, &mut overlays))
@@ -132,6 +142,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         && !state.issues.open
         && !state.workflows.open
         && !welcome_shown
+        && !compact
     {
         if state.right_panel_open() {
             let from = overlays.len();
@@ -518,7 +529,10 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             .browser
             .track(&mut overlays, from, "crate::recent_threads::overlay", true);
     }
-    crate::connection_ui::band(state, &kit, &mut overlays);
+    state.note_overlay(state.browser.shows_overlay());
+    if !compact {
+        crate::connection_ui::band(state, &kit, &mut overlays);
+    }
     // A web view is a native window above this surface: it steps aside for what overlaps it.
     state.browser_sync_visibility();
     state.html_dialog_sync_visibility();
@@ -556,22 +570,22 @@ fn thread_tool(
             "{label}: send the first message to start the thread",
             label = label
         ))
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .opacity(0.4)
         .child(glyph(icon, 15.0, kit.c.icon_muted))
 }
 
 /// T3's empty right panel: "Open a surface", one row per surface Ochre has.
-fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
+pub(crate) fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let has_thread = state.thread.is_some();
     let surface = |icon: &'static Icon, id: &str, label: String, key: char, extra: Option<El>| {
         let mut row_el = row()
             .key(format!("surface-{id}"))
             .role("button")
             .label(label.clone())
-            .w(240.0)
-            .h(30.0)
+            .w(if state.compact() { 300.0 } else { 240.0 })
+            .h(tap(30.0))
             .px(10.0)
             .gap(10.0)
             .center_y()
@@ -580,14 +594,14 @@ fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
             .child(text(label).font(kit.ty.ui_medium).color(kit.c.text_base))
             .child(el().grow(1.0))
             .children(extra)
-            .child(
+            .children((!state.touch()).then(|| {
                 text(key.to_string())
                     .font(kit.ty.small)
                     .color(kit.c.text_faint)
                     .px(5.0)
                     .radius(kit.radius.sm)
-                    .fill(kit.c.text_base.alpha(0.06)),
-            );
+                    .fill(kit.c.text_base.alpha(0.06))
+            }));
         if has_thread {
             row_el = row_el.focusable(true).hover(kit.c.hover);
         } else {
@@ -597,12 +611,16 @@ fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         }
         row_el
     };
-    let mut list = col().gap(2.0).items_center().child(
-        text(t!("Open a surface"))
-            .font(kit.ty.ui_medium)
-            .color(kit.c.text_base)
-            .pb(8.0),
-    );
+    // A compact window's bar says it.
+    let mut list = col()
+        .gap(2.0)
+        .items_center()
+        .children((!state.compact()).then(|| {
+            text(t!("Open a surface"))
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base)
+                .pb(8.0)
+        }));
     // T3 shows a chevron on the Browser row when there is more than one profile to open it in.
     let profiles = state.browser_profiles();
     let chevron = (has_thread && profiles.len() > 1).then(|| {
@@ -614,7 +632,7 @@ fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                     .label(t!("Open browser in a profile"))
                     .help(t!("Open browser in a profile"))
                     .focusable(true)
-                    .size(22.0, 22.0)
+                    .size(tap(22.0), tap(22.0))
                     .center()
                     .radius(kit.radius.sm)
                     .hover(kit.c.hover)
@@ -702,10 +720,13 @@ fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
             .child(subagents)
             .child(side);
     }
-    col()
-        .key("surface-launcher")
-        .w(420.0)
-        .h_full()
+    let launcher = col().key("surface-launcher");
+    let launcher = if state.compact() {
+        launcher.w_full().grow(1.0)
+    } else {
+        launcher.w(420.0).h_full()
+    };
+    launcher
         .center()
         .fill(kit.c.bg_base)
         .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
@@ -755,7 +776,7 @@ pub(crate) fn icon_action_tx(
     el().role("button")
         .label(label.clone())
         .help(label)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(kit.radius.md)
         .focusable(true)
@@ -841,7 +862,7 @@ pub(crate) fn project_chip(state: &AppState, kit: &Kit, project: &Project, size:
     crate::projects::project_icon(state, kit, project, size)
 }
 
-fn main_area(state: &AppState, kit: &Kit) -> El {
+pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
     if state.projects.is_empty() && state.thread.is_none() && state.draft_project.is_none() {
         return crate::welcome::no_projects_hero(state, kit);
     }
@@ -865,6 +886,16 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
             .unwrap_or_else(|| t!("No active thread"))
     };
     let header_project = project.or(draft_project);
+    let compact_header = state.compact().then(|| {
+        let project = header_project.map(|p| {
+            if state.is_scratch(&p.id) {
+                crate::scratch_ui::no_project_label()
+            } else {
+                p.name.clone()
+            }
+        });
+        crate::compact::thread_bar(state, kit, title.clone(), project)
+    });
     let mut header = row()
         .w_full()
         .h(44.0)
@@ -1000,7 +1031,8 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
                 tx.live_only();
             }
         })
-        .child(header)
+        .child(compact_header.unwrap_or(header))
+        .children(crate::connection_ui::strip(state, kit))
         .child(body);
     if state.details_shown()
         && state.details_inline()
@@ -1030,7 +1062,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         // T3's `absolute top-3 right-3`, under the header.
         main = main.child(
             row()
-                .absolute(0.0, 56.0)
+                .absolute(0.0, if state.compact() { 64.0 } else { 56.0 })
                 .w_full()
                 .pr(12.0)
                 .child(el().grow(1.0))
@@ -1428,7 +1460,7 @@ pub(crate) fn timeline_in(
             );
     }
     // T3's minimap, beside the main timeline only.
-    let minimap = (!embedded)
+    let minimap = (!embedded && !state.compact())
         .then(|| Rc::new(minimap_items(&rows, thread)))
         .filter(|items| items.len() >= crate::timeline_minimap::MIN_ITEMS);
     let rows = Rc::new(rows);
@@ -1440,8 +1472,8 @@ pub(crate) fn timeline_in(
     };
     let list_kit = kit.clone();
     let rect_key = key.to_owned();
-    let (side_pad, inset) = if embedded {
-        (12.0, 0.0)
+    let (side_pad, inset) = if embedded || state.compact() {
+        (if embedded { 12.0 } else { 8.0 }, 0.0)
     } else {
         (24.0, state.details_lane_inset(chat_width(state)))
     };
@@ -2100,7 +2132,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                         .px(4.0)
                         .center_y()
                         .gap(2.0)
-                        .group_opacity(0.0, 1.0)
+                        .group_opacity(crate::layout::at_rest(), 1.0)
                         .child(crate::usage::message_time(item.created_at, kit).mr(6.0))
                         .children(state.can_rollback(&turn_id).then(|| {
                             icon_action(&icons::PENCIL, t!("Edit from here"), kit, move |state| {
@@ -3314,7 +3346,7 @@ pub(crate) fn render_questions(
                 .label(t!("Dismiss question without answering"))
                 .help(t!("Dismiss question without answering"))
                 .focusable(true)
-                .size(24.0, 24.0)
+                .size(tap(24.0), tap(24.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
@@ -3412,7 +3444,7 @@ pub(crate) fn render_questions(
             })
             .child(mark)
             .child(words);
-        if index < 9 {
+        if index < 9 && !state.touch() {
             line = line.child(
                 el().px(5.0)
                     .py(1.0)
@@ -3534,6 +3566,34 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, offline: bool, 
     let details_id = format!("approval-details-{}", request.id);
     let toggle_id = details_id.clone();
     let summary = input.to_string();
+    let deny = Button::new(jsx!("Deny"))
+        .control_size(ControlSize::Small)
+        .disabled(offline)
+        .variant(ButtonVariant::Outline)
+        .on_press(move |state: &mut AppState| {
+            state.respond(deny_id.clone(), RequestDecision::Deny { message: None });
+        })
+        .build(kit);
+    let allow = Button::new(jsx!("Allow", context = "verb, grant a permission"))
+        .control_size(ControlSize::Small)
+        .disabled(offline)
+        .variant(ButtonVariant::Submit)
+        .on_press(move |state: &mut AppState| {
+            state.respond(allow_id.clone(), RequestDecision::Allow)
+        })
+        .build(kit)
+        .key("request-allow");
+    // A phone's answer buttons span the card's foot, where the thumb is.
+    let (beside, below) = if crate::layout::narrow() {
+        let foot = row()
+            .w_full()
+            .gap(8.0)
+            .child(deny.key("request-deny").grow(1.0).w(0.0).h(tap(32.0)))
+            .child(allow.grow(1.0).w(0.0).h(tap(32.0)));
+        (None, Some(foot))
+    } else {
+        (Some([deny, allow]), None)
+    };
     col()
         .key(format!("approval-{}", request.id))
         .w_full()
@@ -3558,27 +3618,7 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, offline: bool, 
                         .min_w(0.0)
                         .truncate(),
                 )
-                .child(
-                    Button::new(jsx!("Deny"))
-                        .control_size(ControlSize::Small)
-                        .disabled(offline)
-                        .variant(ButtonVariant::Outline)
-                        .on_press(move |state: &mut AppState| {
-                            state.respond(deny_id.clone(), RequestDecision::Deny { message: None });
-                        })
-                        .build(kit),
-                )
-                .child(
-                    Button::new(jsx!("Allow", context = "verb, grant a permission"))
-                        .control_size(ControlSize::Small)
-                        .disabled(offline)
-                        .variant(ButtonVariant::Submit)
-                        .on_press(move |state: &mut AppState| {
-                            state.respond(allow_id.clone(), RequestDecision::Allow)
-                        })
-                        .build(kit)
-                        .key("request-allow"),
-                )
+                .children(beside.into_iter().flatten())
                 .children(session_grant.then(|| {
                     // T3's "More approval options" menu; Ochre has no separate Cancel decision.
                     icon_action_tx(
@@ -3610,7 +3650,7 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, offline: bool, 
         .child(
             row()
                 .w_full()
-                .h(20.0)
+                .h(touch_or(20.0, 32.0))
                 .gap(5.0)
                 .center_y()
                 .radius(kit.radius.sm)
@@ -3646,6 +3686,7 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, offline: bool, 
                 ),
         )
         .children(expanded.then(|| code_block(&pretty_json(input), kit)))
+        .children(below)
 }
 
 /// T3's `ChatComposer` for `pane`: the main thread's, or a side chat's in its pane (the embedded
@@ -3869,7 +3910,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 el().role("button")
                     .label(label.clone())
                     .help(label)
-                    .size(22.0, 22.0)
+                    .size(tap(22.0), tap(22.0))
                     .center()
                     .radius(kit.radius.sm)
                     .hover(kit.c.hover)
@@ -3913,7 +3954,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                             .label(jsx!("Send now"))
                             .help(send_help)
                             .focusable(true)
-                            .h(22.0)
+                            .h(tap(22.0))
                             .px(6.0)
                             .gap(4.0)
                             .center_y()
@@ -4107,7 +4148,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             .role("button")
             .label(t!("Use suggested prompt"))
             .help(t!("Use suggested prompt"))
-            .h(24.0)
+            .h(tap(24.0))
             .center_y()
             .on_press(act(&tab_pane, |state: &mut AppState| {
                 state.accept_suggestion();
@@ -4252,6 +4293,28 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         // The side pane has no branch toolbar and sits in the panel's own gutter.
         return col().w_full().px(12.0).pt(4.0).pb(12.0).child(panel);
     }
+    if state.compact() {
+        // Typing needs the room the branch and workspace pickers take.
+        let layout = state.phone.layout.get();
+        let typing = layout.keyboard;
+        // Cards over the field scroll when the keyboard leaves them no room; the field stays.
+        let room = layout.height - layout.insets[0] - layout.insets[2] - crate::compact::BAR;
+        return col()
+            .key("compact-composer")
+            .w_full()
+            .max_h(room.max(120.0))
+            .scroll(ScrollSpec::stick_bottom())
+            .px(8.0)
+            .pt(4.0)
+            .pb(8.0)
+            .child(
+                panel.children(
+                    (!typing)
+                        .then(|| crate::branches::strip(state, kit))
+                        .flatten(),
+                ),
+            );
+    }
     let panel = panel.children(crate::branches::strip(state, kit));
     col()
         .w_full()
@@ -4371,7 +4434,7 @@ fn stash_badge(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 t!("Stash", context = "noun, saved prompts set aside for later")
             ))
             .focusable(true)
-            .h(24.0)
+            .h(tap(24.0))
             .px(8.0)
             .gap(5.0)
             .center_y()
@@ -4429,7 +4492,7 @@ fn stash_menu(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 .label(crate::composer_memory::snippet(&entry.prompt))
                 .focusable(true)
                 .w_full()
-                .h(30.0)
+                .h(tap(30.0))
                 .px(8.0)
                 .gap(8.0)
                 .center_y()
@@ -4521,9 +4584,9 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         el().role("button")
             .label(label)
             .help(help)
-            .size(32.0, 32.0)
+            .size(tap(32.0), tap(32.0))
             .center()
-            .radius(16.0)
+            .radius(tap(32.0) / 2.0)
             .fill(kit.c.bg_accent)
             .focusable(true)
             .child(glyph(icon, 15.0, kit.c.submit_icon))
@@ -4562,10 +4625,10 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             .label(t!("Compact and send"))
             .help(t!("Summarize the history, then send"))
             .focusable(true)
-            .h(32.0)
+            .h(tap(32.0))
             .px(14.0)
             .center_y()
-            .radius(16.0)
+            .radius(tap(32.0) / 2.0)
             .fill(kit.c.bg_accent)
             .on_press(act(pane, |state: &mut AppState| state.send_composer()))
             .child(
@@ -4598,9 +4661,9 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 t!("Stop generation")
             })
             .help(help)
-            .size(32.0, 32.0)
+            .size(tap(32.0), tap(32.0))
             .center()
-            .radius(16.0)
+            .radius(tap(32.0) / 2.0)
             .fill(kit.c.danger.fg)
             .key(state.ckey("composer-stop"))
             .child(glyph(&icons::STOP, 12.0, Color::WHITE));
@@ -4624,10 +4687,10 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 t!("Implement")
             })
             .focusable(true)
-            .h(32.0)
+            .h(tap(32.0))
             .px(16.0)
             .center_y()
-            .radius(16.0)
+            .radius(tap(32.0) / 2.0)
             .fill(kit.c.bg_accent)
             .on_press(act(pane, move |state: &mut AppState| {
                 if refine {
@@ -4659,9 +4722,9 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         } else {
             t!("Send message")
         })
-        .size(32.0, 32.0)
+        .size(tap(32.0), tap(32.0))
         .center()
-        .radius(16.0)
+        .radius(tap(32.0) / 2.0)
         .fill(if enabled {
             kit.c.bg_accent
         } else {

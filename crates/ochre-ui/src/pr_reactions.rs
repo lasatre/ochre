@@ -11,6 +11,7 @@ use rune_kit::{Kit, Menu, MenuItem};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::pr_detail::DetailView;
 use crate::pr_page::Reply;
 use crate::view::glyph;
@@ -291,7 +292,7 @@ pub(crate) fn pills(p: &Pills<'_>, picker: Option<&mut Vec<El>>, kit: &Kit) -> O
                 ))
                 .help(tooltip(reaction))
                 .focusable(true)
-                .h(24.0)
+                .h(tap(24.0))
                 .px(8.0)
                 .gap(4.0)
                 .center_y()
@@ -329,7 +330,7 @@ pub(crate) fn pills(p: &Pills<'_>, picker: Option<&mut Vec<El>>, kit: &Kit) -> O
                     .label(t!("Add a reaction"))
                     .help(t!("Add a reaction"))
                     .focusable(true)
-                    .h(24.0)
+                    .h(tap(24.0))
                     .px(6.0)
                     .center()
                     .radius(12.0)

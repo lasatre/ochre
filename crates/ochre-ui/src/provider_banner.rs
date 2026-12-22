@@ -8,6 +8,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 /// What the banner needs of a provider's status.
@@ -141,7 +142,7 @@ pub(crate) fn banner(state: &AppState, kit: &Kit) -> Option<rune::El> {
                     .role("button")
                     .label(dismiss_label.clone())
                     .help(dismiss_label)
-                    .size(24.0, 24.0)
+                    .size(tap(24.0), tap(24.0))
                     .center()
                     .radius(kit.radius.sm)
                     .focusable(true)

@@ -10,6 +10,7 @@ use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit, TextInput};
 
 use crate::app::AppState;
+use crate::layout::tap;
 
 /// The permissions a link can carry, in the order the dialog lists them.
 const CHOICES: [Scope; 4] = [Scope::Read, Scope::Operate, Scope::Files, Scope::Admin];
@@ -136,7 +137,12 @@ fn base_url(state: &AppState) -> Option<String> {
 
 pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
     let list = state.access.data.list.clone();
-    let network = crate::network_ui::rows(state, kit);
+    // How the host is reached is set on the host.
+    let network = if state.page().is_some() {
+        Vec::new()
+    } else {
+        crate::network_ui::rows(state, kit)
+    };
 
     let mut rows = vec![
         row()
@@ -537,7 +543,7 @@ fn link_dialog(created: &Created, kit: &Kit, overlays: &mut Vec<El>) {
                         .label(choice.label.clone())
                         .focusable(true)
                         .w_full()
-                        .min_h(36.0)
+                        .min_h(tap(36.0))
                         .px(8.0)
                         .gap(10.0)
                         .center_y()

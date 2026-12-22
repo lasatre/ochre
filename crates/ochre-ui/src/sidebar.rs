@@ -15,6 +15,7 @@ use crate::app::AppState;
 use crate::boring_sidebar::{self, Dot, Listing};
 use crate::groups_ui::Lists;
 use crate::icons;
+use crate::layout::{tap, touch_or};
 use crate::status_icon::StatusIcon;
 use crate::theme::{Look, Side};
 use crate::view::{
@@ -298,6 +299,10 @@ pub(crate) fn draggable(
     group: Option<&str>,
     look: &Look,
 ) -> El {
+    // A finger that drags a row could not scroll the list; its menu moves it instead.
+    if state.touch() {
+        return surface;
+    }
     if let Some(drag) = state.drag.as_ref().filter(|d| d.key == key) {
         let laid_out = state
             .row_rects
@@ -868,7 +873,13 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         .iter()
         .position(|r| matches!(r, SidebarRow::Section { .. }))
     {
-        let viewport = state.row_rects.get("sidebar-scroll").map_or(0.0, |r| r[3]);
+        let viewport = state.row_rects.get("sidebar-scroll").map_or(0.0, |r| {
+            if state.compact() {
+                r[3] - crate::compact::COMPOSE_ROOM
+            } else {
+                r[3]
+            }
+        });
         let used: f32 = rows.iter().map(SidebarRow::height).sum();
         if viewport > used {
             rows.insert(first_shelf, SidebarRow::Spacer(viewport - used));
@@ -924,16 +935,17 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         .on_layout(|state: &mut AppState, rect| {
             state.row_rects.insert("sidebar-scroll".into(), rect);
         })
+        .pb(if state.compact() {
+            crate::compact::COMPOSE_ROOM
+        } else {
+            0.0
+        })
         .child(list)
         .scroll_bar(kit);
 
-    let mut content = col()
-        .w(WIDTH)
-        .h_full()
-        .min_h(0.0)
-        .fill(side.bg)
-        .border_sides([0.0, 1.0, 0.0, 0.0], side.border)
+    let mut content = frame(state, look)
         .child(header(state, look))
+        .children(crate::connection_ui::strip(state, kit))
         .child(search_row(state, look));
 
     if state.projects.is_empty() {
@@ -958,7 +970,7 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     let mut content = content
         .child(viewport)
         .children(crate::pressure_notice::notice(state, look))
-        .child(footer(state, look))
+        .children((!state.compact()).then(|| footer(state, look)))
         .on_drop_files(|state: &mut AppState, paths: &[std::path::PathBuf], _| {
             state.sidebar_drop = false;
             state.drop_on_sidebar(paths);
@@ -985,7 +997,22 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     content
 }
 
+/// The sidebar's column, or a compact window's whole home screen.
+fn frame(state: &AppState, look: &Look) -> El {
+    let column = if state.compact() {
+        col().w_full()
+    } else {
+        col()
+            .w(WIDTH)
+            .border_sides([0.0, 1.0, 0.0, 0.0], look.side.border)
+    };
+    column.h_full().min_h(0.0).fill(look.side.bg)
+}
+
 fn header(state: &AppState, look: &Look) -> El {
+    if state.compact() {
+        return crate::compact::home_bar(state, look);
+    }
     let side = &look.side;
     row()
         .w_full()
@@ -1030,54 +1057,56 @@ fn search_row(state: &AppState, look: &Look) -> El {
     let side = &look.side;
     let scope_label = crate::scope_picker::trigger_label(state);
     let scope_icon = crate::scope_picker::trigger_icon(state, kit, side);
-    row()
-        .w_full()
-        .px(INSET)
-        .pb(4.0)
-        .gap(2.0)
-        .center_y()
-        .child(
-            row()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .h(32.0)
-                .px(8.0)
-                .gap(8.0)
-                .center_y()
-                .radius(kit.radius.md)
-                .hover(side.row_hover)
-                .child(glyph(&icons::SEARCH, 16.0, side.icon))
-                .child(
-                    col().grow(1.0).shrink().min_w(0.0).child(
-                        TextArea::new(&state.search)
-                            .label(t!("Search threads"))
-                            .placeholder(t!("Search", context = "search field placeholder"))
-                            .plain()
-                            .width(None)
-                            .auto_grow(1, 1)
-                            .on_edit(|state: &mut AppState| &mut state.search)
-                            .on_change(|state: &mut AppState, _| state.search_sidebar_messages())
-                            .on_key(|state: &mut AppState, event, tx| {
-                                state.sidebar_search_key(event, tx)
-                            })
-                            .build(kit)
-                            .key("sidebar-search")
-                            .on_focus_within_change(
-                                |state: &mut AppState, on: bool, _: &mut Tx| {
-                                    state.search_focused = on;
-                                    state.recent_search = None;
-                                },
-                            ),
-                    ),
+    let search = row().w_full().px(INSET).pb(4.0).gap(2.0).center_y().child(
+        row()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .h(tap(32.0))
+            .px(8.0)
+            .gap(8.0)
+            .center_y()
+            .radius(kit.radius.md)
+            .fill(if state.compact() {
+                kit.c.layer_02
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(side.row_hover)
+            .child(glyph(&icons::SEARCH, 16.0, side.icon))
+            .child(
+                col().grow(1.0).shrink().min_w(0.0).child(
+                    TextArea::new(&state.search)
+                        .label(t!("Search threads"))
+                        .placeholder(t!("Search", context = "search field placeholder"))
+                        .plain()
+                        .width(None)
+                        .auto_grow(1, 1)
+                        .on_edit(|state: &mut AppState| &mut state.search)
+                        .on_change(|state: &mut AppState, _| state.search_sidebar_messages())
+                        .on_key(|state: &mut AppState, event, tx| {
+                            state.sidebar_search_key(event, tx)
+                        })
+                        .build(kit)
+                        .key("sidebar-search")
+                        .on_focus_within_change(|state: &mut AppState, on: bool, _: &mut Tx| {
+                            state.search_focused = on;
+                            state.recent_search = None;
+                        }),
                 ),
-        )
+            ),
+    );
+    if state.compact() {
+        // Its bar has the filter, and "New thread" is under the thumb.
+        return search;
+    }
+    search
         .child(
             el().role("button")
                 .label(scope_label.clone())
                 .help(scope_label)
                 .key("project-scope")
-                .size(28.0, 28.0)
+                .size(tap(28.0), tap(28.0))
                 .center()
                 .radius(6.0)
                 .focusable(true)
@@ -1123,7 +1152,7 @@ fn recent_searches(state: &AppState, look: &Look) -> El {
                 .role("option")
                 .label(query.clone())
                 .w_full()
-                .h(32.0)
+                .h(tap(32.0))
                 .px(ROW_INSET)
                 .gap(8.0)
                 .center_y()
@@ -1174,7 +1203,7 @@ fn recent_searches(state: &AppState, look: &Look) -> El {
                 .label(clear.clone())
                 .mt(8.0)
                 .px(ROW_INSET)
-                .h(24.0)
+                .h(tap(24.0))
                 .center_y()
                 .radius(kit.radius.md)
                 .hover(side.row_hover)
@@ -1185,16 +1214,11 @@ fn recent_searches(state: &AppState, look: &Look) -> El {
                 })
                 .child(text(clear).font(kit.ty.small).color(side.muted)),
         );
-    col()
-        .w(WIDTH)
-        .h_full()
-        .min_h(0.0)
-        .fill(side.bg)
-        .border_sides([0.0, 1.0, 0.0, 0.0], side.border)
+    frame(state, look)
         .child(header(state, look))
         .child(search_row(state, look))
         .child(list)
-        .child(footer(state, look))
+        .children((!state.compact()).then(|| footer(state, look)))
 }
 
 /// T3's empty sidebar: a short line and a bordered "Add project" button.
@@ -1216,7 +1240,7 @@ fn empty_projects(side: &Side, look: &Look) -> El {
                 .role("button")
                 .label(t!("Add project"))
                 .focusable(true)
-                .h(26.0)
+                .h(tap(26.0))
                 .px(10.0)
                 .gap(6.0)
                 .center_y()
@@ -1586,19 +1610,19 @@ impl SidebarRow {
     /// Laid-out height, rows' 1-point vertical padding included.
     fn height(&self) -> f32 {
         match self {
-            Self::Section { .. } => 32.0,
+            Self::Section { .. } => tap(32.0),
             Self::Marker(_) => MARKER_HEIGHT,
             Self::Spacer(height) => *height,
-            Self::Folder(head) => FOLDER_HEIGHT + if head.first { 0.0 } else { FOLDER_GAP },
-            Self::More { .. } => FOLDER_ROW_HEIGHT,
-            Self::Draft(_) => 62.0,
-            Self::Group(_) => crate::groups_ui::HEADING_HEIGHT,
-            Self::Thread(thread) if thread.group.is_some() => 56.0,
-            Self::Thread(thread) if thread.folder == Some(false) => FOLDER_ROW_HEIGHT,
-            Self::Thread(thread) if thread.folder == Some(true) => 54.0,
-            Self::Thread(thread) if thread.slim => 38.0,
-            Self::Thread(thread) if thread.meta => 82.0 + found_height(thread),
-            Self::Thread(thread) => 62.0 + found_height(thread),
+            Self::Folder(head) => tap(FOLDER_HEIGHT) + if head.first { 0.0 } else { FOLDER_GAP },
+            Self::More { .. } => tap(FOLDER_ROW_HEIGHT),
+            Self::Draft(_) => touch_or(62.0, 73.0),
+            Self::Group(_) => tap(crate::groups_ui::HEADING_HEIGHT),
+            Self::Thread(thread) if thread.group.is_some() => touch_or(56.0, 62.0),
+            Self::Thread(thread) if thread.folder == Some(false) => tap(FOLDER_ROW_HEIGHT),
+            Self::Thread(thread) if thread.folder == Some(true) => touch_or(54.0, 60.0),
+            Self::Thread(thread) if thread.slim => tap(36.0) + 2.0,
+            Self::Thread(thread) if thread.meta => touch_or(82.0, 97.0) + found_height(thread),
+            Self::Thread(thread) => touch_or(62.0, 73.0) + found_height(thread),
         }
     }
 
@@ -1739,7 +1763,7 @@ fn section_row(
     row()
         .key(format!("section-{key}"))
         .w_full()
-        .h(32.0)
+        .h(tap(32.0))
         .px(8.0)
         .gap(8.0)
         .center_y()
@@ -2167,7 +2191,7 @@ fn thread_row(
         let chip = project_chip(state, kit, project, 16.0);
         row()
             .w_full()
-            .h(36.0)
+            .h(tap(36.0))
             .px(ROW_INSET)
             .gap(10.0)
             .center_y()
@@ -2305,7 +2329,7 @@ fn thread_row(
                 let layout = crate::row_layout::folder_layout(&state.row_layout(), multiline);
                 row()
                     .w_full()
-                    .min_h(FOLDER_ROW_HEIGHT)
+                    .min_h(tap(FOLDER_ROW_HEIGHT))
                     .pl(FOLDER_ROW_INDENT)
                     .pr(ROW_INSET)
                     .py(if multiline { 6.0 } else { 0.0 })
@@ -2338,7 +2362,7 @@ fn thread_row(
             None => col()
                 .w_full()
                 .px(ROW_INSET)
-                .py(INSET)
+                .py(touch_or(INSET, 12.0))
                 .gap(4.0)
                 .children(crate::row_layout::compose(&state.row_layout(), parts))
                 .children(found_line(state, thread, look)),
@@ -2459,6 +2483,7 @@ fn thread_row(
     if receded && summary.activity == ThreadActivity::Running {
         surface = surface.opacity(0.7);
     }
+    let surface = crate::compact::swipeable(surface, state, summary, side, kit);
     let Some(group) = &thread.group else {
         return col().w_full().py(1.0).child(surface);
     };
@@ -2673,7 +2698,7 @@ fn folder_header(state: &AppState, head: &FolderHead, lit: bool, look: &Look) ->
         .expanded(!head.collapsed)
         .focusable(true)
         .w_full()
-        .h(FOLDER_HEIGHT)
+        .h(tap(FOLDER_HEIGHT))
         .px(ROW_INSET)
         .gap(10.0)
         .center_y()
@@ -2754,12 +2779,12 @@ fn folder_header(state: &AppState, head: &FolderHead, lit: bool, look: &Look) ->
                         .role("button")
                         .label(new_thread.clone())
                         .help(new_thread)
-                        .size(24.0, 24.0)
+                        .size(tap(24.0), tap(24.0))
                         .center()
                         .radius(6.0)
                         .focusable(true)
                         .hover(side.row_hover)
-                        .group_opacity(0.0, 1.0)
+                        .group_opacity(crate::layout::at_rest(), 1.0)
                         .on_press(move |state: &mut AppState| state.new_thread(id.clone()))
                         .child(glyph(&icons::COMPOSE, 14.0, side.muted)),
                 ),
@@ -2785,7 +2810,7 @@ fn more_row(project: &ProjectId, hidden: usize, look: &Look) -> El {
         .label(label.clone())
         .focusable(true)
         .w_full()
-        .h(FOLDER_ROW_HEIGHT)
+        .h(tap(FOLDER_ROW_HEIGHT))
         .px(ROW_INSET)
         .gap(10.0)
         .center_y()

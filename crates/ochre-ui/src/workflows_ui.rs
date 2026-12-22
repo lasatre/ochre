@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Filter {
@@ -154,6 +155,17 @@ impl AppState {
                 }
             },
         );
+    }
+
+    /// A run or the definitions stand over the list in a compact window.
+    pub(crate) fn workflow_detail_open(&self) -> bool {
+        self.workflows.selected.is_some() || self.workflows.defs.is_some()
+    }
+
+    pub(crate) fn workflow_leave_detail(&mut self) {
+        if self.workflows.defs.take().is_none() {
+            self.workflow_select(None);
+        }
     }
 
     fn workflow_select(&mut self, run: Option<String>) {
@@ -333,7 +345,7 @@ fn icon_button(
         .label(label.to_owned())
         .help(label.to_owned())
         .focusable(true)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(kit.radius.md)
         .hover(kit.c.hover)
@@ -430,7 +442,31 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                 .key("workflows-back"),
         );
     }
-    right = right.child(icon_button(
+
+    if state.compact() {
+        let detail = state.workflow_detail_open();
+        let title = if editing {
+            t!("Definitions")
+        } else {
+            jsx!("Workflows")
+        };
+        let body = if !p.enabled {
+            off_message(kit)
+        } else if editing {
+            definitions_view(state, kit)
+        } else {
+            runs_view(state, kit)
+        };
+        return col()
+            .key("workflows-page")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(crate::compact::bar(state, kit, &title, None))
+            .children((!detail).then(|| row().w_full().px(12.0).pt(8.0).child(right.flex_wrap())))
+            .child(body);
+    }
+    let right = right.child(icon_button(
         &icons::CLOSE,
         &t!("Close the pane"),
         kit,
@@ -605,13 +641,16 @@ fn runs_view(state: &AppState, kit: &Kit) -> El {
                 .key("workflows-skipped"),
         );
     }
-    let left = col()
-        .key("workflows-list")
-        .w(380.0)
-        .h_full()
-        .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted)
-        .scroll(rune::ScrollSpec::default())
-        .child(items);
+    let compact = state.compact();
+    let left = col().key("workflows-list");
+    let left = if compact {
+        left.w_full().grow(1.0).shrink().min_h(0.0)
+    } else {
+        left.w(380.0).h_full()
+    }
+    .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted)
+    .scroll(rune::ScrollSpec::default())
+    .child(items);
     let right = match &p.view {
         Some(view) => feed(state, view, kit),
         None => muted(
@@ -623,7 +662,12 @@ fn runs_view(state: &AppState, kit: &Kit) -> El {
             kit,
         ),
     };
-    row().w_full().grow(1.0).min_h(0.0).child(left).child(
+    let detail = state.workflow_detail_open();
+    if compact && !detail {
+        return left;
+    }
+    let body = row().w_full().grow(1.0).min_h(0.0);
+    body.children((!compact).then_some(left)).child(
         col()
             .key("workflows-feed")
             .grow(1.0)
@@ -1048,12 +1092,16 @@ fn definitions_view(state: &AppState, kit: &Kit) -> El {
                 ),
         );
     }
-    let left = col()
-        .w(300.0)
-        .h_full()
-        .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted)
-        .scroll(rune::ScrollSpec::default())
-        .child(files);
+    let compact = state.compact();
+    let left = col();
+    let left = if compact {
+        left.w_full().max_h(200.0)
+    } else {
+        left.w(300.0).h_full()
+    }
+    .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted)
+    .scroll(rune::ScrollSpec::default())
+    .child(files);
     let mut editor = col()
         .grow(1.0)
         .shrink()
@@ -1129,7 +1177,8 @@ fn definitions_view(state: &AppState, kit: &Kit) -> El {
     } else {
         editor = editor.child(muted(t!("Open the file"), kit));
     }
-    row()
+    let halves = if compact { col() } else { row() };
+    halves
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -1232,7 +1281,7 @@ pub(crate) fn thread_chip(state: &AppState, kit: &Kit) -> Option<El> {
             .role("button")
             .label(title.clone())
             .focusable(true)
-            .h(26.0)
+            .h(tap(26.0))
             .px(8.0)
             .gap(6.0)
             .center_y()

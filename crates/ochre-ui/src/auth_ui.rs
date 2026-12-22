@@ -9,6 +9,7 @@ use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
 use crate::app::AppState;
+use crate::layout::tap;
 
 /// The login terminal's pane id.
 pub(crate) fn terminal_id(target: &Target) -> String {
@@ -96,7 +97,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                 .role("button")
                 .label(t!("Sign-in method"))
                 .focusable(true)
-                .h(28.0)
+                .h(tap(28.0))
                 .px(8.0)
                 .gap(6.0)
                 .center_y()

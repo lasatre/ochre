@@ -12,6 +12,7 @@ use rune_kit::Kit;
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 use ochre_wire::method;
 
@@ -284,7 +285,7 @@ fn server_row(server: &DiscoveredLocalServer, stopping: Option<(u32, u16)>, kit:
             .label(t!("Stop localhost:{port}", port = port))
             .help(jsx!("Stop server"))
             .focusable(true)
-            .size(24.0, 24.0)
+            .size(tap(24.0), tap(24.0))
             .center()
             .radius(6.0)
             .hover(kit.c.danger.fg.alpha(0.12))
@@ -319,7 +320,7 @@ fn more_row(hidden: usize, kit: &Kit) -> El {
         .label(label.clone())
         .focusable(true)
         .w_full()
-        .h(32.0)
+        .h(tap(32.0))
         .px(10.0)
         .gap(8.0)
         .center_y()

@@ -742,6 +742,8 @@ pub(crate) struct AppState {
     pub(crate) extra: Box<crate::settings_dialogs::Extra>,
     /// A page's link to its host, and the messages that wait for it.
     pub(crate) outage: Box<crate::outage::Outage>,
+    /// The window's layout, and what only a narrow one keeps.
+    pub(crate) phone: Box<crate::layout::Phone>,
 
     /// The sidebar draft row under the pointer.
     pub(crate) hovered_draft: Option<String>,
@@ -1197,6 +1199,7 @@ impl AppState {
             delete_confirm: None,
             extra: Default::default(),
             outage: Default::default(),
+            phone: Default::default(),
 
             hovered_draft: None,
             search_focused: false,
@@ -1291,6 +1294,8 @@ impl AppState {
         crate::shelf::pin_now(state.platform.env("OCHRE_UI_SNOOZE_NOW"));
         crate::usage::pin_same_day(state.platform.env("OCHRE_UI_SAME_DAY"));
         crate::view::pin_settle_marks(state.platform.env("OCHRE_UI_SETTLE_MARKS"));
+        let pinned = state.platform.env("OCHRE_UI_PHONE");
+        state.phone.pinned = pinned.as_deref().map(crate::layout::parse_pinned);
         state.refresh_endpoint();
         state.refresh_editors();
         state.probe_scratch();
@@ -1319,6 +1324,8 @@ impl AppState {
         crate::page::listen_for_drops(self.sender.clone(), wake.clone());
         // The thread the window opens on: later ones are asked about when they are picked.
         self.sync_refs(false);
+        #[cfg(target_arch = "wasm32")]
+        self.listen_for_moves();
         self.load_source_secrets();
         self.workflows_refresh();
         self.refresh_usage_requests(|_| {});
@@ -1433,6 +1440,7 @@ impl AppState {
         changed |= self.voice_tick(clock, tx);
         changed |= self.read_aloud_tick(clock, tx);
         changed |= self.outage_tick(tx);
+        changed |= self.phone_tick(tx);
         changed |= self.quit_tick(clock, tx);
         changed |= self.proactive_tick(tx);
         changed |= self.stream_filter_tick(tx);
@@ -2810,6 +2818,7 @@ impl AppState {
         self.actions.menu_open = false;
         self.refresh_project_file();
         self.adopt_thread_terminals();
+        self.cover_panels();
         if self.terminal_open {
             if self.terminal_layout().is_none_or(|l| l.count() == 0) {
                 self.terminal_open = false;
@@ -2830,6 +2839,49 @@ impl AppState {
             return None;
         }
         crate::view::last_user_row(self.thread.as_ref()?)
+    }
+
+    /// Leaves the open thread or draft for the list, a compact window's home. What was typed
+    /// stays with it.
+    pub(crate) fn show_list(&mut self, tx: &mut Tx) {
+        if let Some(here) = self.location() {
+            self.back.push(here);
+            self.forward.clear();
+        }
+        self.find = None;
+        self.keep_multi();
+        self.main_composer.multi = None;
+        self.selected = None;
+        self.thread = None;
+        self.draft_project = None;
+        self.sync_thread_watch();
+        self.load_draft();
+        self.refresh_live_session();
+        self.diff_panel = None;
+        self.files = crate::files::Files::default();
+        self.surfaces_open = false;
+        self.details_popover = false;
+        self.terminal_open = false;
+        self.terminal_panes = crate::terminals::Panes::new(self.platform.clone());
+        self.terminal_close_confirm = None;
+        self.error = None;
+        self.rollback_confirm = None;
+        self.rollback_error = None;
+        self.rename = None;
+        self.branch_picker = None;
+        self.workspace_menu_open = false;
+        tx.blur();
+    }
+
+    /// A thread opens on its chat in a compact window, whatever its panels showed before.
+    fn cover_panels(&mut self) {
+        if self.compact() {
+            self.files.hidden = true;
+            self.surfaces_open = false;
+            self.terminal_open = false;
+            self.details_popover = false;
+            self.phone.swipe = None;
+        }
     }
 
     pub(crate) fn new_thread(&mut self, project_id: ProjectId) {
@@ -2882,6 +2934,7 @@ impl AppState {
             id: None,
         });
         self.restore_browser_tabs();
+        self.cover_panels();
         self.terminal_panes = crate::terminals::Panes::new(self.platform.clone());
         self.error = None;
         self.rollback_confirm = None;
@@ -4638,6 +4691,7 @@ impl AppState {
 
     pub(crate) fn close_settings(&mut self) {
         self.settings_open = false;
+        self.phone.settings_list = None;
         self.close_diagnostics();
         self.permission_select_open = false;
     }
@@ -4647,6 +4701,7 @@ impl AppState {
             self.close_settings();
         } else {
             self.open_settings();
+            self.phone.settings_list = Some(true);
         }
     }
 
@@ -5526,7 +5581,11 @@ impl AppState {
             return;
         }
         self.palette_open = false;
-        if !self.settings_open && (self.selected.is_some() || self.draft_project.is_some()) {
+        // On a touch screen that would bring the keyboard up.
+        if !self.touch()
+            && !self.settings_open
+            && (self.selected.is_some() || self.draft_project.is_some())
+        {
             tx.focus("composer", false);
         }
     }

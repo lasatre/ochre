@@ -8,6 +8,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 /// The branch a thread last ran on and the one checked out now, when they differ.
@@ -147,7 +148,7 @@ pub(crate) fn banner(state: &AppState, kit: &Kit) -> Option<rune::El> {
                     .role("button")
                     .label(dismiss.clone())
                     .help(dismiss)
-                    .size(24.0, 24.0)
+                    .size(tap(24.0), tap(24.0))
                     .center()
                     .radius(kit.radius.sm)
                     .focusable(true)

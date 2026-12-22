@@ -11,6 +11,7 @@ use rune_kit::{
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::pr_page::{Dropdown, FilterSub, INVOLVEMENTS, SORTS, STATES};
 use crate::view::glyph;
 
@@ -72,7 +73,7 @@ pub(crate) fn trigger(
         .role("button")
         .label(a11y)
         .focusable(true)
-        .h(32.0)
+        .h(tap(32.0))
         .px(10.0)
         .gap(6.0)
         .center_y()
@@ -948,7 +949,7 @@ pub(crate) fn header_tabs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                     .role("button")
                     .label(a11y)
                     .focusable(true)
-                    .h(26.0)
+                    .h(tap(26.0))
                     .px(8.0)
                     .center_y()
                     .radius(kit.radius.md)

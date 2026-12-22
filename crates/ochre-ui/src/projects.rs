@@ -14,6 +14,7 @@ use rune_kit::{
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 use rune::TextEdit;
 
@@ -548,7 +549,7 @@ pub(crate) fn icon_fields(kit: &Kit, p: &IconPicker) -> El {
                     .label(label.clone())
                     .help(label)
                     .focusable(true)
-                    .size(24.0, 24.0)
+                    .size(tap(24.0), tap(24.0))
                     .center()
                     .radius(12.0)
                     .border(
@@ -831,7 +832,7 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
                 .label(name.clone())
                 .focusable(true)
                 .w_full()
-                .h(40.0)
+                .h(tap(40.0))
                 .px(10.0)
                 .gap(10.0)
                 .center_y()
@@ -1024,7 +1025,7 @@ pub(crate) fn scope_sentence(state: &AppState, kit: &Kit) -> El {
         .role("button")
         .label(t!("Project scope"))
         .focusable(true)
-        .h(28.0)
+        .h(tap(28.0))
         .px(8.0)
         .gap(6.0)
         .center_y()
@@ -1053,7 +1054,7 @@ pub(crate) fn scope_sentence(state: &AppState, kit: &Kit) -> El {
     button = button
         .child(text(shown).font(kit.ty.ui_medium).color(kit.c.text_base))
         .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint));
-    row()
+    crate::layout::flow(row())
         .w_full()
         .gap(8.0)
         .center_y()
@@ -1146,7 +1147,7 @@ pub(crate) fn projects_page(
                 .label(t!("Reset project name to default"))
                 .help(t!("Reset project name to default"))
                 .focusable(true)
-                .size(28.0, 28.0)
+                .size(tap(28.0), tap(28.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
@@ -1202,7 +1203,7 @@ pub(crate) fn projects_page(
                 .label(t!("Reset project icon to default"))
                 .help(t!("Reset project icon to default"))
                 .focusable(true)
-                .size(28.0, 28.0)
+                .size(tap(28.0), tap(28.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)

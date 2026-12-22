@@ -12,6 +12,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::view::{compact_elapsed, glyph, now_millis};
 
 /// The tab's title in the strip: the page's title, else its host, else "Browser" (T3's
@@ -117,7 +118,7 @@ fn icon_button(
         .role("button")
         .label(label.clone())
         .help(label)
-        .size(24.0, 24.0)
+        .size(tap(24.0), tap(24.0))
         .center()
         .radius(kit.radius.md)
         .child(glyph(
@@ -213,7 +214,7 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
             }
         },
     )
-    .group_opacity(0.0, 1.0);
+    .group_opacity(crate::layout::at_rest(), 1.0);
     let profile = profile_badge(state, tab, kit);
     let annotate = annotate_button(state, tab, kit);
     let capture = crate::browser_capture::camera_button(state, tab, kit);
@@ -342,7 +343,7 @@ fn annotate_button(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
         .label(label)
         .help(help)
         .checked(active)
-        .size(24.0, 24.0)
+        .size(tap(24.0), tap(24.0))
         .center()
         .radius(kit.radius.md)
         .child(glyph(
@@ -551,11 +552,11 @@ fn recent_row(state: &AppState, entry: &HistoryEntry, tab_id: &str, kit: &Kit) -
                 .help(t!("Remove {url} from history", url = label.as_str()))
                 .focusable(true)
                 .absolute(f32::NAN, f32::NAN)
-                .size(24.0, 24.0)
+                .size(tap(24.0), tap(24.0))
                 .center()
                 .radius(kit.radius.sm)
                 .hover(kit.c.hover)
-                .group_opacity(0.0, 1.0)
+                .group_opacity(crate::layout::at_rest(), 1.0)
                 .on_press(move |state: &mut AppState| state.browser_remove_recent(&remove_url))
                 .child(glyph(&icons::CLOSE, 14.0, kit.c.icon_muted)),
         )

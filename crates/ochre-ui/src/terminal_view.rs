@@ -7,6 +7,7 @@ use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::terminals::{Group, MAX_PER_GROUP, Split, input_key, label};
 
 /// T3's `ThreadTerminalDrawer`: the active group's panes, and once a thread has more than one
@@ -60,12 +61,17 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit, docked: bool) -> El {
     .min_w(0.0)
     .h_full()
     .min_h(0.0);
-    if many {
+    let compact = state.compact();
+    if many && !compact {
         panes = panes.border(1.0, kit.c.border_muted.alpha(0.7));
     }
     if let Some(group) = &group {
         for (index, terminal_id) in group.terminal_ids.iter().enumerate() {
             let is_active = *terminal_id == active;
+            // A compact window shows one shell at a time, as T3's phone does.
+            if compact && !is_active {
+                continue;
+            }
             let border = if is_active {
                 kit.c.border_muted
             } else {
@@ -73,6 +79,7 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit, docked: bool) -> El {
             };
             let sides = match (group.split, index) {
                 (_, 0) => [0.0; 4],
+                _ if compact => [0.0; 4],
                 (Split::Horizontal, _) => [0.0, 0.0, 0.0, 1.0],
                 (Split::Vertical, _) => [1.0, 0.0, 0.0, 0.0],
             };
@@ -100,7 +107,7 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit, docked: bool) -> El {
         .min_h(0.0)
         .gap(6.0)
         .child(panes);
-    if many {
+    if many && !compact {
         body = body.child(terminal_list(state, kit));
     }
 
@@ -113,9 +120,15 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit, docked: bool) -> El {
             // T3 draws the drawer's top edge at 17% of the text color so it reads as a boundary.
             kit.c.text_base.alpha(0.17),
         )
+        .children(compact.then(|| switcher(state, kit)))
         .child(body)
+        .children(
+            state
+                .touch()
+                .then(|| crate::terminal_keys::rows(state, kit)),
+        )
         .children((!docked).then_some(resize_handle));
-    if !many {
+    if !many && !compact {
         drawer = drawer.child(
             row()
                 .absolute(0.0, 0.0)
@@ -127,6 +140,71 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit, docked: bool) -> El {
         );
     }
     drawer
+}
+
+/// A compact window's terminals in a row, over the open one, and the buttons that add and close.
+fn switcher(state: &AppState, kit: &Kit) -> El {
+    let mut tabs = row()
+        .key("terminal-switcher")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(4.0)
+        .scroll_x();
+    for id in state.terminal_layout().into_iter().flat_map(|l| l.ids()) {
+        let open = state.active_terminal_id().as_ref() == Some(id);
+        let (name, target) = (label(id), id.clone());
+        tabs = tabs.child(
+            row()
+                .key(format!("terminal-tab-{id}"))
+                .role("tab")
+                .label(name.clone())
+                .checked(open)
+                .focusable(true)
+                .h(tap(28.0))
+                .px(12.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .fill(if open {
+                    kit.c.layer_02
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(kit.c.hover)
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.activate_terminal(&target, tx)
+                })
+                .child(text(name).font(kit.ty.small_medium).color(kit.c.text_base)),
+        );
+    }
+    let button = |key: &'static str,
+                  icon: &'static rune::Icon,
+                  label: String,
+                  on: fn(&mut AppState, &mut Tx)| {
+        crate::view::icon_action_tx(icon, label, kit, on).key(key)
+    };
+    row()
+        .w_full()
+        .px(4.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
+        .child(tabs)
+        .child(button(
+            "terminal-new",
+            &icons::PLUS,
+            t!("New Terminal"),
+            |state, tx| state.new_terminal(tx),
+        ))
+        .child(button(
+            "terminal-close",
+            &icons::TRASH,
+            t!("Close Terminal"),
+            |state, tx| {
+                if let Some(active) = state.active_terminal_id() {
+                    state.request_close_terminal(&active, tx);
+                }
+            },
+        ))
 }
 
 /// The four actions: split side by side, split stacked, new, close. `floating` is the bordered
@@ -308,7 +386,7 @@ fn terminal_list(state: &AppState, kit: &Kit) -> El {
                     .label(name)
                     .focusable(true)
                     .w_full()
-                    .h(22.0)
+                    .h(tap(22.0))
                     .px(6.0)
                     .gap(4.0)
                     .center_y()
@@ -591,6 +669,10 @@ pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) ->
     .focus_ring(1.0, 0.0, kit.c.border_focus)
     .on_key(move |state: &mut AppState, event, tx| state.terminal_key(&key_id, event, tx))
     .on_drag(move |state: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
+        if state.touch() {
+            // A finger scrolls; the menu a long press opens copies.
+            return state.pan_terminal(&drag_id, drag, cell_h);
+        }
         state.drag_select(&drag_id, drag, (cell_w, cell_h), tx)
     })
     .on_secondary_press(move |state: &mut AppState, press, tx: &mut Tx| {

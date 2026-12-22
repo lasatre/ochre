@@ -9,6 +9,7 @@ use rune_kit::{Kit, TextInput};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::settings_view::section_card;
 use crate::view::non_empty_title;
 
@@ -133,7 +134,7 @@ fn thread_row(state: &AppState, kit: &Kit, summary: &ThreadSummary, now: i64) ->
             .label(label)
             .help(help)
             .focusable(true)
-            .size(28.0, 28.0)
+            .size(tap(28.0), tap(28.0))
             .center()
             .radius(kit.radius.md)
             .border(

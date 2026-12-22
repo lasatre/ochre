@@ -364,7 +364,7 @@ impl UndoKind {
     }
 
     /// The whole sentence screen readers hear.
-    fn summary(self, count: usize) -> String {
+    pub(crate) fn summary(self, count: usize) -> String {
         match self {
             UndoKind::Settled => t!(
                 "Settled {count, plural, one {{count} thread} other {{count} threads}}",
