@@ -34,6 +34,10 @@ pub struct Activity {
 pub struct Permissions {
     pub write: bool,
     pub author: bool,
+    /// An approval shows but does not count toward required reviews: the viewer cannot write
+    /// (T3's `approvalAdvisory`).
+    #[serde(default)]
+    pub approval_advisory: bool,
 }
 
 /// How the repository allows merging (T3's `mergeCapabilities`).

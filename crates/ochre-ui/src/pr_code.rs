@@ -910,7 +910,6 @@ fn composer_popover(
 ) -> El {
     let composer = &view.composer;
     let pending_comments = view.code.drafts.len();
-    let can_verdict = !detail.permissions.author;
     let (k_mode, k_close) = (key.to_owned(), key.to_owned());
     let modes = [
         t!("Comment", context = "noun, composer mode"),
@@ -942,14 +941,7 @@ fn composer_popover(
     .key("pr-composer-mode");
     let body = match composer.mode {
         ComposerMode::Comment => comment_form(state, view, detail, key, kit),
-        ComposerMode::Review => review_form(
-            state,
-            view,
-            can_verdict,
-            detail.forge.capabilities().request_changes,
-            key,
-            kit,
-        ),
+        ComposerMode::Review => review_form(state, view, detail, key, kit),
     };
     // T3's popover is 520 points wide; the kit's default clamps at 320.
     let mut wide = kit.clone();
@@ -1082,16 +1074,10 @@ fn comment_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str,
         .child(actions)
 }
 
-fn review_form(
-    state: &AppState,
-    view: &DetailView,
-    can_verdict: bool,
-    request_changes: bool,
-    key: &str,
-    kit: &Kit,
-) -> El {
+fn review_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str, kit: &Kit) -> El {
     let c = &view.composer;
     let pending = view.code.drafts.len();
+    let can_verdict = !detail.permissions.author;
     let verdict = if can_verdict {
         c.verdict
     } else {
@@ -1115,7 +1101,7 @@ fn review_form(
     ];
     let mut verdicts = vec![Verdict::Comment, Verdict::Approve];
     // GitLab has no request-changes verdict.
-    if request_changes {
+    if detail.forge.capabilities().request_changes {
         verdict_labels.push(t!("Request changes"));
         verdicts.push(Verdict::RequestChanges);
     }
@@ -1192,6 +1178,17 @@ fn review_form(
                 })
                 .build(kit)
                 .key("pr-review-summary"),
+        )
+        .children(
+            (detail.permissions.approval_advisory && verdict == Verdict::Approve).then(|| {
+                text(jsx!(
+                    "Without write access, your approval is visible but doesn't count toward required reviews."
+                ))
+                .key("pr-approval-note")
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .wrap()
+            }),
         )
         .child(actions)
 }

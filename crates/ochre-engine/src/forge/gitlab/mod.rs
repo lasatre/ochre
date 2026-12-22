@@ -677,6 +677,8 @@ impl Forge for GitLabForge {
             permissions: Permissions {
                 write: level.is_none_or(|l| l >= 30),
                 author: is_author,
+                // Only GitHub ignores an approval without write access.
+                approval_advisory: false,
             },
             behind_by: v["diverged_commits_count"].as_u64(),
             auto_merge_enabled: v["merge_when_pipeline_succeeds"].as_bool() == Some(true),

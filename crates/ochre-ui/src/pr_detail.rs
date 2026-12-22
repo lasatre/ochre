@@ -538,10 +538,6 @@ impl AppState {
                 match result {
                     Ok(()) => {
                         let title = match action {
-                            "review-approve" => t!(
-                                "{term, select, mr {Merge request} cr {Change request} other {Pull request}} approved",
-                                term = ochre_i18n::wording::term().icu()
-                            ),
                             "review-changes" => t!("Changes requested"),
                             _ => t!("Review submitted"),
                         };

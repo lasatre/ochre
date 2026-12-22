@@ -206,6 +206,23 @@ async fn detail_activity_diff_and_viewed_marks_are_read() {
 }
 
 #[tokio::test]
+async fn a_viewer_without_write_access_is_told_the_approval_does_not_count() {
+    let mut mine = pull(2, "My change");
+    mine["user"] = json!({ "login": "tester" });
+    let e = env(json!([pull(1, "Add feature"), mine])).await;
+    let advisory = async |n| {
+        let detail = e.ochre.pr_page_detail(&e.page_ref(n)).await.unwrap();
+        detail.permissions.approval_advisory
+    };
+    assert!(!advisory(1).await, "a writer's approval counts");
+    let mut state = e.state();
+    state["repo"] = json!({ "permissions": { "push": false, "pull": true } });
+    std::fs::write(e.repo.join(".git/ochre-fake-gh.json"), state.to_string()).unwrap();
+    assert!(advisory(1).await);
+    assert!(!advisory(2).await, "nobody approves their own");
+}
+
+#[tokio::test]
 async fn actions_approve_workflows_update_the_branch_and_delete_it() {
     let mut a = pull(1, "Add feature");
     a["behind_by"] = json!(3);

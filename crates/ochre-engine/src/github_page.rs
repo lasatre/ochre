@@ -378,6 +378,7 @@ impl Gh {
             permissions: Permissions {
                 write,
                 author: is_author,
+                approval_advisory: !write && !is_author,
             },
             behind_by,
             auto_merge_enabled: !v["auto_merge"].is_null(),

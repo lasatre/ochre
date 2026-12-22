@@ -748,6 +748,8 @@ impl<H: Host> Forge for Generic<H> {
             permissions: Permissions {
                 write: self.0.can_write(host, repo),
                 author: is_author,
+                // Only GitHub ignores an approval without write access.
+                approval_advisory: false,
             },
             behind_by: cr.behind_by,
             auto_merge_enabled: caps.auto_merge && cr.auto_merge,
