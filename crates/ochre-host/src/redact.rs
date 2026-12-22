@@ -105,7 +105,7 @@ mod tests {
             "list": { "skills": [], "mcp_servers": [server(1), server(2)] },
             "transports": [
                 McpTransport::Stdio { command: "npx".into(), args: vec!["--key=KEY".into()], env: vec![] },
-                McpTransport::Http { url: "https://me:KEY@mcp.example/x?key=KEY".into(), headers: vec![] },
+                McpTransport::Http { url: "https://me:KEY@mcp.example/x?key=KEY".into(), headers: vec![], oauth: None },
             ],
         }))
         .unwrap();

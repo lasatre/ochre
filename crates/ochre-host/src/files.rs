@@ -16,6 +16,8 @@ use ochre_wire::{Scope, WireError};
 #[derive(serde::Deserialize)]
 struct Named {
     name: String,
+    /// A SnapShot: this many bytes in front of the image are what was captured with it.
+    source: Option<usize>,
 }
 
 pub(crate) fn routes() -> Router<Host> {
@@ -72,9 +74,25 @@ async fn save(State(host): State<Host>, Query(named): Query<Named>, request: Req
     }
     let ochre = host.ochre.clone();
     let saved = tokio::task::spawn_blocking(move || {
-        ochre.save_attachment(&named_by_content(named.name, &body), &body)
+        let Some(length) = named.source else {
+            return Some(ochre.save_attachment(&named_by_content(named.name, &body), &body));
+        };
+        let (source, image) = body.split_at_checked(length)?;
+        let source = serde_json::from_slice(source).ok()?;
+        Some(ochre.save_snap_shot(&named_by_content(named.name, image), image, &source))
     })
     .await;
+    let saved = match saved {
+        Ok(None) => {
+            return refused(
+                StatusCode::BAD_REQUEST,
+                "invalid",
+                "The capture's data could not be read.",
+            );
+        }
+        Ok(Some(saved)) => Ok(saved),
+        Err(e) => Err(e),
+    };
     match saved {
         Ok(Ok(file)) => axum::Json(AttachmentSaved { file }).into_response(),
         Ok(Err(e)) => refused(

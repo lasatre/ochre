@@ -97,6 +97,9 @@ pub(crate) struct Inner {
         expect(dead_code, reason = "no timers in the browser build")
     )]
     timeout: Option<Duration>,
+    /// How files reach a host behind a socket; unset, they go over the link.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) upload: std::sync::OnceLock<crate::upload::Upload>,
 }
 
 enum SettingsWrite {
@@ -181,6 +184,8 @@ impl Client {
             preview: Default::default(),
             terminals: Default::default(),
             timeout,
+            #[cfg(not(target_arch = "wasm32"))]
+            upload: Default::default(),
         });
         // The reader holds the client weakly: dropping every handle ends the link, which ends the
         // transport behind it.

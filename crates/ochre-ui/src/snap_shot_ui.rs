@@ -75,20 +75,11 @@ pub(crate) struct Saved {
 #[cfg(not(target_arch = "wasm32"))]
 fn save_capture(client: &ochre_client::Client, captured: Captured) -> Result<Saved, Skipped> {
     let size = captured.png.len() as u64;
-    let saved = client
-        .call_sync::<ochre_wire::method::AttachmentPutMethod>(
-            ochre_wire::workspace::AttachmentPut {
-                name: captured.name.clone(),
-                data: base64::Engine::encode(
-                    &base64::engine::general_purpose::STANDARD,
-                    &captured.png,
-                ),
-                snap_shot: Some(captured.source),
-            },
-        )
+    let file = client
+        .save_attachment(&captured.name, &captured.png, Some(&captured.source))
         .map_err(|e| Skipped::Failed(e.message()))?;
     Ok(Saved {
-        file: saved.file,
+        file,
         name: captured.name,
         size,
     })

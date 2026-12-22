@@ -231,14 +231,7 @@ pub(crate) fn save_attachment(
     bytes: &[u8],
 ) -> Result<String, String> {
     client
-        .call_sync::<ochre_wire::method::AttachmentPutMethod>(
-            ochre_wire::workspace::AttachmentPut {
-                name: name.to_owned(),
-                data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
-                snap_shot: None,
-            },
-        )
-        .map(|saved| saved.file)
+        .save_attachment(name, bytes, None)
         .map_err(|e| engine_text(&e))
 }
 

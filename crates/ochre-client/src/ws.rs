@@ -5,7 +5,7 @@
 //! its three traits (`tokio-tungstenite`, `ureq`, tokio's clock).
 
 use crate::supervisor::{Clock, Failure, Frame, Socket, Transport, supervise};
-use crate::{Client, ConnectionState, Link};
+use crate::{Client, ClientError, ConnectionState, Link};
 use futures_util::{SinkExt, StreamExt};
 use std::path::Path;
 use std::sync::Arc;
@@ -74,12 +74,78 @@ pub fn connect_or_own(
 ) -> Client {
     let (link, end) = Link::pair_at(ConnectionState::Connecting);
     let client = Client::over_with(link, runtime, Some(options.request_timeout));
+    let source: Source = Arc::new(endpoint);
+    let files = source.clone();
+    let _ = client
+        .inner
+        .upload
+        .set(Arc::new(move |name, bytes, capture| {
+            upload(files().ok_or(ClientError::Closed)?, name, bytes, capture)
+        }));
     let transport = Native {
-        source: Arc::new(endpoint),
+        source,
         open_timeout: options.open_timeout,
     };
     runtime.spawn(supervise(transport, TokioClock, end, options, takeover));
     client
+}
+
+/// Long enough for 50 MB over a slow network, and short enough that a host that hangs is told.
+const UPLOAD_LIMIT: Duration = Duration::from_secs(120);
+
+/// `POST /api/attachments` with the token. A capture's data goes in front of its image, its
+/// length in the address.
+fn upload(
+    endpoint: Endpoint,
+    name: &str,
+    bytes: &[u8],
+    source: Option<&ochre_wire::snapshot::Source>,
+) -> Result<String, ClientError> {
+    let mut url = format!(
+        "http://{}:{}/api/attachments?name=",
+        endpoint.host, endpoint.port
+    );
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            url.push(char::from(b));
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let mut body = Vec::new();
+    if let Some(source) = source {
+        body = serde_json::to_vec(source).map_err(|e| ClientError::Decode(e.to_string()))?;
+        url.push_str(&format!("&source={}", body.len()));
+        body.extend_from_slice(bytes);
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(UPLOAD_LIMIT))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let sent = agent
+        .post(&url)
+        .header("Authorization", format!("Bearer {}", endpoint.token))
+        .content_type("application/octet-stream")
+        .send(if source.is_some() { &body } else { bytes });
+    let mut response = sent.map_err(|e| match e {
+        ureq::Error::Timeout(_) => ClientError::Timeout,
+        _ => ClientError::Closed,
+    })?;
+    let ok = response.status().is_success();
+    let answer = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|_| ClientError::Closed)?;
+    if ok {
+        return serde_json::from_str::<ochre_wire::workspace::AttachmentSaved>(&answer)
+            .map(|saved| saved.file)
+            .map_err(|e| ClientError::Decode(e.to_string()));
+    }
+    Err(ClientError::Wire(
+        serde_json::from_str(&answer)
+            .unwrap_or_else(|_| ochre_wire::WireError::new("internal", answer)),
+    ))
 }
 
 struct TokioClock;
