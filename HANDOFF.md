@@ -2327,3 +2327,12 @@ interrupted, and ends with the PIDs to stop when something of an earlier run can
 
 **Reconnects.** See the ADR-033 amendment. Tests over real sockets in `ochre-host/src/ws_tests.rs`: an answer lost after the host acted, a request the host never heard, an owner that restarted, the roles
 back with the shown tabs and a fresh page link, and a reconnect that leaves another window's role alone.
+
+## Where the three re-send paths meet (merge of `fix/r0-r1`, `t3delta/u4-engine` and `fix/reliability`, 2026-12-21)
+Each works at its own level, so none repeats what another sent:
+- The client repeats a *request* whose answer was lost, and the host runs it once (request keys). It never looks at turns.
+- `ResumeQueue` sends a *turn* again only while it is the thread's last, failed for its missing folder and never started (`State::unsent_turn`). It reuses the turn, so a second resume finds nothing to send. A turn that died with the agent, was stopped, or lost its conversation started or failed for another reason: it is not sent again, and a new conversation gets it in the history.
+- A steer the agent never read is withdrawn and not sent again by anything; it stays in the transcript.
+- A fork whose folder was gone took the "Native fork failed" fallback, which sent the message twice into the missing folder and gave up the branch. It now waits for Resume like any other thread.
+Tests: `ws_tests.rs` `a_message_that_found_its_folder_gone_reaches_the_agent_once_though_answers_are_lost` (send, move and resume each lose their answer), and the last three in `ochre-engine/tests/claude_session.rs`.
+Still open, by design of U4: a new message sent while the last one waits for its folder takes its place; Resume then sends only the newer one, and the older one stays in the transcript as failed. The pause that prevents it is the client's and comes with the UI half.

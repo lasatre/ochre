@@ -2377,7 +2377,7 @@ fn fake_gh() -> std::path::PathBuf {
     fake_binary("ochre-fake-gh")
 }
 
-fn fake_binary(base: &str) -> std::path::PathBuf {
+pub(crate) fn fake_binary(base: &str) -> std::path::PathBuf {
     let name = format!("{base}{}", std::env::consts::EXE_SUFFIX);
     std::env::current_exe()
         .unwrap()
@@ -3733,7 +3733,7 @@ async fn a_remote_window_lists_folders_stats_assets_and_probes_links_on_the_host
 
 #[test]
 fn a_skills_text_is_its_instructions_from_the_first_root_that_has_it() {
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let write = |root: &str, name: &str, text: &str| {
         let dir = home.path().join(root).join(name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -3794,7 +3794,7 @@ fn skill_descriptions_come_from_front_matter_and_the_first_root_wins() {
 async fn group_and_workspace_changes_travel_as_the_threads_that_changed() {
     let (_home, ochre) = engine().await;
     let p = project(&ochre, "groups").await;
-    let gone = tempfile::tempdir().unwrap();
+    let gone = ochre_testdir::tempdir().unwrap();
     let missing = gone.path().join("gone");
     ochre
         .update_project(

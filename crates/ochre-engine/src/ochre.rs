@@ -1839,7 +1839,10 @@ impl Ochre {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&turn_id);
-                    if let (Some((_, text)), TurnStatus::Failed { message }) = (forking, &status) {
+                    // A folder that is gone says nothing about the source's conversation.
+                    if let (Some((_, text)), TurnStatus::Failed { message }) = (forking, &status)
+                        && ochre_core::workspace::missing_workspace_path(message).is_none()
+                    {
                         self.fall_back_to_portable_fork(thread_id, turn_id, message.clone(), text);
                         continue;
                     }

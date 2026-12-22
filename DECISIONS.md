@@ -347,6 +347,8 @@ Amendment 2026-12-21, reconnects (branch `fix/reliability`):
   result, an error too; an ask that arrives while the first run is still going waits for it. The caller sees one slow call, so no page needed a change.
 - *Scope.* A key belongs to the session that sent it (the owner, or one paired session) and to one method and parameters; anything else under it is refused. A list of methods,
   not "every write": the host keeps the results, so they must be small and hold no secret (`access_create_grant` is left out), and repeating a call that only sets a value is harmless.
+  So `queue_resume` (it can send a message again) and `thread_move_workspace` (it can make a folder, and a second run is refused or stops the session the first one's message started)
+  have a key; `thread_group_set` and `thread_group_edit` only set a value and have none. A launch into a group is a `thread_launch`, which had one.
   Unkeyed calls fail as `Closed` when the connection drops, as before, and nothing retries them. Terminal input and the browser queues are streams and are not repeated.
 - *Retention.* In memory in the owner process, shared by its sockets (`ochre_host::answers`): 10 minutes after the request finished, 512 at most, the oldest finished one first,
   never one that still runs. A client asks again only within 5 minutes, and only a host with the same `host_id` (new with each owner process) that announces the `request-keys`

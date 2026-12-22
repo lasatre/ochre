@@ -12,12 +12,12 @@ const WAIT: Duration = Duration::from_secs(60);
 struct Env {
     ochre: Ochre,
     project: ProjectId,
-    dirs: (tempfile::TempDir, tempfile::TempDir),
+    dirs: (ochre_testdir::TempDir, ochre_testdir::TempDir),
 }
 
 async fn env() -> Env {
-    let home = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
+    let repo = ochre_testdir::tempdir().unwrap();
     for args in [
         &["init", "-q", "-b", "main"][..],
         &["commit", "-q", "--allow-empty", "-m", "init"],
@@ -461,4 +461,124 @@ async fn a_resume_refused_right_after_the_reset_waits_before_the_next() {
     assert!(limit.auto_resume);
     let wait = limit.reset_at.unwrap() - now();
     assert!((100_000..=120_000).contains(&wait), "{wait}");
+}
+
+impl Env {
+    /// Gives the thread a folder of its own, which Ochre cannot put back when it goes.
+    async fn own_folder(&self, thread: &ThreadId) -> PathBuf {
+        let own = self.dirs.0.path().join(format!("own-{thread}"));
+        std::fs::create_dir(&own).unwrap();
+        let path = own.to_string_lossy().into_owned();
+        let target = ochre_wire::threads::WorkspaceTarget::Directory { path };
+        self.ochre
+            .move_thread_workspace(thread, target)
+            .await
+            .unwrap();
+        own
+    }
+
+    async fn resume(&self, thread: &ThreadId) {
+        self.ochre.resume_queue(thread).await.unwrap();
+        self.idle(thread).await;
+    }
+
+    fn unsent(&self, thread: &ThreadId) -> Option<TurnId> {
+        self.ochre
+            .read(|s| s.unsent_turn(thread).map(|m| m.turn.id.clone()))
+    }
+}
+
+/// A process that has just ended may hold its folder a moment longer.
+async fn remove(folder: &std::path::Path) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while let Err(e) = std::fs::remove_dir_all(folder) {
+        assert!(std::time::Instant::now() < deadline, "{e}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The agent dies with an unread steer while messages wait, and their folder goes: the waiting
+/// messages go out once each, in order, and neither the steer nor the turn that died does.
+#[tokio::test]
+async fn a_crash_and_a_missing_folder_neither_lose_nor_repeat_a_message() {
+    let e = env().await;
+    let thread = e.launch("hello").await;
+    let own = e.own_folder(&thread).await;
+    e.ochre.send(&thread, "die-steered").await.unwrap();
+    e.until_running(&thread).await;
+    e.ochre.send(&thread, "one").await.unwrap();
+    e.ochre.send(&thread, "two").await.unwrap();
+    e.ochre.steer(&thread, "are you there?").await.unwrap();
+    e.idle(&thread).await;
+    assert_eq!(e.unsent(&thread), None, "the agent had that message");
+    remove(&own).await;
+
+    e.resume(&thread).await;
+    let turns = e.turns(&thread);
+    assert_eq!(e.unsent(&thread), Some(turns[2].id.clone()));
+    assert!(turns[3].waiting && turns[3].held);
+    std::fs::create_dir(&own).unwrap();
+    e.resume(&thread).await;
+    e.until("the last message's answer", |s| {
+        let done = |t: &Turn| t.status == TurnStatus::Completed;
+        s.turns_of(&thread).nth(3).filter(|t| done(t)).map(|_| ())
+    })
+    .await;
+    assert_eq!(
+        e.texts(&thread)[1..],
+        ["echo: one [resume-at=none]", "echo: two [resume-at=none]"]
+    );
+    assert_eq!(e.turns(&thread).len(), 4);
+}
+
+/// The message found the folder gone, and once it is back the conversation is gone too.
+#[tokio::test]
+async fn a_message_sent_again_into_a_lost_conversation_is_in_the_next_ones_history() {
+    let e = env().await;
+    let thread = e.launch("fix the parser").await;
+    let own = e.own_folder(&thread).await;
+    remove(&own).await;
+    e.send(&thread, "and the lexer").await;
+    assert!(e.unsent(&thread).is_some());
+    e.claude(|c| {
+        c.env
+            .insert("OCHRE_FAKE_CLAUDE_LOST".into(), "result".into());
+    });
+    std::fs::create_dir(&own).unwrap();
+    e.resume(&thread).await;
+    let failed = e.turns(&thread).pop().unwrap().status;
+    assert!(
+        matches!(&failed, TurnStatus::Failed { message }
+            if message.starts_with("Claude Code no longer has this conversation.")),
+        "{failed:?}"
+    );
+    // It reached a session this time, so nothing sends it by itself again.
+    e.resume(&thread).await;
+    assert_eq!(e.turns(&thread).len(), 2);
+    e.send(&thread, "go on").await;
+    let said = e.last_text(&thread);
+    assert!(said.contains("fix the parser"), "{said}");
+    assert_eq!(said.matches("and the lexer").count(), 1, "{said}");
+    assert!(said.contains("User message:\ngo on"), "{said}");
+}
+
+#[tokio::test]
+async fn a_fork_whose_folder_is_gone_still_branches_the_conversation_when_it_is_back() {
+    let e = env().await;
+    let source = e.launch("hello").await;
+    let turn = e.turns(&source).pop().unwrap().id;
+    let fork = e.ochre.fork_thread(&source, &turn, "").await.unwrap();
+    assert!(e.thread(&fork).provider_fork);
+    let own = e.own_folder(&fork).await;
+    remove(&own).await;
+    e.send(&fork, "after").await;
+    assert!(e.thread(&fork).provider_fork, "nothing was branched yet");
+    std::fs::create_dir(&own).unwrap();
+    e.resume(&fork).await;
+    assert_eq!(e.turns(&fork).pop().unwrap().status, TurnStatus::Completed);
+    let last = e.last_text(&fork);
+    assert!(
+        last.starts_with("echo: after"),
+        "no history was handed over: {last}"
+    );
 }

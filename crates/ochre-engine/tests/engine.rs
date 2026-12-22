@@ -6073,7 +6073,7 @@ async fn a_thread_moves_to_another_project_and_keeps_its_conversation_and_old_di
     assert!(!e.repo.join("second.txt").exists());
 
     // A folder of its own, then no project at all.
-    let folder = tempfile::tempdir().unwrap();
+    let folder = ochre_testdir::tempdir().unwrap();
     let to = |path: &str| WorkspaceTarget::Directory { path: path.into() };
     let error = e
         .ochre
@@ -6124,9 +6124,9 @@ async fn checkpointed(e: &Env, thread: &ThreadId, turn: &TurnId) {
 #[tokio::test]
 async fn a_missing_project_folder_pauses_the_thread_until_it_gets_another() {
     use ochre_wire::threads::WorkspaceTarget;
-    let home = tempfile::tempdir().unwrap();
+    let home = ochre_testdir::tempdir().unwrap();
     let ochre = bare_ochre(home.path()).await;
-    let dirs = tempfile::tempdir().unwrap();
+    let dirs = ochre_testdir::tempdir().unwrap();
     let (old, new) = (dirs.path().join("old"), dirs.path().join("new"));
     std::fs::create_dir(&old).unwrap();
     let project = ochre
@@ -6190,7 +6190,7 @@ async fn a_restored_folder_lets_the_thread_go_on_and_a_lost_worktree_can_be_repl
     let e = env().await;
     let (thread, _) = e.launch("hello").await;
     // A folder Ochre did not make: it cannot put it back by itself.
-    let dirs = tempfile::tempdir().unwrap();
+    let dirs = ochre_testdir::tempdir().unwrap();
     let own = dirs.path().join("own");
     std::fs::create_dir(&own).unwrap();
     let target = WorkspaceTarget::Directory {

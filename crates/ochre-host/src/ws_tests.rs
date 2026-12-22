@@ -22,10 +22,14 @@ const TOKEN: &str = "owner-token";
 const LIMIT: Duration = Duration::from_secs(20);
 
 async fn engine() -> (ochre_testdir::TempDir, Ochre) {
+    engine_with(None).await
+}
+
+async fn engine_with(claude: Option<std::path::PathBuf>) -> (ochre_testdir::TempDir, Ochre) {
     let home = ochre_testdir::tempdir().unwrap();
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
-        claude_binary: Some(home.path().join("no-such-claude")),
+        claude_binary: Some(claude.unwrap_or_else(|| home.path().join("no-such-claude"))),
         opencode_binary: Some(home.path().join("no-such-opencode")),
         gh_binary: Some(home.path().join("no-such-gh")),
         glab_binary: None,
@@ -979,6 +983,79 @@ async fn a_message_whose_answer_was_lost_is_sent_once_and_the_call_gets_its_resu
         c.thread(&thread).is_some_and(|t| t.turns.len() == 2)
     })
     .await;
+}
+
+/// Runs a call whose answer is lost: the host has acted (`acted`) when the connection drops.
+async fn with_lost_answer<T: Send + 'static>(
+    proxy: &Proxy,
+    call: impl Future<Output = Result<T, ClientError>> + Send + 'static,
+    acted: impl Fn() -> bool,
+) -> T {
+    proxy.muted.store(true, Ordering::SeqCst);
+    let call = tokio::spawn(call);
+    until_true("the host acts", acted).await;
+    proxy.cut();
+    proxy.muted.store(false, Ordering::SeqCst);
+    with_limit("the answer", call).await.unwrap().unwrap()
+}
+
+/// Where the re-send paths meet: the client asks again after each lost answer, and the engine
+/// sends a message again that found its folder gone. The agent still gets it once.
+#[tokio::test]
+async fn a_message_that_found_its_folder_gone_reaches_the_agent_once_though_answers_are_lost() {
+    use ochre_core::{ItemKind, TurnStatus};
+    use ochre_wire::threads::WorkspaceTarget;
+    let claude = crate::tests::fake_binary("ochre-fake-claude");
+    let (home, ochre) = engine_with(Some(claude)).await;
+    let (old, new) = (home.path().join("old"), home.path().join("new"));
+    std::fs::create_dir(&old).unwrap();
+    std::fs::create_dir(&new).unwrap();
+    let project = ochre
+        .create_project("", old.to_str().unwrap())
+        .await
+        .unwrap();
+    let thread = make_thread(&ochre, &project).await;
+    std::fs::remove_dir(&old).unwrap();
+    let (client, proxy) = client(Link::Ws, &ochre).await;
+    let proxy = proxy.unwrap();
+    with_limit("first sync", client.synced()).await;
+
+    let paused = || {
+        let view = ochre.read_thread(&thread).unwrap();
+        view.summary.workspace_missing.is_some()
+    };
+    let (c, t) = (client.clone(), thread.clone());
+    let send = async move { c.send_message(&t, "hello").await };
+    let turn = with_lost_answer(&proxy, send, paused).await;
+    assert_eq!(sent(&ochre, &thread), ["hello"]);
+
+    // A move run twice would be refused: the project's folder is there by then.
+    let (c, t) = (client.clone(), thread.clone());
+    let path = new.to_string_lossy().into_owned();
+    let repair = async move {
+        let target = WorkspaceTarget::ProjectDirectory { path };
+        c.move_thread_workspace(&t, target).await
+    };
+    let moved = with_lost_answer(&proxy, repair, || !paused()).await;
+    assert!(ochre_core::same_path(&moved.cwd, new.to_str().unwrap()));
+
+    let status = || ochre.read(|s| s.turns[&turn].status.clone());
+    let (c, t) = (client.clone(), thread.clone());
+    let resume = async move { c.resume_queue(&t).await };
+    with_lost_answer(&proxy, resume, || status() == TurnStatus::Completed).await;
+
+    let view = ochre.read_thread(&thread).unwrap();
+    assert_eq!(view.turns.len(), 1);
+    assert_eq!(view.turns[0].id, turn);
+    assert_eq!(sent(&ochre, &thread), ["hello"]);
+    let replies = view.items.iter().filter_map(|i| match &i.kind {
+        ItemKind::AssistantText { text } => Some(text.as_str()),
+        _ => None,
+    });
+    assert_eq!(
+        replies.collect::<Vec<_>>(),
+        ["echo: hello [resume-at=none]"]
+    );
 }
 
 #[tokio::test]
