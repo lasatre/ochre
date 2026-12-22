@@ -691,3 +691,14 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - (R8) Import a Claude session where you typed while Claude was working (use a copied `~/.claude` folder): those messages are in the thread.
 - (R8) macOS or Linux: an agent with a stdio MCP server that opens a port. Servers does not list it, but still lists a dev server the agent starts.
 - (R8) macOS with Apple's Git: regular expression search in the Files panel still works (the `-E` fallback).
+
+## R6 and R7 (branch `fix/r6-r7`)
+- (R6) Plan mode with real ACP agents (OpenCode, Copilot, Kimi, Gemini): start a thread in Plan mode with "/some/path crashes, fix it". Expect a plan and no edits, and for an agent with a plan mode of its own, that mode. Press Implement: the agent leaves it and edits.
+- (R6) A model a real ACP agent refuses (one your plan does not include): the thread shows the model it goes on with.
+- (R6) Kill a real ACP agent's process between two messages: the next message still knows the conversation. Delete its stored session: one message fails with "no longer has this conversation", the next goes on.
+- (R6) A real form with a minimum of two choices: Submit stays off with one pick and there is no text field. The card was only compiled and unit tested, not looked at.
+- (R6) Settings > Usage on real logs: a model LiteLLM lists only as `alias_of`, archived Codex sessions, and a projects folder behind a junction are counted once; Cache savings reads "(partial)" when a model has no cache price.
+- (R6) Pi: an extension that notifies after the turn shows it in that turn; "Pi default" offers the active model's thinking levels; a skill typed with a full-width dollar sign is loaded (only the pattern was run, in Node.js).
+- (R7) Close Ochre while a new task's first run is starting, then open it: the next run posts in the same thread.
+- (R7) A daily task or workflow over a real clock change (last Sunday of March or October in Europe) runs at the same wall time.
+- (R7) A workflow with an "issue opened" trigger on a repository with more than 50 open issues: commenting on an old issue starts nothing.
