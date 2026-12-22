@@ -904,6 +904,7 @@
   "4113743fbfff4580": "Trace-Diagnose",
   "41210f99adeeba78": "Einen zweiten Klick auf die Archivieren-Aktion verlangen, bevor ein Thread archiviert wird.",
   "41284a027261e081": "Geplante Aufgabe konnte nicht aktualisiert werden",
+  "415d9fed5542d278": "Datei konnte nicht geöffnet werden",
   "4161e906b6c541c5": "Im Eingabefeld bearbeiten",
   "417119476708e3fb": "Gib deinem Design zuerst einen Namen.",
   "417f9edb887598bd": "Erreicht jedes Repository, auf das dein Atlassian-Konto zugreifen kann. Gib ihm Lese- und Schreibzugriff auf Repositorys und Pull Requests sowie read:user:bitbucket und read:workspace:bitbucket.",

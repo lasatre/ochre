@@ -54,7 +54,7 @@ impl Transport for Web {
         let init = RequestInit::new();
         init.set_method("POST");
         init.set_credentials(RequestCredentials::SameOrigin);
-        init.set_headers(&page_key_header());
+        init.set_headers(&ochre_ui::page_key_header());
         let response = JsFuture::from(window().fetch_with_str_and_init("/api/ws-ticket", &init))
             .await
             .map_err(|e| Failure::Transient(describe(&e)))?;
@@ -87,20 +87,6 @@ impl Transport for Web {
         let url = self.base.socket_url(&ticket);
         Browser::open(&url).await.map_err(Failure::Transient)
     }
-}
-
-/// The header that goes with the session cookie on every request that needs the session: the key
-/// `/pair` left in this origin's storage.
-fn page_key_header() -> JsValue {
-    let stored = window().local_storage().ok().flatten();
-    let key = stored.and_then(|s| s.get_item(ochre_wire::PAGE_KEY_ENTRY).ok().flatten());
-    let headers = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(
-        &headers,
-        &ochre_wire::PAGE_KEY_HEADER.into(),
-        &key.unwrap_or_default().into(),
-    );
-    headers.into()
 }
 
 fn describe(value: &JsValue) -> String {

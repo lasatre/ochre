@@ -198,6 +198,8 @@ use app::AppState;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::NativePlatform;
 pub use notify_ui::{Activation, SystemToast};
+#[cfg(target_arch = "wasm32")]
+pub use page::{forget_page_key, page_key_header};
 pub use page_platform::{Browser, MemoryFiles};
 pub use platform::{Capabilities, Cue, Platform, StubPlatform, VoiceFake};
 

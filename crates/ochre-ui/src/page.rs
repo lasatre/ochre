@@ -11,6 +11,31 @@ use wasm_bindgen_futures::JsFuture;
 use crate::app::{AppState, Incoming};
 use crate::attachments::{MAX_FILE_BYTES, Pending};
 
+fn page_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
+}
+
+/// The header that goes with the session cookie on every request that needs the session: the key
+/// `/pair` left in this origin's storage. It is read each time, since another tab may pair anew,
+/// and it goes nowhere else: not into a URL, a message or the offline copy.
+pub fn page_key_header() -> JsValue {
+    let key = page_storage().and_then(|s| s.get_item(ochre_wire::PAGE_KEY_ENTRY).ok().flatten());
+    let headers = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(
+        &headers,
+        &ochre_wire::PAGE_KEY_HEADER.into(),
+        &key.unwrap_or_default().into(),
+    );
+    headers.into()
+}
+
+/// Signing out ends with this.
+pub fn forget_page_key() {
+    if let Some(storage) = page_storage() {
+        let _ = storage.remove_item(ochre_wire::PAGE_KEY_ENTRY);
+    }
+}
+
 /// A file the person picked, pasted or dropped. Its bytes stay with the browser.
 pub(crate) struct PageFile {
     name: String,
@@ -55,6 +80,7 @@ impl PageFile {
         let request = web_sys::RequestInit::new();
         request.set_method("POST");
         request.set_credentials(web_sys::RequestCredentials::SameOrigin);
+        request.set_headers(&page_key_header());
         request.set_body(&self.file);
         let url = format!(
             "/api/attachments?name={}",
@@ -86,7 +112,84 @@ impl PageFile {
     }
 }
 
+/// How long a fetched attachment stays with the browser for the tab or download that takes it.
+const HANDED_OVER_MS: i32 = 60_000;
+
+/// Fetches an attachment and gives it to `tab` when it is a picture, else to the browser's
+/// downloads. A plain link to the host could not send the page's key.
+async fn fetch_attachment(file: &str, tab: Option<&web_sys::Window>) -> Option<()> {
+    let window = web_sys::window()?;
+    let request = web_sys::RequestInit::new();
+    request.set_credentials(web_sys::RequestCredentials::SameOrigin);
+    request.set_headers(&page_key_header());
+    let url = format!(
+        "/api/attachments/{}",
+        String::from(js_sys::encode_uri_component(file))
+    );
+    let response: web_sys::Response =
+        JsFuture::from(window.fetch_with_str_and_init(&url, &request))
+            .await
+            .ok()?
+            .dyn_into()
+            .ok()?;
+    if !response.ok() {
+        return None;
+    }
+    let blob: web_sys::Blob = JsFuture::from(response.blob().ok()?)
+        .await
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob).ok()?;
+    let shown = tab.is_some_and(|tab| tab.location().replace(&url).is_ok());
+    if !shown {
+        let document = window.document()?;
+        let link: web_sys::HtmlAnchorElement =
+            document.create_element("a").ok()?.dyn_into().ok()?;
+        link.set_href(&url);
+        link.set_download(file);
+        link.click();
+    }
+    let done = Closure::once_into_js(move || {
+        let _ = web_sys::Url::revoke_object_url(&url);
+    });
+    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+        done.unchecked_ref(),
+        HANDED_OVER_MS,
+    );
+    Some(())
+}
+
 impl AppState {
+    /// Opens an attachment of the host: a picture in a new tab, anything else as a download, so
+    /// nothing an agent or a stranger wrote runs on this origin.
+    pub(crate) fn open_page_attachment(&mut self, file: &str) {
+        // The tab must open while the click still counts, before the file has come.
+        let tab = ochre_wire::attachments::image_type(file).and_then(|_| {
+            web_sys::window()?
+                .open_with_url_and_target("", "_blank")
+                .ok()?
+        });
+        if let Some(tab) = &tab {
+            let _ = tab.set_opener(&JsValue::NULL);
+        }
+        let file = file.to_owned();
+        self.ask_then(
+            async move {
+                let opened = fetch_attachment(&file, tab.as_ref()).await;
+                if let (None, Some(tab)) = (opened, &tab) {
+                    let _ = tab.close();
+                }
+                opened
+            },
+            |state, opened| {
+                if opened.is_none() {
+                    state.say(t!("Could not open file"));
+                }
+            },
+        );
+    }
+
     /// Uploads files for the subject composer or the question it answers. One that cannot be
     /// attached says so and the rest still are.
     pub(crate) fn attach_page_files(&mut self, files: Vec<PageFile>) {

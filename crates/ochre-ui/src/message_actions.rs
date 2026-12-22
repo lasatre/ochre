@@ -407,27 +407,28 @@ impl AppState {
             let path = self.platform.attachments_dir().join(file);
             let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
             let _ = tx.open_url(&url);
-        } else if let Some(url) = self.page().and_then(|page| page.attachment_url(file)) {
-            if let Err(error) = tx.open_url(&url) {
-                self.say(error.to_string());
-            }
-        } else {
-            let (client, file) = (self.client.clone(), file.to_owned());
-            self.ask_then(
-                async move {
-                    let asset = ochre_wire::workspace::AssetRef::Attachment { file };
-                    client
-                        .open_asset_on_host(asset)
-                        .await
-                        .map_err(|e| e.message())
-                },
-                |state, opened| {
-                    if let Err(error) = opened {
-                        state.say(error);
-                    }
-                },
-            );
+            return;
         }
+        #[cfg(target_arch = "wasm32")]
+        if self.page().is_some() {
+            self.open_page_attachment(file);
+            return;
+        }
+        let (client, file) = (self.client.clone(), file.to_owned());
+        self.ask_then(
+            async move {
+                let asset = ochre_wire::workspace::AssetRef::Attachment { file };
+                client
+                    .open_asset_on_host(asset)
+                    .await
+                    .map_err(|e| e.message())
+            },
+            |state, opened| {
+                if let Err(error) = opened {
+                    state.say(error);
+                }
+            },
+        );
     }
 
     /// A link in a chat message: an attachment or thread chip of a user message, else as any link.

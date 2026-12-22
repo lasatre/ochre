@@ -749,3 +749,94 @@ async fn sec_idle_and_surplus_connections_are_closed() {
     let (status, _) = http(port, "GET", "/pair", &[], "").await;
     assert_eq!(status, 200);
 }
+
+#[tokio::test]
+async fn sec_attachments_follow_the_rules_of_every_other_request() {
+    let (_home, ochre) = engine().await;
+    let port = serve_network(&ochre).await;
+    let file = ochre.save_attachment("a.txt", b"private").unwrap();
+    let down = format!("/api/attachments/{file}");
+    let up = "/api/attachments?name=b.txt";
+    let session = |scopes: &[Scope]| {
+        let access = ochre.access();
+        let made = access
+            .create_grant(crate::methods::now_ms(), &Scopes::owner(), None, scopes)
+            .unwrap();
+        let made = serde_json::to_value(made).unwrap();
+        access
+            .exchange(
+                crate::methods::now_ms(),
+                made["secret"].as_str().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let full = session(&[Scope::Read, Scope::Files, Scope::Operate]);
+    let other = session(&[Scope::Read]);
+    let cookie = format!("ochre_session={}", full.cookie);
+    let cookie = ("Cookie", cookie.as_str());
+    let key = ("x-ochre-page", full.page_key.as_str());
+    let page = [cookie, key];
+    let status = async |method: &str, path: &str, headers: &[(&str, &str)]| {
+        let body = if method == "POST" { "x" } else { "" };
+        http(port, method, path, headers, body).await.0
+    };
+    assert_eq!(status("GET", &down, &page).await, 200);
+    assert_eq!(status("POST", up, &page).await, 200);
+    // The cookie alone, another session's key, the key in the address, the owner's token.
+    let wrong = ("x-ochre-page", other.page_key.as_str());
+    let owner = ("Authorization", "Bearer owner-token");
+    let in_url = format!("{down}?x-ochre-page={}", full.page_key);
+    for headers in [&[cookie][..], &[key], &[cookie, wrong], &[owner], &[]] {
+        assert_eq!(status("GET", &down, headers).await, 401);
+        assert_eq!(status("POST", up, headers).await, 401);
+    }
+    assert_eq!(status("GET", &in_url, &[cookie]).await, 401);
+    // A session with neither scope.
+    let read = format!("Bearer {}", other.token);
+    let read = [("Authorization", read.as_str())];
+    assert_eq!(status("GET", &down, &read).await, 403);
+    assert_eq!(status("POST", up, &read).await, 403);
+    // Another site, a name pointed at this machine, and plain HTTP through a proxy.
+    for more in [
+        ("Origin", "https://evil.example"),
+        ("X-Forwarded-Proto", "http"),
+    ] {
+        assert_eq!(status("POST", up, &[cookie, key, more]).await, 403);
+    }
+    let named = [
+        cookie,
+        key,
+        ("Host", "evil.example"),
+        ("Origin", "http://evil.example"),
+    ];
+    assert_eq!(status("POST", up, &named).await, 403);
+    assert_eq!(
+        status("GET", &down, &[cookie, key, ("X-Forwarded-Proto", "http")]).await,
+        403
+    );
+    // A stranger's upload is refused from its head: the host waits for no body.
+    let head = format!(
+        "POST {up} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: 50000000\r\n\r\n"
+    );
+    let answer = tokio::task::spawn_blocking(move || {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        s.write_all(head.as_bytes()).unwrap();
+        let mut start = [0u8; 12];
+        s.read_exact(&mut start).unwrap();
+        String::from_utf8_lossy(&start).into_owned()
+    })
+    .await
+    .unwrap();
+    assert_eq!(answer, "HTTP/1.1 401");
+    // Revoked: nothing any more.
+    ochre
+        .access()
+        .revoke_session(crate::methods::now_ms(), &full.session.id)
+        .unwrap();
+    assert_eq!(status("GET", &down, &page).await, 401);
+    assert_eq!(status("POST", up, &page).await, 401);
+}

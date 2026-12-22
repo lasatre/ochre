@@ -16,8 +16,6 @@ pub trait Browser: MaybeSend + MaybeSync {
     fn toast(&self, toast: SystemToast, activate: Activation);
     fn badge(&self, count: usize);
     fn allow_toasts(&self);
-    /// Where the page opens an attachment of the host.
-    fn attachment_url(&self, file: &str) -> Option<String>;
     /// Loads the page again, with the host's present build.
     fn reload(&self);
     /// Ends this browser's session on the host and forgets what it kept here.

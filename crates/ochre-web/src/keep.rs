@@ -267,8 +267,11 @@ impl Keep {
         let init = web_sys::RequestInit::new();
         init.set_method("POST");
         init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+        init.set_headers(&ochre_ui::page_key_header());
         let request = window().fetch_with_str_and_init("/api/auth/sign-out", &init);
         let _ = wasm_bindgen_futures::JsFuture::from(request).await;
+        // Without its key the cookie opens nothing here, even if the host was away just now.
+        ochre_ui::forget_page_key();
         reload();
     }
 }

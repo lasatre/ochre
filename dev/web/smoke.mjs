@@ -119,6 +119,7 @@ const api = async (method, path) => {
 const pairLink = (origin, label) => cli('pair', '--url', origin, '--label', label).split(/\s+/).find((word) => word.includes('/pair#'));
 
 // -- the page ------------------------------------------------------------------------------
+const addresses = [];
 const problems = { console: [], page: [], failed: [], http: [] };
 let page = null;
 let context = null;
@@ -213,6 +214,7 @@ async function main() {
     });
     page.on('pageerror', (e) => problems.page.push(String(e)));
     page.on('requestfailed', (r) => problems.failed.push(`${r.url()} ${r.failure()?.errorText}`));
+    context.on('request', (r) => addresses.push(r.url()));
     context.on('response', (r) => {
         if (r.status() >= 400) problems.http.push(`${r.status()} ${r.url()}`);
     });
@@ -326,6 +328,11 @@ async function main() {
     const cards = await said();
     check('the sent files show as an image and cards (their sizes: 09-files-sent.png)', cards.includes('Preview photo') && cards.includes('Open notes.txt') && cards.includes('Open dropped.md'));
     await shot('09-files-sent');
+    const [download] = await Promise.all([
+        page.waitForEvent('download', { timeout: 20000 }),
+        tap(page.getByRole('button', { name: 'Open notes.txt' })),
+    ]);
+    check('a sent file opens as a download, with its own bytes', readFileSync(await download.path(), 'utf8') === 'picked by hand');
 
     // -- a short break (W12) --------------------------------------------------------------------
     const mine = async (what) => JSON.stringify(JSON.parse(cli('thread', 'read', thread))).split(`"${what}"`).length - 1;
@@ -382,6 +389,29 @@ async function main() {
     await page.reload();
     await until('the lists from the host', () => seen('Regenerated Fake Title'), 60000);
     check('a copy the page cannot read is discarded and the host asked instead', problems.page.length === 0, problems.page.join(' | '));
+
+    // -- the cookie without the page's key -------------------------------------------------------
+    // Every port of this machine is sent the cookie; only this origin's pages have the key.
+    const key = await page.evaluate(() => localStorage.getItem('ochre-page'));
+    const bare = await page.evaluate(async () => {
+        const answers = [];
+        for (const [method, path] of [['GET', '/api/auth/session'], ['POST', '/api/ws-ticket'], ['POST', '/api/attachments?name=a.txt'], ['GET', '/api/attachments/a.txt']]) {
+            const response = await fetch(path, { method, credentials: 'same-origin', body: method === 'POST' ? 'x' : undefined });
+            answers.push(response.status);
+        }
+        return answers;
+    });
+    check('the cookie alone opens nothing', key?.startsWith('ochp_') && bare.every((status) => status === 401), JSON.stringify(bare));
+    const kept = await stored();
+    check('the key is in no address and not in the offline copy', !addresses.some((url) => url.includes(key)) && !(kept.text + kept.mark).includes(key), addresses.find((url) => url.includes(key)));
+    await page.evaluate(() => localStorage.removeItem('ochre-page'));
+    await page.goto(origin + '/');
+    await until('the signed-out text', async () => (await page.textContent('#status').catch(() => '')).includes('was signed out'), 30000);
+    const keyless = await stored();
+    check('a page with the cookie but no key shows and keeps nothing', !(await page.$('canvas')) && keyless.mark === null && keyless.count === 0, JSON.stringify(keyless).slice(0, 200));
+    await page.evaluate((value) => localStorage.setItem('ochre-page', value), key);
+    await page.goto(origin + '/');
+    await until('the lists with the key back', () => seen('Regenerated Fake Title'), 120000);
 
     // -- a revoked session ----------------------------------------------------------------------
     const revoke = async (label) => {
@@ -470,7 +500,7 @@ async function main() {
     await until('the pairing text', async () => (await page.textContent('#status').catch(() => '')).includes('Pair this browser'), 30000);
     left = await stored();
     const { sessions } = await api('GET', '/api/auth/access');
-    check('signing out ends the session and deletes the copy', left.count === 0 && left.mark === null && !sessions.some((s) => s.label === 'leaver'), JSON.stringify(left).slice(0, 200));
+    check('signing out ends the session and deletes the copy', !(await page.evaluate(() => localStorage.getItem('ochre-page'))) && left.count === 0 && left.mark === null && !sessions.some((s) => s.label === 'leaver'), JSON.stringify(left).slice(0, 200));
 
     // Nothing else went wrong on the way: the only expected noise is the deliberate unpaired
     // visit (a 401), the pair page navigating away from the loader, and the owner's absence.

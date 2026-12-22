@@ -5,7 +5,7 @@
 use crate::Host;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -58,15 +58,15 @@ fn named_by_content(name: String, bytes: &[u8]) -> String {
     }
 }
 
-async fn save(
-    State(host): State<Host>,
-    headers: HeaderMap,
-    Query(named): Query<Named>,
-    body: Bytes,
-) -> Response {
-    if let Some(response) = denied(&host, &headers, Scope::Operate) {
+async fn save(State(host): State<Host>, Query(named): Query<Named>, request: Request) -> Response {
+    // Who asks comes before the body, so a stranger cannot make the host hold 50 MB.
+    if let Some(response) = denied(&host, request.headers(), Scope::Operate) {
         return response;
     }
+    let body = match Bytes::from_request(request, &()).await {
+        Ok(body) => body,
+        Err(rejection) => return rejection.into_response(),
+    };
     if body.is_empty() {
         return refused(StatusCode::BAD_REQUEST, "invalid", "The file is empty.");
     }

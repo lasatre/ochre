@@ -88,11 +88,6 @@ impl Browser for Page {
         }
     }
 
-    fn attachment_url(&self, file: &str) -> Option<String> {
-        let origin = window().location().origin().ok()?;
-        Some(format!("{origin}/api/attachments/{file}"))
-    }
-
     fn reload(&self) {
         reload();
     }

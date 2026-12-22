@@ -393,9 +393,6 @@ mod tests {
         fn toast(&self, _: crate::notify_ui::SystemToast, _: crate::notify_ui::Activation) {}
         fn badge(&self, _: usize) {}
         fn allow_toasts(&self) {}
-        fn attachment_url(&self, _: &str) -> Option<String> {
-            None
-        }
         fn reload(&self) {}
         fn sign_out(&self) {}
         fn has_no_network(&self) -> bool {
