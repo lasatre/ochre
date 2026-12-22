@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::github::PrState;
 use ochre_wire::pr_page::{self, Involvement, ListState, Sort};
@@ -14,7 +15,7 @@ use ochre_wire::pr_page::{
 };
 use ochre_wire::pr_page_ops::{PAGE_SIZE, PageList, PageListInput, PageProject, PageRef};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

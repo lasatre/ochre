@@ -7,15 +7,14 @@ use ochre_i18n::{jsx, t};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use crate::broadcast::TextArea;
 use ochre_wire::github::PrState;
 use ochre_wire::github::{CheckStatus, PrDetail, PullRequest};
 use ochre_wire::source_control::{
     ActionError, ActionProgress, ActionResult, Cta, StackedAction, StackedRequest, VcsStatus,
 };
 use rune::{Color, El, Icon, Key, TextEdit, Tx, col, el, row, text};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, Kit, Placement, Spinner, TextArea, popover,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Placement, Spinner, popover};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
@@ -2743,7 +2742,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                         .color(kit.c.text_base),
                 )
                 .child(
-                    rune_kit::TextInput::new(&p.repo)
+                    crate::broadcast::TextInput::new(&p.repo)
                         .label(t!("Repository"))
                         .placeholder(match p.kind {
                             ochre_wire::forge::ForgeKind::GitLab => "group/project",
@@ -2868,7 +2867,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                             .color(kit.c.text_base),
                     )
                     .child(
-                        rune_kit::TextInput::new(&p.remote)
+                        crate::broadcast::TextInput::new(&p.remote)
                             .label(t!("Remote", context = "machine location"))
                             .placeholder("origin")
                             .width(None)

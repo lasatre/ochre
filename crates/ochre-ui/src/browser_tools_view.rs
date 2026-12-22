@@ -1,9 +1,10 @@
 //! The find bar and the device toolbar of the Browser tab.
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{jsx, t};
 use ochre_wire::preview::{PreviewTab, VIEWPORT_PRESETS, Viewport, viewport_preset};
 use rune::{El, Tx, el, row, text};
-use rune_kit::{Kit, Select, SelectAppearance, TextInput};
+use rune_kit::{Kit, Select, SelectAppearance};
 
 use crate::app::AppState;
 use crate::icons;

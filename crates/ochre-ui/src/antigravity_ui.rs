@@ -2,11 +2,12 @@
 //! instance fields): the managed runtime (install, update, cancel, remove), the sign-in method
 //! with its key or Google Cloud project, and the Account row.
 
+use crate::broadcast::TextInput;
 use ochre_core::ProviderKind;
 use ochre_i18n::{jsx, t};
 use ochre_wire::antigravity::{AUTH_METHODS, InstallPhase, InstallState};
 use rune::{El, TextEdit, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
 use crate::app::AppState;
 use crate::settings_view::settings_row;

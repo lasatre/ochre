@@ -394,7 +394,7 @@ for script in "$here"/*.json; do
   # These need a home or a stand-in of their own, below.
   case "$name" in add-project|forge-azure|forge-forgejo|network-access|palette-views|theme-search) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches) continue ;; esac
+  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|broadcast|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -413,7 +413,7 @@ for name in favicon-picker image-file save-plan; do
 done
 # The repositories pages and the actions menu run against the fourth home; the branch toolbar
 # on the main one (it needs a git project).
-for name in repositories-details repositories-draft repositories-settings actions; do
+for name in repositories-details repositories-draft repositories-settings actions broadcast; do
   for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
     # Each mark starts from the seeded state: imports and picks persist in the home.
     fresh_copy "$home4" "$run/home4x"

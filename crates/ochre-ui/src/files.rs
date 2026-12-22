@@ -7,12 +7,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::broadcast::TextInput;
 use ochre_wire::{EntryKind, ReadFile};
 use rune::{Color, El, GrowthSpec, ScrollSpec, Span, SurfaceFit, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::Markdown;
-use rune_kit::{
-    FileNode, FileTree, Kit, Menu, MenuEntry, MenuItem, TextInput, Tree, TreeItem, TreeModel,
-};
+use rune_kit::{FileNode, FileTree, Kit, Menu, MenuEntry, MenuItem, Tree, TreeItem, TreeModel};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
@@ -1565,7 +1564,10 @@ fn tree_view(state: &AppState, kit: &Kit) -> El {
         )
         .name(t!("Files"))
         .row(move |n, r| {
-            let item = TreeItem::file(n, r);
+            let mut item = TreeItem::file(n, r);
+            if crate::broadcast::covers(&n.name) {
+                item = item.label_color(Color::TRANSPARENT);
+            }
             match n.data {
                 Some(Ignored {
                     ignored: true,
@@ -1891,6 +1893,11 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
                         "file",
                         kit,
                     )
+                    .highlights(crate::broadcast::marks(
+                        &crate::md::prepare(&file.contents, state.settings.appearance.render_math)
+                            .text,
+                        Vec::new(),
+                    ))
                     .selectable(true)
                     .wrap_anywhere(true)
                     .build(kit),
@@ -2084,11 +2091,11 @@ fn source(file: Rc<ReadFile>, path: &str, view: &FileView, kit: &Kit) -> El {
                     .child(if wrap { line.wrap() } else { line.nowrap() });
                 let cards =
                     crate::review_ui::file_line_cards(state, &number_path, i + 1, &number_kit);
-                if cards.is_empty() {
+                crate::broadcast::hide(if cards.is_empty() {
                     row
                 } else {
                     col().w_full().child(row).children(cards)
-                }
+                })
             },
         );
     let viewport = col()

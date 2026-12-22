@@ -1,6 +1,7 @@
 //! The detail's Summary and Timeline tabs (T3's `PullRequestSummaryTab.tsx` and
 //! `PullRequestTimelineTab.tsx`).
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{jsx, t};
 use ochre_wire::github::CheckStatus;
 use ochre_wire::github::PrState;
@@ -9,9 +10,7 @@ use ochre_wire::github_page::{Activity, CommitRow, Detail};
 use ochre_wire::github_pr::ReviewThread;
 use ochre_wire::pr_page::{Actor, instant};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Kit, Markdown, Menu, MenuItem, ScrollBar as _, TextInput,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, Menu, MenuItem, ScrollBar as _};
 
 use crate::app::AppState;
 use crate::icons;
@@ -200,6 +199,7 @@ pub(crate) fn markdown_pub(source: &str, kit: &Kit) -> El {
 
 fn markdown(source: &str, kit: &Kit) -> El {
     Markdown::new(source)
+        .highlights(crate::broadcast::marks(source, Vec::new()))
         .selectable(true)
         .wrap_anywhere(true)
         .build(kit)
@@ -601,7 +601,7 @@ fn thread_card(
                 .w_full()
                 .gap(6.0)
                 .child(
-                    rune_kit::TextArea::new(edit)
+                    crate::broadcast::TextArea::new(edit)
                         .label(t!("Reply"))
                         .placeholder(t!("Reply"))
                         .width(None)
@@ -895,6 +895,7 @@ pub(crate) fn summary(
         let k = key.to_owned();
         let editable = crate::pr_edit::can_edit(detail);
         let md = Markdown::new(&description)
+            .highlights(crate::broadcast::marks(&description, Vec::new()))
             .selectable(true)
             .wrap_anywhere(true);
         // T3 lets the checkboxes of the description toggle for someone who can edit it.

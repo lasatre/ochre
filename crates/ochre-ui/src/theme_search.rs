@@ -4,11 +4,12 @@
 
 use std::collections::HashMap;
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{jsx, t};
 use ochre_wire::themes::Installed;
 use ochre_wire::themes::openvsx::{Extension, Sort};
 use rune::{El, Pixels, SurfaceFit, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

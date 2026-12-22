@@ -1,11 +1,12 @@
 //! Settings > Archive (T3's `ArchivedThreadsPanel`): archived threads by project, with
 //! Unarchive and Delete on each row and in its context menu.
 
+use crate::broadcast::TextInput;
 use ochre_core::{Project, ThreadId};
 use ochre_i18n::t;
 use ochre_wire::ThreadSummary;
 use rune::{El, PointerPress, PopupItem, PopupMenu, Tx, col, el, row, text};
-use rune_kit::{Kit, TextInput};
+use rune_kit::Kit;
 
 use crate::app::AppState;
 use crate::icons;

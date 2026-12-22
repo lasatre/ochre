@@ -3,13 +3,14 @@
 
 use std::collections::HashMap;
 
+use crate::broadcast::TextInput;
 use ochre_core::{Project, ProjectId, ThreadId, TurnId, TurnStatus};
 use ochre_i18n::{jsx, t};
 use ochre_wire::source_control::Cta;
 use ochre_wire::threads::{WorkspaceCheck, WorkspaceTarget};
 use ochre_wire::{ThreadSummary, WorkspaceMissing};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, RadioItem, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, RadioItem};
 
 use crate::app::AppState;
 use crate::icons;

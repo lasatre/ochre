@@ -107,7 +107,8 @@ impl AppState {
         page.visible.set(true);
         // The window's title is fixed for its life; T3's is the page's title when there is one.
         let title: &'static str = Box::leak(
-            match title {
+            match title.filter(|_| !self.settings.broadcast_mode) {
+                None if self.settings.broadcast_mode => crate::broadcast::APP.to_owned(),
                 Some(title) => t!("Preview \u{b7} {title}", title = title),
                 None => t!("Browser preview"),
             }
@@ -161,6 +162,16 @@ impl AppState {
             *popout.window.borrow_mut() = Some(handle);
         }
         self.browser.tools.popouts.insert(tab.to_owned(), popout);
+    }
+
+    /// Broadcast mode changed what the windows may be called: a title is fixed for a window's
+    /// life, so each is opened again.
+    pub(crate) fn browser_popout_titles(&mut self) {
+        let tabs: Vec<String> = self.browser.tools.popouts.keys().cloned().collect();
+        for tab in tabs {
+            self.browser_popout_close(&tab);
+            self.browser_popout_open(&tab);
+        }
     }
 
     /// Brings the page back and closes its window.

@@ -550,11 +550,28 @@ pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) ->
     let cell_h = mono.line_px().max(1.0);
     let selection = state.terminal_panes.selections.get(terminal_id).copied();
     let hover = state.terminal_panes.hover.get(terminal_id);
+    let covered = {
+        let text: Vec<Vec<char>> = match crate::broadcast::hides_private() {
+            true => (screen.rows_cells.iter())
+                .map(|r| r.cells.iter().map(|c| c.ch).collect())
+                .collect(),
+            false => Vec::new(),
+        };
+        crate::broadcast::rows(&text)
+    };
     let rows = screen
         .rows_cells
         .iter()
         .enumerate()
         .map(|(index, row)| {
+            let blanked;
+            let row = match covered.get(index).filter(|c| !c.is_empty()) {
+                Some(columns) => {
+                    blanked = blank(row, columns);
+                    &blanked
+                }
+                None => row,
+            };
             let line = index as i32 - screen.display_offset as i32;
             let selected = selection.and_then(|s| s.columns(line, screen.cols));
             // T3 underlines the link under the pointer.
@@ -639,6 +656,19 @@ pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) ->
     col().w_full().h_full().px(8.0).py(4.0).child(surface)
 }
 
+/// Broadcast mode's cover over a row's `columns`: blanks on grey.
+fn blank(row: &ScreenRow, columns: &[std::ops::Range<usize>]) -> ScreenRow {
+    let mut row = row.clone();
+    for cell in columns.iter().flat_map(|r| r.clone()) {
+        if let Some(cell) = row.cells.get_mut(cell) {
+            cell.ch = ' ';
+            cell.underline = false;
+            cell.bg = COVERED;
+        }
+    }
+    row
+}
+
 fn terminal_row(row: &ScreenRow, selected: Option<(usize, usize)>, kit: &Kit) -> GridRow {
     let mut source = String::new();
     let mut spans = Vec::new();
@@ -721,6 +751,9 @@ fn same_style(left: &ScreenCell, right: &ScreenCell) -> bool {
         && left.italic == right.italic
         && left.underline == right.underline
 }
+
+/// `broadcast`'s grey, as a cell holds one.
+const COVERED: Rgb = Rgb::new(0x80, 0x80, 0x80);
 
 fn rgb(color: Rgb) -> Color {
     Color {

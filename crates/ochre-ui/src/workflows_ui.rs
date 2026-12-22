@@ -2,6 +2,7 @@
 //! and all of them, one run's feed with its steps and questions, and the definitions editor.
 //! Opened from the palette ("Open workflows"); agent threads open from their step.
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{jsx, t};
 use ochre_wire::workflows::{
     DefinitionFile, DeleteDefinition, Question, Run, RunView, SaveDefinition, StepView, ViewParams,
@@ -9,7 +10,7 @@ use ochre_wire::workflows::{
 };
 use ochre_wire::{IdParams, method};
 use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl};
 use serde_json::Value;
 
 use crate::app::AppState;
@@ -863,7 +864,7 @@ fn definitions_view(state: &AppState, kit: &Kit) -> El {
 /// grows with the text inside a bordered, scrolling box.
 fn source_field(d: &Definitions, kit: &Kit) -> El {
     let mono = kit.ty.mono;
-    let highlights = rune_kit::syntax::highlight(Some("typescript"), &d.text.text);
+    let highlights = crate::broadcast::highlight(Some("typescript"), &d.text.text);
     let spans = rune_kit::syntax::SyntaxTheme::from_kit(kit).spans(&highlights, 0);
     let field = rune::text_input(&d.text, mono)
         .key("workflow-source")

@@ -5,12 +5,13 @@
 
 use std::collections::BTreeMap;
 
+use crate::broadcast::TextInput;
 use ochre_core::ProviderKind;
 use ochre_i18n::{jsx, t};
 use ochre_wire::providers::provider_env_secret;
 use ochre_wire::settings::SensitiveVar;
 use rune::{El, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::{AppState, seeded_edit};
 use crate::icons;

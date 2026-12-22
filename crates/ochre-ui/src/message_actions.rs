@@ -480,6 +480,7 @@ pub(crate) fn user_body(
     let marks = crate::find::plain_marks(state, item, body, kit, |r| {
         to_source(r.start, false)..to_source(r.end, true)
     });
+    let marks = crate::broadcast::marks(&source, marks);
     let markdown = crate::md::with_diagrams(
         rune_kit::Markdown::new(source).hard_breaks(true),
         state,

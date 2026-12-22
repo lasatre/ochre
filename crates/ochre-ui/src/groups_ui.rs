@@ -5,6 +5,7 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crate::broadcast::TextInput;
 use ochre_core::{Project, ProjectIcon, ProjectId, ThreadActivity, ThreadGroup, ThreadId};
 use ochre_i18n::{jsx, t};
 use ochre_wire::ThreadSummary;
@@ -12,7 +13,7 @@ use ochre_wire::source_control::Cta;
 use ochre_wire::thread_groups::{self, GroupStatus, Heading, Rolled, Row, Section};
 use ochre_wire::threads::ShelfAction;
 use rune::{Color, El, PopupItem, PopupMenu, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Spinner, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Spinner};
 
 use crate::app::AppState;
 use crate::icons;

@@ -2,11 +2,12 @@
 //! and its reasoning level, and a popover with a provider rail, a searchable model list, a
 //! Reasoning column, and a footer for speed, Ultracode and permissions.
 
+use crate::broadcast::{TextArea, TextInput};
 use ochre_core::{PermissionMode, ProviderKind};
 use ochre_i18n::{jsx, t};
 use ochre_wire::models::{ModelInfo, ModelOption, UpdateRequired};
 use rune::{Color, El, Icon, Key, Tx, col, el, row, text};
-use rune_kit::{Kit, Placement, TextArea, TextInput, popover};
+use rune_kit::{Kit, Placement, popover};
 
 use crate::app::AppState;
 use crate::composer::{Pane, act, owned, owned_key};

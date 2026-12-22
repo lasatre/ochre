@@ -277,7 +277,11 @@ impl AppState {
         self.notifier.out.toast(
             SystemToast {
                 title: heading,
-                body: thread_title,
+                // It shows over whatever is shared, and the system may keep it in a list.
+                body: match self.settings.broadcast_mode {
+                    true => crate::broadcast::APP.to_owned(),
+                    false => thread_title,
+                },
                 tag: notification_tag(id),
                 long: kind == Kind::Completion,
             },
@@ -505,6 +509,39 @@ mod tests {
         for need in [Need::Approval, Need::Input, Need::Failed] {
             assert_eq!(said(&mut state, Kind::Input, Some(need)), 2);
         }
+    }
+
+    #[test]
+    fn a_system_notification_does_not_name_the_thread_while_broadcasting() {
+        #[derive(Clone, Default)]
+        struct Bodies(Arc<Mutex<Vec<String>>>);
+        impl Out for Bodies {
+            fn sound(&self, _: Kind) {}
+            fn toast(&self, toast: SystemToast, _: Activation) {
+                self.0.lock().unwrap().push(toast.body);
+            }
+            fn badge(&self, _: usize) {}
+        }
+        let bodies = Bodies::default();
+        let mut state = crate::browser_ui::tests::state();
+        *state.notifier = Notifier::with_out(Box::new(bodies.clone()));
+        state.window_focused = false;
+        state.settings.notification_mode = NotificationMode::NotificationsAndSound;
+        let id = ThreadId::from("a");
+        for on in [false, true] {
+            state.settings.broadcast_mode = on;
+            state.notifier.seen.insert(
+                id.clone(),
+                Seen {
+                    title: "Pay ada@example.org".into(),
+                    need: None,
+                    observation: Observation::default(),
+                    options: Default::default(),
+                },
+            );
+            state.notify_present(&id, Kind::Completion);
+        }
+        assert_eq!(*bodies.0.lock().unwrap(), ["Pay ada@example.org", "Ochre"]);
     }
 
     #[test]

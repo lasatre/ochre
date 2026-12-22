@@ -147,6 +147,8 @@ pub struct Settings {
     /// T3's `boringSidebarEnabled` (off by default): the sidebar groups active threads into
     /// project folders.
     pub boring_sidebar: bool,
+    /// T3's `broadcastMode` (Labs): hides sensitive details while the screen is shared.
+    pub broadcast_mode: bool,
     /// T3's `threadGroupsEnabled` (Labs, off by default): threads can be put in groups, by the
     /// user and by agents. Off hides groups; threads keep theirs.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1351,6 +1353,7 @@ impl Default for Settings {
             notifications_only_when_needed: false,
             hidden_navigation: Vec::new(),
             boring_sidebar: false,
+            broadcast_mode: false,
             thread_groups_enabled: false,
             usage_limits_show_used: false,
             usage_limits_open: Default::default(),

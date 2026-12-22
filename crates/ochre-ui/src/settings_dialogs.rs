@@ -44,6 +44,8 @@ pub(crate) struct Extra {
     pub(crate) snooze: crate::snooze_ui::SnoozeEdits,
     pub(crate) proactive: crate::proactive_ui::Proactive,
     pub(crate) a11y: crate::a11y_ui::Announcer,
+    /// The broadcast mode the diffs and the window titles are drawn for.
+    pub(crate) broadcast: bool,
     pub(crate) licenses: crate::licenses_ui::Licenses,
     pub(crate) models: crate::provider_models_ui::ModelsUi,
     pub(crate) instances: crate::provider_instance_ui::Instances,

@@ -2,12 +2,13 @@
 //! editor, `PullRequestReviewerPicker`, `PullRequestLabelPicker` and the "Allow edits from
 //! maintainers" item): title, description, reviewers and labels.
 
+use crate::broadcast::{TextArea, TextInput};
 use ochre_i18n::{jsx, t};
 use ochre_wire::github::PrState;
 use ochre_wire::github_page::Detail;
 use ochre_wire::pr_page::Label;
 use rune::{El, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, TextArea, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

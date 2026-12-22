@@ -1436,6 +1436,7 @@ impl AppState {
         changed |= self.quit_tick(clock, tx);
         changed |= self.proactive_tick(tx);
         changed |= self.stream_filter_tick(tx);
+        changed |= self.broadcast_tick();
         changed |= self.a11y_tick(tx);
         changed |= self.access_tick(tx);
         changed |= self.browser_tick(tx);

@@ -4,11 +4,12 @@
 
 use std::collections::BTreeMap;
 
+use crate::broadcast::TextInput;
 use ochre_core::ProviderKind;
 use ochre_i18n::{jsx, t};
 use ochre_wire::settings::{CustomModel, ModelPrefs};
 use rune::{El, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::icons;

@@ -4,11 +4,12 @@
 
 use std::ops::Range;
 
+use crate::broadcast::TextInput;
 use ochre_core::{Item, ItemId, ItemKind};
 use ochre_i18n::t;
 use rune::TextEdit;
 use rune::{Color, El, Key, Tx, oklch, row, text};
-use rune_kit::{Case, Kit, TextInput, markdown};
+use rune_kit::{Case, Kit, markdown};
 
 use crate::app::AppState;
 use crate::icons;

@@ -3,6 +3,7 @@
 //! pull request's diff with line comments kept as a local draft until the review is submitted,
 //! GitHub's per-file viewed marks, and the verdict.
 
+use crate::broadcast::TextArea;
 use ochre_i18n::{jsx, t};
 use ochre_wire::github::PrState;
 use ochre_wire::github_page::Detail;
@@ -10,9 +11,7 @@ use ochre_wire::pr_page_ops::PageRef;
 use ochre_wire::pull_requests::ReviewLine;
 use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::diff::{self, Annotation, DiffMode, DiffState, DiffView, LineRange, LineRef, Side};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Kit, ScrollBar as _, SegmentedControl, TextArea,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _, SegmentedControl};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

@@ -2,13 +2,14 @@
 //! menu, at most eight, each a time from now or a time of day. The menu lists them soonest
 //! first; rows here keep the order they were typed in.
 
+use crate::broadcast::TextInput;
 use chrono::Local;
 use ochre_i18n::{jsx, t};
 use ochre_wire::settings::{
     MAX_SNOOZE_PRESET_MINUTES, MAX_SNOOZE_PRESETS, SnoozePreset, default_snooze_presets,
 };
 use rune::{El, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::icons;

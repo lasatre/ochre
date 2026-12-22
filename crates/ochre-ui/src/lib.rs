@@ -17,6 +17,7 @@ mod background_ui;
 mod boring_sidebar;
 mod branch_banner;
 mod branches;
+mod broadcast;
 mod browser_agent;
 mod browser_annotate;
 mod browser_auth;

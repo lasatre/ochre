@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use crate::broadcast::{TextArea, TextInput};
 use ochre_core::{
     Item, ItemId, ItemKind, Millis, Project, Request, RequestDecision, RequestKind, ThreadActivity,
     ThreadId, TurnId,
@@ -11,7 +12,7 @@ use ochre_wire::{ThreadSummary, ThreadView};
 use rune::{Color, Cx, El, GrowthSpec, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Markdown, Menu, MenuItem, ScrollBar as _,
-    Spinner, TextArea, TextInput,
+    Spinner,
 };
 
 use crate::app::AppState;
@@ -66,6 +67,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::theme_editor::sync_preview(state);
     let look = theme::look(&state.settings.appearance, cx.system_dark());
     let kit = look.kit.clone();
+    crate::broadcast::begin_frame(state, cx, kit.dark);
     if state.signed_out() {
         return crate::connection_ui::signed_out(state, &kit);
     }
@@ -523,7 +525,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     state.browser_sync_visibility();
     state.html_dialog_sync_visibility();
     state.mcp_dialog_sync_visibility();
-    rune_kit::root(root, overlays)
+    crate::broadcast::hide(rune_kit::root(root, overlays))
 }
 
 pub(crate) fn glyph(icon: &'static Icon, size: f32, color: Color) -> El {
@@ -1458,7 +1460,7 @@ pub(crate) fn timeline_in(
             move |_: &AppState, index| key_rows[index].key().into(),
             move |state: &AppState, index| {
                 let row_key = format!("{rect_key}/{}", rows[index].key());
-                rows[index].render(state, now, &list_kit).on_layout_tx(
+                crate::broadcast::hide(rows[index].render(state, now, &list_kit)).on_layout_tx(
                     move |state: &mut AppState, rect, tx: &mut Tx| {
                         state.row_rects.insert(row_key.clone(), rect);
                         tx.live_only();
@@ -2428,7 +2430,7 @@ fn assistant_markdown(
         })
         .child({
             let prepared = crate::md::prepare(source, state.settings.appearance.render_math);
-            let marks = prepared.map_marks(marks);
+            let marks = crate::broadcast::marks(&prepared.text, prepared.map_marks(marks));
             crate::md::with_diagrams(
                 Markdown::new(prepared.text.as_ref()),
                 state,

@@ -1,11 +1,12 @@
 //! T3's secret request card (`SecretRequestCard.tsx`): an agent's `request_secret` asks for a
 //! value only the user has. Typed values go to Ochre's secret store, never into the thread.
 
+use crate::broadcast::TextInput;
 use ochre_core::{Item, ItemId, ItemKind, SecretStatus};
 use ochre_i18n::{jsx, t};
 use ochre_wire::threads::SecretAnswer;
 use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

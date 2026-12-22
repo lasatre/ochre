@@ -1,13 +1,14 @@
 //! T3's Settings page for the browser (`IntegrationsSettings.tsx`, `BrowserSettingsPanel`):
 //! "Agent access", "Browsing" (with the browser profiles) and "Recordings".
 
+use crate::broadcast::TextInput;
 use ochre_i18n::t;
 use ochre_wire::preview::{
     SEARCH_ENGINES, VIEWPORT_PRESETS, Viewport, ZOOM_LEVELS, is_valid_search_url_template,
     viewport_preset,
 };
 use rune::{El, col};
-use rune_kit::{Kit, Select, SelectAppearance, TextInput};
+use rune_kit::{Kit, Select, SelectAppearance};
 
 use crate::app::AppState;
 use crate::settings_view::{Scoped, scoped_row, section, settings_row};

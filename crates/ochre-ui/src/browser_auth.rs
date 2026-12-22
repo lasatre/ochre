@@ -6,11 +6,12 @@
 //! A native page covers anything drawn over it, so the card sits between the toolbar and the page
 //! (as the find bar does) rather than over the page's top as in T3.
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{jsx, t};
 use ochre_page::link::CdpEvent;
 use ochre_webview::ViewEvent;
 use rune::{Key, TextEdit, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 use serde_json::{Value, json};
 
 use crate::app::AppState;

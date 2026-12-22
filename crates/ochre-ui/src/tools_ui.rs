@@ -1,12 +1,11 @@
 //! Settings → Tools: the MCP servers and skills every agent session gets (T3's `mcpServers` and
 //! `disabledSkills`, which T3 edits in `settings.json`; Ochre gives them a page).
 
+use crate::broadcast::{TextArea, TextInput};
 use ochre_i18n::{jsx, t};
 use ochre_wire::tools::{AgentMcpServer, DefinedBy, McpTransport};
 use rune::{El, TextEdit, col, el, row, text};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch, TextArea, TextInput,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch};
 use serde_json::{Value, json};
 
 use crate::app::{AppState, Incoming};

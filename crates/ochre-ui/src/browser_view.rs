@@ -2,13 +2,14 @@
 //! (`PreviewEmptyState.tsx`) and the pages that stand in for a page that cannot be shown
 //! (`PreviewUnreachable.tsx`).
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{jsx, t};
 use ochre_wire::preview::{
     Download, HistoryEntry, NavStatus, PreviewTab, PreviewableServer, RECENT_URL_LIMIT,
     history_label, url_host,
 };
 use rune::{Align, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::icons;

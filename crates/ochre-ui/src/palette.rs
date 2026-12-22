@@ -3,10 +3,11 @@
 //! with a back arrow: Sources (add a project), Projects (new thread in...), New project, Git URL
 //! and the folder browser.
 
+use crate::broadcast::TextArea;
 use ochre_core::{Project, ProjectId, ThreadId};
 use ochre_i18n::{Msg, jsx, msg, t};
 use rune::{Color, El, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::view::{non_empty_title, project_chip};
