@@ -325,6 +325,24 @@ impl Ochre {
             }
             s.reading = true;
         }
+        // The headless UI scripts show limits without an account (never asked in a release).
+        #[cfg(debug_assertions)]
+        if let Some(fake) = std::env::var_os("OCHRE_FAKE_USAGE_LIMITS")
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|json| serde_json::from_slice(&json).ok())
+        {
+            let mut s = self
+                .inner
+                .usage_limits
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            s.limits = fake;
+            s.read_at = Some(now);
+            s.reading = false;
+            drop(s);
+            let _ = self.inner.updates.send(Update::UsageLimits);
+            return;
+        }
         let access = self.settings().usage_access;
         let allowed: Vec<Provider> = Provider::ALL
             .into_iter()

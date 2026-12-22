@@ -34,6 +34,8 @@ pub(crate) const PERIODS: [(u32, Msg); 4] = [
 
 const INPUT: Msg = msg!("Input");
 const OUTPUT: Msg = msg!("Output");
+const THINKING: Msg = msg!("Thinking");
+const OTHER_OUTPUT: Msg = msg!("Other output");
 const CACHE_READ: Msg = msg!("Cache read");
 const CACHE_WRITE: Msg = msg!("Cache write");
 const OTHER: Msg = msg!("Other");
@@ -185,7 +187,7 @@ fn provider_icon(p: Provider) -> (&'static rune::Icon, Option<Color>) {
     }
 }
 
-fn logo(p: Provider, size: f32, kit: &Kit) -> El {
+pub(crate) fn logo(p: Provider, size: f32, kit: &Kit) -> El {
     let (i, c) = provider_icon(p);
     rune::icon(i, size).color(c.unwrap_or(kit.c.icon_muted))
 }
@@ -645,12 +647,7 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
             bars = bars.child(share_bar(
                 &t!("Tokens by type"),
                 None,
-                &[
-                    (INPUT, t.uncached_input as f64, 0.60),
-                    (CACHE_READ, t.cached_input as f64, 0.30),
-                    (CACHE_WRITE, t.cache_creation as f64, 0.72),
-                    (OUTPUT, t.output as f64, 1.0),
-                ],
+                &token_segments(&t),
                 false,
                 kit,
             ));
@@ -691,6 +688,23 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
             }),
     );
     page
+}
+
+/// T3's `tokenTypeSegments`: thinking is counted within the output, so the two are told apart
+/// only where an agent recorded it.
+fn token_segments(t: &ochre_wire::usage::Totals) -> [(Msg, f64, f32); 5] {
+    let thinking = t.reasoning.min(t.output);
+    [
+        (INPUT, t.uncached_input as f64, 0.60),
+        (CACHE_READ, t.cached_input as f64, 0.30),
+        (CACHE_WRITE, t.cache_creation as f64, 0.72),
+        (THINKING, thinking as f64, 0.44),
+        (
+            if thinking > 0 { OTHER_OUTPUT } else { OUTPUT },
+            (t.output - thinking) as f64,
+            1.0,
+        ),
+    ]
 }
 
 /// Mixes the foreground into the background (T3's monochrome segment colours).
@@ -1326,7 +1340,7 @@ fn time_table(v: &View, hourly: bool, kit: &Kit) -> El {
 
 // ---- Limits ----
 
-fn pace(w: &LimitWindow, now: i64) -> Option<(&'static rune::Icon, String)> {
+pub(crate) fn pace(w: &LimitWindow, now: i64) -> Option<(&'static rune::Icon, String)> {
     let elapsed = w.elapsed(now)?;
     let gap = w.used_percent - elapsed * 100.0;
     Some(if gap > 5.0 {
@@ -1344,10 +1358,38 @@ fn pace(w: &LimitWindow, now: i64) -> Option<(&'static rune::Icon, String)> {
     })
 }
 
-/// One window's bar: what is left, with a tick where even spending would be.
-pub(crate) fn window_bar(w: &LimitWindow, color: Color, now: i64, height: f32, kit: &Kit) -> El {
-    let left = w.remaining() as f32 / 100.0;
-    let pace_left = w.elapsed(now).map(|e| (1.0 - e) as f32);
+/// T3's `usageLimitDisplayPercent`: what is left of a window, or what is used of it.
+pub(crate) fn shown_percent(w: &LimitWindow, used: bool) -> i64 {
+    if used {
+        100 - w.remaining()
+    } else {
+        w.remaining()
+    }
+}
+
+/// "38% left", or "62% used" when Settings fills the bars from used.
+pub(crate) fn shown_label(w: &LimitWindow, used: bool) -> String {
+    let percent = shown_percent(w, used);
+    if used {
+        t!("{used}% used", used = percent)
+    } else {
+        t!("{remaining}% left", remaining = percent)
+    }
+}
+
+/// One window's bar: what is left (or `used`), with a tick where even spending would be.
+pub(crate) fn window_bar(
+    w: &LimitWindow,
+    used: bool,
+    color: Color,
+    now: i64,
+    height: f32,
+    kit: &Kit,
+) -> El {
+    let left = shown_percent(w, used) as f32 / 100.0;
+    let pace_left = w
+        .elapsed(now)
+        .map(|e| if used { e as f32 } else { (1.0 - e) as f32 });
     let track = kit.c.layer_02;
     let tick = kit.c.text_base;
     rune::canvas_with(move |[cw, h], _| {
@@ -1405,6 +1447,7 @@ fn limits_view(state: &AppState, kit: &Kit) -> El {
             l,
             now,
             state.usage_page.reveal_email,
+            state.settings.usage_limits_show_used,
             kit,
         ));
     }
@@ -1499,7 +1542,7 @@ fn redact(email: &str) -> String {
     }
 }
 
-fn provider_limits(p: Provider, l: &Limits, now: i64, reveal: bool, kit: &Kit) -> El {
+fn provider_limits(p: Provider, l: &Limits, now: i64, reveal: bool, used: bool, kit: &Kit) -> El {
     let color = provider_color(p, kit);
     let mut head = row().gap(8.0).center_y().child(logo(p, 18.0, kit)).child(
         text(p.label())
@@ -1539,14 +1582,18 @@ fn provider_limits(p: Provider, l: &Limits, now: i64, reveal: bool, kit: &Kit) -
             .gap(6.0)
             .center_y()
             .child(
-                text(format!("{}%", w.remaining()))
+                text(format!("{}%", shown_percent(w, used)))
                     .font(big_font(kit))
                     .color(kit.c.text_base),
             )
             .child(
-                text(jsx!("left", context = "remaining usage percentage"))
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted),
+                text(if used {
+                    jsx!("used", context = "consumed usage percentage")
+                } else {
+                    jsx!("left", context = "remaining usage percentage")
+                })
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
             );
         if let Some((i, tip)) = pace(w, now) {
             big = big.child(
@@ -1559,12 +1606,17 @@ fn provider_limits(p: Provider, l: &Limits, now: i64, reveal: bool, kit: &Kit) -
         let resets = ochre_wire::usage::limits::resets_in(w, now).unwrap_or_default();
         let elapsed = w.elapsed(now).map(|e| ((1.0 - e) * 100.0).round() as i64);
         let tip = match elapsed {
+            Some(time_left) if used => t!(
+                "{used}% used · {timeLeft}% of the window left",
+                used = shown_percent(w, true),
+                timeLeft = time_left
+            ),
             Some(time_left) => t!(
                 "{remaining}% left · {timeLeft}% of the window left",
                 remaining = w.remaining(),
                 timeLeft = time_left
             ),
-            None => t!("{remaining}% left", remaining = w.remaining()),
+            None => shown_label(w, used),
         };
         let mut right = col().grow(1.0).shrink().min_w(0.0).gap(6.0).child(
             el().w_full()
@@ -1572,7 +1624,7 @@ fn provider_limits(p: Provider, l: &Limits, now: i64, reveal: bool, kit: &Kit) -
                     "{tip}\n{}",
                     jsx!("The line is where even spending would be.")
                 ))
-                .child(window_bar(w, color, now, 24.0, kit)),
+                .child(window_bar(w, used, color, now, 24.0, kit)),
         );
         let mut meta = row().gap(8.0);
         if !resets.is_empty() {
@@ -1793,12 +1845,7 @@ fn model_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     bars = bars.child(share_bar(
         &t!("Tokens by type"),
         None,
-        &[
-            (INPUT, t.uncached_input as f64, 0.60),
-            (CACHE_READ, t.cached_input as f64, 0.30),
-            (CACHE_WRITE, t.cache_creation as f64, 0.72),
-            (OUTPUT, t.output as f64, 1.0),
-        ],
+        &token_segments(&t),
         false,
         kit,
     ));
@@ -2162,17 +2209,19 @@ pub(crate) fn composer_limits(state: &AppState, kit: &Kit) -> Option<El> {
                                 )
                                 .child(el().grow(1.0))
                                 .child(
-                                    text(t!("{remaining}% left", remaining = w.remaining()))
+                                    text(shown_label(w, state.settings.usage_limits_show_used))
                                         .font(kit.ty.small_medium)
                                         .color(kit.c.text_base),
                                 ),
                         )
-                        .child(
-                            el().grow(1.0)
-                                .shrink()
-                                .min_w(48.0)
-                                .child(window_bar(w, color, *at, 12.0, kit)),
-                        )
+                        .child(el().grow(1.0).shrink().min_w(48.0).child(window_bar(
+                            w,
+                            state.settings.usage_limits_show_used,
+                            color,
+                            *at,
+                            12.0,
+                            kit,
+                        )))
                         .child(
                             row()
                                 .w(120.0)
@@ -2343,6 +2392,11 @@ impl AppState {
         self.usage_page.open = false;
         self.usage_page.model = None;
         self.usage_page.prices = None;
+    }
+
+    pub(crate) fn open_usage_limits(&mut self) {
+        self.set_usage_metric(Metric::Limits);
+        self.open_usage();
     }
 
     pub(crate) fn toggle_usage(&mut self) {

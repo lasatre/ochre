@@ -202,6 +202,11 @@ impl Msg {
         }
     }
 
+    /// The English text, for what is not shown (a prompt sent to an agent).
+    pub const fn source(&self) -> &'static str {
+        self.source
+    }
+
     /// The message in the active language.
     pub fn text(&self) -> String {
         translate(self.source, self.context, &[])

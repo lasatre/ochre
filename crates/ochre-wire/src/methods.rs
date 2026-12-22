@@ -126,6 +126,8 @@ macro_rules! method_table {
             thread_auto_resume: ThreadAutoResume($crate::threads::AutoResumeParams) -> Empty, Operate;
             thread_switch_provider: ThreadSwitchProvider($crate::threads::SwitchParams) -> Empty, Operate;
             thread_disconnect: ThreadDisconnect(ThreadParams) -> Empty, Operate;
+            thread_stop_unanswered: ThreadStopUnanswered(ThreadParams) -> $crate::threads::UnansweredStop, Read;
+            thread_force_stop: ThreadForceStop($crate::threads::ForceStopParams) -> Empty, Operate;
             thread_regenerate_title: ThreadRegenerateTitle(ThreadParams) -> $crate::threads::Titled, Operate;
             thread_rollback: ThreadRollback($crate::threads::RollbackParams) -> $crate::threads::RewindReport, Operate;
             thread_merge_back: ThreadMergeBack($crate::threads::MergeBackParams) -> Empty, Operate;

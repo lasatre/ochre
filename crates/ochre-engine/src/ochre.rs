@@ -361,6 +361,8 @@ struct Inner {
     scratch: scratch::State,
     /// The `provider.turn` trace span of each open turn, closed when the turn finishes.
     turn_spans: Mutex<HashMap<TurnId, tracing::Span>>,
+    /// The turn each thread's agent was asked to stop and has not said it stopped.
+    stops_asked: Mutex<HashMap<ThreadId, TurnId>>,
     /// The handoffs each started turn's prompt carries, recorded once the provider starts it.
     deliveries: Mutex<HashMap<TurnId, Vec<HandoffDeliveryRecord>>>,
     /// Turns whose session branches a native fork that has not reported a session yet, with the
@@ -523,6 +525,7 @@ impl Ochre {
                 held_settle_actions: Default::default(),
                 scratch: Default::default(),
                 turn_spans: Mutex::new(HashMap::new()),
+                stops_asked: Mutex::new(HashMap::new()),
                 deliveries: Mutex::new(HashMap::new()),
                 fork_starts: Mutex::new(HashMap::new()),
                 limit_resumes: Mutex::new(HashMap::new()),
@@ -1417,6 +1420,15 @@ impl Ochre {
             }
             Effect::InterruptTurn { thread_id, turn_id } => {
                 if let Some(tx) = sessions.get(&thread_id) {
+                    // A turn the agent never began has nothing to confirm.
+                    if self.read(|s| {
+                        s.turns
+                            .get(&turn_id)
+                            .is_some_and(|t| t.started_at.is_some())
+                    }) {
+                        self.stops_asked()
+                            .insert(thread_id.clone(), turn_id.clone());
+                    }
                     let _ = tx.send(SessionInput::Interrupt { turn_id });
                 }
             }
@@ -1875,6 +1887,7 @@ impl Ochre {
                 }
                 SessionOutput::TurnFinished { turn_id, status } => {
                     self.preview_agent_turn(&thread_id, turn_id.as_str(), false);
+                    self.stop_confirmed(&thread_id, &turn_id);
                     self.inner
                         .deliveries
                         .lock()
@@ -3292,6 +3305,31 @@ impl Ochre {
             .is_some_and(|tx| !tx.is_closed())
     }
 
+    fn stops_asked(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, TurnId>> {
+        self.inner
+            .stops_asked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn stop_confirmed(&self, thread_id: &ThreadId, turn_id: &TurnId) {
+        let mut asked = self.stops_asked();
+        if asked.get(thread_id) == Some(turn_id) {
+            asked.remove(thread_id);
+        }
+    }
+
+    /// The turn the thread's agent was told to stop and still works on, as far as it has said
+    /// (T3 calls it unresponsive after ten seconds and offers Force stop).
+    pub fn unanswered_stop(&self, thread_id: &ThreadId) -> Option<TurnId> {
+        let turn = self.stops_asked().get(thread_id).cloned()?;
+        if self.has_live_session(thread_id) {
+            return Some(turn);
+        }
+        self.stops_asked().remove(thread_id);
+        None
+    }
+
     /// T3's "Disconnect agent session": stops the thread's running turn and lets go of its
     /// provider session. The thread keeps its history and starts a session again on its next
     /// message.
@@ -3299,6 +3337,7 @@ impl Ochre {
         if self.read(|s| s.open_turn(thread_id).is_some()) {
             self.interrupt(thread_id).await?;
         }
+        self.stops_asked().remove(thread_id);
         let tx = self
             .inner
             .sessions
@@ -6740,8 +6779,8 @@ impl Ochre {
 
 fn summary(s: &State, t: &Thread) -> ThreadSummary {
     let derived = Derived::of(s, t);
+    let notice = notice_of(s, t);
     ThreadSummary {
-        notice: notice_of(s, t),
         timing: derived.timing,
         last_failed: derived.last_failed,
         has_completed_turn: derived.has_completed_turn,
@@ -6765,8 +6804,10 @@ fn summary(s: &State, t: &Thread) -> ThreadSummary {
             .count(),
         plan_ready: ready_plan(s, t).is_some(),
         woke_at: ochre_core::merge::raised_hand(s, t),
-        unread: ochre_core::merge::is_unread(s, t),
+        // T3: neither a stopped run nor a scheduled check that said nothing reads as unread.
+        unread: !notice.quiet && ochre_core::merge::is_unread(s, t),
         failed: ochre_core::merge::has_unseen_failure(s, t),
+        notice,
         latest_user_message_at: s
             .turns_of(&t.id)
             .filter(|turn| !turn.continuation && turn.idle_compaction.is_none())

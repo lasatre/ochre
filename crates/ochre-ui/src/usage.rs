@@ -204,35 +204,215 @@ fn limits_block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> {
     if limits.windows.is_empty() {
         return None;
     }
+    Some(limits_card(state, provider, &limits, kit))
+}
+
+/// T3's `ThreadDetailsUsage`: a row for the agent that folds its windows away, showing the weekly
+/// one (or the first few) while folded.
+fn limits_card(
+    state: &AppState,
+    provider: ochre_wire::usage::Provider,
+    limits: &ochre_wire::usage::limits::Limits,
+    kit: &Kit,
+) -> El {
+    use ochre_wire::usage::limits::{LimitWindow, WindowKind};
     let now = chrono::Utc::now().timestamp_millis();
-    let color = provider
-        .color()
-        .map_or(kit.c.text_base, crate::theme::color);
-    let mut out = col().w_full().px(10.0).py(6.0).gap(6.0);
-    for w in &limits.windows {
-        out = out.child(
-            col()
+    let used = state.settings.usage_limits_show_used;
+    // Claude's per-model weekly windows do not stand for the whole allowance.
+    let weekly = limits.windows.iter().find(|w| {
+        w.kind == WindowKind::Weekly
+            && (provider != ochre_wire::usage::Provider::Claude || w.id == "seven_day")
+    });
+    let open = state
+        .settings
+        .usage_limits_open
+        .get(provider.key())
+        .copied()
+        .unwrap_or(weekly.is_none());
+    let tone = |w: &LimitWindow| {
+        let left = w.remaining();
+        let time_left = w.elapsed(now).map(|e| (1.0 - e) * 100.0);
+        let ahead = left > 0
+            && time_left.is_some_and(|t| {
+                w.used_percent > (100.0 - t) + 5.0 && (left as f64) < t && t < 100.0
+            });
+        if left <= 10 {
+            (Some(kit.c.danger.fg), ahead)
+        } else if left <= 20 || ahead {
+            (Some(kit.c.warning.fg), ahead)
+        } else {
+            (None, ahead)
+        }
+    };
+    let ink = |w: &LimitWindow| tone(w).0.unwrap_or(kit.c.text_base);
+    let mut head = row()
+        .key("thread-details-limits")
+        .role("button")
+        .label(t!("Usage limits"))
+        .expanded(open)
+        .focusable(true)
+        .w_full()
+        .h(28.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .hover(kit.c.text_base.alpha(0.08))
+        .on_press(move |state: &mut AppState| {
+            let key = provider.key().to_owned();
+            state.settings.usage_limits_open.insert(key, !open);
+            state.save_settings();
+        })
+        .child(crate::usage_page::logo(provider, 16.0, kit))
+        .child(
+            text(provider.label())
+                .font(kit.ty.small)
+                .color(kit.c.text_base),
+        );
+    if !open {
+        head = head.children(weekly.map(|w| {
+            text(w.label.clone())
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .shrink()
+                .min_w(0.0)
+                .truncate()
+        }));
+    }
+    head = head.child(el().grow(1.0));
+    if !open {
+        let (shown, more) = match weekly {
+            Some(w) => (vec![w], 0),
+            None if limits.windows.len() > 3 => (
+                limits.windows.iter().take(2).collect(),
+                limits.windows.len() - 2,
+            ),
+            None => (limits.windows.iter().collect(), 0),
+        };
+        for w in shown {
+            head = head.child(
+                text(format!("{}%", crate::usage_page::shown_percent(w, used)))
+                    .font(kit.ty.small)
+                    .color(ink(w))
+                    .help(format!(
+                        "{}: {}",
+                        w.label,
+                        crate::usage_page::shown_label(w, used)
+                    )),
+            );
+        }
+        if more > 0 {
+            head = head.child(
+                text(format!("+{more}"))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            );
+        }
+    }
+    head = head.child(glyph(
+        if open {
+            &icons::CHEVRON_DOWN
+        } else {
+            &icons::CHEVRON_RIGHT
+        },
+        12.0,
+        kit.c.icon_faint,
+    ));
+    let mut out = col().w_full().gap(2.0).child(head);
+    if !open {
+        return out;
+    }
+    // Two short windows share a line; a long name takes a line of its own.
+    let wide = |w: &LimitWindow| w.label.chars().count() > 9 || w.label.contains('·');
+    let mut rest = limits.windows.as_slice();
+    let mut lines = col().w_full().px(10.0).gap(4.0);
+    while let Some((first, after)) = rest.split_first() {
+        let pair = after.first().filter(|next| !wide(first) && !wide(next));
+        rest = if pair.is_some() { &after[1..] } else { after };
+        lines = lines.child(
+            row()
                 .w_full()
-                .gap(3.0)
-                .child(
-                    row()
-                        .w_full()
-                        .child(
-                            text(w.label.clone())
-                                .font(kit.ty.small)
-                                .color(kit.c.text_muted),
-                        )
-                        .child(el().grow(1.0))
-                        .child(
-                            text(t!("{remaining}% left", remaining = w.remaining()))
-                                .font(kit.ty.small_medium)
-                                .color(kit.c.text_base),
-                        ),
-                )
-                .child(crate::usage_page::window_bar(w, color, now, 6.0, kit)),
+                .gap(12.0)
+                .child(limit_pill(first, used, now, tone(first), kit))
+                .children(pair.map(|next| limit_pill(next, used, now, tone(next), kit))),
         );
     }
-    Some(out)
+    out = out.child(lines);
+    out
+}
+
+/// One window as a filled pill that opens Usage on Limits.
+fn limit_pill(
+    w: &ochre_wire::usage::limits::LimitWindow,
+    used: bool,
+    now: Millis,
+    (tone, ahead): (Option<rune::Color>, bool),
+    kit: &Kit,
+) -> El {
+    let value = crate::usage_page::shown_label(w, used);
+    let title = t!(
+        "{label}: {value}",
+        label = w.label.clone(),
+        value = value.clone()
+    );
+    let mut tip = vec![title.clone()];
+    if let Some((_, pace)) = crate::usage_page::pace(w, now) {
+        tip.push(pace);
+    }
+    tip.extend(ochre_wire::usage::limits::resets_in(w, now));
+    tip.push(t!("Open usage"));
+    let fill = tone.map_or(kit.c.text_base.alpha(0.10), |c| c.alpha(0.15));
+    let (track, tick) = (kit.c.text_base.alpha(0.045), kit.c.text_base.alpha(0.5));
+    let share = crate::usage_page::shown_percent(w, used) as f32 / 100.0;
+    let mark = w
+        .elapsed(now)
+        .map(|e| if used { e as f32 } else { 1.0 - e as f32 });
+    row()
+        .key(format!("thread-limit-{}", w.id))
+        .role("button")
+        .label(title)
+        .help(tip.join("\n"))
+        .focusable(true)
+        .grow(1.0)
+        .w(0.0)
+        .min_w(0.0)
+        .h(32.0)
+        .px(8.0)
+        .gap(4.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .clip_rounded(kit.radius.md)
+        .on_press(|state: &mut AppState| state.open_usage_limits())
+        .child(
+            rune::canvas_with(move |[cw, h], _| {
+                let mut s = rune::shape::Shape::new()
+                    .rect([0.0, 0.0, cw, h], track)
+                    .rect([0.0, 0.0, cw * share, h], fill);
+                if let Some(at) = mark {
+                    let x = (cw * at).clamp(3.0, cw - 4.0);
+                    s = s.rect([x, 5.0, 1.0, h - 10.0], tick);
+                }
+                s
+            })
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h(32.0),
+        )
+        .child(
+            text(w.label.clone())
+                .font(kit.ty.small)
+                .color(kit.c.text_base.alpha(0.8))
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+        .children(ahead.then(|| glyph(&icons::TRENDING_UP, 12.0, tone.unwrap_or(kit.c.icon_muted))))
+        .child(
+            text(format!("{}%", crate::usage_page::shown_percent(w, used)))
+                .font(kit.ty.small_medium)
+                .color(tone.unwrap_or(kit.c.text_base)),
+        )
 }
 
 fn context_row(context: &ContextUsage, kit: &Kit) -> El {

@@ -732,3 +732,46 @@ async fn an_older_conversation_keeps_the_model_claude_code_picked() {
         Some("claude-sonnet-5-5")
     );
 }
+
+/// Force stop is offered for an agent that was told to stop and never said it did.
+#[tokio::test]
+async fn a_stop_stays_unanswered_until_the_agent_confirms_it_or_is_let_go() {
+    let e = env().await;
+    let running = async |thread: &ThreadId| {
+        for _ in 0..400 {
+            let turn = e.ochre.read(|s| {
+                s.turns_of(thread)
+                    .find(|t| t.status == TurnStatus::Running)
+                    .map(|t| t.id.clone())
+            });
+            if let Some(turn) = turn {
+                return turn;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the turn never ran");
+    };
+    let answered = async |thread: &ThreadId| {
+        for _ in 0..400 {
+            if e.ochre.unanswered_stop(thread).is_none() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        false
+    };
+    let polite = e.start("hang", None).await;
+    running(&polite).await;
+    e.ochre.interrupt(&polite).await.unwrap();
+    assert!(answered(&polite).await);
+
+    let deaf = e.start("deaf", None).await;
+    let turn = running(&deaf).await;
+    assert_eq!(e.ochre.unanswered_stop(&deaf), None, "nobody asked yet");
+    e.ochre.interrupt(&deaf).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(e.ochre.unanswered_stop(&deaf), Some(turn.clone()));
+    e.ochre.force_stop(&deaf, &turn).await.unwrap();
+    assert_eq!(e.ochre.unanswered_stop(&deaf), None);
+    assert!(!e.ochre.has_live_session(&deaf));
+}

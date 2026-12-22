@@ -1366,28 +1366,44 @@ fn advanced_providers_section(state: &AppState, kit: &Kit) -> El {
         kit,
         &t!("Advanced"),
         &t!("Defaults every provider follows unless it overrides them."),
-        vec![settings_row(
-            kit,
-            &t!("Compact idle threads"),
-            Some(&t!(
-                "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this."
-            )),
-            menu_select(
+        vec![
+            crate::settings_rows::switch_setting(
+                state,
                 kit,
-                "settings-idle-compaction",
-                &t!("Compact idle threads"),
-                &[
-                    ("onReturn", &t!("When you return")),
-                    ("beforeCacheExpires", &t!("Before the cache expires (beta)")),
-                    ("off", &t!("Never")),
-                ],
-                current,
-                |state, id| {
-                    state.settings.idle_compaction = idle_mode(id).unwrap_or_default();
-                    state.save_settings();
-                },
+                None,
+                &t!("Automatically update provider CLIs"),
+                &t!(
+                    "Install newer provider CLIs when no agent is working. Needs provider update checks; pinned or manually installed CLIs are left alone."
+                ),
+                &t!("Automatically update provider CLIs"),
+                &t!("Reset automatic provider updates to default"),
+                state.settings.auto_update_providers,
+                false,
+                |s, on| s.auto_update_providers = on,
             ),
-        )],
+            settings_row(
+                kit,
+                &t!("Compact idle threads"),
+                Some(&t!(
+                    "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this."
+                )),
+                menu_select(
+                    kit,
+                    "settings-idle-compaction",
+                    &t!("Compact idle threads"),
+                    &[
+                        ("onReturn", &t!("When you return")),
+                        ("beforeCacheExpires", &t!("Before the cache expires (beta)")),
+                        ("off", &t!("Never")),
+                    ],
+                    current,
+                    |state, id| {
+                        state.settings.idle_compaction = idle_mode(id).unwrap_or_default();
+                        state.save_settings();
+                    },
+                ),
+            ),
+        ],
     )
 }
 
@@ -1949,6 +1965,20 @@ fn display_section(state: &AppState, kit: &Kit) -> El {
         "",
         lock_rows(
             vec![
+                crate::settings_rows::switch_setting(
+                    state,
+                    kit,
+                    None,
+                    &t!("Show usage consumed"),
+                    &jsx!(
+                        "Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance."
+                    ),
+                    &t!("Show usage consumed"),
+                    &t!("Reset usage limit bar direction to default"),
+                    state.settings.usage_limits_show_used,
+                    false,
+                    |s, on| s.usage_limits_show_used = on,
+                ),
                 settings_row(
                     kit,
                     &t!("Language"),
@@ -1971,7 +2001,7 @@ fn display_section(state: &AppState, kit: &Kit) -> El {
                 ),
                 clock,
             ],
-            &[&["language"], &["timestamp_format"]],
+            &[&[], &["language"], &["timestamp_format"]],
         ),
     )
 }
@@ -3182,9 +3212,9 @@ fn labs_page(state: &AppState, kit: &Kit) -> El {
         settings_row(
             kit,
             &t!("Suggest next prompt"),
-            // T3's text without its Codex parts: Ochre has no Codex provider.
+            // T3's text without its "Space on mobile": the browser client takes Tab too.
             Some(&t!(
-                "Show a predicted next message in the empty composer after a Claude turn. Tab uses it. Each is an extra cached request on your plan. Claude threads update on restart."
+                "Show a predicted next message in the empty composer after a turn, for providers that support it. Tab uses it. Each is an extra cached request on your plan. Open threads may need a restart to pick up a change."
             )),
             switch_row(&t!("Suggest next prompt"), on, |state: &mut AppState| {
                 state.settings.prompt_suggestions = !state.settings.prompt_suggestions;

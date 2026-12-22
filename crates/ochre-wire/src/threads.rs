@@ -223,6 +223,21 @@ pub struct WorkspaceCheck {
     pub can_leave_project: bool,
 }
 
+/// `thread_stop_unanswered`: the turn the agent was told to stop and has not confirmed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnansweredStop {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+}
+
+/// `thread_force_stop`: lets go of an agent that ignored Stop. Refused when a turn newer than
+/// `turn_id` has started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForceStopParams {
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
+}
+
 /// `thread_fork`: a new thread from the conversation up to `turn_id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkParams {

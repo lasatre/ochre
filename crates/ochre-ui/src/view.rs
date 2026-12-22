@@ -1136,6 +1136,8 @@ enum TimelineRow {
         from: ochre_core::handoff::HandoffEndpoint,
         to: ochre_core::handoff::HandoffEndpoint,
     },
+    /// A Stop the agent has not confirmed, with Force stop.
+    UnansweredStop,
     /// T3's `html-render` row: a page an agent published with `html_render`, in place of the
     /// tool's own work-log row.
     HtmlRender {
@@ -1158,6 +1160,7 @@ impl TimelineRow {
             Self::ParentLink(parent, _) => format!("parent-{parent}"),
             Self::ModelSwitch { turn_id, .. } => format!("model-switch-{turn_id}"),
             Self::PendingHandoff { .. } => "pending-handoff".into(),
+            Self::UnansweredStop => "unanswered-stop".into(),
             Self::HtmlRender { item_id, .. } => format!("html-{item_id}"),
         }
     }
@@ -1222,6 +1225,11 @@ impl TimelineRow {
                 false,
                 kit,
             ),
+            Self::UnansweredStop => state
+                .extra
+                .stop_watch
+                .as_ref()
+                .map_or_else(el, |watch| crate::now_rows::unanswered_stop_row(watch, kit)),
             Self::HtmlRender {
                 item_id,
                 reference,
@@ -1799,6 +1807,9 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
     }
     if let Some((from, to)) = state.pending_handoff_of(thread) {
         rows.push(TimelineRow::PendingHandoff { from, to });
+    }
+    if state.unanswered_stop(&thread.summary.thread.id).is_some() {
+        rows.push(TimelineRow::UnansweredStop);
     }
     rows
 }

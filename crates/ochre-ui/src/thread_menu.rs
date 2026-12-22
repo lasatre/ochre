@@ -18,10 +18,11 @@ impl AppState {
             .map(|s| s.thread.project_id.clone())
     }
 
-    /// Whether a thread has a run that finished on its own, so "Mark unread" can offer itself.
+    /// Whether "Mark unread" can offer itself: a run finished on its own, and the latest one was
+    /// neither stopped nor a scheduled check that said nothing (those never read as unread).
     pub(crate) fn can_mark_unread(&self, thread: &ThreadId) -> bool {
         self.summary_of(thread)
-            .is_some_and(|s| s.has_completed_turn)
+            .is_some_and(|s| s.has_completed_turn && !s.notice.quiet)
     }
 
     /// T3's `thread.toggleRead`: the open thread's unread dot goes out or comes back. `false`
@@ -35,9 +36,10 @@ impl AppState {
             self.visit_thread_now(id);
             return true;
         }
-        if self
-            .summary_of(&id)
-            .is_some_and(|s| s.activity == ochre_core::ThreadActivity::Idle && s.has_completed_turn)
+        if self.can_mark_unread(&id)
+            && self
+                .summary_of(&id)
+                .is_some_and(|s| s.activity == ochre_core::ThreadActivity::Idle)
         {
             self.mark_thread_unread(id);
             return true;

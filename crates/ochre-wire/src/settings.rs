@@ -144,6 +144,13 @@ pub struct Settings {
     /// user and by agents. Off hides groups; threads keep theirs.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub thread_groups_enabled: bool,
+    /// T3's `usageLimitsShowUsed`: limit bars fill with what is used instead of draining.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub usage_limits_show_used: bool,
+    /// The agents whose limits the thread details show unfolded (`true`) or folded, where that
+    /// differs from T3's default (folded when there is a weekly limit to sum them up).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub usage_limits_open: std::collections::BTreeMap<String, bool>,
     /// T3's `sidebarThreadGroupTint` (off by default): a group's rows take its icon's color.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub thread_group_tint: bool,
@@ -1330,6 +1337,8 @@ impl Default for Settings {
             in_app_notifications: false,
             boring_sidebar: false,
             thread_groups_enabled: false,
+            usage_limits_show_used: false,
+            usage_limits_open: Default::default(),
             thread_group_tint: false,
             thread_groups_toggled: Vec::new(),
             workflows_enabled: false,

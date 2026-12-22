@@ -29,6 +29,26 @@ icon!(
 );
 icon!(ARROW_LEFT, r#"<path d="m15 18-6-6 6-6"/>"#);
 icon!(ARROW_RIGHT, r#"<path d="m9 18 6-6-6-6"/>"#);
+// lucide package
+icon!(
+    PACKAGE,
+    r#"<path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><polyline points="3.29 7 12 12 20.71 7"/><path d="m7.5 4.27 9 5.15"/>"#
+);
+// lucide inbox
+icon!(
+    INBOX,
+    r#"<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>"#
+);
+// lucide alarm-clock
+icon!(
+    ALARM_CLOCK,
+    r#"<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><path d="M6.38 18.7 4 21"/><path d="M17.64 18.67 20 21"/>"#
+);
+// lucide calendar-clock
+icon!(
+    CALENDAR_CLOCK,
+    r#"<path d="M16 14v2.2l1.6 1"/><path d="M16 2v4"/><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5"/><path d="M3 10h5"/><path d="M8 2v4"/><circle cx="16" cy="16" r="6"/>"#
+);
 icon!(
     SEARCH,
     r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#

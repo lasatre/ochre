@@ -17,6 +17,7 @@
 //! - `die`: the process exits in the middle of the turn, as a crash does.
 //! - `die-steered`: the process exits when a steer arrives, without having read it out.
 //! - `hang`: waits until it receives an interrupt.
+//! - `deaf`: ignores every message, interrupts included, until its process is ended.
 //! - `later:<ms>[:<ms>|:hang]`: ends the turn, and `ms` later goes on by itself, as after a background
 //!   command that finished, for the second `ms` or until an interrupt. `later-ask`: a background agent asks for a
 //!   permission after the turn, and the main agent then tells the answer.
@@ -687,6 +688,10 @@ impl Fake {
         } else if prompt.trim() == "die" {
             eprintln!("the fake crashed");
             std::process::exit(3);
+        } else if prompt.trim() == "deaf" {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
         } else if prompt.trim() == "hang" {
             self.wait_for_interrupt();
             self.result(Some("interrupted"));

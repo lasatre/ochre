@@ -1,0 +1,10 @@
+{"events":[
+{"t":0.2,"type":"tap","key":"THREAD_KEY"},
+{"t":0.8,"type":"tap","key":"composer"},
+{"t":0.9,"type":"type","text":"deaf","every":0.01},
+{"t":1.0,"type":"key","name":"Enter"},
+{"t":5.0,"type":"tap","key":"composer-stop"},
+{"t":22.0,"type":"mark","name":"unanswered"},
+{"t":22.2,"type":"tap","key":"force-stop"},
+{"t":26.0,"type":"mark","name":"stopped"}
+]}

@@ -45,6 +45,7 @@ mod details_layout;
 mod diagnostics_ui;
 mod diff_sources;
 mod diff_view;
+mod empty_page;
 mod fanout;
 mod file_comments;
 mod file_menus;
@@ -83,6 +84,7 @@ mod model_picker;
 mod native;
 mod network_ui;
 mod notify_ui;
+mod now_rows;
 mod open_in;
 mod outage;
 #[cfg(target_arch = "wasm32")]

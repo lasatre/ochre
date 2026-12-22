@@ -1442,6 +1442,7 @@ impl AppState {
         self.keybindings_warning_tick();
         changed |= self.recent_tick();
         changed |= self.setting_scroll_tick(tx);
+        changed |= self.stop_watch_tick(tx);
         let before = self.toasts.len();
         if let Some(at) = self.toast_tick() {
             tx.wake_at(at);
@@ -3969,6 +3970,7 @@ impl AppState {
             return;
         };
         self.stop_requested = Some((thread_id.clone(), self.clock));
+        self.watch_stop(thread_id.clone());
         let client = self.client.clone();
         self.spawn_unit(async move {
             client

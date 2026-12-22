@@ -504,6 +504,26 @@ mod handlers {
         Ok(Empty {})
     }
 
+    pub async fn thread_stop_unanswered(
+        ctx: &Ctx,
+        p: ThreadParams,
+    ) -> Result<threads::UnansweredStop, WireError> {
+        Ok(threads::UnansweredStop {
+            turn_id: ctx.ochre.unanswered_stop(&p.thread_id),
+        })
+    }
+
+    pub async fn thread_force_stop(
+        ctx: &Ctx,
+        p: threads::ForceStopParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .force_stop(&p.thread_id, &p.turn_id)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
     pub async fn thread_regenerate_title(
         ctx: &Ctx,
         p: ThreadParams,

@@ -5,12 +5,13 @@
 use ochre_core::{Millis, ProjectId, ProviderKind, ThreadId};
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::scheduled::{
-    DEFAULT_PROMPT, Dedupe, Filter, FilterOp, RunStatus, Schedule, ScheduledTask, Signature,
-    SignatureEncoding, TaskInput, ThreadMode, WebhookConfig, Workspace,
+    DEFAULT_PROMPT, Dedupe, Filter, FilterOp, RunStatus, Schedule, ScheduledTask, SendMode,
+    Signature, SignatureEncoding, TaskInput, ThreadMode, WebhookConfig, Workspace,
 };
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch, TextArea, TextInput,
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch,
+    TextArea, TextInput,
 };
 
 use crate::client_calls::engine_text;
@@ -159,6 +160,9 @@ pub(crate) struct ScheduleEditor {
     secret: TextEdit,
     has_secret: bool,
     filters: Vec<(TextEdit, usize, TextEdit)>,
+    /// Delivery: steer into a running turn when it can take input, else queue.
+    steer: bool,
+    gate: TextEdit,
     enabled: bool,
     error: Option<String>,
     copied: bool,
@@ -173,7 +177,7 @@ impl ScheduleEditor {
                 .find(|p| p.archived_at.is_none())
                 .map(|p| p.id.clone())
         });
-        let settings = state.client.settings();
+        let (provider, model, _) = state.client.new_thread_model(project.as_ref());
         let next_hour = local(now_ms() + 3_600_000)
             .map(|t| t.format("%Y-%m-%d %H:00").to_string())
             .unwrap_or_default();
@@ -189,8 +193,8 @@ impl ScheduleEditor {
             bound: None,
             thread_open: false,
             thread_search: TextEdit::default(),
-            provider: settings.default_provider,
-            model: settings.default_model.clone(),
+            provider,
+            model,
             kind: 0,
             time: edit("09:00"),
             days: [true; 7],
@@ -207,6 +211,8 @@ impl ScheduleEditor {
             secret: TextEdit::default(),
             has_secret: false,
             filters: vec![],
+            steer: false,
+            gate: TextEdit::default(),
             enabled: true,
             error: None,
             copied: false,
@@ -239,6 +245,8 @@ impl ScheduleEditor {
         e.provider = t.provider;
         e.model = t.model.clone();
         e.enabled = t.enabled;
+        e.steer = t.send_mode == SendMode::Auto;
+        e.gate = edit(t.gate_script.as_deref().unwrap_or_default());
         match &t.schedule {
             Schedule::FixedTime {
                 time_of_day,
@@ -456,6 +464,14 @@ impl ScheduleEditor {
             provider: Some(self.provider),
             model: Some(self.model.clone()),
             permission_mode: None,
+            send_mode: Some(if self.steer {
+                SendMode::Auto
+            } else {
+                SendMode::Queue
+            }),
+            gate_script: Some(
+                Some(self.gate.text.trim().to_owned()).filter(|script| !script.is_empty()),
+            ),
             webhook_secret: Some(self.secret.text.trim().to_owned())
                 .filter(|s| self.sign && !s.is_empty()),
             ..Default::default()
@@ -464,8 +480,10 @@ impl ScheduleEditor {
 }
 
 fn editor(state: &mut AppState) -> &mut ScheduleEditor {
-    let fresh = ScheduleEditor::new(state);
-    state.schedule_editor.get_or_insert(fresh)
+    if state.schedule_editor.is_none() {
+        state.schedule_editor = Some(ScheduleEditor::new(state));
+    }
+    state.schedule_editor.get_or_insert_with(|| unreachable!())
 }
 
 /// The Scheduled tasks page.
@@ -482,11 +500,9 @@ pub(crate) fn schedules_page(
         .into_iter()
         .filter(|t| project.as_ref().is_none_or(|p| &t.project_id == p))
         .collect();
-    let mut rows = vec![];
-    for t in &tasks {
-        rows.push(task_row(state, t, now, kit));
-    }
-    if rows.is_empty() {
+    let any = !tasks.is_empty() || !state.client.scheduled_tasks().is_empty();
+    let mut rows: Vec<El> = tasks.iter().map(|t| task_row(state, t, now, kit)).collect();
+    if tasks.is_empty() && any {
         rows.push(
             col()
                 .w_full()
@@ -503,6 +519,15 @@ pub(crate) fn schedules_page(
                         .color(kit.c.text_muted),
                 ),
         );
+    } else if !any {
+        rows.push(crate::empty_page::empty_state(
+            kit,
+            &icons::CALENDAR_CLOCK,
+            &t!("No scheduled tasks yet"),
+            &t!(
+                "A task runs a prompt on a schedule, in a project checkout or a new worktree, and shows up in the sidebar as a thread when it runs."
+            ),
+        ));
     }
     rows.push(
         row().w_full().px(16.0).py(10.0).child(
@@ -516,13 +541,138 @@ pub(crate) fn schedules_page(
                 .key("schedule-new"),
         ),
     );
-    section(
+    let list = section(
         kit,
         &t!("Scheduled tasks"),
         &jsx!(
             "Run a prompt automatically on an interval, at a fixed time, once at a set date, or when a webhook is called."
         ),
         rows,
+    );
+    if any {
+        return list;
+    }
+    col()
+        .w_full()
+        .gap(20.0)
+        .child(list)
+        .child(templates(kit))
+        .child(run_tiles(kit))
+}
+
+/// T3's `ScheduledTaskTemplate`: a starting point offered while there are no tasks.
+struct Template {
+    id: &'static str,
+    icon: &'static rune::Icon,
+    badge: Msg,
+    title: Msg,
+    /// Shown translated; sent to the agent in English as the prompt.
+    prompt: Msg,
+}
+
+const TEMPLATES: [Template; 3] = [
+    Template {
+        id: "dependency-check",
+        icon: &icons::PACKAGE,
+        badge: msg!("Daily at 02:00"),
+        title: msg!("Nightly dependency check"),
+        prompt: msg!("Update outdated dependencies and open a PR if tests pass."),
+    },
+    Template {
+        id: "triage-issues",
+        icon: &icons::INBOX,
+        badge: msg!("Weekdays at 09:30"),
+        title: msg!("Triage new issues"),
+        prompt: msg!("Label and summarize issues opened since yesterday."),
+    },
+    Template {
+        id: "flaky-tests",
+        icon: &icons::FLASK_CONICAL,
+        badge: msg!("Every 6 hours"),
+        title: msg!("Watch flaky tests"),
+        prompt: msg!("Rerun the flaky suite and report tests that failed twice."),
+    },
+];
+
+impl ScheduleEditor {
+    fn from_template(state: &AppState, t: &Template) -> Self {
+        let mut e = Self::new(state);
+        e.name = edit(&t.title.text());
+        e.prompt = edit(t.prompt.source());
+        match t.id {
+            "dependency-check" => e.time = edit("02:00"),
+            "triage-issues" => {
+                e.time = edit("09:30");
+                e.days = std::array::from_fn(|d| (1..=5).contains(&d));
+            }
+            _ => {
+                e.kind = 2;
+                e.minutes = edit("360");
+            }
+        }
+        e
+    }
+}
+
+fn templates(kit: &Kit) -> El {
+    crate::empty_page::tiles(
+        kit,
+        &t!("Start from an example"),
+        TEMPLATES
+            .iter()
+            .map(|t| {
+                crate::empty_page::tile(
+                    kit,
+                    t.icon,
+                    &t.title.text(),
+                    &t.prompt.text(),
+                    Some(
+                        Badge::new(t.badge.text())
+                            .variant(BadgeVariant::Subtle)
+                            .build(kit),
+                    ),
+                    Some(
+                        Button::new(jsx!("Use template"))
+                            .variant(ButtonVariant::Ghost)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |state: &mut AppState| {
+                                state.schedule_editor =
+                                    Some(ScheduleEditor::from_template(state, t));
+                            })
+                            .build(kit)
+                            .child(glyph(&icons::ARROW_RIGHT_LONG, 12.0, kit.c.icon_muted))
+                            .key(format!("schedule-template-{}", t.id)),
+                    ),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn run_tiles(kit: &Kit) -> El {
+    let tile = |icon, title: String, description: String| {
+        crate::empty_page::tile(kit, icon, &title, &description, None, None)
+    };
+    crate::empty_page::tiles(
+        kit,
+        &t!("How a run works"),
+        vec![
+            tile(
+                &icons::ALARM_CLOCK,
+                t!("On schedule"),
+                t!("The task starts at its time as long as the environment is running."),
+            ),
+            tile(
+                &icons::GIT_BRANCH,
+                t!("In its workspace"),
+                t!("A project checkout or a fresh worktree, with the model you chose."),
+            ),
+            tile(
+                &icons::MESSAGE,
+                t!("As a thread"),
+                t!("It lands in the sidebar as a thread, like any other run."),
+            ),
+        ],
     )
 }
 
@@ -540,6 +690,10 @@ fn task_row(state: &AppState, t: &ScheduledTask, now: Millis, kit: &Kit) -> El {
         )
     };
     let badge = match t.reported_status() {
+        _ if t.is_queued() => Some((
+            t!("Queued", context = "scheduled task run status"),
+            kit.c.text_muted,
+        )),
         RunStatus::Never => None,
         RunStatus::Running => Some((
             t!("Running", context = "scheduled task run status"),
@@ -1042,6 +1196,42 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             (e.destination != 0)
                 .then(|| help(&jsx!("Deleting the thread also deletes this task."), kit)),
         )
+        .children((e.destination == 1).then(|| {
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(field(
+                    &t!("Delivery", context = "how a scheduled task sends its prompt"),
+                    kit,
+                ))
+                .child(crate::settings_view::menu_select(
+                    kit,
+                    "schedule-delivery",
+                    &t!("Delivery", context = "how a scheduled task sends its prompt"),
+                    &[
+                        (
+                            "queue",
+                            t!("Queue", context = "scheduled task delivery mode").as_str(),
+                        ),
+                        (
+                            "auto",
+                            t!("Steer or start", context = "scheduled task delivery mode").as_str(),
+                        ),
+                    ],
+                    if e.steer { "auto" } else { "queue" },
+                    |state, id| editor(state).steer = id == "auto",
+                ))
+                .child(help(
+                    &if e.steer {
+                        t!(
+                            "Steers the current turn when it can take new input. Otherwise works like Queue, which starts a new turn when the thread is idle."
+                        )
+                    } else {
+                        t!("Waits for the current turn to finish, then starts a new turn.")
+                    },
+                    kit,
+                ))
+        }))
         .child(field(&t!("Prompt"), kit))
         .child(
             TextArea::new(&e.prompt)
@@ -1159,6 +1349,27 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             );
         }
         _ => body = webhook_fields(state, e, body, kit),
+    }
+    if e.kind != 3 {
+        body = body
+            .child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(field(&t!("Gate script"), kit))
+                    .child(help(&t!("optional"), kit)),
+            )
+            .child(input(
+                &e.gate,
+                &t!("Gate script"),
+                "test -n \"$(git status --porcelain)\"",
+                "schedule-gate",
+                |e| &mut e.gate,
+            ))
+            .child(help(
+                &jsx!("Runs before each scheduled run. The agent starts only if it exits 0."),
+                kit,
+            ));
     }
     body = body
         .child(
