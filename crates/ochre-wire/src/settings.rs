@@ -137,7 +137,7 @@ pub struct Settings {
     /// T3's `inAppNotificationsEnabled` (off by default): a toast when another thread finishes
     /// or needs you while Ochre has focus.
     pub in_app_notifications: bool,
-    /// T3's `notificationsOnlyWhenNeeded`: approvals, questions and failures only.
+    /// T3's `notificationsOnlyWhenNeeded`: finished turns make no sound or system notice.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub notifications_only_when_needed: bool,
     /// T3's hidden navigation entries: the sidebar links left out (`pullRequests`, `issues`,

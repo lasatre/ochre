@@ -989,18 +989,16 @@ fn notifications_section(state: &AppState, kit: &Kit) -> El {
             Some(&jsx!(
                 "Approvals, questions and failures. Finished turns stay quiet."
             )),
-            Switch::new(state.settings.notifications_only_when_needed)
-                .web()
-                .label(t!("Only when a thread needs you"))
-                .hide_label()
-                .disabled(mode == Mode::Off)
-                .on_toggle(|state: &mut AppState| {
-                    let only = &mut state.settings.notifications_only_when_needed;
-                    *only = !*only;
+            switch_row(
+                &t!("Only when a thread needs you"),
+                state.settings.notifications_only_when_needed,
+                |state: &mut AppState| {
+                    state.settings.notifications_only_when_needed ^= true;
                     state.save_settings();
-                })
-                .build(kit)
-                .key("settings-notifications-needed"),
+                },
+            )
+            .disabled(mode == Mode::Off)
+            .build(kit),
         ),
         settings_row(
             kit,

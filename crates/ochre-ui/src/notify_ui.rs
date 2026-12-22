@@ -9,7 +9,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use ochre_core::{Event, ThreadId};
 use ochre_i18n::{jsx, msg, t};
 use ochre_wire::ThreadSummary;
-use ochre_wire::thread_notify::{Gate, Kind, Need, Observation, Seen, notification_tag};
+use ochre_wire::thread_notify::{
+    Gate, Kind, Need, NotificationMode, Observation, Seen, notification_tag,
+};
 use rune::Tx;
 
 use crate::app::{AppState, Incoming};
@@ -239,14 +241,18 @@ impl AppState {
     }
 
     fn notify_present(&mut self, id: &ThreadId, kind: Kind) {
-        if kind == Kind::Completion && self.settings.notifications_only_when_needed {
-            return;
-        }
         let Some(seen) = self.notifier.seen.get(id) else {
             return;
         };
         let (thread_title, need) = (seen.title.clone(), seen.need);
-        let mode = self.settings.notification_mode;
+        // Finished turns stay quiet when only what needs the user should tell; the in-app notice
+        // is a setting of its own.
+        let quiet = kind == Kind::Completion && self.settings.notifications_only_when_needed;
+        let mode = if quiet {
+            NotificationMode::Off
+        } else {
+            self.settings.notification_mode
+        };
         let heading = title(kind, need);
         if mode.has_sound() {
             self.notifier.out.sound(kind);
@@ -467,6 +473,38 @@ mod tests {
         state.notify_focus_changed(false);
         state.notify_focus_changed(true);
         assert_eq!(record.0.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn finished_turns_stay_quiet_when_only_what_needs_the_user_should_tell() {
+        let record = Record::default();
+        let mut state = crate::browser_ui::tests::state();
+        *state.notifier = Notifier::with_out(Box::new(record.clone()));
+        state.window_focused = false;
+        state.settings.notification_mode = NotificationMode::NotificationsAndSound;
+        let id = ThreadId::from("a");
+        let seen = |need| Seen {
+            title: "Fix it".into(),
+            need,
+            observation: Observation::default(),
+            options: Default::default(),
+        };
+        let said = |state: &mut AppState, kind, need| {
+            state.notifier.seen.insert(id.clone(), seen(need));
+            record.0.lock().unwrap().clear();
+            state.notify_present(&id, kind);
+            let lines = record.0.lock().unwrap().clone();
+            lines
+                .into_iter()
+                .filter(|l| !l.starts_with("badge"))
+                .count()
+        };
+        assert_eq!(said(&mut state, Kind::Completion, None), 2);
+        state.settings.notifications_only_when_needed = true;
+        assert_eq!(said(&mut state, Kind::Completion, None), 0);
+        for need in [Need::Approval, Need::Input, Need::Failed] {
+            assert_eq!(said(&mut state, Kind::Input, Some(need)), 2);
+        }
     }
 
     #[test]
