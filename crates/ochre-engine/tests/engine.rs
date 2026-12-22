@@ -361,7 +361,8 @@ async fn context_is_tracked_and_a_usage_limit_resumes_at_reset() {
     let (thread, _) = e.launch("hello").await;
     let t = e.ochre.read_thread(&thread).unwrap().summary.thread;
     let context = t.context.expect("context reported");
-    assert_eq!((context.used, context.window), (45013, Some(200_000)));
+    // The window of the default model, as the catalog has it.
+    assert_eq!((context.used, context.window), (45013, Some(1_000_000)));
 
     e.send(&thread, "limit").await;
     let t = e.ochre.read_thread(&thread).unwrap().summary.thread;

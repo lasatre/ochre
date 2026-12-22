@@ -1207,7 +1207,9 @@ impl Ochre {
 
     async fn dispatch_command(&self, mut command: Command) -> Result<(), OchreError> {
         self.check_groups(&mut command)?;
-        self.choose_claude_model(&mut command).await?;
+        if let Some(first) = self.choose_claude_model(&mut command) {
+            Box::pin(self.dispatch_command(*first)).await?;
+        }
         // The managed policy's ceiling: no thread is created in, or switched to, a mode above it.
         if let Command::CreateThread {
             permission_mode, ..

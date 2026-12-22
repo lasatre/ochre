@@ -353,7 +353,7 @@ async fn a_request_that_cannot_fit_even_a_fresh_session_fails_with_t3s_message()
     e.say(&thread, "Now add tests").await;
     e.switch(&thread, ProviderKind::ClaudeCode).await;
     // A message bigger than any window.
-    let huge = "x".repeat(600_000);
+    let huge = "x".repeat(6_000_000);
     e.ochre.send(&thread, &huge).await.unwrap();
     e.ochre.wait(&thread, WAIT).await.unwrap();
     let last = e

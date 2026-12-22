@@ -4,7 +4,7 @@
 //! a conversation an older Ochre started on whatever Claude Code picked. The latter is never
 //! moved to another model silently; it takes the model Claude Code reports (`provider/claude.rs`).
 
-use super::{Ochre, OchreError};
+use super::Ochre;
 use crate::models::{ANTHROPIC_MODEL, env_model};
 use ochre_core::{Command, ProviderKind, Thread, ThreadId};
 
@@ -36,11 +36,9 @@ impl Ochre {
                 }))
     }
 
-    /// Fills in the default model where a command leaves a Claude thread without one.
-    pub(super) async fn choose_claude_model(
-        &self,
-        command: &mut Command,
-    ) -> Result<(), OchreError> {
+    /// Fills in the default model where a command leaves a Claude thread without one. For a
+    /// message to such a thread the answer is a command to run first.
+    pub(super) fn choose_claude_model(&self, command: &mut Command) -> Option<Box<Command>> {
         let thread = |id: &ThreadId| self.read(|s| s.threads.get(id).cloned());
         let model = match command {
             Command::CreateThread {
@@ -72,20 +70,19 @@ impl Ochre {
                     && !self.runs_on_unknown_model(&t)
                     && self.claude_env_model().is_none()
                 {
-                    let record = Command::RecordModelChange {
+                    return Some(Box::new(Command::RecordModelChange {
                         thread_id: t.id,
                         from: t.model,
                         to: crate::models::claude_slug(None),
-                    };
-                    Box::pin(self.dispatch_command(record)).await?;
+                    }));
                 }
-                return Ok(());
+                return None;
             }
-            _ => return Ok(()),
+            _ => return None,
         };
         if unset(model) && self.claude_env_model().is_none() {
             *model = Some(crate::models::claude_slug(None));
         }
-        Ok(())
+        None
     }
 }
