@@ -553,3 +553,25 @@ async fn sec_revoking_a_session_cancels_the_links_it_made() {
         assert!(access.exchange(now, secret, None, None).is_err());
     }
 }
+
+#[tokio::test]
+async fn sec_a_saved_key_goes_only_to_the_server_it_was_saved_for() {
+    let (_home, ochre) = engine().await;
+    let (home_port, at_home) = victim("{\"data\":[]}");
+    let (other_port, elsewhere) = victim("{\"data\":[]}");
+    let own = format!("http://127.0.0.1:{home_port}/v1");
+    let mut admin = paired(&ochre, &[Scope::Admin]);
+    let generator = json!({"id": "g1", "kind": "openaiCompatible", "name": "x", "base_url": own});
+    let save = json!({"generator": generator, "key": "sk-CANARY-KEY"});
+    ask(&mut admin, "text_generator_save", save).await.unwrap();
+    let mut c = paired(&ochre, &[Scope::Operate]);
+    for base_url in [
+        format!("http://127.0.0.1:{other_port}/v1"),
+        format!("{own}/"),
+    ] {
+        let list = json!({"kind": "openaiCompatible", "id": "g1", "base_url": base_url});
+        ask(&mut c, "text_generator_models", list).await.unwrap();
+    }
+    assert!(!elsewhere.lock().unwrap()[0].contains("CANARY"));
+    assert!(at_home.lock().unwrap()[0].contains("sk-CANARY-KEY"));
+}

@@ -2987,8 +2987,18 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::text_generators::ListModels,
     ) -> Result<ochre_wire::text_generators::ModelIds, WireError> {
-        let key = p.key.filter(|k| !k.trim().is_empty()).or_else(|| {
+        // The saved key goes only where it was saved for, whoever asks.
+        let saved_for = |id: &&str| {
+            let at = |url: &str| url.trim().trim_end_matches('/').to_owned();
+            ctx.ochre
+                .settings()
+                .text_generators
+                .iter()
+                .any(|g| g.id == *id && g.kind == p.kind && at(&g.base_url) == at(&p.base_url))
+        };
+        let key = p.key.clone().filter(|k| !k.trim().is_empty()).or_else(|| {
             p.id.as_deref()
+                .filter(saved_for)
                 .and_then(|id| ctx.ochre.text_generator_key(id))
         });
         let (kind, base_url) = (p.kind, p.base_url);

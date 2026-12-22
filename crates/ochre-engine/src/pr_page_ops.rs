@@ -85,9 +85,28 @@ impl Ochre {
     }
 
     /// The folder `gh` runs in for a pull request: its project's, else any project on its host.
+    /// The host must be one a project is on (or a public one): the CLIs sign what they send, and
+    /// some take a token from the environment for whatever host they are told.
     pub(crate) fn page_root(&self, r: &PageRef) -> Result<PathBuf, String> {
         if let Some(root) = self.workspace_root(None, Some(&r.project_id)) {
-            return Ok(root);
+            // Hosts found once: finding one runs git in the projects.
+            static KNOWN: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+            let is = |host: &str| r.host.eq_ignore_ascii_case(host);
+            let seen = || {
+                let known = KNOWN.read().unwrap_or_else(|e| e.into_inner());
+                known.iter().any(|host| is(host))
+            };
+            if ["github.com", "gitlab.com"].into_iter().any(is) || seen() {
+                return Ok(root);
+            }
+            let own = self.forge_env(&root).target(&root);
+            if own.is_some_and(|t| is(&t.host))
+                || self.pr_page_projects().iter().any(|p| is(&p.host))
+            {
+                let mut known = KNOWN.write().unwrap_or_else(|e| e.into_inner());
+                known.push(r.host.clone());
+                return Ok(root);
+            }
         }
         self.pr_page_projects()
             .into_iter()
