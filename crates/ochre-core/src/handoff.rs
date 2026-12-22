@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
 
+/// What an automatic resume after a usage limit says (T3's continuation text).
+pub const AUTO_RESUME_PROMPT: &str = "Continue where you left off.";
+
 /// `T3CODE_CONTEXT_HANDOFF_TOKEN_CAP` in Ochre.
 pub const TOKEN_CAP_ENV: &str = "OCHRE_CONTEXT_HANDOFF_TOKEN_CAP";
 pub const DEFAULT_TOKEN_CAP: u64 = 16_000;
@@ -275,6 +278,16 @@ fn names_a_file_change(name: &str) -> bool {
     )
 }
 
+/// Calls T3 keeps as other kinds of item, which its handoff history leaves out.
+fn keeps_no_history(name: &str) -> bool {
+    matches!(name, "Agent" | "Task" | "TodoWrite" | "spawn_agent")
+}
+
+/// A bare `/compact`, which carries no instruction (T3's `isCompactionCommandMessage`).
+pub fn is_compact_command(text: &str) -> bool {
+    text.trim().eq_ignore_ascii_case("/compact")
+}
+
 /// T3's `LEADING_COMMAND`: a slash command or a `$skill`, which a sender note would break.
 fn leading_command(text: &str) -> bool {
     let text = text.trim_start();
@@ -415,6 +428,38 @@ pub fn historical_message(item: &Item, turn: &Turn) -> Option<HistoricalMessage>
                 format!("File change: {path}"),
             )
         }
+        ItemKind::ToolCall {
+            name,
+            input,
+            output,
+            is_error,
+            ..
+        } if !keeps_no_history(name) => {
+            let status = match (output, is_error) {
+                (_, true) => "failed",
+                (Some(_), _) => "completed",
+                (None, _) => "running",
+            };
+            // Arguments and results stay out; the item id lets the next provider read them.
+            let (kind, text) = if name == "WebSearch" {
+                let query = input
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .filter(|q| !q.is_empty())
+                    .unwrap_or(name);
+                let query: String = query.chars().take(300).collect();
+                (
+                    "web_search",
+                    format!("Web search: {query} (results not included)"),
+                )
+            } else {
+                (
+                    "dynamic_tool",
+                    format!("Tool call: {name} (arguments and result not included)"),
+                )
+            };
+            (MessageRole::Assistant, kind, status, text)
+        }
         ItemKind::Error { message } => (MessageRole::Assistant, "error", "failed", message.clone()),
         ItemKind::Interrupt { message } => (
             MessageRole::Assistant,
@@ -524,9 +569,10 @@ pub struct SelectedHistory {
     pub omitted_items: u64,
 }
 
-/// T3's `selectHistory`: within `budget` bytes, the newest user message, the newest assistant
-/// message and the first user message first, then the rest newest to oldest; what does not fit
-/// is counted and its item ids listed so the agent can read it.
+/// T3's `selectHistory`: within `budget` bytes, the newest instruction, the newest assistant
+/// message, the first instruction, the newest outcome and the newest file change first, then the
+/// conversation and then the rest, newest to oldest; what does not fit is counted and its item
+/// ids listed so the agent can read it.
 pub fn select_history(
     messages: &[HistoricalMessage],
     coverage: &str,
@@ -585,22 +631,38 @@ pub fn select_history(
         selected.insert(index);
         *remaining -= cost;
     };
-    try_add(
-        messages.iter().rposition(|m| m.role == MessageRole::User),
-        &mut remaining,
-    );
-    try_add(
+    let is_turn = |m: &HistoricalMessage| {
+        matches!(
+            m.kind.as_str(),
+            "user_message" | "assistant_message" | "proposed_plan" | "error"
+        )
+    };
+    // Only a name and an item id: never a stand-in for the newest outcome.
+    let is_reference =
+        |m: &HistoricalMessage| matches!(m.kind.as_str(), "dynamic_tool" | "web_search");
+    // A resume after a usage limit or a bare /compact asks for nothing new.
+    let is_instruction = |m: &HistoricalMessage| {
+        m.kind == "user_message"
+            && !is_compact_command(&m.text)
+            && m.text.trim() != AUTO_RESUME_PROMPT
+    };
+    for index in [
+        messages.iter().rposition(is_instruction),
+        messages.iter().rposition(|m| m.kind == "assistant_message"),
+        messages.iter().position(is_instruction),
         messages
             .iter()
-            .rposition(|m| m.role == MessageRole::Assistant),
-        &mut remaining,
-    );
-    try_add(
-        messages.iter().position(|m| m.role == MessageRole::User),
-        &mut remaining,
-    );
-    for index in (0..messages.len()).rev() {
-        try_add(Some(index), &mut remaining);
+            .rposition(|m| !is_turn(m) && !is_reference(m)),
+        messages.iter().rposition(|m| m.kind == "file_change"),
+    ] {
+        try_add(index, &mut remaining);
+    }
+    for turns_only in [true, false] {
+        for index in (0..messages.len()).rev() {
+            if !turns_only || is_turn(&messages[index]) {
+                try_add(Some(index), &mut remaining);
+            }
+        }
     }
     let omitted_item_ids: Vec<String> = messages
         .iter()

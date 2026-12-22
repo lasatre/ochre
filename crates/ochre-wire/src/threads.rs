@@ -472,4 +472,4 @@ pub struct PromptLinks {
 }
 
 /// What a resumed thread is told to do.
-pub const RESUME_PROMPT: &str = "Continue where you left off.";
+pub const RESUME_PROMPT: &str = ochre_core::handoff::AUTO_RESUME_PROMPT;
