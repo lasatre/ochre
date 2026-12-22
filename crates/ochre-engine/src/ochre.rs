@@ -1320,7 +1320,12 @@ impl Ochre {
                 );
                 self.turn_spans().insert(turn_id.clone(), span);
                 let tx = match sessions.get(&thread_id).filter(|tx| !tx.is_closed()) {
-                    Some(tx) => tx.clone(),
+                    Some(tx) => {
+                        if let Some(tools) = self.changed_tools_for(&thread_id) {
+                            let _ = tx.send(SessionInput::Tools(Box::new(tools)));
+                        }
+                        tx.clone()
+                    }
                     None => match self.start_session(&thread_id) {
                         Ok(tx) => {
                             sessions.insert(thread_id.clone(), tx.clone());
@@ -1480,6 +1485,23 @@ impl Ochre {
         }
     }
 
+    /// The MCP servers and disabled skills `thread`'s agent gets, without Ochre's own server.
+    fn agent_tools(&self, thread: &Thread) -> crate::tools::AgentTools {
+        crate::tools::resolve(
+            &self.settings(),
+            thread.project_id.as_str(),
+            &thread.tool_overrides,
+            &|name| std::env::var(name).ok(),
+            &|n| self.secrets().get(n).ok().flatten(),
+        )
+    }
+
+    /// The tools to offer a live session ahead of its next turn: Claude Code's only.
+    fn changed_tools_for(&self, thread_id: &ThreadId) -> Option<crate::tools::AgentTools> {
+        let thread = self.read(|s| s.threads.get(thread_id).cloned())?;
+        (thread.provider == ProviderKind::ClaudeCode).then(|| self.agent_tools(&thread))
+    }
+
     fn start_session(
         &self,
         thread_id: &ThreadId,
@@ -1588,13 +1610,7 @@ impl Ochre {
                 attachments: self.attachments_dir(),
                 skills: self.catalog().map(|c| c.skills).unwrap_or_default(),
                 tools: {
-                    let mut tools = crate::tools::resolve(
-                        &self.settings(),
-                        thread.project_id.as_str(),
-                        &thread.tool_overrides,
-                        &|name| std::env::var(name).ok(),
-                        &|n| self.secrets().get(n).ok().flatten(),
-                    );
+                    let mut tools = self.agent_tools(&thread);
                     tools.ochre = self.thread_server(thread_id);
                     tools
                 },

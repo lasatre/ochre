@@ -146,6 +146,9 @@ pub enum SessionInput {
         turn_id: TurnId,
         text: String,
     },
+    /// The MCP servers and disabled skills as the settings have them now, sent ahead of a turn
+    /// (Claude Code, which reads them only when it starts).
+    Tools(Box<crate::tools::AgentTools>),
     /// A control request for the provider's own protocol (Claude Code's `mcp_status` and the
     /// like), answered with its reply body.
     Control {

@@ -355,6 +355,46 @@ async fn the_thread_follows_the_model_claude_code_switched_to() {
 }
 
 #[tokio::test]
+async fn an_open_thread_gets_changed_mcp_servers_with_its_next_message() {
+    let e = env().await;
+    let log = e.log_args();
+    let docs = |url: &str| {
+        let server = serde_json::json!({ "url": url });
+        e.ochre
+            .mcp_server_update(None, "docs", Some(&server))
+            .unwrap();
+    };
+    let thread = e.launch("hello").await;
+    let session = e.thread(&thread).provider_session_id;
+    e.send(&thread, "unchanged").await;
+    assert_eq!(logged(&log).len(), 1, "the same process");
+
+    docs("https://docs.example/mcp");
+    e.send(&thread, "again").await;
+    assert_eq!(e.last_text(&thread), "echo: again [resume-at=none]");
+    let runs = logged(&log);
+    assert_eq!(runs.len(), 2);
+    assert!(
+        value_of(&runs[1], "--mcp-config")
+            .unwrap()
+            .contains("https://docs.example/mcp")
+    );
+    assert_eq!(value_of(&runs[1], "--resume"), session);
+    assert_eq!(e.thread(&thread).provider_session_id, session);
+
+    // A process with a background task keeps running; the change waits for it.
+    e.send(&thread, "task:start").await;
+    docs("https://docs.example/v2");
+    e.send(&thread, "again").await;
+    assert_eq!(logged(&log).len(), 2, "the task's process stays");
+    e.send(&thread, "task:finish").await;
+    e.send(&thread, "again").await;
+    let runs = logged(&log);
+    assert_eq!(runs.len(), 3);
+    assert!(value_of(&runs[2], "--mcp-config").unwrap().contains("/v2"));
+}
+
+#[tokio::test]
 async fn claude_installed_as_an_npm_launcher_starts() {
     let e = env().await;
     let log = e.log_args();

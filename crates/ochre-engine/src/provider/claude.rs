@@ -184,6 +184,8 @@ pub struct Translator {
     held_result: Option<String>,
     /// Subagents' own open tool calls: call id to (item, parent tool use id, name, input, time).
     subagent_tools: HashMap<String, (ItemId, String, String, Value, Millis)>,
+    /// Claude scheduled a job or a wakeup, which lives only in the process.
+    scheduled: bool,
     /// The turn is one a background agent's permission request opened: the main agent is idle,
     /// so no `result` would answer a stop.
     only_asked: bool,
@@ -442,6 +444,7 @@ impl Translator {
             awaited: Default::default(),
             held_result: None,
             subagent_tools: HashMap::new(),
+            scheduled: false,
             only_asked: false,
             missing: false,
             capabilities: Default::default(),
@@ -1084,6 +1087,9 @@ impl Translator {
                             let name = block["name"].as_str().unwrap_or_default().to_owned();
                             let input = block["input"].clone();
                             let id = ItemId::new();
+                            if matches!(name.as_str(), "CronCreate" | "ScheduleWakeup") {
+                                self.scheduled = true;
+                            }
                             if is_agent_tool(&name) {
                                 self.agent_calls.insert(call_id.clone(), input.clone());
                             }
@@ -1489,6 +1495,13 @@ impl Translator {
         self.awaited.clear();
         self.held_result = None;
         self.compaction = None;
+        self.scheduled = false;
+    }
+
+    /// Whether the process has work that would be lost with it: background tasks, or a job or
+    /// wakeup Claude scheduled in this session.
+    fn has_own_work(&self) -> bool {
+        self.scheduled || !self.background.is_empty()
     }
 
     /// The user stopped the turn: what to tell Claude Code, and the turn when no `result` will
@@ -1739,6 +1752,22 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
     })
 }
 
+/// Lets an idle process end by itself, so that it saves its conversation, and kills it after 5 s.
+async fn close(p: Proc) {
+    let Proc {
+        mut child,
+        stdin,
+        mut lines,
+        ..
+    } = p;
+    drop(stdin);
+    let ended = async {
+        while let Ok(Some(_)) = lines.next_line().await {}
+        let _ = child.wait().await;
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), ended).await;
+}
+
 /// Ends a process that no longer reads its input. Its output then ends too, which fails the
 /// turn it was running.
 fn hang_up(p: &mut Proc) {
@@ -1845,6 +1874,7 @@ async fn run(
     tr.goal = config.goal.clone();
     let mut proc: Option<Proc> = None;
     let mut controls: Controls = HashMap::new();
+    let mut wanted_tools: Option<crate::tools::AgentTools> = None;
     // The app notes the agent has seen, and the ones this turn sent (seen once it completes).
     let mut delivered: HashMap<String, u64> = HashMap::new();
     let mut offered: Option<HashMap<String, u64>> = None;
@@ -1867,6 +1897,22 @@ async fn run(
         if tr.current_turn().is_none()
             && let Some((turn_id, text)) = queue.pop_front()
         {
+            // Claude Code reads its servers when it starts, so changed ones need a new process,
+            // unless this one still has work of its own to finish (T3 #62509).
+            if let Some(tools) = wanted_tools.take() {
+                let same = tools.servers == config.tools.servers
+                    && tools.disabled_skills == config.tools.disabled_skills;
+                if !same && proc.is_some() && tr.has_own_work() {
+                    wanted_tools = Some(tools);
+                } else if !same {
+                    config.tools.servers = tools.servers;
+                    config.tools.disabled_skills = tools.disabled_skills;
+                    if let Some(p) = proc.take() {
+                        close(p).await;
+                        tr.process_gone();
+                    }
+                }
+            }
             if proc.is_none() {
                 match start(&config) {
                     Ok(p) => proc = Some(p),
@@ -1942,6 +1988,7 @@ async fn run(
         tokio::select! {
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
+                Some(SessionInput::Tools(tools)) => wanted_tools = Some(*tools),
                 Some(SessionInput::Turn { turn_id, text }) => queue.push_back((turn_id, text)),
                 Some(SessionInput::Interrupt { turn_id }) => {
                     queue.retain(|(t, _)| t != &turn_id);

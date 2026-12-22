@@ -2121,6 +2121,7 @@ async fn run(
             }
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
+                Some(SessionInput::Tools(_)) => {}
                 Some(SessionInput::Control { reply, .. }) => {
                     let _ = reply.send(Err("This agent has no control channel.".to_owned()));
                 }
