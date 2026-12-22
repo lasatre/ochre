@@ -599,6 +599,8 @@ pub(crate) struct AppState {
     pub(crate) secret_revealed: std::collections::BTreeSet<String>,
     pub(crate) secret_errors: std::collections::BTreeMap<String, String>,
     pub(crate) secret_busy: std::collections::BTreeSet<String>,
+    /// API keys pasted in a composer, until they are saved outside the chat.
+    pub(crate) keys: Box<crate::pasted_keys::PastedKeys>,
     /// T3's question stepper: the options picked per question (same keys as the answers), the
     /// question shown per request, and requests whose panel is folded.
     pub(crate) question_picks: std::collections::BTreeMap<String, Vec<String>>,
@@ -1072,6 +1074,7 @@ impl AppState {
             secret_revealed: Default::default(),
             secret_errors: Default::default(),
             secret_busy: Default::default(),
+            keys: Default::default(),
             question_picks: Default::default(),
             question_step: Default::default(),
             question_files: Default::default(),
@@ -3485,6 +3488,10 @@ impl AppState {
         match pick {
             crate::commands::Pick::Model => self.toggle_picker(),
             crate::commands::Pick::Clear => self.arm_fresh(),
+            crate::commands::Pick::Secret => {
+                self.open_add_secret(tx);
+                return;
+            }
             crate::commands::Pick::SkillText(name) => self.insert_skill_text(name, token_start),
             crate::commands::Pick::Insert(_)
             | crate::commands::Pick::File(_)
@@ -3577,6 +3584,9 @@ impl AppState {
         let text = crate::commands::serialize(&self.cs().edit)
             .trim()
             .to_owned();
+        if self.keys_block_stash() {
+            return;
+        }
         if !text.is_empty() {
             if self.memory.stash(&text, now_ms()) {
                 self.cs_mut().edit.replace_text("");
@@ -3890,7 +3900,7 @@ impl AppState {
         let simple = self.cs().multi.is_none()
             && self.pending_approval().is_none()
             && !crate::fork_command::is_command(&typed);
-        if self.refuse_send(simple) || self.send_is_fork(&typed) {
+        if self.refuse_send(simple) || self.send_is_fork(&typed) || self.keys_block_send() {
             return;
         }
         // T3: a message typed while an approval waits declines it, with the message as feedback.
@@ -4329,6 +4339,9 @@ impl AppState {
 
     /// T3's Next question / Submit answer: moves on, or sends every answer on the last step.
     pub(crate) fn advance_question(&mut self, request_id: RequestId, questions: Vec<String>) {
+        if self.keys_block_answer() {
+            return;
+        }
         let step = self.question_step.get(&request_id).copied().unwrap_or(0);
         if step + 1 < questions.len() {
             if questions

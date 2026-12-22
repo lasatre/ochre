@@ -11,7 +11,7 @@ use crate::app::{AppState, Incoming};
 use crate::icons;
 use crate::view::{glyph, icon_action_tx};
 
-fn input_key(item: &ItemId, field: &str) -> String {
+pub(crate) fn input_key(item: &ItemId, field: &str) -> String {
     format!("{item}\0{field}")
 }
 

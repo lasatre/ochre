@@ -17,6 +17,7 @@ use crate::{Ochre, OchreError, Update};
 const DEFAULT_TIMEOUT_MS: u64 = 10 * 60_000;
 const MAX_TIMEOUT_MS: u64 = 60 * 60_000;
 const TTL_MS: i64 = 24 * 60 * 60_000;
+const MAX_PASTED: usize = 4096;
 const SALT: &str = "secret-request-salt";
 
 pub const DECLINED: &str = "The user declined. Don't ask for it in chat or another way; say what's blocked and go on without it.";
@@ -348,6 +349,25 @@ impl Ochre {
             ));
         }
         Ok(())
+    }
+
+    /// Saves a key pasted in the composer as an owner-only file (T3's `savePasted`), which the
+    /// sweep removes after a day like an answered card's.
+    pub fn store_pasted_secret(
+        &self,
+        thread_id: Option<&ThreadId>,
+        value: &str,
+    ) -> Result<PathBuf, OchreError> {
+        let value = value.trim();
+        if value.is_empty() || value.len() > MAX_PASTED {
+            return Err(invalid("A secret has 1 to 4096 characters."));
+        }
+        let draft = ThreadId::from("draft");
+        let key = format!("pasted\0composer\0{}", uuid::Uuid::new_v4());
+        let r = self.ref_for(thread_id.unwrap_or(&draft), &key, None)?;
+        let file = self.files_dir().join(&r);
+        write_secret_file(&file, value)?;
+        Ok(file)
     }
 
     /// Spends a `secret_ref` for `project` (T3's `SecretRequests.consume`): once, within a day.

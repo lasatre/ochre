@@ -664,6 +664,19 @@ mod handlers {
         Ok(Empty {})
     }
 
+    pub async fn secret_store_pasted(
+        ctx: &Ctx,
+        p: threads::StorePastedParams,
+    ) -> Result<threads::StoredSecret, WireError> {
+        let file = ctx
+            .ochre
+            .store_pasted_secret(p.thread_id.as_ref(), &p.value)
+            .map_err(error)?;
+        Ok(threads::StoredSecret {
+            file: file.display().to_string(),
+        })
+    }
+
     pub async fn new_thread_model(
         ctx: &Ctx,
         p: threads::NewThreadModelParams,

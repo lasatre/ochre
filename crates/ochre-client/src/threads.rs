@@ -12,8 +12,8 @@ use ochre_wire::threads::{
     GroupEditParams, GroupSetParams, ImplementParams, LaunchParams, LaunchThread, Launched,
     MergeBackParams, MoveWorkspaceParams, MovedWorkspace, NewWorktree, QueuedParams, RenameParams,
     RewindReport, RollbackParams, SecretAnswer, SecretAnswerParams, SendToParams, SetShelfParams,
-    SettingsParams, ShelfAction, ShelveParams, SideChatParams, SwitchParams, TaskCancelParams,
-    ToolOverridesParams, WorkspaceCheck, WorkspaceTarget,
+    SettingsParams, ShelfAction, ShelveParams, SideChatParams, StorePastedParams, SwitchParams,
+    TaskCancelParams, ToolOverridesParams, WorkspaceCheck, WorkspaceTarget,
 };
 use ochre_wire::{Empty, RespondParams, SendParams, ThreadParams, WorkspaceMissing};
 use std::collections::BTreeMap;
@@ -165,6 +165,20 @@ impl Client {
         })
         .await
         .map(|_| ())
+    }
+
+    /// Saves a key pasted in the composer in a private file on the host; returns its path.
+    pub async fn store_pasted_secret(
+        &self,
+        thread_id: Option<&ThreadId>,
+        value: &str,
+    ) -> Result<String, ClientError> {
+        self.call::<method::SecretStorePasted>(StorePastedParams {
+            thread_id: thread_id.cloned(),
+            value: value.to_owned(),
+        })
+        .await
+        .map(|stored| stored.file)
     }
 
     pub async fn cancel_queued(&self, turn_id: &TurnId) -> Result<(), ClientError> {

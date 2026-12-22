@@ -143,6 +143,7 @@ macro_rules! method_table {
             thread_idle_compaction: ThreadIdleCompaction($crate::threads::CompactionParams) -> SendResult, Operate;
             plan_implement: PlanImplement($crate::threads::ImplementParams) -> SendResult, Operate;
             secret_answer: SecretAnswerMethod($crate::threads::SecretAnswerParams) -> Empty, Operate;
+            secret_store_pasted: SecretStorePasted($crate::threads::StorePastedParams) -> $crate::threads::StoredSecret, Operate;
             new_thread_model: NewThreadModelMethod($crate::threads::NewThreadModelParams) -> $crate::threads::NewThreadModel, Read;
             thread_has_live_session: ThreadHasLiveSession(ThreadParams) -> $crate::threads::Flag, Read;
             thread_family_requests: ThreadFamilyRequests(ThreadParams) -> $crate::threads::FamilyRequests, Read;

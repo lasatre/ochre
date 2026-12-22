@@ -233,6 +233,10 @@ pub(crate) fn with_diagrams(
                     .underline(accent.alpha(0.5));
                 return Some((span, paint));
             }
+            if url == crate::message_actions::SECRET_LINK {
+                let span = rune::Span::new(0, 0).color(text_base).bg(chip_fill, 3.0);
+                return Some((span, paint));
+            }
             // T3's file link chip.
             let root = look_root.as_deref()?;
             crate::chat_links::resolve(&look_fs, root, url)?;
@@ -242,6 +246,9 @@ pub(crate) fn with_diagrams(
             ))
         })
         .link_help(move |url| {
+            if url == crate::message_actions::SECRET_LINK {
+                return Some(crate::pasted_keys::privacy_note());
+            }
             let target = crate::chat_links::resolve(&help_fs, help_root.as_deref()?, url)?;
             Some(target.path.display().to_string())
         })

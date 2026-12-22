@@ -391,6 +391,31 @@ pub struct SecretAnswerParams {
     pub answer: SecretAnswer,
 }
 
+/// `secret_store_pasted`: a key pasted in the composer, kept out of the chat (T3's
+/// `secrets.storePasted`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorePastedParams {
+    /// The thread the message is for; a draft has none yet.
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    pub value: String,
+}
+
+/// Without the value, so it cannot reach a log line.
+impl std::fmt::Debug for StorePastedParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorePastedParams")
+            .field("thread_id", &self.thread_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a pasted key was saved: the file on the host the agent's commands read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredSecret {
+    pub file: String,
+}
+
 /// A yes or no read of a thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flag {

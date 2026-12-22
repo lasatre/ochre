@@ -649,6 +649,51 @@ async fn pending_card(e: &Env) -> ItemId {
     .expect("the card opens")
 }
 
+/// Every file under `dir`, read as bytes.
+fn files_under(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut found = vec![];
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            found.push((path, bytes));
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn a_pasted_key_lives_in_its_private_file_and_nowhere_else() {
+    let e = env().await;
+    let key = "ghp_aB3xQZ9kLmN7pRsT2vWyUc5dEfGh8jK4aB3x";
+    let (thread, _) = e.launch("hello").await;
+    let file = e
+        .ochre
+        .store_pasted_secret(Some(&thread), &format!(" {key}\n"))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), key);
+    let again = e.ochre.store_pasted_secret(None, key).unwrap();
+    assert_ne!(file, again, "every paste has a file of its own");
+    std::fs::remove_file(again).unwrap();
+    // The message carries the path; the agent, its title and its suggestions see only that.
+    let text = format!("use TOKEN (saved in `{}`)", file.display());
+    e.launch(&text).await;
+    let home = file.ancestors().nth(3).unwrap();
+    let holding: Vec<_> = files_under(home)
+        .into_iter()
+        .filter(|(_, bytes)| bytes.windows(key.len()).any(|w| w == key.as_bytes()))
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(holding, [file]);
+    assert!(e.ochre.store_pasted_secret(None, "  ").is_err());
+    assert!(
+        e.ochre
+            .store_pasted_secret(None, &"x".repeat(5000))
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn secret_cards_hand_over_one_use_refs_and_files_never_the_value() {
     use ochre_engine::secret_requests::{SecretAnswer, SecretAsk};

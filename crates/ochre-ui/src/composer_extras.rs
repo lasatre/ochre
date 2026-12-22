@@ -282,42 +282,45 @@ pub(crate) fn send_now_help(state: &AppState, position: usize, message: &str) ->
     }
 }
 
-/// T3's attach button: "Files…" and "Folder…".
+/// T3's attach button: "Files…", "Folder…" and "Secret…".
 pub(crate) fn attach_button(state: &AppState, kit: &Kit, pane: &Pane) -> El {
+    let label = t!("Attach");
     let anchor = state.ckey("attach-files");
     let menu_pane = pane.clone();
-    // A page cannot name a folder of the host with a dialog, so its button opens the file picker.
-    let local = state.platform.capabilities().local_files;
-    let label = match local {
-        true => t!("Attach files or a folder"),
-        false => t!("Attach files"),
-    };
+    // A page cannot name a folder of the host with a dialog.
+    let folders = state.platform.capabilities().local_files;
     crate::view::icon_action_tx(&icons::PAPERCLIP, label, kit, {
         let anchor = anchor.clone();
         move |_, tx| {
-            if !local {
-                return pick_files(&menu_pane, tx);
-            }
-            let menu = PopupMenu::new()
-                .item(PopupItem::new(
-                    "files",
-                    jsx!("Files…", context = "attach menu item, opens a file picker"),
-                ))
-                .item(PopupItem::new(
+            let mut menu = PopupMenu::new().item(PopupItem::new(
+                "files",
+                jsx!("Files…", context = "attach menu item, opens a file picker"),
+            ));
+            if folders {
+                menu = menu.item(PopupItem::new(
                     "folder",
                     jsx!(
                         "Folder…",
                         context = "attach menu item, opens a folder picker"
                     ),
                 ));
+            }
+            let menu = menu.item(PopupItem::new(
+                "secret",
+                jsx!(
+                    "Secret…",
+                    context = "attach menu item, opens a dialog to add an API key or password to the message"
+                ),
+            ));
             let pane = menu_pane.clone();
             let inner = pane.clone();
             tx.popup_menu(
                 menu,
                 anchor.clone(),
-                act_pick(&pane, move |_, picked, tx| match picked {
+                act_pick(&pane, move |state, picked, tx| match picked {
                     Some("files") => pick_files(&inner, tx),
                     Some("folder") => pick_folder(&inner, tx),
+                    Some("secret") => state.open_add_secret(tx),
                     _ => {}
                 }),
             );

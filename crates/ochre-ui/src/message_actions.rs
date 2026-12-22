@@ -366,6 +366,8 @@ fn link_thread(link: &str) -> String {
 }
 
 /// The link target of a user message's inline attachment (T3's attachment chips).
+/// A saved key in a sent message (T3's `SavedSecretChip`): its name, nothing to open.
+pub(crate) const SECRET_LINK: &str = "ochre-secret:";
 pub(crate) const ATTACHMENT_LINK: &str = "ochre-attachment:";
 /// A reference that opens nothing (a context chip whose file was not imported).
 pub(crate) const LABEL_LINK: &str = "ochre-label:";
@@ -384,7 +386,9 @@ fn user_markdown(body: &str, refs: &[crate::view::InlineRef]) -> (String, Vec<(u
     for reference in refs {
         out.push_str(&body[at..reference.range.start]);
         let target = match &reference.file {
-            Some(file) if file.starts_with(crate::view::THREAD_CHIP) => file.clone(),
+            Some(file) if file.starts_with(crate::view::THREAD_CHIP) || file == SECRET_LINK => {
+                file.clone()
+            }
             Some(file) => format!("{ATTACHMENT_LINK}{file}"),
             None => LABEL_LINK.to_owned(),
         };
@@ -444,7 +448,7 @@ impl AppState {
             self.open_thread_chip(ochre_core::ThreadId::from(thread), tx.mods().cmd, tx);
         } else if let Some(file) = url.strip_prefix(ATTACHMENT_LINK) {
             self.open_attachment(file, tx);
-        } else if url == LABEL_LINK {
+        } else if url == LABEL_LINK || url == SECRET_LINK {
         } else if let Some(id) = thread_link_id(url) {
             // T3's `t3-thread://` links open the thread, as a thread chip does.
             self.open_thread_chip(ochre_core::ThreadId::from(id), tx.mods().cmd, tx);

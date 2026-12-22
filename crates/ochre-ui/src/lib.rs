@@ -93,6 +93,8 @@ mod outage;
 mod page;
 mod page_platform;
 mod palette;
+mod pasted_keys;
+mod pasted_secret;
 mod plan_card;
 pub mod platform;
 mod pr_api;

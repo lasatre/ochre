@@ -22,6 +22,8 @@ pub(crate) enum Pick {
     Model,
     /// `/clear`: the next message starts a fresh session.
     Clear,
+    /// `/secret`: a key saved outside the chat.
+    Secret,
     /// `/fork`: a new thread from the last reply.
     Fork,
     /// A row that cannot run now (a side chat that is not available): picking it does nothing.
@@ -163,6 +165,13 @@ pub(crate) fn entries(
             pick: Pick::Model,
             icon: None,
         });
+        all.push(Entry {
+            name: "secret".into(),
+            description: t!("Add a key or password, kept out of chat"),
+            badge: None,
+            pick: Pick::Secret,
+            icon: None,
+        });
         if at_start {
             // T3 lists `/side` and `/btw` where side chats are offered; a reason that stops one
             // shows in place of its description.
@@ -215,7 +224,12 @@ pub(crate) fn entries(
             all.extend(
                 commands
                     .iter()
-                    .filter(|c| !matches!(c.as_str(), "model" | "clear" | "compact" | "fork"))
+                    .filter(|c| {
+                        !matches!(
+                            c.as_str(),
+                            "model" | "secret" | "clear" | "compact" | "fork"
+                        )
+                    })
                     .filter(|c| !skill_names.contains(&c.as_str()))
                     .map(|c| Entry {
                         name: c.clone(),
@@ -446,6 +460,12 @@ pub(crate) fn chips(text: &str) -> (String, Vec<(std::ops::Range<usize>, String,
     let taken = |chips: &[(std::ops::Range<usize>, String, String)], at: usize| {
         chips.iter().any(|(r, _, _)| r.contains(&at))
     };
+    for (range, name) in crate::pasted_secret::references(text) {
+        if !taken(&chips, range.start) {
+            let label = name.to_owned();
+            chips.push((range.clone(), text[range].to_owned(), label));
+        }
+    }
     let (open, close) = ("<terminal_context>\n- ", "</terminal_context>");
     let mut at = 0;
     while let Some(found) = text[at..].find(open) {
@@ -515,6 +535,9 @@ fn is_file_destination(rest: &str) -> bool {
 
 /// A chip's icon: a terminal for terminal context, else the linked file's.
 pub(crate) fn chip_icon(id: &str) -> Option<&'static rune::Icon> {
+    if crate::pasted_secret::is_reference(id) {
+        return Some(&crate::icons::LOCK);
+    }
     if id.starts_with("<terminal_context>") {
         return Some(&crate::icons::TERMINAL_SQUARE);
     }
@@ -708,6 +731,20 @@ Terminal 1 line 2 now"
     }
 
     #[test]
+    fn a_saved_keys_reference_is_a_chip_again() {
+        let file = format!("C:\\o\\secrets\\files\\{}", "0a".repeat(16));
+        let sent = format!(
+            "try {} now",
+            crate::pasted_secret::reference("TOKEN", &file)
+        );
+        let mut edit = rune::TextEdit::default();
+        super::restore(&mut edit, &sent);
+        assert_eq!(edit.text, "try TOKEN now");
+        assert_eq!(super::serialize(&edit), sent);
+        assert!(super::chip_icon(edit.pills().next().expect("a chip").1).is_some());
+    }
+
+    #[test]
     fn triggers_start_words_and_skip_paths_and_amounts() {
         assert_eq!(trigger("/com", 4).map(|t| t.1), Some("/com".into()));
         assert_eq!(trigger("fix it $rev", 11).map(|t| t.1), Some("$rev".into()));
@@ -732,16 +769,16 @@ Terminal 1 line 2 now"
         };
         assert_eq!(
             names("/", true, true, true),
-            ["model", "clear", "compact", "init", "review-pr"]
+            ["model", "secret", "clear", "compact", "init", "review-pr"]
         );
         assert_eq!(
             names("/", true, false, false),
-            ["model", "init", "review-pr"]
+            ["model", "secret", "init", "review-pr"]
         );
         assert_eq!(
             names("/", false, false, true),
-            ["model", "review-pr"],
-            "mid-message: model and skills"
+            ["model", "secret", "review-pr"],
+            "mid-message: model, secrets and skills"
         );
         assert_eq!(names("/in", true, true, true), ["init"]);
         assert_eq!(names("$rev", false, false, true), ["review-pr"]);

@@ -197,6 +197,13 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     {
         let from = overlays.len();
+        crate::pasted_keys::overlays(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "pasted_keys", true);
+    }
+    {
+        let from = overlays.len();
         delete_worktree_dialog(state, &kit, &mut overlays);
         state
             .browser
@@ -3437,8 +3444,10 @@ pub(crate) fn render_questions(
                 .on_submit(move |state: &mut AppState, _| {
                     state.advance_question(submit_id.clone(), submit_texts.clone())
                 })
-                .on_input_paste(move |state: &mut AppState, content, _| {
-                    state.as_pane(&paste_pane, |state| state.composer_paste(content))
+                .on_input_paste(move |state: &mut AppState, content, tx: &mut Tx| {
+                    state.as_pane(&paste_pane, |state| {
+                        state.paste_keys(content, true, tx) || state.composer_paste(content)
+                    })
                 })
                 .build(kit)
                 .key(format!("answer-{key}")),
@@ -4120,8 +4129,10 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         .on_change(move |state: &mut AppState, _| {
             state.as_pane(&change_pane, |state| state.composer_changed())
         })
-        .on_input_paste(move |state: &mut AppState, content, _| {
-            state.as_pane(&paste_pane, |state| state.composer_paste(content))
+        .on_input_paste(move |state: &mut AppState, content, tx: &mut Tx| {
+            state.as_pane(&paste_pane, |state| {
+                state.paste_keys(content, false, tx) || state.composer_paste(content)
+            })
         })
         .on_key(move |state: &mut AppState, event, tx| {
             state.as_pane(&key_pane, |state| composer_key(state, event, tx))
@@ -4141,7 +4152,8 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         .h(32.0)
         .gap(4.0)
         .center_y()
-        .child(crate::composer_extras::attach_button(state, kit, pane));
+        .child(crate::composer_extras::attach_button(state, kit, pane))
+        .children(crate::pasted_keys::secure_button(state, kit, pane));
     if let Some(tokens) = state.idle_compaction() {
         let compact = state.compacts_first();
         let label = crate::commands::compact_tokens(tokens);
@@ -4216,6 +4228,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             .children(crate::attachments::strip(state, kit, pane))
             .child(input)
             .children(crate::voice_pill::preview_box(state, kit, &voice_target))
+            .children(crate::pasted_keys::chips(state, kit, pane))
             .child(footer),
     );
     if embedded {
@@ -4241,6 +4254,15 @@ fn composer_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bo
     }
     if matches!(event.key, Key::Escape) && state.cs().stash_open {
         state.cs_mut().stash_open = false;
+        return true;
+    }
+    // T3's paste as plain text: keys in it stay in the draft.
+    if matches!(event.key, Key::Command('v'))
+        && event.mods.shift
+        && (event.mods.ctrl || event.mods.cmd)
+        && !event.mods.alt
+    {
+        state.paste_as_is(tx);
         return true;
     }
     let plain = !(event.mods.shift || event.mods.ctrl || event.mods.cmd || event.mods.alt);
@@ -5090,6 +5112,9 @@ pub(crate) fn inline_refs(source: &str) -> (String, Vec<InlineRef>) {
             let thread = match crate::review::chip_kind(&id) {
                 Some(crate::review::ChipKind::Thread(t)) => {
                     Some(format!("{THREAD_CHIP}{}", t.thread_id))
+                }
+                _ if crate::pasted_secret::is_reference(&id) => {
+                    Some(crate::message_actions::SECRET_LINK.to_owned())
                 }
                 _ => None,
             };
