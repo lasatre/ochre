@@ -603,3 +603,32 @@ async fn sec_bad_guesses_never_hold_back_a_good_link() {
         200
     );
 }
+
+#[tokio::test]
+async fn sec_a_name_pointed_at_this_machine_is_refused() {
+    let (_home, ochre) = engine().await;
+    let port = serve_network(&ochre).await;
+    let from = async |host: &str, origin: &str| {
+        let headers = [("Host", host), ("Origin", origin)];
+        let body = "{\"secret\":\"x\"}";
+        http(port, "POST", "/api/auth/pair", &headers, body).await.0
+    };
+    // After rebinding, the page's origin and the host it asks are both the attacker's name.
+    let evil = format!("evil.example:{port}");
+    assert_eq!(from(&evil, &format!("http://{evil}")).await, 403);
+    // Ways a real page gets here reach the handler, which does not know this secret.
+    for name in [
+        "127.0.0.1",
+        "localhost",
+        "[::1]",
+        "192.168.1.5",
+        "my-pc",
+        "my-pc.local",
+    ] {
+        let host = format!("{name}:{port}");
+        assert_eq!(from(&host, &format!("http://{host}")).await, 400, "{name}");
+    }
+    for name in ["desk.tail1.ts.net", "ochre.example.com"] {
+        assert_eq!(from(name, &format!("https://{name}")).await, 400, "{name}");
+    }
+}

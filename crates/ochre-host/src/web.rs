@@ -190,11 +190,38 @@ fn origin_authority(origin: &str) -> Option<&str> {
         .map(|(_, rest)| rest.trim_end_matches('/'))
 }
 
+/// Whether an origin could be a public name that its owner's DNS server points at this machine
+/// (DNS rebinding). Ochre's port speaks plain HTTP only, so a page loaded straight from it over
+/// such a name has an `http` origin. An `https` one had a certificate for its name, so a real
+/// proxy stands in front. Addresses, and names public DNS does not serve, cannot be rebound.
+fn rebindable(origin: &str) -> bool {
+    let Some(authority) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => authority,
+    };
+    let local = [
+        ".localhost",
+        ".local",
+        ".lan",
+        ".internal",
+        ".home.arpa",
+        // Tailscale's own zone, which names tailnet machines only.
+        ".ts.net",
+    ];
+    host.contains('.')
+        && host.parse::<std::net::Ipv4Addr>().is_err()
+        && !host.starts_with('[')
+        && !local.iter().any(|zone| host.ends_with(zone))
+}
+
 /// Refuses a browser request that names another site: `Origin` must be this host's own
 /// authority (`Host`, or `X-Forwarded-Host` behind a proxy that rewrites it) on the socket
-/// upgrade and on every request that changes something. A page cannot forge `Origin`, so this
-/// ends DNS rebinding and cross-site socket hijacking now that the app is served from the same
-/// port. Requests without `Origin` (the CLI, tests, plain navigation) pass: they are not a
+/// upgrade and on every request that changes something, which ends cross-site socket hijacking,
+/// and must not be a name an attacker can point here ([`rebindable`]), which ends DNS rebinding
+/// (there both headers carry the attacker's name). A page cannot forge `Origin`. Requests without `Origin` (the CLI, tests, plain navigation) pass: they are not a
 /// browser acting for another site.
 pub(crate) async fn same_origin(
     request: axum::extract::Request,
@@ -222,7 +249,7 @@ pub(crate) async fn same_origin(
             .as_deref()
             .and_then(origin_authority)
             .is_some_and(|authority| own.iter().flatten().any(|host| host == authority));
-        if !same {
+        if !same || origin.as_deref().is_none_or(rebindable) {
             return (
                 StatusCode::FORBIDDEN,
                 axum::Json(ochre_wire::WireError::new(
