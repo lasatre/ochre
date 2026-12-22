@@ -361,3 +361,23 @@ fn a_fetch_follows_the_remotes_new_default_branch() {
     ochre_git::vcs::fetch_upstream(&p).expect("ok");
     assert_eq!(default_branch(&p).expect("ok").as_deref(), Some("trunk"));
 }
+
+/// T3 #55479: another fetch in the checkout replaces `FETCH_HEAD` before it is read.
+#[test]
+fn a_pull_request_head_is_not_read_from_fetch_head() {
+    let remote = seeded(&["a"]);
+    let sha = out(remote.path(), &["rev-parse", "HEAD"]).trim().to_owned();
+    out(remote.path(), &["update-ref", "refs/pull/7/head", &sha]);
+    let dir = seeded(&["b"]);
+    let p = dir.path();
+    let fetch_head = p.join(".git/FETCH_HEAD");
+    fs::write(&fetch_head, "another fetch\n").expect("ok");
+    let url = remote.path().to_string_lossy().into_owned();
+    let found = ochre_git::vcs::fetch_pull_request_head(p, &url, 7).expect("fetched");
+    assert_eq!(found, sha);
+    assert_eq!(
+        fs::read_to_string(&fetch_head).expect("ok"),
+        "another fetch\n"
+    );
+    assert_eq!(out(p, &["for-each-ref", "refs/ochre"]), "");
+}

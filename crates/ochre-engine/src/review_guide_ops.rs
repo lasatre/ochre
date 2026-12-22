@@ -241,7 +241,6 @@ impl Ochre {
                 let remote = vcs::remote_for_repo(&root, &host, &repository)
                     .map_err(|e| e.to_string())?
                     .ok_or("This project's checkout no longer has a remote for the pull request's repository.")?;
-                // Other layers' heads first: each fetch moves FETCH_HEAD, and this one's last.
                 let layers: Vec<PromptLayer> = stack
                     .iter()
                     .map(|(n, branch, sha, state)| PromptLayer {

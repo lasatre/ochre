@@ -1244,8 +1244,8 @@ pub fn has_tracked_changes(cwd: &Path) -> Result<bool> {
     Ok(!run(cwd, &["status", "--porcelain", "--untracked-files=no"])?.is_empty())
 }
 
-/// The commit of a pull request's head, fetched from `remote` (`refs/pull/N/head`); the commit
-/// stays reachable through `FETCH_HEAD` until the next fetch, so callers name it by sha.
+/// The commit of a pull request's head, fetched from `remote` (`refs/pull/N/head`). No ref keeps
+/// it, so callers name it by sha.
 pub fn fetch_pull_request_head(cwd: &Path, remote: &str, number: u64) -> Result<String> {
     fetch_change_request_head(cwd, remote, number, &format!("refs/pull/{number}/head"))
 }
@@ -1258,9 +1258,19 @@ pub fn fetch_change_request_head(
     number: u64,
     refspec: &str,
 ) -> Result<String> {
+    // A ref of its own: any other fetch in this checkout replaces `FETCH_HEAD` (T3 #55479).
+    let own = format!("refs/ochre/fetch/{}-{}", std::process::id(), uuid_like());
     let out = git(
         cwd,
-        &os_args(&["fetch", "--quiet", remote, refspec]),
+        &os_args(&[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--",
+            remote,
+            &format!("+{refspec}:{own}"),
+        ]),
         &[],
         None,
         true,
