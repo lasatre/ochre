@@ -10,6 +10,7 @@
 {"t":8.0,"type":"tap","key":"workspace-scratch"},
 {"t":9.0,"type":"mark","name":"scratch"},
 {"t":9.2,"type":"tap","key":"move-submit"},
+{"t":11.9,"type":"mark","name":"settled","key":"composer-resume","wait_s":30},
 {"t":12.0,"type":"mark","name":"moved"},
 {"t":12.2,"type":"tap","key":"composer-resume"},
 {"t":16.0,"type":"mark","name":"resumed"}

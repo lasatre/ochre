@@ -536,7 +536,7 @@ esac
 for name in thread-groups group-drag folder-drop move-thread missing-folder force-stop; do
   t="$loose11"; p="$project11"
   case "$name" in thread-groups) t="$member11" ;; missing-folder) t="$lost11" ;; esac
-  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+  for mark in $(marks_of "$name"); do
     fresh_copy "$home11" "$run/home11x"
     [ "$name" = folder-drop ] && printf '{"thread_groups_enabled":true,"boring_sidebar":true}' > "$run/home11x/settings.json"
     run_script "$here/$name.json" "$run/home11x" "$p" "$t" "$mark"
@@ -550,7 +550,7 @@ cp "$here/seed/agent-kiro.json" "$agents/.kiro/settings/mcp.json"
 plain_iso=("${iso[@]}")
 for name in recent-searches mcp-import; do
   [ "$name" = mcp-import ] && iso+=(USERPROFILE="$(winpath "$agents")" HOME="$(winpath "$agents")")
-  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+  for mark in $(marks_of "$name"); do
     fresh_copy "$home8" "$run/home8x"
     run_script "$here/$name.json" "$run/home8x" "$project8" "$thread8" "$mark"
   done

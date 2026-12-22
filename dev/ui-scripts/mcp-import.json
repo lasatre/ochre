@@ -1,6 +1,7 @@
 {"events":[
 {"t":0.2,"type":"tap","key":"open-settings"},
 {"t":0.6,"type":"tap","key":"settings-nav-Tools"},
+{"t":3.0,"type":"mark","name":"settled","key":"settings-skill-doc-writer","wait_s":30},
 {"t":3.0,"type":"mark","name":"found"},
 {"t":3.2,"type":"tap","key":"agent-mcp-add-0"},
 {"t":4.2,"type":"mark","name":"add"},

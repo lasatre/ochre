@@ -6,5 +6,9 @@
 {"t":5.0,"type":"tap","key":"composer-stop"},
 {"t":22.0,"type":"mark","name":"unanswered"},
 {"t":22.2,"type":"tap","key":"force-stop"},
-{"t":26.0,"type":"mark","name":"stopped"}
+{"t":23.0,"type":"tap","key":"composer"},
+{"t":23.2,"type":"type","text":"hello again","every":0.01},
+{"t":23.8,"type":"key","name":"Enter"},
+{"t":28.0,"type":"mark","name":"settled","key":"composer-send","wait_s":30},
+{"t":28.2,"type":"mark","name":"stopped"}
 ]}
