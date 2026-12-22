@@ -123,7 +123,7 @@ pub fn digest_lines(state: &State, side: &SideChat) -> Vec<String> {
 
 /// A slash command defers the context to the next message that sends a prompt.
 pub fn delivers_context(message: &str) -> bool {
-    !message.trim_start().starts_with('/')
+    !crate::handoff::is_slash_command(message)
 }
 
 /// The context block a side chat that has not had it yet puts ahead of `message`.

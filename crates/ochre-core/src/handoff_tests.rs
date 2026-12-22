@@ -439,6 +439,9 @@ fn a_slash_command_keeps_the_handoff_for_the_next_prompt() {
     assert!(text.ends_with("User message:\nnow add tests"));
     // A path is not a command.
     assert!(!handoff::is_slash_command("/usr/bin/env x"));
+    // A side chat's first message carries the main thread's activity, also when it names a file.
+    assert!(crate::side_chat::delivers_context("/src/app.ts crashes"));
+    assert!(!crate::side_chat::delivers_context(" /review staged"));
     assert!(handoff::is_slash_command("  /review staged"));
     assert!(handoff::is_slash_command("/clear"));
     assert!(!handoff::is_slash_command("/"));

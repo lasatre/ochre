@@ -59,6 +59,8 @@ pub enum Flavor {
 
 /// Mistral Vibe's application rate-limit code, outside ACP.
 const VIBE_RATE_LIMITED: i64 = -31001;
+/// ACP's `auth_required`.
+const ACP_AUTH_REQUIRED: i64 = -32000;
 
 /// The flavor of a registry agent id or a local command's file name (T3's `adapter.ts`).
 pub fn flavor_of(name: &str) -> Flavor {
@@ -169,6 +171,16 @@ pub struct Translator {
     instructed: bool,
     /// Whether the interaction-mode text last sent said plan mode, so a change is told again.
     instructed_plan: Option<bool>,
+    /// The open prompt that carries instructions, and what the agent had been told before it.
+    undelivered: Option<(i64, (bool, Option<bool>))>,
+    /// The session was opened from a stored one, not new.
+    loading: bool,
+    /// The stored session was gone: the engine hands the next one the thread's history.
+    lost: bool,
+    /// The model the agent had when a change of it was asked for.
+    kept_model: Option<String>,
+    /// The open prompt is a command that empties or summarizes the conversation.
+    compacting: bool,
     /// The provider conversation id to `session/load`, when the agent advertises it.
     resume: Option<String>,
     /// Set by the agent's `initialize` response.
@@ -233,6 +245,11 @@ impl Translator {
             ochre: config.tools.ochre.clone(),
             instructed: false,
             instructed_plan: None,
+            undelivered: None,
+            loading: false,
+            lost: false,
+            kept_model: None,
+            compacting: false,
             resume: config.resume.clone(),
             load_session: false,
             session_id: None,
@@ -280,6 +297,10 @@ impl Translator {
     /// A request waits on the user (an inactivity watch pauses for it).
     pub fn waiting_on_user(&self) -> bool {
         !self.permissions.is_empty() || !self.forms.is_empty() || !self.choices.is_empty()
+    }
+
+    pub fn take_lost(&mut self) -> bool {
+        std::mem::take(&mut self.lost)
     }
 
     pub fn take_restart(&mut self) -> bool {
@@ -345,6 +366,8 @@ impl Translator {
         self.fatal = None;
         self.instructed = false;
         self.instructed_plan = None;
+        self.undelivered = None;
+        self.compacting = false;
         self.mcp.clear();
         self.opening = None;
         self.configuring = 0;
@@ -394,39 +417,11 @@ impl Translator {
         self.step_calls.clear();
         let id = self.register(Pending::Prompt(turn_id));
         self.prompt_id = Some(id);
-        // ACP has no system prompt, so the instructions go with the session's first prompt, as
-        // T3's `t3AcpPromptWithInstructions` does; a slash command goes as typed.
-        // The interaction mode goes first and again whenever it changes: ACP has no plan mode.
-        let wrapped;
-        let text = if !text.starts_with('/') {
-            let plan = self.permission_mode == PermissionMode::Plan;
-            let mut sections = Vec::new();
-            // A first prompt in default mode goes as typed unless Ochre's instructions go with
-            // it: nothing then needs the agent told, and a session that never meets Ochre keeps
-            // its prompts unchanged.
-            let told = self
-                .instructed_plan
-                .map_or(!plan && self.ochre.is_none(), |p| p == plan);
-            if !told {
-                sections.push(crate::thread_mcp::acp_mode_instructions(plan).to_owned());
-            }
-            self.instructed_plan = Some(plan);
-            if let Some(ochre) = self.ochre.as_ref().filter(|_| !self.instructed) {
-                sections.push(ochre.instructions(false));
-                self.instructed = true;
-            }
-            if sections.is_empty() {
-                text
-            } else {
-                wrapped = format!(
-                    "<ochre_instructions>\n{}\n</ochre_instructions>\n\n<user_request>\n{text}\n</user_request>",
-                    sections.join("\n\n")
-                );
-                wrapped.as_str()
-            }
-        } else {
-            text
-        };
+        self.compacting = matches!(
+            text.split_whitespace().next(),
+            Some("/compact" | "/compress" | "/clear" | "/new")
+        );
+        let text = self.with_instructions(id, text);
         let mut blocks = vec![json!({ "type": "text", "text": text })];
         blocks.extend(extra);
         Some(json!({
@@ -440,6 +435,64 @@ impl Translator {
         }))
     }
 
+    /// `text` as prompt `id` sends it. ACP has no system prompt, so the instructions go with the
+    /// session's first prompt, as T3's `t3AcpPromptWithInstructions` does; the interaction mode
+    /// goes first and again whenever it changes, since not every agent has a plan mode of its
+    /// own. A slash command goes as typed; a prompt that starts with a path is not one.
+    fn with_instructions(&mut self, id: i64, text: &str) -> String {
+        if ochre_core::handoff::is_slash_command(text) {
+            return text.to_owned();
+        }
+        let plan = self.permission_mode == PermissionMode::Plan;
+        let before = (self.instructed, self.instructed_plan);
+        let mut sections = Vec::new();
+        // A first prompt in default mode goes as typed unless Ochre's instructions go with it:
+        // nothing then needs the agent told, and a session that never meets Ochre keeps its
+        // prompts unchanged. A resumed session may still hold plan mode's.
+        let quiet = !plan && self.ochre.is_none() && !self.loading;
+        if !self.instructed_plan.map_or(quiet, |p| p == plan) {
+            sections.push(crate::thread_mcp::acp_mode_instructions(plan).to_owned());
+        }
+        self.instructed_plan = Some(plan);
+        if let Some(ochre) = self.ochre.as_ref().filter(|_| !self.instructed) {
+            sections.push(ochre.instructions(false));
+            self.instructed = true;
+        }
+        if sections.is_empty() {
+            return text.to_owned();
+        }
+        self.undelivered = Some((id, before));
+        format!(
+            "<ochre_instructions>\n{}\n</ochre_instructions>\n\n<user_request>\n{text}\n</user_request>",
+            sections.join("\n\n")
+        )
+    }
+
+    /// Whether the agent kept what prompt `id` told it. A cancelled, refused or failed prompt
+    /// may be dropped from the conversation, and a compacted one forgotten: both are told again.
+    fn settle_instructions(&mut self, id: i64, v: &Value) {
+        let dropped = v["error"].is_object()
+            || matches!(
+                v["result"]["stopReason"].as_str(),
+                Some("cancelled" | "refusal" | "error")
+            );
+        if let Some((_, before)) = self.undelivered.take_if(|(told, _)| *told == id)
+            && dropped
+        {
+            (self.instructed, self.instructed_plan) = before;
+        }
+        if std::mem::take(&mut self.compacting) && !dropped {
+            self.forget_instructions();
+        }
+    }
+
+    /// The conversation was summarized: the instructions may be gone from it.
+    fn forget_instructions(&mut self) {
+        // The appended system prompt is not part of the conversation.
+        self.instructed = self.append_prompt && self.ochre.is_some();
+        self.instructed_plan = None;
+    }
+
     /// A message for the running turn (Antigravity 1.5): a second prompt takes the turn over,
     /// and the first one's `end_turn` does not end it.
     pub fn steer(&mut self, text: &str) -> Option<Value> {
@@ -450,6 +503,7 @@ impl Translator {
         }
         let id = self.register(Pending::Prompt(turn_id));
         self.prompt_id = Some(id);
+        let text = self.with_instructions(id, text);
         Some(json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -622,6 +676,9 @@ impl Translator {
         // turn (T3's `assistant.idle`).
         if method == "github.com/copilot/sessionEvent" {
             let mut out = vec![];
+            if params["type"] == "session.compaction_complete" && params["agentId"].is_null() {
+                self.forget_instructions();
+            }
             if params["type"] == "assistant.idle"
                 && params["agentId"].is_null()
                 && params["data"]["aborted"] != true
@@ -667,6 +724,11 @@ impl Translator {
         // The prediction follows the prompt's response, so it comes with no turn open.
         if params["update"]["sessionUpdate"] == "prompt_suggestions_update" {
             return self.on_suggestions(params);
+        }
+        if params["update"]["sessionUpdate"] == "compaction_update"
+            && params["update"]["status"] == "completed"
+        {
+            self.forget_instructions();
         }
         // Updates without an open turn are replayed history or idle chatter; the engine already
         // has those items.
@@ -1141,6 +1203,9 @@ impl Translator {
             return vec![];
         };
         let mut out = vec![];
+        if matches!(pending, Pending::Prompt(_)) {
+            self.settle_instructions(id, v);
+        }
         match pending {
             Pending::Initialize => {
                 if let Some(message) = v["error"]["message"].as_str() {
@@ -1248,8 +1313,32 @@ impl Translator {
                 out.push(Action::Write(self.open_session()));
             }
             Pending::Configure(what) => {
-                if let Some(message) = v["error"]["message"].as_str() {
+                let refused = v["error"].is_object();
+                if refused {
+                    let message = v["error"]["message"].as_str().unwrap_or_default();
                     tracing::warn!(what, message, "acp: the agent refused a session setting");
+                }
+                if what == "model" {
+                    // The thread shows the model that runs, not the one the agent turned down.
+                    let kept = self.kept_model.take();
+                    let now = if refused {
+                        kept
+                    } else {
+                        crate::models::acp_model_option(&v["result"]["configOptions"])
+                            .filter(|o| {
+                                crate::models::acp_choices(o)
+                                    .iter()
+                                    .any(|(m, _)| self.model.as_ref() == Some(m))
+                            })
+                            .and_then(|o| o["currentValue"].as_str())
+                            .map(str::to_owned)
+                    };
+                    if let Some(to) = now.filter(|m| !m.is_empty())
+                        && self.model.as_ref() != Some(&to)
+                    {
+                        let from = self.model.replace(to.clone());
+                        out.push(Action::Out(SessionOutput::ModelChanged { from, to }));
+                    }
                 }
                 self.configuring = self.configuring.saturating_sub(1);
                 // The model is set: its own options (thinking levels) can be set now.
@@ -1281,6 +1370,18 @@ impl Translator {
             Pending::NewSession => {
                 if let Some(message) = v["error"]["message"].as_str() {
                     let code = v["error"]["code"].as_i64().unwrap_or(0);
+                    // The stored session cannot be opened. T3 starts a new one the same way.
+                    let signed_out = code == ACP_AUTH_REQUIRED
+                        || (self.profile.flavor == Flavor::Antigravity
+                            && antigravity_sign_in_required(code, message));
+                    if self.loading && !signed_out {
+                        self.resume = None;
+                        self.lost = true;
+                        self.fatal = Some(format!(
+                            "The agent no longer has this conversation ({message}). Send your message again to continue in a new session with this thread's history."
+                        ));
+                        return out;
+                    }
                     self.fatal = Some(
                         if self.profile.flavor == Flavor::Antigravity
                             && antigravity_sign_in_required(code, message)
@@ -1299,6 +1400,8 @@ impl Translator {
                     .or_else(|| self.resume.clone());
                 match session_id {
                     Some(session_id) => {
+                        // A process started later goes on with this conversation.
+                        self.resume = Some(session_id.clone());
                         out.push(Action::Out(SessionOutput::SessionId(session_id.clone())));
                         let writes = self.configure(&session_id, &v["result"]);
                         if writes.is_empty() {
@@ -1325,6 +1428,7 @@ impl Translator {
 
     /// `session/new`, or `session/load` for a stored session the agent can load.
     fn open_session(&mut self) -> Value {
+        self.loading = self.resume.is_some() && (self.load_session || self.resume_method);
         let request_id = self.register(Pending::NewSession);
         let mcp = std::mem::take(&mut self.mcp);
         let (method, mut params) = if self.profile.flavor == Flavor::Antigravity {
@@ -1416,6 +1520,7 @@ impl Translator {
                 }
                 if o["currentValue"].as_str() != Some(model.as_str()) {
                     let config_id = o["id"].as_str().unwrap_or("model").trim().to_owned();
+                    self.kept_model = o["currentValue"].as_str().map(str::to_owned);
                     self.deferred = Some(result.clone());
                     let request = self.register(Pending::Configure("model"));
                     return vec![
@@ -1428,6 +1533,7 @@ impl Translator {
                     || self.profile.custom_models.contains(&model);
                 if offered && o["currentValue"].as_str() != Some(model.as_str()) {
                     let id = o["id"].as_str().unwrap_or("model").trim().to_owned();
+                    self.kept_model = o["currentValue"].as_str().map(str::to_owned);
                     sets.push((
                         "session/set_config_option",
                         "model",
@@ -1443,6 +1549,9 @@ impl Translator {
                     || self.profile.custom_models.contains(&model))
                 && result["models"]["currentModelId"].as_str() != Some(model.as_str())
             {
+                self.kept_model = result["models"]["currentModelId"]
+                    .as_str()
+                    .map(str::to_owned);
                 sets.push((
                     "session/set_model",
                     "model",
@@ -1496,6 +1605,71 @@ impl Translator {
                 _ => m,
             });
         }
+        // Plan mode is the agent's own where it has one (T3's `isAcpPlanModeId`): it holds for
+        // slash commands too, and wins over the mode picked for the thread. A resumed session
+        // is taken out of it again.
+        let plan = self.permission_mode == PermissionMode::Plan;
+        let has_mode_option = config
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|o| o["category"] == "mode" && o["type"] == "select");
+        let switch = |current: Option<&str>, offered: Vec<String>| -> Option<String> {
+            if plan {
+                return offered.into_iter().find(|m| is_plan_mode(m));
+            }
+            if !self.loading || !current.is_some_and(is_plan_mode) {
+                return None;
+            }
+            ["default", "build", "code", "agent"]
+                .into_iter()
+                .find(|w| offered.iter().any(|m| m == w))
+                .map(str::to_owned)
+                .or_else(|| offered.into_iter().find(|m| !is_plan_mode(m)))
+        };
+        for o in config
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| o["category"] == "collaboration_mode" && o["type"] == "select")
+        {
+            let current = o["currentValue"].as_str();
+            let offered = acp_choices(o).into_iter().map(|(v, _)| v).collect();
+            if let Some(value) = switch(current, offered)
+                && current != Some(value.as_str())
+                && let Some(id) = o["id"].as_str()
+            {
+                sets.push((
+                    "session/set_config_option",
+                    "mode",
+                    set_option(id, json!(value)),
+                ));
+            }
+        }
+        let own = if has_mode_option {
+            config
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|o| o["category"] == "mode" && o["type"] == "select")
+                .and_then(|o| {
+                    let offered = acp_choices(o).into_iter().map(|(v, _)| v).collect();
+                    switch(o["currentValue"].as_str(), offered)
+                })
+        } else {
+            let offered = result["modes"]["availableModes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m["id"].as_str().map(str::to_owned))
+                .collect();
+            switch(result["modes"]["currentModeId"].as_str(), offered)
+        };
+        let mode = if plan {
+            own.or_else(|| self.profile.mode.clone()).or(mode)
+        } else {
+            mode.or(own)
+        };
         // The mode: the mode config option, else ACP v1's `session/set_mode`.
         if let Some(mode) = mode {
             let mode_option = config
@@ -1610,6 +1784,11 @@ impl Translator {
             status,
         }));
     }
+}
+
+/// T3's `isAcpPlanModeId`. Copilot's mode ids are URLs ending in `#plan`.
+fn is_plan_mode(id: &str) -> bool {
+    matches!(id.rsplit('#').next().unwrap_or(id), "plan" | "architect")
 }
 
 /// Kimi Code's log of a session's main agent (T3's `kimiAcp.ts`).
@@ -2210,8 +2389,8 @@ async fn run(
                                             send(SessionOutput::UsageLimit { reset_at, label: "Antigravity".into() });
                                         }
                                         if o.fresh {
-                                            send(SessionOutput::ResetSession);
                                             tr.forget_resume();
+                                            tr.lost = true;
                                             tr.restart = true;
                                         }
                                         status = o.status;
@@ -2242,6 +2421,9 @@ async fn run(
                     if let Some(message) = tr.take_fatal() {
                         proc = None;
                         fail_all(&mut queue, &mut tr, message);
+                    }
+                    if tr.take_lost() {
+                        send(SessionOutput::ResetSession);
                     }
                     if tr.take_restart() {
                         proc = None;
@@ -3162,6 +3344,141 @@ mod tests {
         let mut quiet = Translator::new(&config(None));
         quiet.session_id = Some("s".into());
         assert_eq!(text(&mut quiet, "hello"), "hello");
+    }
+
+    fn prompt_text_of(sent: Option<Value>) -> String {
+        sent.unwrap_or_default()["params"]["prompt"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    fn planning() -> Translator {
+        let mut c = config(None);
+        c.permission_mode = PermissionMode::Plan;
+        let mut tr = Translator::new(&c);
+        tr.session_id = Some("s".into());
+        tr
+    }
+
+    #[test]
+    fn plan_mode_is_told_when_a_prompt_starts_with_a_path() {
+        for said in [
+            "/src/app.ts crashes on startup.",
+            "  /tmp/build.log shows a failure",
+            "/",
+            "// a comment",
+        ] {
+            let sent = prompt_text_of(planning().prompt(TurnId::new(), said));
+            assert!(
+                sent.contains("## Ochre interaction mode: Plan"),
+                "{said}: {sent}"
+            );
+        }
+        // A command goes as typed, also after spaces, and the next prompt is told.
+        let mut tr = planning();
+        assert_eq!(
+            prompt_text_of(tr.prompt(TurnId::new(), "  /review it")),
+            "  /review it"
+        );
+        let next = prompt_text_of(tr.prompt(TurnId::new(), "go on"));
+        assert!(next.contains("interaction mode: Plan"), "{next}");
+    }
+
+    #[test]
+    fn a_steer_carries_plan_mode_when_the_turn_began_with_a_command() {
+        let mut tr = planning();
+        tr.prompt(TurnId::new(), "/review it");
+        let steer = prompt_text_of(tr.steer("/src/app.ts too"));
+        assert!(steer.contains("interaction mode: Plan"), "{steer}");
+        assert_eq!(prompt_text_of(tr.steer("and this")), "and this");
+    }
+
+    #[test]
+    fn plan_mode_is_told_again_when_the_agent_dropped_the_prompt_or_compacted() {
+        for reply in [
+            json!({ "error": { "code": -32000, "message": "overloaded" } }),
+            json!({ "result": { "stopReason": "cancelled" } }),
+            json!({ "result": { "stopReason": "refusal" } }),
+        ] {
+            let mut tr = planning();
+            let sent = tr.prompt(TurnId::new(), "design it").unwrap();
+            let mut reply = reply;
+            reply["id"] = sent["id"].clone();
+            tr.on_line(&reply.to_string(), 1);
+            let next = prompt_text_of(tr.prompt(TurnId::new(), "again"));
+            assert!(next.contains("interaction mode: Plan"), "{reply}: {next}");
+        }
+        let mut tr = planning();
+        for said in ["design it", "/compact"] {
+            let sent = tr.prompt(TurnId::new(), said).unwrap();
+            let reply = json!({ "id": sent["id"], "result": { "stopReason": "end_turn" } });
+            tr.on_line(&reply.to_string(), 1);
+        }
+        let next = prompt_text_of(tr.prompt(TurnId::new(), "go on"));
+        assert!(next.contains("interaction mode: Plan"), "{next}");
+        // A later prompt that fails took nothing with it: the session was told before.
+        let sent = tr.prompt(TurnId::new(), "ok").unwrap();
+        tr.on_line(
+            &json!({ "id": sent["id"], "result": { "stopReason": "cancelled" } }).to_string(),
+            1,
+        );
+        assert_eq!(prompt_text_of(tr.prompt(TurnId::new(), "ok")), "ok");
+    }
+
+    #[test]
+    fn plan_mode_uses_the_agents_own_plan_mode_and_leaves_it_again() {
+        let modes = |current: &str| {
+            json!({ "modes": { "currentModeId": current, "availableModes": [
+                { "id": "https://agentclientprotocol.com/protocol/session-modes#plan" },
+                { "id": "auto" }, { "id": "build" }
+            ] } })
+        };
+        const PLAN: &str = "https://agentclientprotocol.com/protocol/session-modes#plan";
+        let set = |writes: Vec<Value>| -> Vec<String> {
+            writes
+                .iter()
+                .filter_map(|w| {
+                    w["params"]["modeId"]
+                        .as_str()
+                        .or(w["params"]["value"].as_str())
+                })
+                .map(str::to_owned)
+                .collect()
+        };
+        // It wins over the mode picked for the thread, which may edit without asking.
+        let mut tr = planning();
+        tr.model_options.insert(
+            crate::models::ACP_SESSION_MODE_OPTION_ID.into(),
+            "auto".into(),
+        );
+        assert_eq!(set(tr.configure("s", &modes("build"))), [PLAN]);
+        assert!(set(tr.configure("s", &modes(PLAN))).is_empty());
+        // The mode as config options.
+        let options = |mode: &str, collaboration: &str| {
+            json!({ "configOptions": [
+                { "id": "mode", "category": "mode", "type": "select", "currentValue": mode,
+                  "options": [{ "value": "code" }, { "value": "architect" }] },
+                { "id": "collab", "category": "collaboration_mode", "type": "select", "currentValue": collaboration,
+                  "options": [{ "group": "g", "name": "G", "options": [{ "value": "default" }, { "value": "plan" }] }] }
+            ] })
+        };
+        let mut tr = planning();
+        assert_eq!(
+            set(tr.configure("s", &options("code", "default"))),
+            ["plan", "architect"]
+        );
+        // Out of plan mode the resumed session is still in the agent's.
+        let mut tr = Translator::new(&config(None));
+        tr.loading = true;
+        assert_eq!(set(tr.configure("s", &modes(PLAN))), ["build"]);
+        assert_eq!(
+            set(tr.configure("s", &options("architect", "plan"))),
+            ["default", "code"]
+        );
+        // A new session keeps the mode the agent opens in.
+        let mut tr = Translator::new(&config(None));
+        assert!(set(tr.configure("s", &modes(PLAN))).is_empty());
     }
 
     #[test]
