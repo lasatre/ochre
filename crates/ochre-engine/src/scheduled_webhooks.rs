@@ -47,6 +47,7 @@ pub fn secret_name(task: &str) -> String {
 pub struct WebhookRequest {
     pub method: String,
     pub path: String,
+    /// As the sender wrote it, still percent-encoded.
     pub query: Vec<(String, String)>,
     pub headers: Vec<(String, String)>,
     #[serde(with = "body_text")]
@@ -72,19 +73,34 @@ impl WebhookRequest {
     }
 
     fn body_json(&self) -> Option<Value> {
-        let text = std::str::from_utf8(&self.body).ok()?;
-        serde_json::from_str(text).ok().or_else(|| {
-            // A form body reads as fields.
-            let ctype = self.header("content-type").unwrap_or_default();
-            ctype.contains("x-www-form-urlencoded").then(|| {
-                Value::Object(
-                    text.split('&')
-                        .filter_map(|p| p.split_once('='))
-                        .map(|(k, v)| (decode_form(k), Value::String(decode_form(v))))
-                        .collect(),
-                )
-            })
-        })
+        serde_json::from_slice(&self.body).ok()
+    }
+
+    /// The field `name` of a form body. Form names are flat, so a dotted or `[]` name is one
+    /// field, as in the query.
+    fn form_field(&self, name: &str) -> Option<String> {
+        let ctype = self.header("content-type").unwrap_or_default();
+        if !ctype.contains("x-www-form-urlencoded") {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&self.body);
+        text.split('&')
+            .filter(|p| !p.is_empty())
+            .map(|p| p.split_once('=').unwrap_or((p, "")))
+            .find(|(k, _)| decode_form(k) == name)
+            .map(|(_, v)| decode_form(v))
+    }
+
+    /// The query's names and values, decoded; a repeated name keeps its first value.
+    fn query_fields(&self) -> Vec<(String, String)> {
+        let mut fields: Vec<(String, String)> = vec![];
+        for (k, v) in &self.query {
+            let name = decode_form(k);
+            if !fields.iter().any(|(known, _)| *known == name) {
+                fields.push((name, decode_form(v)));
+            }
+        }
+        fields
     }
 }
 
@@ -185,7 +201,14 @@ fn lookup(req: &WebhookRequest, expr: &str) -> Option<Vec<Value>> {
             String::from_utf8_lossy(&req.body).into_owned(),
         )]),
         ("body", Some(path)) => {
-            let json = req.body_json()?;
+            let Some(json) = req.body_json() else {
+                return Some(
+                    req.form_field(path)
+                        .map(Value::String)
+                        .into_iter()
+                        .collect(),
+                );
+            };
             let parts: Vec<&str> = path.split('.').collect();
             Some(resolve(&json, &parts))
         }
@@ -203,25 +226,29 @@ fn lookup(req: &WebhookRequest, expr: &str) -> Option<Vec<Value>> {
                 .into_iter()
                 .collect(),
         ),
-        ("query", None) => Some(vec![redacted(&req.query)]),
+        ("query", None) => Some(vec![redacted(&req.query_fields())]),
         ("query", Some(name)) => Some(
-            req.query
-                .iter()
-                .filter(|(k, _)| k == name)
+            req.query_fields()
+                .into_iter()
+                .find(|(k, _)| k == name)
                 .map(|(k, v)| {
-                    Value::String(if credential(k) {
+                    Value::String(if credential(&k) {
                         "[redacted]".into()
                     } else {
-                        v.clone()
+                        v
                     })
                 })
+                .into_iter()
                 .collect(),
         ),
         ("request", None) => {
             let query = req
                 .query
                 .iter()
-                .map(|(k, v)| format!("{k}={}", if credential(k) { "[redacted]" } else { v }))
+                .map(|(k, v)| {
+                    let secret = credential(&decode_form(k));
+                    format!("{k}={}", if secret { "[redacted]" } else { v })
+                })
                 .collect::<Vec<_>>()
                 .join("&");
             let headers = req
@@ -920,5 +947,51 @@ mod tests {
         assert!(!ochre_wire::scheduled::dedupe_template(
             "x-{{body.id}}-{{nope}}"
         ));
+    }
+
+    #[test]
+    fn query_values_and_form_fields_read_as_the_sender_wrote_them() {
+        let mut r = req("ids%5B%5D=a+b&ids%5B%5D=c&user.name=Sam%26Co&flag&user.name=other");
+        r.headers[0].1 = "application/x-www-form-urlencoded; charset=utf-8".into();
+        r.query = vec![
+            ("q".into(), "fix%20the+parser%21".into()),
+            ("page%5B%5D".into(), "1".into()),
+            ("page%5B%5D".into(), "2".into()),
+            ("to%6Ben".into(), "s3cret".into()),
+            ("bad".into(), "100%".into()),
+        ];
+        let text = |expr: &str| render(&format!("{{{{{expr}}}}}"), &r, false).0;
+        assert_eq!(text("query.q"), "fix the parser!");
+        assert_eq!(text("query.bad"), "100%");
+        // A repeated name keeps its first value, by name and in the whole.
+        assert_eq!(text("query.page[]"), "1");
+        let whole: Value = serde_json::from_str(&text("query")).unwrap();
+        assert_eq!(whole["page[]"], "1");
+        assert_eq!(whole["q"], "fix the parser!");
+        assert_eq!(whole["token"], "[redacted]");
+        // The request as it came, less its secrets.
+        let request = text("request");
+        assert!(
+            request.contains("q=fix%20the+parser%21&page%5B%5D=1"),
+            "{request}"
+        );
+        assert!(!request.contains("s3cret"), "{request}");
+        // Form names are flat.
+        assert_eq!(text("body.ids[]"), "a b");
+        assert_eq!(text("body.user.name"), "Sam&Co");
+        let filter = |path: &str, value: &str| Filter {
+            path: path.into(),
+            op: FilterOp::Equals,
+            value: Some(json!(value)),
+        };
+        assert!(check_filters(&[filter("body.user.name", "Sam&Co")], &r).is_ok());
+        assert!(check_filters(&[filter("query.q", "fix the parser!")], &r).is_ok());
+        assert!(check_filters(&[filter("query.page[]", "2")], &r).is_err());
+        let exists = Filter {
+            path: "body.flag".into(),
+            op: FilterOp::Exists,
+            value: None,
+        };
+        assert!(check_filters(&[exists], &r).is_ok());
     }
 }
