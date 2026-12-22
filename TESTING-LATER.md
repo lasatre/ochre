@@ -669,3 +669,10 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 ## R0 and R1 (branch `fix/r0-r1`)
 - (R0) Pull request from a deleted fork with a real host: check one out "here" from the pull request page on GitHub, GitLab and Forgejo. Expect a branch `pr-<n>-<branch>` and an unmoved local `main`.
 - (R0) Git actions on a branch that was never pushed and has commits: the button offers Push or Create PR instead of a disabled "No local commits to push".
+- (R1) Real Claude Code, self-started turn: ask it to run a 30 s command in the background and end its turn. Expect a second turn without a message when the command finishes. Repeat with a cron job ("every minute say hi"), and with a background agent that needs a permission in Supervised.
+- (R1) Real Claude Code, stop with an unread steer: start a long `sleep` command, send a steer, press Stop before it is read. Expect the thread to go idle, no later reply to the steer, and the next message to work.
+- (R1) Claude Code installed with npm (JavaScript and native versions), with pnpm and with WinGet, on a machine without the native install: start a thread, and check titles and the slash command list. Only launcher files copied from their formats were tested here.
+- (R1) Delete a thread's transcript under `~/.claude/projects` (a copy of a test account), restart Ochre and send a message: it fails once with "Claude Code no longer has this conversation", and the next one continues with the history.
+- (R1) A real safeguard fallback or organization model restriction: the thread's model changes and a "Model changed" notice appears.
+- (R1) Edit an MCP server in Settings with a Claude thread open: the next message uses it, and `/goal` and the conversation are still there.
+- (R1) "Resume after usage limits" on a real limit: after a refused resume the banner shows a time about 2 minutes ahead.
