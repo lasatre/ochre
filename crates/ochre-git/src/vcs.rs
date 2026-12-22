@@ -213,6 +213,60 @@ pub fn ahead_of(cwd: &Path, base: &str) -> Result<Option<u64>> {
     Ok(run_ok(cwd, &["rev-list", "--count", &range])?.and_then(|n| n.parse().ok()))
 }
 
+/// Follows a remote that changed its default branch: no fetch before Git 2.48 moves a
+/// `<remote>/HEAD` that exists (T3 #45725). It is another round trip, so at most every five
+/// minutes, and not where Git's own setting keeps the old one.
+fn refresh_remote_head(cwd: &Path, remote: &str) -> Result<()> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    const EVERY: Duration = Duration::from_secs(5 * 60);
+    static ASKED: OnceLock<Mutex<HashMap<(String, String), Instant>>> = OnceLock::new();
+
+    let follow = config(cwd, &format!("remote.{remote}.followRemoteHEAD"))?.unwrap_or_default();
+    if follow == "never" || follow.starts_with("warn") {
+        return Ok(());
+    }
+    let common = run(
+        cwd,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    {
+        let mut asked = ASKED
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        asked.retain(|_, at| at.elapsed() < EVERY);
+        let key = (common, remote.to_owned());
+        if asked.contains_key(&key) {
+            return Ok(());
+        }
+        asked.insert(key, Instant::now());
+    }
+    let out = git(
+        cwd,
+        &os_args(&["ls-remote", "--symref", "--", remote, "HEAD"]),
+        &[("GIT_TERMINAL_PROMPT", OsString::from("0"))],
+        None,
+        true,
+    )?;
+    let text = out.text();
+    let Some(name) = text.lines().find_map(|l| {
+        l.strip_prefix("ref: refs/heads/")?
+            .strip_suffix("\tHEAD")
+            .map(str::to_owned)
+    }) else {
+        return Ok(());
+    };
+    let head = format!("refs/remotes/{remote}/HEAD");
+    let wanted = format!("refs/remotes/{remote}/{name}");
+    // Written only when it changes: every write also adds to the ref's log.
+    if run_ok(cwd, &["symbolic-ref", "--quiet", &head])?.as_deref() != Some(&wanted) {
+        // Fails without writing when the new default has not been fetched.
+        run_ok(cwd, &["remote", "set-head", "--", remote, &name])?;
+    }
+    Ok(())
+}
+
 /// Fetches the upstream's remote quietly (T3's `refreshStatusUpstream`).
 pub fn fetch_upstream(cwd: &Path) -> Result<()> {
     let Some(branch) = current_branch(cwd)? else {
@@ -222,13 +276,16 @@ pub fn fetch_upstream(cwd: &Path) -> Result<()> {
     let Some(remote) = run_ok(cwd, &["config", "--get", &key])?.filter(|r| r != ".") else {
         return Ok(());
     };
-    git(
+    let fetched = git(
         cwd,
         &os_args(&["fetch", "--quiet", "--no-tags", "--", &remote]),
         &[("GIT_TERMINAL_PROMPT", OsString::from("0"))],
         None,
         true,
     )?;
+    if fetched.code == 0 {
+        let _ = refresh_remote_head(cwd, &remote);
+    }
     Ok(())
 }
 
