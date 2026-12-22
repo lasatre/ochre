@@ -340,6 +340,25 @@ Consequences: Each step moved one area of facade calls onto the wire and lowered
 headless equivalence run (`dev/ui-scripts/run-all.sh`, 165 trees) guards that the window looks the same on both links. `ochre-ui` still does not build for wasm32: what stops
 it is listed in HANDOFF 7.3 as 7.4's starting point.
 
+Amendment 2026-12-21, reconnects (branch `fix/reliability`):
+- **Request keys** (`ochre_wire::request_key`). A request that creates or sends something carries an idempotency key: `Client::call` makes one UUID per call for the methods in
+  `KEYED` (messages, threads, projects, answers, git actions, comments, scheduled runs, imports, ...). A call the socket left unanswered no longer fails at once: it stays
+  pending and the client asks again, under the same key, right after its resume `Subscribe` on the next connection. The host runs the work once and gives every ask the first
+  result, an error too; an ask that arrives while the first run is still going waits for it. The caller sees one slow call, so no page needed a change.
+- *Scope.* A key belongs to the session that sent it (the owner, or one paired session) and to one method and parameters; anything else under it is refused. A list of methods,
+  not "every write": the host keeps the results, so they must be small and hold no secret (`access_create_grant` is left out), and repeating a call that only sets a value is harmless.
+  Unkeyed calls fail as `Closed` when the connection drops, as before, and nothing retries them. Terminal input and the browser queues are streams and are not repeated.
+- *Retention.* In memory in the owner process, shared by its sockets (`ochre_host::answers`): 10 minutes after the request finished, 512 at most, the oldest finished one first,
+  never one that still runs. A client asks again only within 5 minutes, and only a host with the same `host_id` (new with each owner process) that announces the `request-keys`
+  feature. After an owner restart or a takeover the call fails as `Closed` and the timeline says whether the message arrived. Persisting keys with the event log was not worth
+  a table and a write per request for that case.
+- *What stays open.* A person who sends again after the call itself gave up (120 s without a connection, or the restart above) makes a new request; by then the replica is back
+  and shows what happened. Calls made while the link is down still fail at once: they never left, so repeating them is safe.
+- **Roles.** `Client::host_claim` remembers the role; each new connection claims it again and reports the shown tabs again, until `host_release`. A browser page never claims
+  (its `Platform` has no web views), so there is nothing to claim again. A repeated claim names its window and asks `again`: it replaces nobody or the window's own dead socket, never
+  another window that took the role meanwhile (a first claim still takes it from anyone). A change of window drops the engine's page links, so the next tool call attaches anew.
+- An answer names a seq only when this socket was sent every event up to it. It used to be named after a 2 s wait too, and the client then skipped those events when they came.
+
 How it differed from the plan, and why (history):
 - Replica-backed reads (S28). Opening a thread waited at most 2 s for its snapshot at first (the ws link made it a spinner row, S31); `has_live_session` is a wire method asked
   only when the thread's running state, approvals or children change, because a summary field would go stale (the engine's session map is not event-driven); the engine read path
