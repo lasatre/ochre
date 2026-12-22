@@ -1327,7 +1327,7 @@ async fn a_newer_claude_is_found_and_installed() {
         .expect("an update");
     assert_eq!(
         (found.current.as_str(), found.latest.as_str()),
-        ("2.1.0", "99.0.0")
+        ("2.9.0", "99.0.0")
     );
     assert!(found.command.ends_with(" update"), "{}", found.command);
     // Other providers have none, and the switch turns the check off.
@@ -6109,7 +6109,7 @@ async fn a_new_provider_release_is_installed_a_day_later_when_no_agent_works() {
     e.ochre.provider_auto_update_sweep(3 * DAY).await;
     assert_eq!(
         version().await.as_deref(),
-        Some("2.1.0 (Claude Code, fake)")
+        Some("2.9.0 (Claude Code, fake)")
     );
 
     settings.auto_update_providers = true;
@@ -6120,14 +6120,14 @@ async fn a_new_provider_release_is_installed_a_day_later_when_no_agent_works() {
     e.ochre.provider_auto_update_sweep(start + DAY - 1).await;
     assert_eq!(
         version().await.as_deref(),
-        Some("2.1.0 (Claude Code, fake)")
+        Some("2.9.0 (Claude Code, fake)")
     );
     // An agent working holds it back even after the day.
     let (thread, _) = hanging_thread(&e).await;
     e.ochre.provider_auto_update_sweep(start + DAY).await;
     assert_eq!(
         version().await.as_deref(),
-        Some("2.1.0 (Claude Code, fake)")
+        Some("2.9.0 (Claude Code, fake)")
     );
     e.ochre.interrupt(&thread).await.unwrap();
     e.ochre.provider_auto_update_sweep(start + DAY).await;

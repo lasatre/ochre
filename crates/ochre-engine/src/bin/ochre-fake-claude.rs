@@ -890,7 +890,7 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         let version = version_file
             .and_then(|f| std::fs::read_to_string(f).ok())
-            .map_or_else(|| "2.1.0".to_owned(), |v| v.trim().to_owned());
+            .map_or_else(|| "2.9.0".to_owned(), |v| v.trim().to_owned());
         println!("{version} (Claude Code, fake)");
         return;
     }
