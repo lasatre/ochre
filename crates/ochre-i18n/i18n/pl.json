@@ -1583,7 +1583,7 @@
   "74e7e5c0536cda02": "Czat boczny nie został uruchomiony",
   "75126f06bdfcb493": "Tylko wersje robocze",
   "7514746d2bd43a1c": "Tytuł wątku",
-  "75191b82aba347d7": "{count, plural, few {{count} ukryte} many {{count} ukrytych} other {{count} ukrytych}}",
+  "75191b82aba347d7": "{count, plural, one {{count} ukryty} few {{count} ukryte} many {{count} ukrytych} other {{count} ukrytych}}",
   "753d66d408b70482": "{count, plural, one {Wylistowano zgłoszenia {count} raz} few {Wylistowano zgłoszenia {count} razy} many {Wylistowano zgłoszenia {count} razy} other {Wylistowano zgłoszenia {count} razy}}",
   "754564dc0b82aff7": "{count, plural, one {Ostatnie uruchomienie {when}. Odzyskano {bytes}. Nie udało się usunąć {count} elementu.} few {Ostatnie uruchomienie {when}. Odzyskano {bytes}. Nie udało się usunąć {count} elementów.} many {Ostatnie uruchomienie {when}. Odzyskano {bytes}. Nie udało się usunąć {count} elementów.} other {Ostatnie uruchomienie {when}. Odzyskano {bytes}. Nie udało się usunąć {count} elementów.}}",
   "754942982c490623": "Najmniejszy",
