@@ -8,7 +8,7 @@ use ochre_engine::forge::fakes::MockServer;
 use ochre_engine::forge::generic::Generic;
 use ochre_engine::forge::{Forge, ForgeErrorReason};
 use ochre_engine::github::{CheckStatus, PrState};
-use ochre_engine::github_pr::{LineComment, MergeRequest, checks_summary};
+use ochre_engine::github_pr::{CheckRef, LineComment, MergeRequest, checks_summary};
 use serde_json::{Value, json};
 
 const HOST: &str = "bitbucket.org";
@@ -351,4 +351,133 @@ fn statuses_carry_t3s_reasons_and_never_leave_the_api() {
     let e = l.forge.login(HOST).unwrap_err();
     assert!(e.contains("Too many redirects"), "{e}");
     assert_eq!(l.server.log().len(), 4);
+}
+
+/// Checks that link to pipelines 11 (failed) and 12 (still running), one that links to a run of
+/// another commit, and one from another service.
+fn pipeline_routes(storage: &str) -> Value {
+    let link = |n: u64| format!("https://bitbucket.org/o/r/pipelines/results/{n}");
+    let status = |key: &str, n: u64| {
+        json!({ "key": key, "name": key, "state": "FAILED", "url": link(n),
+            "commit": { "hash": "0000001aaaa" } })
+    };
+    let run = |state: &str, commit: &str| {
+        json!({ "uuid": "{p}", "state": { "name": state }, "target": {
+            "type": "pipeline_ref_target", "ref_type": "branch", "ref_name": "f1",
+            "commit": { "hash": commit } } })
+    };
+    let step = |uuid: &str, name: &str, result: &str| {
+        json!({ "uuid": uuid, "name": name, "started_on": "2026-12-01T00:00:00Z",
+            "state": { "result": { "name": result } } })
+    };
+    let mut all = routes().as_array().unwrap().clone();
+    all.retain(|r| !r["path"].as_str().unwrap().contains("statuses"));
+    let steps = "/repositories/o/r/pipelines/%7Bp%7D/steps";
+    all.extend(
+        json!([
+            { "path": format!("{P}/statuses*"), "body": { "values": [
+                status("build", 11), status("lint", 11), status("slow", 12), status("forged", 13),
+                { "key": "x", "name": "x", "state": "FAILED", "url": "https://ci.example/1" }] } },
+            { "path": "/repositories/o/r/pipelines/11", "body": run("COMPLETED", "0000001AAAA") },
+            { "path": "/repositories/o/r/pipelines/12", "body": run("IN_PROGRESS", "0000001aaaa") },
+            { "path": "/repositories/o/r/pipelines/13", "body": run("COMPLETED", "0000002bbbb") },
+            { "path": format!("{steps}?*"), "body": { "values": [
+                step("{a}", "Install", "SUCCESSFUL"), step("{b}", "Test", "FAILED"),
+                step("{c}", "Lint", "FAILED"), step("{d}", "Deploy", "NOT_RUN")] } },
+            { "path": format!("{steps}/%7Bb%7D/log"), "status": 307,
+              "headers": { "location": format!("{storage}/signed/b") } },
+            { "path": format!("{steps}/%7Bc%7D/log"), "status": 404 },
+            { "method": "POST", "path": "/repositories/o/r/pipelines/", "status": 201, "body": {} },
+        ])
+        .as_array()
+        .unwrap()
+        .clone(),
+    );
+    Value::Array(all)
+}
+
+/// T3 #58527.
+#[test]
+fn pipeline_logs_come_from_the_failed_steps_and_the_credential_stays_home() {
+    let storage = MockServer::start(json!([
+        { "path": "/signed/b", "text": "one\ntwo\nthree\nfour\n\n" }
+    ]));
+    let b = bb(pipeline_routes(&storage.base), &creds_token());
+    let checks = check_refs(&b);
+    let logs = b.forge.check_logs(HOST, REPO, &checks, 4).unwrap();
+    let of = |name: &str| logs.iter().find(|l| l.name == name).unwrap();
+    assert_eq!(of("build").log.as_deref(), Some("Step: Test\nthree\nfour"));
+    assert!(of("build").truncated);
+    assert_eq!(
+        of("build").detail.as_deref(),
+        Some("Lint: Bitbucket holds no log for this step.")
+    );
+    assert!(
+        of("forged")
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("another commit")
+    );
+    assert!(of("x").detail.as_deref().unwrap().contains("does not link"));
+    assert!(!storage.log().is_empty());
+    assert!(storage.log().iter().all(|l| l.authorization.is_none()));
+    // Without a credential nothing is asked.
+    let none = bb(pipeline_routes(&storage.base), &Creds::default());
+    assert!(none.forge.pr_view(HOST, REPO, 5).is_err());
+}
+
+fn check_refs(b: &Bb) -> Vec<CheckRef> {
+    let view = b.forge.pr_view(HOST, REPO, 5).unwrap();
+    view.checks
+        .iter()
+        .map(|c| CheckRef {
+            name: c.name.clone(),
+            url: c.url.clone(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_finished_pipeline_runs_again_once_for_all_its_checks() {
+    let b = bb(pipeline_routes("http://127.0.0.1:9"), &creds_token());
+    let checks = check_refs(&b);
+    let reruns = b.forge.rerun_checks(HOST, REPO, &checks);
+    let of = |name: &str| reruns.iter().find(|r| r.name == name).unwrap();
+    assert!(of("build").rerun && of("lint").rerun);
+    assert!(
+        of("slow")
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("has not finished")
+    );
+    assert!(!of("forged").rerun && !of("x").rerun);
+    let posts: Vec<_> = b
+        .server
+        .log()
+        .into_iter()
+        .filter(|l| l.method == "POST")
+        .collect();
+    assert_eq!(posts.len(), 1);
+    let body: Value = serde_json::from_str(&posts[0].body).unwrap();
+    assert_eq!(body["target"]["ref_name"], "f1");
+    let denied = json!([{ "path": "/repositories/o/r/pipelines/11", "status": 403 }]);
+    let mut all = denied.as_array().unwrap().clone();
+    all.extend(
+        pipeline_routes("http://127.0.0.1:9")
+            .as_array()
+            .unwrap()
+            .clone(),
+    );
+    let b = bb(Value::Array(all), &creds_token());
+    let checks = check_refs(&b);
+    let logs = b.forge.check_logs(HOST, REPO, &checks[..1], 4).unwrap();
+    assert!(
+        logs[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("read:pipeline:bitbucket")
+    );
 }

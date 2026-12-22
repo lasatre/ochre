@@ -416,8 +416,6 @@ impl Capabilities {
             maintainer_edits: false,
             labels: false,
             stacks: false,
-            check_logs: false,
-            rerun_checks: false,
             viewed_files: ViewedFiles::Environment,
             publish: false,
             ..Self::github()

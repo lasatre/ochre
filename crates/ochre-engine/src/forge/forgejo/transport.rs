@@ -414,6 +414,7 @@ impl Api {
             link: header("link").is_some(),
             total: header("x-total-count").and_then(|t| t.parse().ok()),
             retry_after: header("retry-after").and_then(|t| t.parse().ok()),
+            cut: false,
         })
     }
 }

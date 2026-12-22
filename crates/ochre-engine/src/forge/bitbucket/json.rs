@@ -10,11 +10,11 @@ use crate::github_page::CommitRow;
 use crate::github_pr::{ReviewThread, ThreadComment};
 use crate::pr_page::{Actor, Mergeability};
 
-fn text(v: &Value) -> String {
+pub(super) fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().trim().to_owned()
 }
 
-fn trimmed(v: &Value) -> Option<String> {
+pub(super) fn trimmed(v: &Value) -> Option<String> {
     let t = text(v);
     (!t.is_empty()).then_some(t)
 }
@@ -153,6 +153,17 @@ pub(super) fn checks(rows: &[Value]) -> Vec<WatchCheck> {
     let mut out: Vec<WatchCheck> = kept.into_iter().map(|k| k.1).collect();
     out.sort_by_key(|c| !matches!(c.status, CheckStatus::Failure | CheckStatus::Cancelled));
     out
+}
+
+/// The commit each status is on, by the status's link. Anyone who can post a status chooses its
+/// link, but Bitbucket states the commit.
+pub(super) fn check_commits(rows: &[Value]) -> Vec<(String, String)> {
+    rows.iter()
+        .filter_map(|s| Some((trimmed(&s["url"])?, trimmed(&s["commit"]["hash"])?)))
+        .filter(|(_, sha)| {
+            matches!(sha.len(), 7..=64) && sha.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .collect()
 }
 
 /// A conversation comment; inline ones carry their file, deleted and pending ones are not shown.

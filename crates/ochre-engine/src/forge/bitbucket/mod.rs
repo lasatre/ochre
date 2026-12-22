@@ -4,15 +4,18 @@
 //! cut off at 30 seconds, and a redirect is followed up to three times within the API.
 
 mod json;
+mod pipelines;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::github::{PrState, PullRequest, Remark, WatchCheck};
 use crate::github_page::{CommitRow, MergeMethods};
-use crate::github_pr::{LineComment, MergeRequest, ReviewThread};
+use crate::github_pr::{CheckLog, CheckRef, CheckRerun, LineComment, MergeRequest, ReviewThread};
 use crate::pr_page::ListState;
 
 use super::creds::{BitbucketCredential, Creds};
@@ -31,6 +34,8 @@ pub struct BitbucketHost {
     /// The API's address (`OCHRE_BITBUCKET_API_BASE_URL` overrides it, for tests).
     pub base: String,
     pub cwd: PathBuf,
+    /// The commit each check read here is on, by the check's link.
+    check_commits: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl BitbucketHost {
@@ -39,6 +44,7 @@ impl BitbucketHost {
             credential: creds.bitbucket(),
             base: base.unwrap_or(DEFAULT_API).trim_end_matches('/').to_owned(),
             cwd,
+            check_commits: Arc::default(),
         }
     }
 
@@ -315,6 +321,10 @@ impl Host for BitbucketHost {
             ),
             MAX_PAGES,
         )?;
+        self.check_commits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(json::check_commits(&rows));
         Ok((json::checks(&rows), more))
     }
 
@@ -375,6 +385,21 @@ impl Host for BitbucketHost {
         Ok(self
             .call("GET", &format!("{}/diff", Self::pull(repo, number)?), None)?
             .text())
+    }
+
+    fn check_logs(
+        &self,
+        _host: &str,
+        repo: &str,
+        checks: &[CheckRef],
+        tail_lines: usize,
+    ) -> Result<Vec<CheckLog>, String> {
+        self.pipeline_logs(repo, checks, tail_lines)
+            .map_err(Into::into)
+    }
+
+    fn rerun_checks(&self, _host: &str, repo: &str, checks: &[CheckRef]) -> Vec<CheckRerun> {
+        self.rerun_pipelines(repo, checks)
     }
 
     fn merge_methods(&self, _host: &str, _repo: &str) -> MergeMethods {

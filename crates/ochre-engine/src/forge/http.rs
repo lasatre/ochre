@@ -48,6 +48,8 @@ pub struct Resp {
     pub total: Option<u64>,
     /// The `x-ratelimit-reset`/`retry-after` seconds a refusal named.
     pub retry_after: Option<u64>,
+    /// A log was longer than what was read of it.
+    pub cut: bool,
 }
 
 impl Resp {
@@ -118,6 +120,9 @@ pub struct Http {
     pub max_in_flight: usize,
     pub max_bytes: usize,
     pub headers: Vec<(String, String)>,
+    /// Reading a log: a redirect may lead to the host's storage, which then gets no credential,
+    /// and a log over `max_bytes` is cut instead of refused.
+    pub log: bool,
 }
 
 impl Http {
@@ -134,7 +139,14 @@ impl Http {
             max_in_flight: 8,
             max_bytes: 8 << 20,
             headers: vec![],
+            log: false,
         }
+    }
+
+    /// Where a log's redirect leads outside the API: encrypted, unless the API itself is not.
+    fn storage(&self, from: &url::Url, target: &str) -> Option<url::Url> {
+        let url = from.join(target).ok()?;
+        (self.log && (url.scheme() == "https" || self.base.starts_with("http:"))).then_some(url)
     }
 
     /// `target` resolved against the base, `None` when it leaves the base's origin or path (a
@@ -168,11 +180,20 @@ impl Http {
             .max_redirects(0)
             .build()
             .into();
+        let mut within = true;
         for hop in 0..=self.max_redirects {
-            let resp = self.send_once(&agent, method, url.as_str(), body, content_type)?;
+            let resp = self.send_once(&agent, method, url.as_str(), body, content_type, within)?;
             let redirected = matches!(resp.0, 301 | 302 | 307 | 308);
             if redirected && let Some(location) = resp.2.as_deref() {
-                let Some(next) = self.resolve(url.as_str(), location) else {
+                // Once outside, even a redirect back carries no credential.
+                let next = self
+                    .resolve(url.as_str(), location)
+                    .filter(|_| within)
+                    .or_else(|| {
+                        within = false;
+                        self.storage(&url, location)
+                    });
+                let Some(next) = next else {
                     return Err("Redirected away from the API.".to_owned());
                 };
                 if hop == self.max_redirects {
@@ -193,18 +214,20 @@ impl Http {
         url: &str,
         body: Option<&[u8]>,
         content_type: &str,
+        within: bool,
     ) -> Result<(u16, Resp, Option<String>), String> {
         let method = method.to_ascii_uppercase();
         let mut request = ureq::http::Request::builder()
             .method(method.as_str())
             .uri(url);
-        if let Some(auth) = self.auth.header() {
+        if within && let Some(auth) = self.auth.header() {
             request = request.header("authorization", auth);
         }
+        let accept = if self.log { "*/*" } else { "application/json" };
         request = request
-            .header("accept", "application/json")
+            .header("accept", accept)
             .header("user-agent", "ochre");
-        for (k, v) in &self.headers {
+        for (k, v) in self.headers.iter().filter(|_| within) {
             request = request.header(k.as_str(), v.as_str());
         }
         let built = match body {
@@ -231,19 +254,24 @@ impl Http {
         let has_link = link_header.is_some();
         let total = header("x-total-count").and_then(|t| t.trim().parse().ok());
         let retry_after = header("retry-after").and_then(|t| t.trim().parse().ok());
-        let bytes = if matches!(status, 204 | 205 | 301 | 302 | 307 | 308) {
+        let mut bytes = if matches!(status, 204 | 205 | 301 | 302 | 307 | 308) {
             vec![]
         } else {
+            use std::io::Read as _;
+            let mut bytes = Vec::new();
             response
                 .body_mut()
-                .with_config()
-                .limit(self.max_bytes as u64 + 1)
-                .read_to_vec()
-                .map_err(describe)?
+                .as_reader()
+                .take(self.max_bytes as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| describe(e.into()))?;
+            bytes
         };
-        if bytes.len() > self.max_bytes {
+        let cut = bytes.len() > self.max_bytes;
+        if cut && !self.log {
             return Err("The response was larger than Ochre reads.".to_owned());
         }
+        bytes.truncate(self.max_bytes);
         Ok((
             status,
             Resp {
@@ -253,6 +281,7 @@ impl Http {
                 link: has_link,
                 total,
                 retry_after,
+                cut,
             },
             location,
         ))
