@@ -1769,7 +1769,9 @@ fn kept_replies(body: &[TimelineEntry], open: bool, zen: bool) -> Vec<usize> {
             let entry = match &item.kind {
                 ItemKind::AssistantText { text } if text.trim().is_empty() => Entry::Notice,
                 ItemKind::AssistantText { text } => Entry::Reply(text),
-                ItemKind::UserMessage { .. } if worked => Entry::Steer,
+                ItemKind::UserMessage { .. } | ItemKind::NoticeMessage { .. } if worked => {
+                    Entry::Steer
+                }
                 ItemKind::UserMessage { .. } => return Entry::Notice,
                 ItemKind::Reasoning { .. } => Entry::Reasoning,
                 ItemKind::SecretRequest { .. } => Entry::Pause,
@@ -3553,6 +3555,13 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, offline: bool, 
         .radius(12.0)
         .fill(kit.c.layer_01)
         .border(1.0, kit.c.border_base)
+        // One of the agent's own subagents asks; its thread is out of sight.
+        .children(input["subagent"].as_str().map(|title| {
+            text(t!("Approval needed from {title}", title = title))
+                .font(kit.ty.small_medium)
+                .color(kit.c.text_muted)
+                .truncate()
+        }))
         .child(
             row()
                 .w_full()
@@ -3813,6 +3822,9 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     }
     if let Some(goal) = crate::goal_ui::banner(state, kit) {
         panel = panel.child(goal);
+    }
+    if !embedded && let Some(work) = crate::background_work_ui::banner(state, kit) {
+        panel = panel.child(work);
     }
     if !embedded && let Some(banner) = crate::branch_banner::banner(state, kit) {
         panel = panel.child(banner);

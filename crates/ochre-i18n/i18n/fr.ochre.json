@@ -156,6 +156,7 @@
   "42aa5307ad96ccc4": "Exécuter un exécutable ACP installé sur cet ordinateur.",
   "431ae3a62308466c": "Changer de thème : {theme}",
   "43f2a397f398f1b2": "Les autres appareils ont besoin de HTTPS : activez Tailscale HTTPS ou un tunnel Cloudflare. Sur un réseau de confiance, {command} autorise le HTTP non chiffré.",
+  "5912eff7b0f9cb45": "Prépare le contexte pendant que Codex travaille, pour qu’un tour ne s’arrête pas pour cela. Lors de tests avec Codex, les pauses sont passées de 7–8 secondes à environ 20 ms. Codex nécessite la compaction distante v2. Les changements s’appliquent au redémarrage de la session de l’agent.",
   "44e7419b381420f1": "17:30 ou 2026-12-01 09:00",
   "44f0a0878591a819": "Demander des relecteurs",
   "45084b8b9b80efb7": "{binary} login",

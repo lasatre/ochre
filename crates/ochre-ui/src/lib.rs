@@ -14,6 +14,7 @@ mod assistant_streaming;
 mod attachments;
 mod auth_ui;
 mod background_ui;
+mod background_work_ui;
 mod boring_sidebar;
 mod branch_banner;
 mod branches;

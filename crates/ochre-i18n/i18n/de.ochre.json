@@ -156,6 +156,7 @@
   "42aa5307ad96ccc4": "Eine installierte ACP-Programmdatei auf diesem Computer ausführen.",
   "431ae3a62308466c": "Design wechseln: {theme}",
   "43f2a397f398f1b2": "Andere Geräte brauchen HTTPS: Aktiviere Tailscale HTTPS oder einen Cloudflare-Tunnel. In einem Netzwerk, dem du vertraust, erlaubt {command} einfaches HTTP.",
+  "5912eff7b0f9cb45": "Bereitet Kontext vor, während Codex arbeitet, damit ein Durchlauf dafür nicht anhält. In Codex-Tests sanken die Pausen von 7–8 Sekunden auf etwa 20 ms. Codex benötigt Remote-Komprimierung v2. Änderungen gelten, wenn die Agent-Sitzung neu startet.",
   "44e7419b381420f1": "17:30 oder 2026-12-01 09:00",
   "44f0a0878591a819": "Reviewer anfragen",
   "45084b8b9b80efb7": "{binary} login",

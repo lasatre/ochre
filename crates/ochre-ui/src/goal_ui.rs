@@ -1,14 +1,15 @@
 //! The thread's goal above the composer (T3's `goalNowItem` and `presentProviderGoal`): what it
-//! is pursuing, how many checks it has failed, and Resume and Clear.
+//! is pursuing, the tokens, time and checks it took, and Resume and Clear.
 
 use ochre_core::{GoalStatus, ProviderGoal};
+use ochre_i18n::format::Formats;
 use ochre_i18n::{jsx, t};
 use rune::{El, row, text};
 use rune_kit::Kit;
 
 use crate::app::AppState;
 use crate::icons;
-use crate::view::glyph;
+use crate::view::{format_duration, glyph};
 
 /// T3's title for a goal: "Goal set" while it is active and nothing works on it.
 fn title(goal: &ProviderGoal, working: bool) -> String {
@@ -23,14 +24,46 @@ fn title(goal: &ProviderGoal, working: bool) -> String {
     }
 }
 
-/// The usage line: what the provider counted.
+/// T3's `formatGoalTokens`: `850`, `61k`, `1.2m`.
+fn tokens(count: u64) -> String {
+    if count < 1_000 {
+        return count.to_string();
+    }
+    let thousands = (count + 500) / 1_000;
+    if thousands < 1_000 {
+        return format!("{thousands}k");
+    }
+    // Rounded here, half up as T3 does.
+    let tenths = (count + 50_000) / 100_000;
+    let millions = Formats::current().decimal(tenths as f64 / 10.0, 1);
+    format!("{millions}m")
+}
+
+/// The usage line: what the provider counted. The time shows from a minute on.
 fn usage(goal: &ProviderGoal) -> Option<String> {
-    (goal.checks > 0).then(|| {
+    let used = goal
+        .tokens_used
+        .filter(|n| *n > 0)
+        .map(|used| match goal.token_budget {
+            None => t!("{used} tokens", used = tokens(used)),
+            Some(budget) => t!(
+                "{used} / {budget} tokens",
+                used = tokens(used),
+                budget = tokens(budget)
+            ),
+        });
+    let time = goal
+        .time_used_seconds
+        .filter(|s| *s >= 60)
+        .map(|s| format_duration((s * 1_000) as i64));
+    let checks = (goal.checks > 0).then(|| {
         t!(
             "{count, plural, one {{count} check} other {{count} checks}}",
             count = goal.checks
         )
-    })
+    });
+    let parts: Vec<String> = used.into_iter().chain(time).chain(checks).collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// The heading: the title, and the usage after a dot.
@@ -141,6 +174,18 @@ mod tests {
     fn headings_follow_t3s_presentation() {
         let mut goal = ProviderGoal::active("ship it", 0);
         assert_eq!(heading(&goal, false), "Goal set");
+        // Codex counts tokens and time, against a limit when the user set one.
+        goal.tokens_used = Some(850);
+        goal.time_used_seconds = Some(59);
+        assert_eq!(heading(&goal, true), "Pursuing goal · 850 tokens");
+        goal.tokens_used = Some(61_499);
+        goal.token_budget = Some(1_250_000);
+        goal.time_used_seconds = Some(125);
+        assert_eq!(
+            heading(&goal, true),
+            "Pursuing goal · 61k / 1.3m tokens · 2m 5s"
+        );
+        let mut goal = ProviderGoal::active("ship it", 0);
         assert_eq!(heading(&goal, true), "Pursuing goal");
         goal.checks = 1;
         assert_eq!(heading(&goal, true), "Pursuing goal · 1 check");
