@@ -883,3 +883,26 @@ async fn thread_group_exists_only_while_groups_are_on_and_started_threads_join()
     assert!(!hidden.contains("Payments") && read["thread"].get("group").is_none());
     assert!(group(&me).is_some(), "the thread keeps it");
 }
+
+#[tokio::test]
+async fn usage_is_read_as_one_json_report() {
+    let e = env().await;
+    // No agent is allowed yet, so there is nothing to wait for.
+    let limits = ok(call(&e.ochre, "usage_read", &json!({ "report": "limits" })).await);
+    assert_eq!(limits["accounts"], json!([]));
+    assert_eq!(limits["cached"], true);
+    for (args, needle) in [
+        (json!({}), "limits, tokens or cost"),
+        (
+            json!({ "report": "cost", "since": "2026-02-30" }),
+            "valid calendar date",
+        ),
+        (
+            json!({ "report": "tokens", "since": "2026-02-02", "until": "2026-02-01" }),
+            "must not be after",
+        ),
+    ] {
+        let err = call(&e.ochre, "usage_read", &args).await.unwrap_err();
+        assert!(err.0.contains(needle), "{}", err.0);
+    }
+}

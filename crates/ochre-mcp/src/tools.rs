@@ -163,6 +163,17 @@ fn core_definitions() -> Vec<Value> {
             &[],
         ),
         tool(
+            "usage_read",
+            "What the user's coding agents used on this computer, read only. `limits`: subscription limits as last checked, with remaining percent and reset times. `tokens`: totals and per-model daily buckets. `cost`: the estimated API price of the same usage, not what the subscription charges. Reads only agents whose usage the user allowed; `accessRequests` names the rest.",
+            true,
+            json!({
+                "report": { "type": "string", "enum": ["limits", "tokens", "cost"] },
+                "since": { "type": "string", "description": "First day, YYYY-MM-DD in this computer's time zone. Default today. Not for `limits`." },
+                "until": { "type": "string", "description": "Last day, inclusive. Default today." }
+            }),
+            &["report"],
+        ),
+        tool(
             "process_diagnostics",
             "T3's process monitor: Ochre's own process and every process it started (agents, terminals' shells, git, scripts), as a tree with each process's pid, start time, parent, depth, command, category (`server` is Ochre, `server-child` a descendant), CPU %, CPU time, resident memory and its peak, I/O totals and per-second rates, plus totals with the starts and exits seen. A pid is only unique with its start time: pass both to `process_signal`.",
             true,
@@ -2739,6 +2750,20 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({ "projects": page, "next_cursor": next })
         }
         "trace_diagnostics" => serde_json::to_value(ochre.trace_diagnostics().await)?,
+        "usage_read" => {
+            use ochre_engine::UsageReport;
+            let report = match args["report"].as_str() {
+                Some("limits") => UsageReport::Limits,
+                Some("tokens") => UsageReport::Tokens,
+                Some("cost") => UsageReport::Cost,
+                _ => {
+                    return Err(ToolError("`report` must be limits, tokens or cost.".into()));
+                }
+            };
+            ochre
+                .usage_report(report, args["since"].as_str(), args["until"].as_str())
+                .await?
+        }
         "process_diagnostics" => serde_json::to_value(&*ochre.process_diagnostics().await)?,
         "process_signal" => {
             let int_arg = |key: &str| {

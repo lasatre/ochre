@@ -96,7 +96,7 @@ pub use ochre::worktree_setup;
 pub use ochre::{
     Config, ContextTransfer, EventsSince, ImportSummary, LaunchThread, NewWorktree, Ochre,
     OchreError, PromptSuggestion, ProviderStatus, RESUME_PROMPT, RefSelection, SETUP_THREAD_ID,
-    ShelfAction, ThreadSummary, ThreadView, Update,
+    ShelfAction, ThreadSummary, ThreadView, Update, UsageReport,
 };
 pub use ochre_core as core;
 pub use ochre_git as git;

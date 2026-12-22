@@ -108,6 +108,9 @@ enum Cmd {
         #[arg(long)]
         path: Option<String>,
     },
+    /// Read usage and subscription limits as JSON.
+    #[command(subcommand)]
+    Usage(UsageCmd),
     /// Claude Code's saved sessions: find the folders you worked in, and bring their threads in.
     #[command(subcommand)]
     Sessions(SessionsCmd),
@@ -786,6 +789,26 @@ enum TraceCmd {
 fn parse_since(text: &str) -> Result<f64, String> {
     ochre_engine::trace_diagnostics::parse_duration_ms(text)
         .ok_or_else(|| "Invalid duration. Use values like 5m, 1h, 30d, or 15 minutes.".to_owned())
+}
+
+#[derive(Subcommand)]
+enum UsageCmd {
+    /// Read cached subscription limits, including their checked and reset times.
+    Limits,
+    /// Read token totals and per-model daily buckets.
+    Tokens(UsageDays),
+    /// Read estimated API-equivalent cost, not subscription charges.
+    Cost(UsageDays),
+}
+
+#[derive(clap::Args)]
+struct UsageDays {
+    /// Inclusive first day (YYYY-MM-DD, this computer's time zone). Defaults to today.
+    #[arg(long)]
+    since: Option<String>,
+    /// Inclusive last day (YYYY-MM-DD). Defaults to today.
+    #[arg(long)]
+    until: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -1483,6 +1506,18 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             } else {
                 ExitCode::from(exit::ERROR)
             });
+        }
+        Cmd::Usage(cmd) => {
+            let args = match cmd {
+                UsageCmd::Limits => json!({ "report": "limits" }),
+                UsageCmd::Tokens(d) => {
+                    json!({ "report": "tokens", "since": d.since, "until": d.until })
+                }
+                UsageCmd::Cost(d) => {
+                    json!({ "report": "cost", "since": d.since, "until": d.until })
+                }
+            };
+            (call("usage_read", args).await?, None)
         }
         Cmd::Sessions(SessionsCmd::Scan { json }) => {
             let scan = call("agent_sessions_scan", json!({})).await?;

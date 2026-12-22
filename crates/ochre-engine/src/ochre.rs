@@ -81,6 +81,7 @@ pub mod thread_run;
 mod thread_workspace;
 #[path = "usage_service.rs"]
 mod usage_service;
+pub use usage_service::UsageReport;
 #[path = "workflows.rs"]
 pub mod workflows;
 #[path = "worktree_handoff.rs"]
