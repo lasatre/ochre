@@ -221,6 +221,8 @@ fn writes_name_their_routes() {
                 line: 7,
                 start_line: None,
                 side: "RIGHT",
+                old_path: None,
+                other_line: None,
                 body: "fix".into(),
             }],
             None,

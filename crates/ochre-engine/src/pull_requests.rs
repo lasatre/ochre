@@ -237,9 +237,17 @@ fn conversation_page(
     }
 }
 
+/// A line a patch shows.
+struct PatchLine {
+    /// The file's name in the base, when the change renamed it.
+    old_path: Option<String>,
+    /// The number the line has on the other side, for a line that did not change.
+    other_line: Option<u64>,
+}
+
 /// Where a line of `path` sits in a unified patch: the side it was asked on, when the patch
 /// shows it (T3's `reviewPositionInPatch`).
-fn line_in_patch(patch: &str, path: &str, line: u64, new_side: bool) -> bool {
+fn line_in_patch(patch: &str, path: &str, line: u64, new_side: bool) -> Option<PatchLine> {
     let header_path = |text: &str, prefix: &str| -> Option<String> {
         let p = text[4..].split('\t').next()?.trim();
         let p = p.trim_matches('"');
@@ -254,6 +262,12 @@ fn line_in_patch(patch: &str, path: &str, line: u64, new_side: bool) -> bool {
     };
     let (mut old_path, mut in_file, mut in_hunks) = (None::<String>, false, false);
     let (mut old_line, mut new_line) = (0u64, 0u64);
+    let found = |old_path: Option<&String>, other_line| {
+        Some(PatchLine {
+            old_path: old_path.filter(|p| *p != path).cloned(),
+            other_line,
+        })
+    };
     for text in patch.split('\n') {
         if text.starts_with("diff --git ") {
             (old_path, in_file, in_hunks) = (None, false, false);
@@ -270,24 +284,29 @@ fn line_in_patch(patch: &str, path: &str, line: u64, new_side: bool) -> bool {
         } else if in_file && in_hunks {
             if text.starts_with('+') {
                 if new_side && new_line == line {
-                    return true;
+                    return found(old_path.as_ref(), None);
                 }
                 new_line += 1;
             } else if text.starts_with('-') {
                 if !new_side && old_line == line {
-                    return true;
+                    return found(old_path.as_ref(), None);
                 }
                 old_line += 1;
             } else if text.starts_with(' ') {
-                if (if new_side { new_line } else { old_line }) == line {
-                    return true;
+                let (own, other) = if new_side {
+                    (new_line, old_line)
+                } else {
+                    (old_line, new_line)
+                };
+                if own == line {
+                    return found(old_path.as_ref(), Some(other));
                 }
                 old_line += 1;
                 new_line += 1;
             }
         }
     }
-    false
+    None
 }
 
 /// The checks a tool names, or a pull request's failing ones (T3's `selectChecks`).
@@ -1165,14 +1184,16 @@ fn place_review_comments(
             let end = line_in_patch(&diff.patch, &c.path, c.line, new_side);
             let start = c
                 .start_line
-                .is_none_or(|s| line_in_patch(&diff.patch, &c.path, s, new_side));
-            line_shown[i] |= end;
-            if end && start {
+                .is_none_or(|s| line_in_patch(&diff.patch, &c.path, s, new_side).is_some());
+            line_shown[i] |= end.is_some();
+            if let (Some(end), true) = (end, start) {
                 placed[i] = Some(LineComment {
                     path: c.path.clone(),
                     line: c.line,
                     start_line: c.start_line,
                     side: if new_side { "RIGHT" } else { "LEFT" },
+                    old_path: end.old_path,
+                    other_line: end.other_line,
                     body: c.body.clone(),
                 });
             }
@@ -1251,6 +1272,9 @@ mod tests {
 
     #[test]
     fn lines_are_placed_on_the_side_the_diff_shows_them() {
+        let line_in_patch = |patch: &str, path: &str, line, new_side| {
+            super::line_in_patch(patch, path, line, new_side).is_some()
+        };
         assert!(line_in_patch(PATCH, "src/lib.rs", 2, true), "added");
         assert!(line_in_patch(PATCH, "src/lib.rs", 3, true), "added");
         assert!(line_in_patch(PATCH, "src/lib.rs", 1, true), "context");

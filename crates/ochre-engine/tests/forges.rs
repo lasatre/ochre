@@ -561,3 +561,51 @@ mod gitlab_publish {
         assert!(e.contains("404") || e.contains("Not Found"), "{e}");
     }
 }
+
+#[tokio::test]
+async fn a_comment_on_a_renamed_file_carries_its_old_path() {
+    use ochre_engine::pull_requests::{ReviewArgs, ReviewLine};
+    let e = env("https://gitlab.com/acme/web.git", Cli::Missing, Cli::Fake).await;
+    let mut state = gitlab_state("acme/web");
+    state["merge_requests"][0]["changes"] = json!([
+        { "old_path": "src/old.rs", "new_path": "src/new.rs", "diff": "@@ -4,2 +5,3 @@\n same\n+added\n end\n" },
+        { "old_path": "a.rs", "new_path": "a.rs", "diff": "@@ -1 +1 @@\n-x\n+y\n" },
+    ]);
+    e.set_glab(state);
+    let line = |path: &str, line, side: &str| ReviewLine {
+        path: path.into(),
+        line,
+        start_line: None,
+        side: Some(side.into()),
+        body: "Hmm".into(),
+    };
+    e.ochre
+        .pr_review(
+            &e.scope,
+            &TargetInput {
+                number: Some(4),
+                ..Default::default()
+            },
+            &ReviewArgs {
+                verdict: "comment".into(),
+                expected_head_sha: None,
+                body: None,
+                comments: vec![
+                    line("src/new.rs", 6, "new"),
+                    line("src/new.rs", 5, "new"),
+                    line("a.rs", 1, "old"),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    let state = e.read_glab();
+    let position = |i: usize| {
+        let p = &state["merge_requests"][0]["discussions"][i]["notes"][0]["position"];
+        json!([p["old_path"], p["new_path"], p["old_line"], p["new_line"]])
+    };
+    assert_eq!(position(0), json!(["src/old.rs", "src/new.rs", null, 6]));
+    // GitLab wants both numbers of a line that did not change.
+    assert_eq!(position(1), json!(["src/old.rs", "src/new.rs", 4, 5]));
+    assert_eq!(position(2), json!(["a.rs", "a.rs", 1, null]));
+}

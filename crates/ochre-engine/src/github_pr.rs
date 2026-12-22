@@ -127,6 +127,10 @@ pub struct LineComment {
     pub start_line: Option<u64>,
     /// `RIGHT` (the PR's head) or `LEFT` (its base).
     pub side: &'static str,
+    /// The file's name in the base, when the change renamed it.
+    pub old_path: Option<String>,
+    /// The number the line has on the other side, for a line that did not change.
+    pub other_line: Option<u64>,
     pub body: String,
 }
 

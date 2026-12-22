@@ -179,6 +179,8 @@ mod gitcafe {
                     line: 1,
                     start_line: None,
                     side: "RIGHT",
+                    old_path: None,
+                    other_line: None,
                     body: "b".into(),
                 }],
                 None,

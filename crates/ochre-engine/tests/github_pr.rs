@@ -300,6 +300,8 @@ fn a_review_is_pinned_to_the_head_and_places_line_comments() {
             line: 9,
             start_line: Some(7),
             side: "RIGHT",
+            old_path: None,
+            other_line: None,
             body: "Range".into(),
         },
         LineComment {
@@ -307,6 +309,8 @@ fn a_review_is_pinned_to_the_head_and_places_line_comments() {
             line: 3,
             start_line: Some(3),
             side: "LEFT",
+            old_path: None,
+            other_line: None,
             body: "One line".into(),
         },
     ];

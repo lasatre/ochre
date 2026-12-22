@@ -1154,13 +1154,18 @@ impl Forge for GitLabForge {
             let mut position = json!({
                 "position_type": "text",
                 "base_sha": refs["base_sha"], "start_sha": refs["start_sha"], "head_sha": refs["head_sha"],
-                "new_path": c.path, "old_path": c.path,
+                "new_path": c.path, "old_path": c.old_path.as_ref().unwrap_or(&c.path),
             });
-            position[if c.side == "LEFT" {
-                "old_line"
+            let (own, other) = if c.side == "LEFT" {
+                ("old_line", "new_line")
             } else {
-                "new_line"
-            }] = json!(c.line);
+                ("new_line", "old_line")
+            };
+            position[own] = json!(c.line);
+            // GitLab places a line that did not change by both of its numbers.
+            if let Some(line) = c.other_line {
+                position[other] = json!(line);
+            }
             g.send(
                 host,
                 "POST",
