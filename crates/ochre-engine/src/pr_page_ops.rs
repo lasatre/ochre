@@ -757,10 +757,11 @@ impl Ochre {
             .worktrees_dir
             .unwrap_or_else(|| self.inner.config.home.join("worktrees"));
         let number = r.number;
+        // Unknown means the fork was deleted: its branch is not this repository's.
         let same_repository = detail
             .head_repository
             .as_deref()
-            .is_none_or(|h| h.eq_ignore_ascii_case(&r.repository));
+            .is_some_and(|h| h.eq_ignore_ascii_case(&r.repository));
         let mut branch = local_branch_name(&detail.head_branch, same_repository, number);
         let refspec = detail.forge.fetch_refspec(number, &detail.head_branch);
         tokio::task::spawn_blocking(move || {

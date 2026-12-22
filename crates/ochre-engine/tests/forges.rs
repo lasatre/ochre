@@ -155,6 +155,8 @@ async fn a_gitlab_remote_reads_its_merge_request_through_the_tools_and_the_statu
     );
     let status = e.ochre.vcs_status(e.repo.clone(), true).await;
     assert_eq!(status.forge, Some(ForgeKind::GitLab));
+    // `feat` was never pushed: what it can push is what `main` lacks.
+    assert_eq!((status.has_upstream, status.ahead), (false, 1));
     assert_eq!(status.pr.as_ref().map(|p| p.number), Some(4));
 
     let read = e
@@ -188,6 +190,29 @@ async fn a_gitlab_remote_reads_its_merge_request_through_the_tools_and_the_statu
     let log = e.read_glab()["log"].clone();
     assert_eq!(log[0]["op"], "merge");
     assert_eq!(log[0]["squash"], true);
+}
+
+#[tokio::test]
+async fn a_merge_request_from_a_deleted_fork_is_not_read_as_the_projects_own() {
+    let e = env("https://gitlab.com/group/proj.git", Cli::Missing, Cli::Fake).await;
+    let detail = || async {
+        let page = ochre_engine::pr_page_ops::PageRef {
+            project_id: e.project.clone(),
+            host: "gitlab.com".into(),
+            repository: "group/proj".into(),
+            number: 4,
+        };
+        e.ochre.pr_page_detail(&page).await.unwrap()
+    };
+    let mut state = gitlab_state("group/proj");
+    e.set_glab(state.clone());
+    assert_eq!(
+        detail().await.head_repository.as_deref(),
+        Some("group/proj")
+    );
+    state["merge_requests"][0]["source_project_id"] = Value::Null;
+    e.set_glab(state);
+    assert_eq!(detail().await.head_repository, None);
 }
 
 #[tokio::test]

@@ -617,6 +617,8 @@ impl Forge for GitLabForge {
             Err(_) => (vec![], true),
         };
         let head_repository = match v["source_project_id"].as_u64() {
+            // GitLab keeps no source project once the fork is deleted.
+            None => None,
             Some(id) if Some(id) != v["project_id"].as_u64() => g
                 .get(host, &format!("projects/{id}"))
                 .ok()

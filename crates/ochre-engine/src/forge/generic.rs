@@ -214,6 +214,15 @@ macro_rules! forward {
     };
 }
 
+/// Whether a change request without a head repository comes from the base repository. On the
+/// other hosts it comes from a fork that was deleted.
+fn names_only_forks(kind: ForgeKind) -> bool {
+    matches!(
+        kind,
+        ForgeKind::Azure | ForgeKind::GitCafe | ForgeKind::Origin | ForgeKind::TanStack
+    )
+}
+
 /// A host's primitives.
 #[allow(unused_variables, clippy::too_many_arguments)]
 pub trait Host: Send + Sync {
@@ -719,7 +728,10 @@ impl<H: Host> Forge for Generic<H> {
             deletions: cr.deletions,
             changed_files: cr.changed_files,
             head_branch: cr.head_branch.clone(),
-            head_repository: cr.head_repository.clone().or_else(|| Some(repo.to_owned())),
+            head_repository: cr
+                .head_repository
+                .clone()
+                .or_else(|| names_only_forks(self.0.kind()).then(|| repo.to_owned())),
             head_sha: cr.head_sha.clone(),
             base_branch: cr.base_branch.clone(),
             created_at: cr.created_at.clone(),

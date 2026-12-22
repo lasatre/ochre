@@ -178,11 +178,23 @@ fn lists_finds_and_details() {
     assert_eq!(a.comments.len(), 2, "an issue comment and a review");
     assert_eq!(a.verdicts, [("alice".to_owned(), "approved".to_owned())]);
     assert_eq!(a.commits[0].headline, "Add x");
+    assert_eq!(d.head_repository.as_deref(), Some("o/r"));
     let detail = g.forge.pr_detail("codeberg.org", "o/r", 7).unwrap();
     assert_eq!(
         (detail.additions, detail.deletions, detail.changed_files),
         (3, 1, 1)
     );
+}
+
+#[test]
+fn a_deleted_fork_is_not_read_as_the_base_repository() {
+    let mut routes = routes();
+    routes[2]["body"]["head"]["repo"] = Value::Null;
+    let d = Gt::new(routes)
+        .forge
+        .page_detail("codeberg.org", "o/r", 7)
+        .unwrap();
+    assert_eq!(d.head_repository, None);
 }
 
 #[test]

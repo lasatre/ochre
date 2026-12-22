@@ -326,6 +326,23 @@ async fn checkout_switches_this_repository_or_makes_a_worktree() {
     assert_eq!(local_branch_name("fix", true, 7), "fix");
 }
 
+/// T3 #47947: with the fork gone its name is unknown, and its `main` is not this repository's.
+#[tokio::test]
+async fn a_deleted_forks_main_is_checked_out_beside_the_local_main() {
+    let mut fork = pull(1, "From a fork");
+    fork["head"] = json!({ "ref": "main", "sha": "abc1234def5678", "repo": null });
+    let e = env(json!([fork])).await;
+    let main = head_of(&e.repo, "main");
+    let made = e
+        .ochre
+        .pr_page_checkout(&e.page_ref(1), CheckoutMode::Local)
+        .await
+        .unwrap();
+    assert_eq!(made.branch, "pr-1-main");
+    assert_eq!(head_of(&e.repo, "main"), main, "local main must not move");
+    assert_ne!(head_of(&e.repo, "HEAD"), main);
+}
+
 fn head_of(dir: &Path, rev: &str) -> String {
     let out = std::process::Command::new("git")
         .args(["rev-parse", rev])
