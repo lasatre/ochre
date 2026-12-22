@@ -1758,6 +1758,26 @@ async fn a_restart_resumes_the_cut_short_turn() {
         mcp_port: 0,
     };
     let repo = ochre_testdir::tempdir().unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=o",
+            "-c",
+            "user.email=o@o",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+    ] {
+        let git = std::process::Command::new("git")
+            .current_dir(repo.path())
+            .args(args)
+            .status();
+        assert!(git.unwrap().success());
+    }
     let thread = {
         let ochre = Ochre::open(config.clone()).await.unwrap();
         let project = ochre
@@ -1806,6 +1826,53 @@ async fn a_restart_resumes_the_cut_short_turn() {
             .unwrap()
             .starts_with("echo: Continue where you left off.")
     );
+
+    // Cut short, it has no closing checkpoint: its changes end where the next turn began
+    // (T3 #60931).
+    assert!(view.turns[0].checkpoint_after.is_none());
+    std::fs::write(repo.path().join("later.txt"), "later").unwrap();
+    let files = ochre.diff(&thread, Some(&view.turns[0].id), false).await;
+    assert_eq!(files.unwrap(), []);
+}
+
+/// T3 #60931: a turn that failed is a turn with changes of its own.
+#[tokio::test]
+async fn a_turn_whose_process_died_shows_only_its_own_changes() {
+    let e = env().await;
+    let (thread, _) = e.launch("die").await;
+    let died = e.settled(&thread).await;
+    assert!(matches!(died.status, TurnStatus::Failed { .. }));
+    std::fs::write(e.repo.join("mine.txt"), "written by the user").unwrap();
+    let diff = async || {
+        let files = e.ochre.diff(&thread, Some(&died.id), false).await.unwrap();
+        files.into_iter().map(|f| f.path).collect::<Vec<_>>()
+    };
+    assert!(diff().await.is_empty());
+    e.send(&thread, "again").await;
+    assert!(diff().await.is_empty());
+}
+
+/// T3 #49704.
+#[tokio::test]
+async fn a_finished_subagent_does_not_block_file_restore() {
+    let e = env().await;
+    let (thread, path) = worktree_thread(&e).await;
+    e.send(&thread, "subagent").await;
+    let child = e.ochre.read(|s| {
+        s.threads
+            .values()
+            .find(|t| t.provider_subagent.is_some())
+            .cloned()
+            .unwrap()
+    });
+    assert_eq!(child.worktree.unwrap().path, path);
+    assert!(e.ochre.restore_isolated(&thread));
+    // Another thread in the folder still does, also when it is a fork.
+    let turn = e.settled(&thread).await;
+    let fork = e.ochre.fork_thread(&thread, &turn.id, "").await.unwrap();
+    assert!(!e.ochre.restore_isolated(&thread));
+    e.ochre.delete_thread(&fork).await.unwrap();
+    assert!(e.ochre.restore_isolated(&thread));
 }
 
 #[tokio::test]

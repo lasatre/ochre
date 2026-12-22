@@ -4625,7 +4625,17 @@ impl Ochre {
                 .filter(|t| turn_id.is_some() || home(t).is_none())
                 .collect();
             let from = turns.iter().find_map(|t| at(t, CheckpointPhase::Before));
-            let to = turns.last().and_then(|t| at(t, CheckpointPhase::After));
+            // A turn that was cut off has no closing checkpoint: its changes end where a later
+            // turn in the same folder began (T3 #60931).
+            let to = turns.last().and_then(|last| {
+                at(last, CheckpointPhase::After).or_else(|| {
+                    s.turns_of(thread_id)
+                        .skip_while(|t| t.id != last.id)
+                        .skip(1)
+                        .filter(|t| home(t) == home(last))
+                        .find_map(|t| at(&t, CheckpointPhase::Before))
+                })
+            });
             Ok((repository.clone().or(left).unwrap_or(cwd), from, to))
         })?;
         let Some(from) = from else {
@@ -5164,9 +5174,11 @@ impl Ochre {
             !s.threads
                 .values()
                 .filter(|t| &t.id != thread_id)
-                // An idle side chat that only answered questions never touched the folder.
+                // An idle side chat that only answered questions never touched the folder, and
+                // what a subagent of the thread did there is the thread's own.
                 .filter(|t| {
-                    !(ochre_core::side_chat::only_answered_questions(s, t)
+                    !((ochre_core::side_chat::only_answered_questions(s, t)
+                        || ochre_core::side_chat::is_stopped_subagent_of(s, t, thread_id))
                         && t.worktree.as_ref().is_some_and(|w| key(&w.path) == mine))
                 })
                 .any(|t| match &t.worktree {

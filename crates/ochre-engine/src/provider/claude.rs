@@ -2202,11 +2202,15 @@ async fn run(
                         if missing {
                             message = CONVERSATION_GONE.into();
                         }
-                        send(SessionOutput::TurnFinished { turn_id, status: TurnStatus::Failed { message } });
+                        send(SessionOutput::TurnFinished {
+                            turn_id: turn_id.clone(),
+                            status: TurnStatus::Failed { message },
+                        });
                         if missing {
                             forget_conversation(&mut config);
                             send(SessionOutput::ResetSession);
                         }
+                        snapshot_after(&config, turn_id, &send).await;
                     }
                     tr.process_gone();
                 }

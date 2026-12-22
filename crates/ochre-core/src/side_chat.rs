@@ -251,6 +251,37 @@ pub fn tool_may_touch_files(name: &str) -> bool {
     )
 }
 
+/// Whether `thread` is a subagent under `owner`, however deep, that is done with the folder they
+/// share (T3 #49704). One that failed may have left a session behind that still writes there.
+pub fn is_stopped_subagent_of(state: &State, thread: &Thread, owner: &ThreadId) -> bool {
+    let turns_done = state.turns_of(&thread.id).all(|t| !t.status.is_open());
+    let failed = state
+        .turns_of(&thread.id)
+        .last()
+        .is_some_and(|t| matches!(t.status, TurnStatus::Failed { .. }));
+    if !turns_done || failed || state.pending_requests(Some(&thread.id)).next().is_some() {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut current = thread;
+    while seen.insert(&current.id) {
+        let parent = current
+            .provider_subagent
+            .as_ref()
+            .map(|p| &p.parent_thread_id)
+            .or_else(|| current.delegated_from.as_ref().map(|d| &d.parent_thread_id));
+        match parent {
+            Some(id) if id == owner => return true,
+            Some(id) => match state.threads.get(id) {
+                Some(next) => current = next,
+                None => return false,
+            },
+            None => return false,
+        }
+    }
+    false
+}
+
 /// T3's `CheckpointRestoreSafety` exception: an idle side chat that only answered questions
 /// (no command, file change or other tool call) never touched the shared folder.
 pub fn only_answered_questions(state: &State, thread: &Thread) -> bool {
