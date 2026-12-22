@@ -277,20 +277,6 @@ pub fn create_worktree_with_prefix(
 /// with T3's conflict handling: a name blocked by a parent ref flattens to a sibling, a taken
 /// name takes the first free `-<n>` suffix.
 pub fn rename_branch(worktree: &Path, new_name: &str) -> Result<String, WorktreeError> {
-    rename_branch_with(worktree, new_name, false)
-}
-
-/// [rename_branch] for T3's custom branch naming: `new_name` is taken exactly, so a taken name
-/// is an error instead of getting a `-<n>` suffix.
-pub fn rename_branch_exact(worktree: &Path, new_name: &str) -> Result<String, WorktreeError> {
-    rename_branch_with(worktree, new_name, true)
-}
-
-fn rename_branch_with(
-    worktree: &Path,
-    new_name: &str,
-    exact: bool,
-) -> Result<String, WorktreeError> {
     if new_name.is_empty() || new_name.starts_with('-') {
         return Err(WorktreeError::InvalidRef {
             name: new_name.to_owned(),
@@ -303,11 +289,7 @@ fn rename_branch_with(
     if old == new_name {
         return Ok(old);
     }
-    let target = if exact {
-        new_name.to_owned()
-    } else {
-        resolve_available_branch_name(worktree, new_name)?
-    };
+    let target = resolve_available_branch_name(worktree, new_name)?;
     let renamed = git(
         worktree,
         &os_args(&["branch", "-m", "--", &old, &target]),

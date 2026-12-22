@@ -508,8 +508,11 @@ impl Ochre {
             .settings_for(&project_id)
             .new_worktrees_start_from_origin;
         let branch = worktree.branch.clone();
+        let base = worktree.base_ref.clone();
         let updated = tokio::task::spawn_blocking(move || {
-            task_folders::add_repository(&folder, &branch, &tracked, from_origin)
+            // It starts where the thread's other repositories did (T3 #60870).
+            let base = Some(base.as_str()).filter(|b| !b.trim().is_empty());
+            task_folders::add_repository(&folder, &branch, &tracked, from_origin, base)
         })
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?

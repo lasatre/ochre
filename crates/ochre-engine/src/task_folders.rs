@@ -270,6 +270,13 @@ fn holds_branch(names: &[String], branch: &str) -> bool {
 }
 
 fn free_branch_name(branch: &str, names: &[Vec<String>]) -> Result<String, String> {
+    // A branch named like a folder of this one blocks every suffix too, so the name is
+    // flattened to stand beside it (T3 #57884).
+    let blocked = names
+        .iter()
+        .any(|l| l.iter().any(|e| nests_under(branch, e)));
+    let flat = branch.replace('/', "-");
+    let branch = if blocked { &flat } else { branch };
     for attempt in 1..=BRANCH_NAME_ATTEMPTS {
         let candidate = if attempt == 1 {
             branch.to_owned()
@@ -363,7 +370,7 @@ fn occupied(target: &Path) -> bool {
 
 /// The repository that pins a submodule owns its checkout: Git, a hook or a setup script puts
 /// it in that repository's worktree, so it never gets one of its own here.
-fn is_submodule(folder: &Path) -> bool {
+pub(crate) fn is_submodule(folder: &Path) -> bool {
     let mut owner = folder.parent();
     while let Some(dir) = owner {
         if is_repository(dir) {
@@ -1665,12 +1672,7 @@ fn remove_tree(path: &Path) -> bool {
 // ---- Rename -----------------------------------------------------------------------------------
 
 /// Renames the branch in every checkout to one name free in all of them.
-pub fn rename_branch(
-    folder: &TaskFolder,
-    old: &str,
-    new: &str,
-    exact_name: bool,
-) -> Result<String, String> {
+pub fn rename_branch(folder: &TaskFolder, old: &str, new: &str) -> Result<String, String> {
     let project_path = project_path(folder);
     let cwds: Vec<(PathBuf, PathBuf)> = folder
         .project_is_worktree
@@ -1687,18 +1689,14 @@ pub fn rename_branch(
         return Ok(old.to_owned());
     }
     let fail = |e: String| format!("Could not rename the branch: {e}");
-    let branch = if exact_name {
-        new.to_owned()
-    } else {
-        let names: Vec<Vec<String>> = cwds
-            .iter()
-            .map(|(cwd, _)| {
-                branches(cwd).map(|l| l.into_iter().filter(|b| b != old).collect::<Vec<_>>())
-            })
-            .collect::<Result<_, _>>()
-            .map_err(fail)?;
-        free_branch_name(new, &names).map_err(fail)?
-    };
+    let names: Vec<Vec<String>> = cwds
+        .iter()
+        .map(|(cwd, _)| {
+            branches(cwd).map(|l| l.into_iter().filter(|b| b != old).collect::<Vec<_>>())
+        })
+        .collect::<Result<_, _>>()
+        .map_err(fail)?;
+    let branch = free_branch_name(new, &names).map_err(fail)?;
     let mut renamed: Vec<&PathBuf> = Vec::new();
     for (cwd, _) in &cwds {
         match ochre_git::rename_branch_in(cwd, old, &branch) {
@@ -1723,6 +1721,7 @@ pub fn add_repository(
     recorded_branch: &str,
     repository: &TrackedFolder,
     start_from_origin: bool,
+    base_branch: Option<&str>,
 ) -> Result<TaskFolder, String> {
     let refuse = |d: String| Err::<TaskFolder, String>(d);
     let project_path = project_path(folder);
@@ -1811,8 +1810,9 @@ pub fn add_repository(
             ochre_git::add_worktree_at(&repository_path, &worktree_path, &branch, None)
                 .map_err(|e| e.to_string())
         } else {
-            let (start, _) = ochre_git::start_point(&repository_path, start_from_origin, None)
-                .map_err(|e| e.to_string())?;
+            let (start, _) =
+                ochre_git::start_point(&repository_path, start_from_origin, base_branch)
+                    .map_err(|e| e.to_string())?;
             ochre_git::add_worktree_at(&repository_path, &worktree_path, &branch, Some(&start))
                 .map_err(|e| e.to_string())
         }

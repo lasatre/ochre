@@ -335,18 +335,41 @@ fn the_branch_is_renamed_in_every_checkout_or_in_none() {
     let created = create(&input(&w, &plan, &gate, "ochre/bbbb1111")).unwrap();
     let project = project_path(&created.task_folder);
     git(&w.root.join("web"), &["branch", "taken"]);
-    let renamed = rename_branch(&created.task_folder, &created.branch, "taken", false).unwrap();
+    let renamed = rename_branch(&created.task_folder, &created.branch, "taken").unwrap();
     assert_eq!(renamed, "taken-2");
     assert_eq!(branch_of(&project.join("api")), "taken-2");
     assert_eq!(branch_of(&project.join("web")), "taken-2");
-    let exact = rename_branch(&created.task_folder, "taken-2", "taken", true);
-    assert!(exact.is_err(), "web already has taken");
+    // The second checkout holds its ref locked, so the first gets its name back.
+    let lock = w.root.join("web/.git/refs/heads/taken-2.lock");
+    fs::write(&lock, "").unwrap();
+    let refused = rename_branch(&created.task_folder, "taken-2", "other");
+    fs::remove_file(&lock).unwrap();
+    assert!(refused.is_err());
     assert_eq!(branch_of(&project.join("api")), "taken-2", "rolled back");
+    assert_eq!(branch_of(&project.join("web")), "taken-2");
+}
+
+/// T3 #57884: `feature` leaves no name under `feature/` free, whatever its suffix.
+#[test]
+fn a_branch_under_another_ones_name_is_flattened_in_every_repository() {
+    let w = shop();
+    git(&w.root.join("web"), &["branch", "feature"]);
+    git(&w.root.join("api"), &["branch", "feature-x"]);
+    let plan = plan_of(&w, None);
+    let gate = gate(&w);
+    let created = create(&input(&w, &plan, &gate, "feature/x")).unwrap();
+    assert_eq!(created.branch, "feature-x-2");
+    let renamed = rename_branch(&created.task_folder, &created.branch, "feature/y").unwrap();
+    assert_eq!(renamed, "feature-y");
 }
 
 #[test]
 fn a_repository_can_be_added_later_on_the_threads_branch() {
     let w = shop();
+    let web = w.root.join("web");
+    git(&web, &["checkout", "-q", "-b", "release"]);
+    git(&web, &["commit", "-q", "--allow-empty", "-m", "release"]);
+    git(&web, &["checkout", "-q", "main"]);
     let plan = plan_of(&w, Some(&[clean(&w.root.join("api"))]));
     let gate = gate(&w);
     let created = create(&input(&w, &plan, &gate, "ochre/cccc2222")).unwrap();
@@ -362,8 +385,15 @@ fn a_repository_can_be_added_later_on_the_threads_branch() {
             name: "web".into(),
         },
         false,
+        Some("origin/release"),
     )
     .unwrap();
+    // It starts where the thread did, not at the repository's own branch (T3 #60870).
+    let start = git(&w.root.join("web"), &["rev-parse", "release"]);
+    assert_eq!(
+        git(&project_path(&updated).join("web"), &["rev-parse", "HEAD"]),
+        start
+    );
     assert_eq!(updated.repositories.len(), 2);
     assert_eq!(branch_of(&project.join("web")), created.branch);
     // Twice is refused.
@@ -375,6 +405,7 @@ fn a_repository_can_be_added_later_on_the_threads_branch() {
             name: "web".into(),
         },
         false,
+        None,
     );
     assert!(again.unwrap_err().contains("already has a worktree"));
 }

@@ -104,14 +104,40 @@ fn exists(p: &Path) -> bool {
     p.exists()
 }
 
-/// A repository is a folder with its own `.git`.
+/// A repository is a folder with its own `.git`: a file that points at one, or a directory with a
+/// `HEAD`. Tools can leave a directory with only `info/exclude` in it (T3 #54220).
 pub fn is_repository(folder: &Path) -> bool {
-    exists(&folder.join(".git"))
+    let entry = folder.join(".git");
+    std::fs::metadata(&entry).is_ok_and(|m| !m.is_dir() || exists(&entry.join("HEAD")))
 }
 
-/// A linked worktree and a submodule keep `.git` as a file; both follow another repository.
+/// Whether the history of the repository in `folder` is its own. A linked worktree and a
+/// submodule keep `.git` as a file and follow another repository; one made with
+/// `git init --separate-git-dir` does too, and follows none (T3 #58808).
 pub fn owns_history(folder: &Path) -> bool {
-    std::fs::metadata(folder.join(".git")).is_ok_and(|m| m.is_dir())
+    let entry = folder.join(".git");
+    let Ok(meta) = std::fs::metadata(&entry) else {
+        return false;
+    };
+    if meta.is_dir() {
+        return exists(&entry.join("HEAD"));
+    }
+    // Git itself reads such a file only up to 1 MiB.
+    if !meta.is_file() || meta.len() > 1024 * 1024 {
+        return false;
+    }
+    let text = std::fs::read_to_string(&entry).unwrap_or_default();
+    let Some(target) = text.strip_prefix("gitdir:").map(str::trim) else {
+        return false;
+    };
+    let checkout = real_path(folder);
+    let git_dir = resolve(&checkout, target);
+    !target.is_empty()
+        && !exists(&git_dir.join("commondir"))
+        && git_dir.join("HEAD").is_file()
+        && git_dir.join("objects").is_dir()
+        && git_dir.join("refs").is_dir()
+        && !super::task_folders::is_submodule(&checkout)
 }
 
 pub fn classify(folder: &Path) -> FolderState {
@@ -334,7 +360,7 @@ pub fn scan(root: &str, limit: usize) -> Result<Scan, String> {
         let folder = root.join(name);
         if owns_history(&folder) {
             children.push((folder, bounded_name(name)));
-        } else if exists(&folder.join(".git")) {
+        } else if is_repository(&folder) {
             continue;
         } else {
             for nested in child_folders(&folder) {
@@ -388,7 +414,7 @@ pub fn scan(root: &str, limit: usize) -> Result<Scan, String> {
     folders.truncate(limit);
     Ok(Scan {
         workspace_root: clean(&root),
-        is_git_repository: exists(&root.join(".git")),
+        is_git_repository: is_repository(&root),
         code_workspace_file: code_workspace_file
             .filter(|_| code_workspace_listed(&root, &names))
             .map(|f| clean(&root.join(f))),
@@ -608,6 +634,27 @@ mod tests {
         repo(&root.join("sub").join("mod"));
         let found = discover(&clean(&root));
         assert_eq!(names(&found), ["api"]);
+    }
+
+    /// T3 #58808 and #54220.
+    #[test]
+    fn a_separate_git_directory_is_a_repository_and_a_leftover_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("shop");
+        let checkout = root.join("apart");
+        fs::create_dir_all(&checkout).unwrap();
+        let git_dir = dir.path().join("store.git");
+        git(
+            &checkout,
+            &["init", "-q", "--separate-git-dir", &clean(&git_dir)],
+        );
+        assert!(checkout.join(".git").is_file());
+        fs::create_dir_all(root.join("partial/.git/info")).unwrap();
+        fs::write(root.join("partial/.git/info/exclude"), "x\n").unwrap();
+        fs::create_dir_all(root.join(".git/info")).unwrap();
+        assert_eq!(names(&discover(&clean(&root))), ["apart"]);
+        assert_eq!(classify(&root), FolderState::Plain);
+        assert_eq!(classify(&root.join("partial")), FolderState::Plain);
     }
 
     #[test]

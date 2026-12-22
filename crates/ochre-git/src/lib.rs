@@ -66,9 +66,8 @@ pub use worktrees::{
     fetch_worktree_base, flatten_temporary_branch_name, fold_latin_diacritics,
     format_generated_branch_name, generated_branch_name, init_submodules, init_submodules_with,
     is_linked_worktree_of, is_temporary_branch, list_refs, list_worktrees, local_branch_names,
-    prune_worktrees, ref_has_commit, remove_worktree, rename_branch, rename_branch_exact,
-    rename_branch_in, same_folder, sanitize_branch_fragment, sanitize_new_ref_name,
-    selection_target, start_point, switch_ref,
+    prune_worktrees, ref_has_commit, remove_worktree, rename_branch, rename_branch_in, same_folder,
+    sanitize_branch_fragment, sanitize_new_ref_name, selection_target, start_point, switch_ref,
 };
 
 /// The hidden ref for one checkpoint: `refs/ochre/checkpoints/<thread>/<turn>`.

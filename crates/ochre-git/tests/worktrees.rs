@@ -825,7 +825,7 @@ fn branch_naming_modes_format_like_t3() {
 }
 
 #[test]
-fn a_static_prefix_names_the_temporary_branch_and_custom_renames_exactly() {
+fn a_static_prefix_names_the_temporary_branch_and_custom_names_stay_as_written() {
     let (dir, ws) = repo();
     write_file(&ws, "hello.txt", "one\n");
     commit_all(&ws);
@@ -841,12 +841,17 @@ fn a_static_prefix_names_the_temporary_branch_and_custom_renames_exactly() {
     assert_eq!(bare.branch.len(), 8, "{}", bare.branch);
 
     run_git(&ws, &["branch", "taken"]);
-    let error = ochre_git::rename_branch_exact(&prefixed.path, "taken").expect_err("exact");
-    assert!(!error.to_string().is_empty());
-    assert_eq!(
-        ochre_git::rename_branch_exact(&prefixed.path, "jv/ABC-12-add-search").expect("rename"),
-        "jv/ABC-12-add-search"
-    );
+    // A name that is taken gets a suffix here too, instead of leaving the temporary one (T3
+    // #60626); its case and separators stay as written.
+    for (wanted, given) in [
+        ("taken", "taken-1"),
+        ("jv/ABC-12-add-search", "jv/ABC-12-add-search"),
+    ] {
+        assert_eq!(
+            rename_branch(&prefixed.path, wanted).expect("rename"),
+            given
+        );
+    }
 }
 
 const ALLOW_FILE: &str = "protocol.file.allow=always";

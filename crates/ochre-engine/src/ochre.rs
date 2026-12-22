@@ -2445,22 +2445,14 @@ impl Ochre {
         });
         let renamed = tokio::task::spawn_blocking(move || {
             if let Some((folder, old)) = task_folder {
-                return crate::task_folders::rename_branch(
-                    &folder,
-                    &old,
-                    &wanted,
-                    mode == ochre_git::BranchNamingMode::Custom,
-                )
-                .map_err(|e| ochre_git::WorktreeError::InvalidRef {
-                    name: wanted.clone(),
-                    reason: e,
+                return crate::task_folders::rename_branch(&folder, &old, &wanted).map_err(|e| {
+                    ochre_git::WorktreeError::InvalidRef {
+                        name: wanted.clone(),
+                        reason: e,
+                    }
                 });
             }
-            if mode == ochre_git::BranchNamingMode::Custom {
-                ochre_git::rename_branch_exact(&cwd, &wanted)
-            } else {
-                ochre_git::rename_branch(&cwd, &wanted)
-            }
+            ochre_git::rename_branch(&cwd, &wanted)
         })
         .await;
         match renamed {
