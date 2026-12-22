@@ -214,6 +214,16 @@ impl Access {
         })
     }
 
+    /// Cancels the unused links made at `since` or later.
+    fn cancel_links(data: &mut Data, now: Millis, since: Millis) {
+        let open = |g: &&mut GrantRecord| {
+            g.created_at >= since && g.consumed_by.is_none() && g.revoked_at.is_none()
+        };
+        for g in data.grants.iter_mut().filter(open) {
+            g.revoked_at = Some(now);
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Data> {
         self.data.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -401,7 +411,10 @@ impl Access {
         }
     }
 
-    /// Ends a session: its token stops working and sockets it holds are told to close.
+    /// Ends a session: its token stops working and sockets it holds are told to close. One that
+    /// could make pairing links takes every unused link made since it paired with it: an admin
+    /// makes them itself, and a session that runs commands can have the owner's CLI make them, so
+    /// who made a link says nothing.
     pub fn revoke_session(&self, now: Millis, id: &str) -> Result<(), AccessError> {
         let mut data = self.lock();
         let session = data
@@ -410,12 +423,20 @@ impl Access {
             .find(|s| s.id == id && s.revoked_at.is_none())
             .ok_or(AccessError::NotFound)?;
         session.revoked_at = Some(now);
+        let makes_links = [Scope::Admin, Scope::Operate]
+            .iter()
+            .any(|s| session.scopes.contains(s));
+        if makes_links {
+            let since = session.created_at;
+            Self::cancel_links(&mut data, now, since);
+        }
         let saved = self.save_removal(&mut data);
         let _ = self.revoked.send(id.to_owned());
         saved
     }
 
-    /// T3's "Revoke others": every session but `keep`. Returns how many ended.
+    /// T3's "Revoke others": every session but `keep`, and every unused link. Returns how many
+    /// sessions ended.
     pub fn revoke_other_sessions(
         &self,
         now: Millis,
@@ -431,11 +452,8 @@ impl Access {
             s.revoked_at = Some(now);
             ended.push(s.id.clone());
         }
-        let saved = if !ended.is_empty() || data.unsaved {
-            self.save_removal(&mut data)
-        } else {
-            Ok(())
-        };
+        Self::cancel_links(&mut data, now, Millis::MIN);
+        let saved = self.save_removal(&mut data);
         for id in &ended {
             let _ = self.revoked.send(id.clone());
         }
@@ -649,6 +667,31 @@ mod tests {
         let a = Access::open(dir.path(), 4);
         assert!(a.authenticate(5, &paired.token).is_none());
         assert!(Access::path(dir.path()).with_extension("json.bad").exists());
+    }
+
+    #[test]
+    fn a_revoked_session_takes_the_links_it_could_have_made() {
+        let (_d, a) = access();
+        let pair = |scope: Scope, now: Millis| {
+            let g = link(&a, now, &[scope]);
+            a.exchange(now, &g.secret, None, None).unwrap().session.id
+        };
+        let works = |g: &CreatedGrant, now: Millis| a.list(now).grants.iter().any(|x| x.id == g.id);
+        let before = link(&a, 1, &[Scope::Read]);
+        let (reader, runner, admin) = (
+            pair(Scope::Read, 2),
+            pair(Scope::Operate, 2),
+            pair(Scope::Admin, 5),
+        );
+        let after = link(&a, 3, &[Scope::Read]);
+        a.revoke_session(6, &reader).unwrap();
+        assert!(works(&after, 6), "a reader makes no links");
+        a.revoke_session(6, &admin).unwrap();
+        assert!(works(&after, 6), "made before the admin paired");
+        a.revoke_session(6, &runner).unwrap();
+        assert!(!works(&after, 6) && works(&before, 6));
+        a.revoke_other_sessions(7, None).unwrap();
+        assert!(!works(&before, 7));
     }
 
     #[test]

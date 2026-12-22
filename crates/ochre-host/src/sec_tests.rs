@@ -526,3 +526,30 @@ async fn sec_a_revoke_that_cannot_be_saved_says_so_and_still_ends_the_session() 
         401
     );
 }
+
+#[tokio::test]
+async fn sec_revoking_a_session_cancels_the_links_it_made() {
+    let (_home, ochre) = engine().await;
+    let port = serve(&ochre).await;
+    for others in [true, false] {
+        let now = crate::methods::now_ms();
+        let access = ochre.access();
+        let g = access
+            .create_grant(now, &Scopes::owner(), None, &Scope::ALL)
+            .unwrap();
+        let thief = access.exchange(now, &g.secret, None, None).unwrap();
+        let bearer = format!("Bearer {}", thief.token);
+        let auth = [("Authorization", bearer.as_str())];
+        let wanted = json!({"scopes": Scope::ALL}).to_string();
+        let (_, made) = http(port, "POST", "/api/auth/grants", &auth, &wanted).await;
+        let made: Value =
+            serde_json::from_str(&made[made.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        if others {
+            assert_eq!(access.revoke_other_sessions(now, None).unwrap(), 1);
+        } else {
+            access.revoke_session(now, &thief.session.id).unwrap();
+        }
+        let secret = made["secret"].as_str().unwrap();
+        assert!(access.exchange(now, secret, None, None).is_err());
+    }
+}
