@@ -66,6 +66,7 @@ pub(crate) struct Extra {
     pub(crate) setting_scroll: Option<String>,
     pub(crate) mcp_use: crate::mcp_use_ui::McpUse,
     pub(crate) workspace: crate::workspace_ui::WorkspaceUi,
+    pub(crate) archive_search: rune::TextEdit,
     pub(crate) groups: crate::groups_ui::GroupsUi,
     pub(crate) stop_watch: Option<crate::now_rows::StopWatch>,
 }

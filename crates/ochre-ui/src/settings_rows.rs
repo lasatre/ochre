@@ -12,7 +12,7 @@ use crate::app::AppState;
 use crate::settings_view::{
     Scoped, menu_select, reset_button, scoped_row, section, settings_row, switch_row,
 };
-use ochre_i18n::{jsx, t};
+use ochre_i18n::{Msg, jsx, msg, t};
 
 /// A row's reset button and control side by side.
 fn with_reset(reset: Option<El>, control: El) -> El {
@@ -142,7 +142,87 @@ pub(crate) fn sidebar_section(state: &AppState, kit: &Kit) -> El {
                 true,
                 |s, v| s.working_shelf = v,
             ),
+            navigation_row(state, kit),
         ],
+    )
+}
+
+/// The sidebar links a user can leave out, by T3's names.
+const NAVIGATION: [(&str, Msg); 3] = [
+    ("pullRequests", msg!("Pull requests")),
+    ("issues", msg!("Issues")),
+    ("usage", msg!("Usage")),
+];
+
+/// T3's `SidebarNavigationSettings`.
+fn navigation_row(state: &AppState, kit: &Kit) -> El {
+    let hidden = state.settings.hidden_navigation.clone();
+    let on = NAVIGATION
+        .iter()
+        .filter(|(id, _)| !hidden.iter().any(|h| h == id))
+        .count();
+    let reset = (!hidden.is_empty()).then(|| {
+        reset_button(
+            kit,
+            &t!("Show all navigation entries"),
+            |state: &mut AppState| {
+                state.settings.hidden_navigation.clear();
+                state.save_settings();
+            },
+        )
+    });
+    let key = "settings-navigation";
+    let menu = rune::PopupMenu::new().items(NAVIGATION.iter().map(|(id, label)| {
+        rune::PopupItem::new(*id, label.text()).checked(!hidden.iter().any(|h| h == id))
+    }));
+    let control = row()
+        .key(key)
+        .role("button")
+        .label(t!(
+            "Navigation entries: {enabled} of {total} on",
+            enabled = on,
+            total = NAVIGATION.len()
+        ))
+        .focusable(true)
+        .w(160.0)
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_strong)
+        .hover(kit.c.hover)
+        .on_press_tx(move |_: &mut AppState, tx: &mut rune::Tx| {
+            tx.popup_menu(menu.clone(), key, |state: &mut AppState, picked, _| {
+                let Some(id) = picked else { return };
+                let hidden = &mut state.settings.hidden_navigation;
+                let before = hidden.len();
+                hidden.retain(|h| h != id);
+                if hidden.len() == before {
+                    hidden.push(id.to_owned());
+                }
+                state.save_settings();
+            });
+        })
+        .child(
+            rune::text(t!(
+                "{enabled} of {total} on",
+                enabled = on,
+                total = NAVIGATION.len()
+            ))
+            .font(kit.ty.ui)
+            .color(kit.c.text_base)
+            .grow(1.0),
+        )
+        .child(rune::icon(&crate::icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint));
+    settings_row(
+        kit,
+        &t!("Navigation entries"),
+        Some(&jsx!(
+            "Choose which links appear in the sidebar. Settings always stays visible. Saved on this device."
+        )),
+        with_reset(reset, control),
     )
 }
 

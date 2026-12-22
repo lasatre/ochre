@@ -239,6 +239,9 @@ impl AppState {
     }
 
     fn notify_present(&mut self, id: &ThreadId, kind: Kind) {
+        if kind == Kind::Completion && self.settings.notifications_only_when_needed {
+            return;
+        }
         let Some(seen) = self.notifier.seen.get(id) else {
             return;
         };

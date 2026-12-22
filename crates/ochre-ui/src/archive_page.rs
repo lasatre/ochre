@@ -5,15 +5,15 @@ use ochre_core::{Project, ThreadId};
 use ochre_i18n::t;
 use ochre_wire::ThreadSummary;
 use rune::{El, PointerPress, PopupItem, PopupMenu, Tx, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, TextInput};
 
 use crate::app::AppState;
 use crate::icons;
-use crate::settings_view::{section, section_card};
+use crate::settings_view::section_card;
 use crate::view::non_empty_title;
 
 /// The archived threads of each project, newest archive first, in the project picker's order.
-fn groups(state: &AppState) -> Vec<(&Project, Vec<&ThreadSummary>)> {
+fn groups<'a>(state: &'a AppState, query: &str) -> Vec<(&'a Project, Vec<&'a ThreadSummary>)> {
     let mut projects: Vec<&Project> = state.projects.iter().collect();
     state.sort_projects(&mut projects);
     projects
@@ -29,6 +29,11 @@ fn groups(state: &AppState) -> Vec<(&Project, Vec<&ThreadSummary>)> {
                 .archived
                 .iter()
                 .filter(|s| s.thread.project_id == project.id)
+                .filter(|s| {
+                    query.is_empty()
+                        || project.name.to_lowercase().contains(query)
+                        || non_empty_title(s).to_lowercase().contains(query)
+                })
                 .collect();
             threads.sort_by(|a, b| {
                 b.thread
@@ -42,22 +47,43 @@ fn groups(state: &AppState) -> Vec<(&Project, Vec<&ThreadSummary>)> {
 }
 
 pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
-    let groups = groups(state);
-    if groups.is_empty() {
-        return section(
+    let query = state.extra.archive_search.text.trim().to_lowercase();
+    let groups = groups(state, &query);
+    if groups.is_empty() && query.is_empty() {
+        // T3's empty archive: what goes here, and how.
+        return crate::empty_page::empty_state(
             kit,
-            &t!("Archive"),
-            "",
-            vec![crate::settings_view::plain_row(
-                kit,
-                &t!("No archived threads"),
-                Some(&t!("Archived threads will appear here.")),
-                el(),
-            )],
+            &icons::ARCHIVE,
+            &t!("No archived threads"),
+            &t!("Threads you archive stay here and can be restored at any time."),
         );
     }
     let now = crate::app::now_ms();
-    let mut page = col().w_full().gap(24.0);
+    let mut page = col().w_full().gap(24.0).child(
+        TextInput::new(&state.extra.archive_search)
+            .label(t!("Search archived threads"))
+            .placeholder(t!("Search archived threads"))
+            .width(None)
+            .on_edit(|state: &mut AppState| &mut state.extra.archive_search)
+            .on_key(|state: &mut AppState, event, _| {
+                let search = &mut state.extra.archive_search;
+                let clears = event.key == rune::Key::Escape && !search.text.is_empty();
+                if clears {
+                    search.replace_text("");
+                }
+                clears
+            })
+            .build(kit)
+            .key("archive-search"),
+    );
+    if groups.is_empty() {
+        return page.child(crate::empty_page::empty_state(
+            kit,
+            &icons::SEARCH,
+            &t!("No matching archived threads"),
+            &t!("Try another title or project."),
+        ));
+    }
     for (project, threads) in groups {
         let rows: Vec<El> = threads
             .into_iter()

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use ochre_i18n::{jsx, t};
 use rune::{El, TextEdit, row};
-use rune_kit::{Button, ControlSize, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use crate::app::AppState;
 use crate::icons;
@@ -110,6 +110,9 @@ impl AppState {
     }
 }
 
+/// Atlassian's token page with the scopes Ochre needs picked (T3's `apiTokenCreationUrl`).
+const BITBUCKET_TOKEN_URL: &str = "https://id.atlassian.com/manage-profile/security/api-tokens?autofillToken=&appId=bitbucket&selectedScopes=%5B%22read%3Auser%3Abitbucket%22%2C%22read%3Aworkspace%3Abitbucket%22%2C%22read%3Arepository%3Abitbucket%22%2C%22write%3Arepository%3Abitbucket%22%2C%22admin%3Arepository%3Abitbucket%22%2C%22read%3Apullrequest%3Abitbucket%22%2C%22write%3Apullrequest%3Abitbucket%22%5D&expiryDays=30";
+
 fn token_row(state: &AppState, kit: &Kit, i: usize, title: &str, description: &str) -> El {
     let ui = &state.source_hosts;
     let revealed = ui.reveal.contains(&i);
@@ -199,9 +202,17 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
             kit,
             1,
             &t!("Bitbucket API token"),
-            &t!(
-                "Reaches every repository your Atlassian account can. Give it read and write access to repositories and pull requests, plus read:user:bitbucket and read:workspace:bitbucket."
-            ),
+            &t!("Reaches every repository your Atlassian account can."),
+        ),
+        row().w_full().px(16.0).pb(10.0).child(
+            Button::new(t!("Create an API token"))
+                .control_size(ControlSize::Small)
+                .variant(ButtonVariant::Ghost)
+                .on_press_tx(|_: &mut AppState, tx: &mut rune::Tx| {
+                    let _ = tx.open_url(BITBUCKET_TOKEN_URL);
+                })
+                .build(kit)
+                .key("source-bitbucket-create"),
         ),
         token_row(
             state,

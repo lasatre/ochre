@@ -198,6 +198,8 @@ fn limits_block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> {
         ochre_core::ProviderKind::ClaudeCode => ochre_wire::usage::Provider::Claude,
         ochre_core::ProviderKind::OpenCode => ochre_wire::usage::Provider::Opencode,
         ochre_core::ProviderKind::Grok => ochre_wire::usage::Provider::Grok,
+        ochre_core::ProviderKind::Codex => ochre_wire::usage::Provider::Codex,
+        ochre_core::ProviderKind::Muse => ochre_wire::usage::Provider::Muse,
         _ => return None,
     };
     let limits = state.client.usage_limits().remove(&provider)?;
@@ -205,6 +207,19 @@ fn limits_block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> {
         return None;
     }
     Some(limits_card(state, provider, &limits, kit))
+}
+
+fn provider_kind(provider: ochre_wire::usage::Provider) -> Option<ochre_core::ProviderKind> {
+    use ochre_core::ProviderKind;
+    use ochre_wire::usage::Provider;
+    match provider {
+        Provider::Claude => Some(ProviderKind::ClaudeCode),
+        Provider::Codex => Some(ProviderKind::Codex),
+        Provider::Opencode => Some(ProviderKind::OpenCode),
+        Provider::Grok => Some(ProviderKind::Grok),
+        Provider::Muse => Some(ProviderKind::Muse),
+        _ => None,
+    }
 }
 
 /// T3's `ThreadDetailsUsage`: a row for the agent that folds its windows away, showing the weekly
@@ -244,6 +259,11 @@ fn limits_card(
             (None, ahead)
         }
     };
+    // T3 names the account as the user named its provider.
+    let agent = provider_kind(provider)
+        .and_then(|kind| state.settings.provider(kind).display_name)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| provider.label().to_owned());
     let ink = |w: &LimitWindow| tone(w).0.unwrap_or(kit.c.text_base);
     let mut head = row()
         .key("thread-details-limits")
@@ -264,11 +284,7 @@ fn limits_card(
             state.save_settings();
         })
         .child(crate::usage_page::logo(provider, 16.0, kit))
-        .child(
-            text(provider.label())
-                .font(kit.ty.small)
-                .color(kit.c.text_base),
-        );
+        .child(text(agent).font(kit.ty.small).color(kit.c.text_base));
     if !open {
         head = head.children(weekly.map(|w| {
             text(w.label.clone())

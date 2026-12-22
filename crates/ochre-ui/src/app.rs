@@ -741,6 +741,11 @@ pub(crate) struct AppState {
 
     /// The sidebar draft row under the pointer.
     pub(crate) hovered_draft: Option<String>,
+    /// The sidebar's search field has the keyboard, and the recent search picked with arrows.
+    pub(crate) search_focused: bool,
+    pub(crate) recent_search: Option<usize>,
+    /// The pointer is over them: pressing one takes the field's focus first.
+    pub(crate) recent_hover: bool,
     /// The "Link pull request" dialog, while open.
     pub(crate) link_pr: Option<Box<crate::link_pr_ui::LinkPr>>,
     /// Files are being dragged over the sidebar (T3's "Drop folders to add projects").
@@ -1189,6 +1194,9 @@ impl AppState {
             outage: Default::default(),
 
             hovered_draft: None,
+            search_focused: false,
+            recent_search: None,
+            recent_hover: false,
             link_pr: None,
             sidebar_drop: false,
             delete_worktree: None,

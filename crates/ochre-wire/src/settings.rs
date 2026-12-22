@@ -137,6 +137,13 @@ pub struct Settings {
     /// T3's `inAppNotificationsEnabled` (off by default): a toast when another thread finishes
     /// or needs you while Ochre has focus.
     pub in_app_notifications: bool,
+    /// T3's `notificationsOnlyWhenNeeded`: approvals, questions and failures only.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub notifications_only_when_needed: bool,
+    /// T3's hidden navigation entries: the sidebar links left out (`pullRequests`, `issues`,
+    /// `usage`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden_navigation: Vec<String>,
     /// T3's `boringSidebarEnabled` (off by default): the sidebar groups active threads into
     /// project folders.
     pub boring_sidebar: bool,
@@ -1335,6 +1342,8 @@ impl Default for Settings {
             thread_title_instructions: String::new(),
             notification_mode: crate::thread_notify::NotificationMode::Off,
             in_app_notifications: false,
+            notifications_only_when_needed: false,
+            hidden_navigation: Vec::new(),
             boring_sidebar: false,
             thread_groups_enabled: false,
             usage_limits_show_used: false,

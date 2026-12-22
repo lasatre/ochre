@@ -271,6 +271,29 @@ host_project() {
 project10="$(host_project repo-fj https://codeberg.org/o/r.git)"
 host_project repo-az https://dev.azure.com/acme/proj/_git/web >/dev/null
 settle_home "$home10"
+# An eleventh home for thread groups and moving threads: two projects, a group g1 across both (one
+# member settled), two loose threads and a pinned one, and a thread whose folder is gone.
+home11="$run/home11"; mkdir -p "$home11" "$run/repo-ga" "$run/repo-gb" "$run/repo-gone"
+printf '{"thread_groups_enabled":true}' > "$home11/settings.json"
+for r in ga gb gone; do
+  (cd "$run/repo-$r" && git init -q . && printf 'fn main() {}\n' > main.rs && git add . && git -c user.name=t -c user.email=t@t commit -qm init)
+done
+on11() { OCHRE_HOME="$(winpath "$home11")" env "${iso[@]}" "$exe" "$@" 2>/dev/null; }
+project11="$(on11 project create "$(winpath "$run/repo-ga")" | field project_id)"
+project11b="$(on11 project create "$(winpath "$run/repo-gb")" | field project_id)"
+project11c="$(on11 project create "$(winpath "$run/repo-gone")" | field project_id)"
+on11_thread() { on11 thread launch --project "$1" --wait "$2" | field thread_id; }
+lost11="$(on11_thread "$project11c" lost)"
+member11="$(on11_thread "$project11" first)"; other11="$(on11_thread "$project11b" second)"
+settled11="$(on11_thread "$project11" old)"; pinned11="$(on11_thread "$project11" pinned)"
+loose11="$(on11_thread "$project11b" loose)"
+for t in "$member11" "$other11" "$settled11"; do
+  on11 thread group "$t" --name "Login work" --id g1 --icon rocket --color violet >/dev/null
+done
+on11 thread shelve "$settled11" settle >/dev/null
+on11 thread shelve "$pinned11" pin >/dev/null
+settle_home "$home11"
+mv "$run/repo-gone" "$run/repo-gone-away"
 
 fail=0
 # run_script <script file> <home> <project> <thread>
@@ -369,7 +392,7 @@ for script in "$here"/*.json; do
   # These need a home or a stand-in of their own, below.
   case "$name" in add-project|forge-azure|forge-forgejo|network-access|palette-views|theme-search) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove) continue ;; esac
+  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|recent-searches) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -509,5 +532,29 @@ case "$target" in
     done ;;
   *) echo "SKIP  network-access (needs a debug build)" ;;
 esac
+# Groups, moving a thread and a missing folder, each mark from a fresh copy of the eleventh home.
+for name in thread-groups group-drag folder-drop move-thread missing-folder force-stop; do
+  t="$loose11"; p="$project11"
+  case "$name" in thread-groups) t="$member11" ;; missing-folder) t="$lost11" ;; esac
+  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    fresh_copy "$home11" "$run/home11x"
+    [ "$name" = folder-drop ] && printf '{"thread_groups_enabled":true,"boring_sidebar":true}' > "$run/home11x/settings.json"
+    run_script "$here/$name.json" "$run/home11x" "$p" "$t" "$mark"
+  done
+done
+# The sidebar's recent searches, and adding an MCP server found in an agent's own config: made-up
+# configs in a profile of their own, never this machine's.
+agents="$run/iso-agents"; mkdir -p "$agents/.kiro/settings"
+cp "$here/seed/agent-claude.json" "$agents/.claude.json"
+cp "$here/seed/agent-kiro.json" "$agents/.kiro/settings/mcp.json"
+plain_iso=("${iso[@]}")
+for name in recent-searches mcp-import; do
+  [ "$name" = mcp-import ] && iso+=(USERPROFILE="$(winpath "$agents")" HOME="$(winpath "$agents")")
+  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    fresh_copy "$home8" "$run/home8x"
+    run_script "$here/$name.json" "$run/home8x" "$project8" "$thread8" "$mark"
+  done
+done
+iso=("${plain_iso[@]}")
 { [ -z "${OCHRE_RUN_DIR:-}" ] || [ -n "$own_run" ]; } && clear_dir "$run"
 exit $fail

@@ -61,7 +61,13 @@ pub(crate) struct ComposerMemory {
     pub(crate) drafts: BTreeMap<String, String>,
     /// Newest first.
     pub(crate) stash: Vec<StashEntry>,
+    /// The sidebar's last searches, newest first.
+    searches: Vec<String>,
+    searches_path: PathBuf,
 }
+
+/// T3 keeps ten.
+const SEARCHES: usize = 10;
 
 impl ComposerMemory {
     pub(crate) fn open(platform: Arc<dyn Platform>) -> Self {
@@ -70,11 +76,14 @@ impl ComposerMemory {
         let stash_path = home.join("prompt-stash.json");
         let side_tabs_path = home.join("side-chat-tabs.json");
         let thread_branches_path = home.join("thread-branches.json");
+        let searches_path = home.join("recent-searches.json");
         let unsent_path = home.join("composer-unsent.json");
         let unsent: BTreeMap<u64, (String, String)> = load(&*platform, &unsent_path);
         let mut memory = Self {
             unsent_path,
             unsent: BTreeMap::new(),
+            searches: load(&*platform, &searches_path),
+            searches_path,
             thread_branches: load(&*platform, &thread_branches_path),
             thread_branches_path,
             drafts: load(&*platform, &drafts_path),
@@ -122,6 +131,25 @@ impl ComposerMemory {
         if changed {
             save(&*self.platform, &self.side_tabs_path, &self.side_tabs);
         }
+    }
+
+    pub(crate) fn searches(&self) -> &[String] {
+        &self.searches
+    }
+
+    pub(crate) fn remember_search(&mut self, query: &str) {
+        if query.is_empty() || self.searches.first().is_some_and(|q| q == query) {
+            return;
+        }
+        self.searches.retain(|q| q != query);
+        self.searches.insert(0, query.to_owned());
+        self.searches.truncate(SEARCHES);
+        save(&*self.platform, &self.searches_path, &self.searches);
+    }
+
+    pub(crate) fn clear_searches(&mut self) {
+        self.searches.clear();
+        save(&*self.platform, &self.searches_path, &self.searches);
     }
 
     /// Keeps (or, when blank, forgets) the draft for `key`.

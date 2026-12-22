@@ -906,6 +906,12 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
             })
         },
     );
+    if query.is_empty()
+        && (state.search_focused || state.recent_hover)
+        && !state.memory.searches().is_empty()
+    {
+        return recent_searches(state, look);
+    }
     let viewport = col()
         .key("sidebar-scroll")
         .w_full()
@@ -1051,9 +1057,17 @@ fn search_row(state: &AppState, look: &Look) -> El {
                             .auto_grow(1, 1)
                             .on_edit(|state: &mut AppState| &mut state.search)
                             .on_change(|state: &mut AppState, _| state.search_sidebar_messages())
-                            .on_key(|_: &mut AppState, event, _| matches!(event.key, Key::Enter))
+                            .on_key(|state: &mut AppState, event, tx| {
+                                state.sidebar_search_key(event, tx)
+                            })
                             .build(kit)
-                            .key("sidebar-search"),
+                            .key("sidebar-search")
+                            .on_focus_within_change(
+                                |state: &mut AppState, on: bool, _: &mut Tx| {
+                                    state.search_focused = on;
+                                    state.recent_search = None;
+                                },
+                            ),
                     ),
                 ),
         )
@@ -1088,6 +1102,98 @@ fn search_row(state: &AppState, look: &Look) -> El {
             .help(state.new_thread_tooltip())
             .key("new-thread"),
         )
+}
+
+/// T3's recent searches, in place of the threads while the empty search field has focus.
+fn recent_searches(state: &AppState, look: &Look) -> El {
+    let kit = &look.kit;
+    let side = &look.side;
+    let mut list = col()
+        .w_full()
+        .gap(1.0)
+        .role("listbox")
+        .label(t!("Recent searches"));
+    for (index, query) in state.memory.searches().iter().enumerate() {
+        let on = state.recent_search == Some(index);
+        let pick = query.clone();
+        list = list.child(
+            row()
+                .key(format!("recent-search-{index}"))
+                .role("option")
+                .label(query.clone())
+                .w_full()
+                .h(32.0)
+                .px(ROW_INSET)
+                .gap(8.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .fill(if on {
+                    side.row_active
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(side.row_hover)
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.repeat_search(&pick);
+                    tx.focus("sidebar-search", false);
+                })
+                .child(
+                    text(query.clone())
+                        .font(kit.ty.ui)
+                        .color(side.fg)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    glyph(
+                        crate::projects::lucide_icon("arrow-up-left").unwrap_or(&icons::ARROW_UP),
+                        14.0,
+                        side.muted,
+                    )
+                    .opacity(if on { 1.0 } else { 0.6 }),
+                ),
+        );
+    }
+    let clear = t!("Clear search history");
+    let list = col()
+        .key("sidebar-recent-searches")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(INSET)
+        .scroll(ScrollSpec::default())
+        .on_hover_change(|state: &mut AppState, on: bool, _: &mut Tx| state.recent_hover = on)
+        .child(list)
+        .child(
+            row()
+                .key("clear-search-history")
+                .role("button")
+                .label(clear.clone())
+                .mt(8.0)
+                .px(ROW_INSET)
+                .h(24.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .hover(side.row_hover)
+                .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+                    state.memory.clear_searches();
+                    state.recent_hover = false;
+                    tx.focus("sidebar-search", false);
+                })
+                .child(text(clear).font(kit.ty.small).color(side.muted)),
+        );
+    col()
+        .w(WIDTH)
+        .h_full()
+        .min_h(0.0)
+        .fill(side.bg)
+        .border_sides([0.0, 1.0, 0.0, 0.0], side.border)
+        .child(header(state, look))
+        .child(search_row(state, look))
+        .child(list)
+        .child(footer(state, look))
 }
 
 /// T3's empty sidebar: a short line and a bordered "Add project" button.
@@ -1129,6 +1235,7 @@ fn empty_projects(side: &Side, look: &Look) -> El {
 /// T3's footer utility row; the undo notice fills the space beside the settings button.
 fn footer(state: &AppState, look: &Look) -> El {
     let side = &look.side;
+    let shown = |id: &str| !state.settings.hidden_navigation.iter().any(|h| h == id);
     row()
         .w_full()
         .px(INSET)
@@ -1147,13 +1254,13 @@ fn footer(state: &AppState, look: &Look) -> El {
             )
             .key("open-settings"),
         )
-        .child(
+        .children(shown("usage").then(|| {
             side_button(&icons::CHART, &t!("Usage"), 32.0, 16.0, side, |state, _| {
                 state.toggle_usage()
             })
-            .key("open-usage"),
-        )
-        .child(
+            .key("open-usage")
+        }))
+        .children(shown("pullRequests").then(|| {
             side_button(
                 &icons::GIT_PR,
                 &t!("Pull requests"),
@@ -1162,9 +1269,9 @@ fn footer(state: &AppState, look: &Look) -> El {
                 side,
                 |state, _| state.toggle_pr_page(),
             )
-            .key("open-pull-requests"),
-        )
-        .child(
+            .key("open-pull-requests")
+        }))
+        .children(shown("issues").then(|| {
             side_button(
                 &icons::CIRCLE_DOT,
                 &t!("Issues"),
@@ -1173,8 +1280,8 @@ fn footer(state: &AppState, look: &Look) -> El {
                 side,
                 |state, _| state.toggle_issues_page(),
             )
-            .key("open-issues"),
-        )
+            .key("open-issues")
+        }))
         .children(crate::shelf::notice(state, look))
 }
 
@@ -2267,8 +2374,16 @@ fn thread_row(
                     state.range_select(thread_id.clone());
                 } else {
                     state.clear_selection();
+                    state.remember_search();
                     state.select_thread(thread_id.clone(), tx);
                 }
+            }
+        })
+        .on_drop_files({
+            let thread_id = thread_id.clone();
+            move |state: &mut AppState, paths: &[std::path::PathBuf], tx: &mut Tx| {
+                let thread_id = thread_id.clone();
+                state.drop_on_row(paths, tx, |state, tx| state.select_thread(thread_id, tx));
             }
         })
         // T3: F2 on a focused row, or a double-click, renames the thread in place.
@@ -2424,6 +2539,16 @@ fn draft_row(state: &AppState, draft: &DraftRow, look: &Look) -> El {
                 } else if state.hovered_draft.as_ref() == Some(&id) {
                     state.hovered_draft = None;
                 }
+            }
+        })
+        .on_drop_files({
+            let (project, group) = (project.id.clone(), draft.group.clone());
+            move |state: &mut AppState, paths: &[std::path::PathBuf], tx: &mut Tx| {
+                let (project, group) = (project.clone(), group.clone());
+                state.drop_on_row(paths, tx, |state, _| {
+                    state.extra.groups.next = group;
+                    state.new_thread(project);
+                });
             }
         })
         .on_press_tx({
@@ -2675,6 +2800,26 @@ fn more_row(project: &ProjectId, hidden: usize, look: &Look) -> El {
 
 impl AppState {
     /// T3's `SidebarFolderDrop`: dropped folders become projects, files are turned away.
+    /// Files dropped on a thread's or draft's row open it and wait in its composer (T3's
+    /// `handleFileDrop`); folders become projects wherever they land.
+    fn drop_on_row(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        tx: &mut Tx,
+        open: impl FnOnce(&mut AppState, &mut Tx),
+    ) {
+        self.sidebar_drop = false;
+        let (folders, files): (Vec<_>, Vec<_>) =
+            paths.iter().cloned().partition(|p| self.platform.is_dir(p));
+        if !folders.is_empty() {
+            self.drop_on_sidebar(&folders);
+        }
+        if !files.is_empty() {
+            open(self, tx);
+            self.attach_paths(files);
+        }
+    }
+
     pub(crate) fn drop_on_sidebar(&mut self, paths: &[std::path::PathBuf]) {
         let (folders, files): (Vec<_>, Vec<_>) =
             paths.iter().partition(|p| self.platform.is_dir(p));
@@ -2698,6 +2843,65 @@ impl AppState {
         if self.selected.is_none() && self.draft_key().as_deref() == Some(key) {
             crate::commands::restore(&mut self.cs_mut().edit, "");
         }
+    }
+
+    fn repeat_search(&mut self, query: &str) {
+        self.recent_hover = false;
+        self.search.replace_text(query);
+        self.recent_search = None;
+        self.search_sidebar_messages();
+    }
+
+    /// The sidebar search's keys (T3's `handleThreadSearchKeyDown`): Up and Down walk the recent
+    /// searches, Enter takes one or opens the first thread found, Escape clears the field.
+    fn sidebar_search_key(&mut self, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        let empty = self.search.text.trim().is_empty();
+        let recent = self.memory.searches().len();
+        match event.key {
+            Key::Up | Key::Down if empty && recent > 0 => {
+                let down = event.key == Key::Down;
+                self.recent_search = Some(match self.recent_search {
+                    None if down => 0,
+                    None => recent - 1,
+                    Some(i) if down => (i + 1) % recent,
+                    Some(i) => (i + recent - 1) % recent,
+                });
+                true
+            }
+            Key::Enter => {
+                if empty {
+                    if let Some(query) = self
+                        .recent_search
+                        .and_then(|i| self.memory.searches().get(i).cloned())
+                    {
+                        self.repeat_search(&query);
+                    }
+                    return true;
+                }
+                self.remember_search();
+                let first = self
+                    .sidebar_hits
+                    .borrow()
+                    .iter()
+                    .find_map(|(key, ..)| key.strip_prefix("thread-").map(ThreadId::from));
+                if let Some(id) = first {
+                    self.select_thread(id, tx);
+                }
+                true
+            }
+            Key::Escape if !empty => {
+                self.remember_search();
+                self.search.replace_text("");
+                self.search_sidebar_messages();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn remember_search(&mut self) {
+        let query = self.search.text.trim().to_owned();
+        self.memory.remember_search(&query);
     }
 
     /// Looks through messages for the words in the sidebar's search.
