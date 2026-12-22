@@ -35,14 +35,24 @@ async fn serve_network(ochre: &Ochre) -> u16 {
 }
 
 async fn listen(app: axum::Router) -> u16 {
+    listen_as(app, None).await
+}
+
+/// `peer` stands for the address the connection came from.
+async fn listen_as(app: axum::Router, peer: Option<std::net::SocketAddr>) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
+        match peer {
+            Some(peer) => {
+                let app = app.layer(axum::extract::connect_info::MockConnectInfo(peer));
+                axum::serve(listener, app).await
+            }
+            None => {
+                let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+                axum::serve(listener, app).await
+            }
+        }
     });
     port
 }
@@ -334,4 +344,51 @@ async fn sec_only_an_admin_sees_child_command_lines() {
     let admin = watch(Scope::Admin).await;
     let _ = child.kill();
     assert!(admin.contains("CANARY123"));
+}
+
+#[tokio::test]
+async fn sec_other_machines_need_https_until_the_owner_allows_plain_http() {
+    let (_home, ochre) = engine().await;
+    let phone: std::net::SocketAddr = "192.168.1.50:50000".parse().unwrap();
+    let app = network_router(ochre.clone(), None);
+    let port = listen_as(app, Some(phone)).await;
+    let now = crate::methods::now_ms();
+    let link = ochre
+        .access()
+        .create_grant(now, &Scopes::owner(), None, &[Scope::Read])
+        .unwrap();
+    let body = json!({ "secret": link.secret }).to_string();
+    // The pages say why; nothing that takes a credential answers, whatever the client claims.
+    assert_eq!(http(port, "GET", "/pair", &[], "").await.0, 200);
+    let told = http(port, "GET", "/.well-known/ochre/environment", &[], "").await;
+    assert!(told.1.contains("\"allow_insecure\":false"));
+    for claim in [&[][..], &[("X-Forwarded-Proto", "https")]] {
+        for (method, path) in [
+            ("POST", "/api/auth/pair"),
+            ("GET", "/api/auth/session"),
+            ("POST", "/api/ws-ticket"),
+            ("GET", "/rpc?ticket=x"),
+        ] {
+            let (status, answer) = http(port, method, path, claim, &body).await;
+            assert_eq!(status, 403, "{path} {answer}");
+        }
+    }
+    // The refusal did not spend the link, and the owner's word lets the same phone in.
+    ochre.set_allow_insecure(true);
+    let (status, _) = http(port, "POST", "/api/auth/pair", &[], &body).await;
+    assert_eq!(status, 200);
+    // Only the owner gives it: an admin link cannot lower the bar for everyone.
+    let link = ochre
+        .access()
+        .create_grant(now, &Scopes::owner(), None, &Scope::ALL)
+        .unwrap();
+    let admin = ochre
+        .access()
+        .exchange(now, &link.secret, None, None)
+        .unwrap();
+    let bearer = format!("Bearer {}", admin.token);
+    let auth = [("Authorization", bearer.as_str())];
+    let change = "{\"allow\":true}";
+    let (status, _) = http(port, "POST", "/api/auth/insecure-pairing", &auth, change).await;
+    assert_eq!(status, 403);
 }

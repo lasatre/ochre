@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "tests")]
 
-use crate::{Scopes, Session, network_router, pairing_allowed, router};
+use crate::{Scopes, Session, network_router, router, transport_allowed};
 use futures_util::StreamExt;
 use ochre_engine::{Config, Ochre};
 use ochre_wire::{ClientMessage, Scope, ServerMessage};
@@ -444,39 +444,36 @@ async fn pairing_over_plain_http_from_elsewhere_is_refused_unless_allowed() {
     // The rule itself.
     let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
     assert!(
-        pairing_allowed(ip("127.0.0.1"), None, false),
+        transport_allowed(ip("127.0.0.1"), None, false),
         "this machine"
     );
     assert!(
-        pairing_allowed(ip("127.0.0.1"), Some("https"), false),
+        transport_allowed(ip("127.0.0.1"), Some("https"), false),
         "a TLS proxy on this machine"
     );
     assert!(
-        !pairing_allowed(ip("127.0.0.1"), Some("http"), false),
+        !transport_allowed(ip("127.0.0.1"), Some("http"), false),
         "a proxy that saw plain http"
     );
+    for device in ["192.168.1.77", "100.100.1.2"] {
+        assert!(!transport_allowed(ip(device), None, false), "{device}");
+        assert!(!transport_allowed(ip(device), Some("https"), false));
+        assert!(transport_allowed(ip(device), None, true), "{device}");
+    }
     assert!(
-        pairing_allowed(ip("192.168.1.77"), None, false),
-        "a device on the local network, as T3 allows"
-    );
-    assert!(
-        pairing_allowed(ip("100.100.1.2"), None, false),
-        "a tailnet device"
-    );
-    assert!(
-        !pairing_allowed(ip("198.51.100.4"), None, false),
+        !transport_allowed(ip("198.51.100.4"), None, false),
         "a public address over plain http"
     );
     assert!(
-        !pairing_allowed(ip("198.51.100.4"), Some("https"), false),
+        !transport_allowed(ip("198.51.100.4"), Some("https"), false),
         "a header from a stranger proves nothing"
     );
-    assert!(!pairing_allowed(ip("192.168.1.77"), Some("http"), false));
+    assert!(!transport_allowed(ip("192.168.1.77"), Some("http"), false));
     assert!(
-        pairing_allowed(ip("198.51.100.4"), None, true),
+        transport_allowed(ip("198.51.100.4"), None, true),
         "the owner allowed it"
     );
-    assert!(pairing_allowed(ip("127.0.0.1"), Some("http"), true));
+    assert!(transport_allowed(ip("127.0.0.1"), Some("http"), true));
 
     // And it is wired in: a forwarded `http` is refused until the owner opts in.
     let s = served().await;
@@ -492,7 +489,7 @@ async fn pairing_over_plain_http_from_elsewhere_is_refused_unless_allowed() {
     )
     .await;
     assert_eq!(refused.status, 403);
-    s.ochre.access().set_allow_insecure_pairing(true);
+    s.ochre.set_allow_insecure(true);
     let allowed = http(
         s.port,
         "POST",
@@ -724,6 +721,10 @@ async fn the_host_listens_on_loopback_always_and_on_the_network_only_when_asked(
             .iter()
             .any(|r| r.id == "lan:127.0.0.2" && r.url == format!("http://127.0.0.2:{port}/"))
     );
+    // Plain HTTP: a link points there only once the owner allows that.
+    assert!(reach.default_route().is_none());
+    net.s.ochre.set_allow_insecure(true);
+    assert_eq!(reach.default_route().unwrap().id, "lan:127.0.0.2");
     // Not MCP, not the hooks: only the host routes are served here.
     let (code, _) = http_at("127.0.0.2", port, "/mcp").await.unwrap();
     assert_eq!(code, 404);

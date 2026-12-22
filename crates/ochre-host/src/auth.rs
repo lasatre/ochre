@@ -84,23 +84,46 @@ fn status_of(e: &WireError) -> StatusCode {
     }
 }
 
-/// T3's never-downgrade rule, as a LAN needs it. A pairing link is redeemed from a client on this
-/// machine or on a private network (the only ones a network listener lets in; T3 pairs over plain
-/// HTTP there too), and from behind a reverse proxy on this machine (a tunnel, `tailscale serve`)
-/// as long as the proxy does not say the client used `http`. The owner can opt in to the rest
-/// with `ochre auth insecure on`.
-pub fn pairing_allowed(
+/// Whether a request may carry a credential over the connection it came by: from this machine, or
+/// from a proxy on it (a tunnel, `tailscale serve`) unless that says the client used `http`.
+/// Ochre itself speaks only plain HTTP, so any other peer would send a session across the network
+/// for all to read; that takes the owner's word (`ochre auth insecure on`). HTTPS through
+/// Tailscale or a tunnel is the supported way.
+pub fn transport_allowed(
     peer: std::net::IpAddr,
     forwarded_proto: Option<&str>,
     opted_in: bool,
 ) -> bool {
-    if opted_in {
-        return true;
+    opted_in
+        || (peer.is_loopback()
+            && !forwarded_proto.is_some_and(|p| p.trim().eq_ignore_ascii_case("http")))
+}
+
+/// Keeps [`transport_allowed`] on everything that takes a credential. The pages and the descriptor
+/// stay readable, so a browser can be told why.
+pub(crate) async fn transport(
+    State(host): State<Host>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = request.uri().path();
+    let guarded = path == "/rpc" || path.starts_with("/api/");
+    let forwarded = request
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok());
+    let opted_in = host.ochre.access().allow_insecure_pairing();
+    if guarded && !transport_allowed(peer.ip(), forwarded, opted_in) {
+        return error(
+            StatusCode::FORBIDDEN,
+            WireError::new(
+                "insecure",
+                "other devices reach Ochre over HTTPS only (Tailscale HTTPS or a tunnel); on a network you trust, allow plain HTTP with `ochre auth insecure on`",
+            ),
+        );
     }
-    if forwarded_proto.is_some_and(|p| p.eq_ignore_ascii_case("http")) {
-        return false;
-    }
-    peer.is_loopback() || ochre_engine::reach::interfaces::accepts_private_connection(peer, peer)
+    next.run(request).await
 }
 
 /// Who a request says it is, for the pairing brake: the client behind a local proxy when the
@@ -150,15 +173,6 @@ async fn pair(
             response.headers_mut().insert(header::RETRY_AFTER, v);
         }
         return response;
-    }
-    if !pairing_allowed(peer.ip(), forwarded, access.allow_insecure_pairing()) {
-        return error(
-            StatusCode::FORBIDDEN,
-            WireError::new(
-                "forbidden",
-                "pairing from outside the private networks, or through a proxy that says the client used plain HTTP, is off; use HTTPS, or allow it with `ochre auth insecure on`",
-            ),
-        );
     }
     let paired = match access.exchange(
         now_ms(),
@@ -284,11 +298,11 @@ async fn insecure_pairing(
     headers: HeaderMap,
     Json(params): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(r) = admin(&host, &headers) {
+    if let Err(r) = local_owner(&host, &headers) {
         return *r;
     }
     let allow = params["allow"].as_bool().unwrap_or(false);
-    host.ochre.access().set_allow_insecure_pairing(allow);
+    host.ochre.set_allow_insecure(allow);
     Json(json!({ "allow_insecure_pairing": allow })).into_response()
 }
 

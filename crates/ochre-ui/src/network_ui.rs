@@ -215,6 +215,13 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
                 }
                 line
             }
+            None if endpoints.iter().any(|r| r.needs_plain_http()) => muted(
+                kit,
+                t!(
+                    "Other devices need HTTPS: turn on Tailscale HTTPS or a Cloudflare tunnel. On a network you trust, {command} allows plain HTTP.",
+                    command = "ochre auth insecure on".to_owned()
+                ),
+            ),
             None => row().child(
                 text(t!("Exposed on all interfaces."))
                     .font(kit.ty.small)

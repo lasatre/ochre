@@ -208,6 +208,8 @@ pub struct Reach {
     tools: Mutex<Tools>,
     timing: Mutex<Timing>,
     home_id: String,
+    /// The owner lets other devices use plain HTTP (`ochre auth insecure on`).
+    plain_http: std::sync::atomic::AtomicBool,
 }
 
 impl Reach {
@@ -233,11 +235,18 @@ impl Reach {
             tools: Mutex::new(Tools::from_env()),
             timing: Mutex::new(Timing::default()),
             home_id: home_id(home),
+            plain_http: Default::default(),
         })
     }
 
     pub fn home_id(&self) -> &str {
         &self.home_id
+    }
+
+    pub(crate) fn set_plain_http(&self, allow: bool) {
+        self.plain_http
+            .store(allow, std::sync::atomic::Ordering::Relaxed);
+        self.notify();
     }
 
     pub fn settings(&self) -> ReachSettings {
@@ -409,9 +418,12 @@ impl Reach {
     }
 
     /// Every way another device can reach this Ochre now, loopback first, then in the order
-    /// T3 prefers them: the local network, a Tailscale address, Tailscale HTTPS, the tunnel.
+    /// T3 prefers them: the local network, a Tailscale address, Tailscale HTTPS, the tunnel. The
+    /// first two are plain HTTP, which the host answers (so a link may use) only with the owner's
+    /// word.
     pub fn routes(&self) -> Vec<Route> {
         let status = self.status();
+        let plain_http = self.plain_http.load(std::sync::atomic::Ordering::Relaxed);
         let mut out = Vec::new();
         if status.host_port != 0 {
             out.push(Route {
@@ -434,7 +446,7 @@ impl Reach {
                 kind,
                 url: format!("http://{}:{}/", l.ip, status.host_port),
                 https: false,
-                shareable: true,
+                shareable: plain_http,
             };
             if kind == RouteKind::Lan {
                 lan.push(route);

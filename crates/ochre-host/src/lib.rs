@@ -24,7 +24,7 @@ mod throttle;
 mod tickets;
 pub mod web;
 
-pub use auth::pairing_allowed;
+pub use auth::transport_allowed;
 pub use ochre_wire::Scopes;
 pub use session::Session;
 pub use tickets::Tickets;
@@ -81,6 +81,10 @@ fn build(ochre: Ochre, owner_token: Option<Arc<str>>, web: Option<std::path::Pat
         .merge(web::routes())
         .route("/rpc", axum::routing::any(socket::upgrade))
         .layer(axum::middleware::from_fn(web::same_origin))
+        .layer(axum::middleware::from_fn_with_state(
+            host.clone(),
+            auth::transport,
+        ))
         .with_state(host)
 }
 

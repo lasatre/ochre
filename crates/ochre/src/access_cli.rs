@@ -23,7 +23,9 @@ pub enum AuthCmd {
         #[arg(long, conflicts_with = "id")]
         all: bool,
     },
-    /// Allow (`on`) or refuse (`off`, the default) pairing from another machine over plain HTTP.
+    /// Allow (`on`) or refuse (`off`, the default) other machines over plain HTTP, pairing and
+    /// paired sessions alike. Anyone on the network between can then read the traffic and use the
+    /// session; HTTPS (`ochre network tailscale on`, `ochre network tunnel ...`) needs no such leave.
     Insecure { state: Switch },
 }
 
@@ -126,7 +128,7 @@ pub async fn pair(args: PairArgs) -> anyhow::Result<()> {
     }
     if base.contains("127.0.0.1") || base.contains("localhost") {
         println!(
-            "\nThis address only works on this machine. Other devices need a route to it: `ochre network on`, `ochre network tailscale on` or `ochre network tunnel quick`."
+            "\nThis address only works on this machine. Other devices need a route to it: `ochre network tailscale on` or `ochre network tunnel quick`."
         );
     }
     Ok(())
@@ -168,7 +170,7 @@ pub async fn auth(cmd: AuthCmd) -> anyhow::Result<()> {
                 Some(json!({ "allow": allow })),
             )?;
             println!(
-                "Pairing from another machine over plain HTTP is {}.",
+                "Plain HTTP from other machines is {}.",
                 if allow { "allowed" } else { "refused" }
             );
         }

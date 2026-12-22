@@ -190,6 +190,13 @@ pub struct Route {
 }
 
 impl Route {
+    /// Listening for other devices, which are refused until the owner allows plain HTTP.
+    pub fn needs_plain_http(&self) -> bool {
+        !self.shareable && matches!(self.kind, RouteKind::Lan | RouteKind::Tailnet)
+    }
+}
+
+impl Route {
     /// T3's "Reachable at" wording per kind, in English for the CLI.
     pub fn label(&self) -> &'static str {
         match self.kind {

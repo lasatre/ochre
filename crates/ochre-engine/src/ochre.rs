@@ -472,10 +472,13 @@ impl Ochre {
         let config_home = config.home.clone();
         let mcp_port = config.mcp_port;
         let updates = broadcast::channel(4096).0;
+        let access = access::Access::open(&config.home, provider::now_ms());
+        let reach = crate::reach::Reach::open(&config.home, updates.clone());
+        reach.set_plain_http(access.allow_insecure_pairing());
         let ochre = Self {
             inner: Arc::new(Inner {
-                access: access::Access::open(&config.home, provider::now_ms()),
-                reach: crate::reach::Reach::open(&config.home, updates.clone()),
+                access,
+                reach,
                 config,
                 mcp_port: std::sync::atomic::AtomicU16::new(mcp_port),
                 thread_tokens: Default::default(),
@@ -1131,6 +1134,13 @@ impl Ochre {
     /// Pairing links and sessions (`<home>/auth.json`).
     pub fn access(&self) -> &access::Access {
         &self.inner.access
+    }
+
+    /// `ochre auth insecure on|off`: whether other devices may use plain HTTP, which decides what
+    /// the host answers and which routes a link may use.
+    pub fn set_allow_insecure(&self, allow: bool) {
+        self.inner.access.set_allow_insecure_pairing(allow);
+        self.inner.reach.set_plain_http(allow);
     }
 
     /// Network access, Tailscale and the Cloudflare tunnel (`<home>/network.json`).

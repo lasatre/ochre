@@ -156,6 +156,9 @@ pub fn problem_text(p: &NetworkProblem) -> String {
     }
 }
 
+/// The ways to an address another device can use, HTTPS first.
+const TURN_ON: &str = "`ochre network tailscale on` or `ochre network tunnel quick`; on a network you trust, `ochre network on` with `ochre auth insecure on` allows plain HTTP";
+
 fn describe(view: &View) -> String {
     let ReachStatus {
         host_port,
@@ -192,6 +195,8 @@ fn describe(view: &View) -> String {
             r.url,
             if r.shareable {
                 ""
+            } else if r.needs_plain_http() {
+                "  (plain HTTP, refused; see `ochre auth insecure`)"
             } else {
                 "  (this machine only)"
             },
@@ -203,7 +208,7 @@ fn describe(view: &View) -> String {
         );
     }
     if view.default_route().is_none() {
-        out += "  No shareable route yet: turn on `ochre network on`, `ochre network tailscale on` or `ochre network tunnel quick`.\n";
+        out += &format!("  No shareable route yet: turn on {TURN_ON}.\n");
     }
     out.trim_end().to_owned()
 }
@@ -316,7 +321,7 @@ pub fn pairing_base(
                     .iter()
                     .find(|r| r.kind == ochre_engine::reach::RouteKind::Loopback);
                 bail!(
-                    "no address another device can reach is available{}. Turn one on with `ochre network on`, `ochre network tailscale on` or `ochre network tunnel quick`, or pass --url.",
+                    "no address another device can use is available{}. Turn one on with {TURN_ON}, or pass --url.",
                     local.map_or(String::new(), |r| format!(
                         " ({} only works on this machine)",
                         r.url
