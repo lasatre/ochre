@@ -1,0 +1,16 @@
+{"events":[
+{"t":0.2,"type":"tap","key":"THREAD_KEY"},
+{"t":0.8,"type":"tap","key":"composer"},
+{"t":0.9,"type":"type","text":"carry on","every":0.01},
+{"t":1.0,"type":"key","name":"Enter"},
+{"t":6.0,"type":"mark","name":"warning"},
+{"t":6.2,"type":"tap","key":"workspace-folder"},
+{"t":7.2,"type":"mark","name":"folder"},
+{"t":7.4,"type":"key","name":"Escape"},
+{"t":8.0,"type":"tap","key":"workspace-scratch"},
+{"t":9.0,"type":"mark","name":"scratch"},
+{"t":9.2,"type":"tap","key":"move-submit"},
+{"t":12.0,"type":"mark","name":"moved"},
+{"t":12.2,"type":"tap","key":"composer-resume"},
+{"t":16.0,"type":"mark","name":"resumed"}
+]}

@@ -1138,6 +1138,8 @@ enum TimelineRow {
     },
     /// A Stop the agent has not confirmed, with Force stop.
     UnansweredStop,
+    /// The thread's folder is gone, and what can be done about it.
+    WorkspaceMissing(ThreadId),
     /// T3's `html-render` row: a page an agent published with `html_render`, in place of the
     /// tool's own work-log row.
     HtmlRender {
@@ -1161,6 +1163,7 @@ impl TimelineRow {
             Self::ModelSwitch { turn_id, .. } => format!("model-switch-{turn_id}"),
             Self::PendingHandoff { .. } => "pending-handoff".into(),
             Self::UnansweredStop => "unanswered-stop".into(),
+            Self::WorkspaceMissing(_) => "workspace-missing-row".into(),
             Self::HtmlRender { item_id, .. } => format!("html-{item_id}"),
         }
     }
@@ -1225,6 +1228,9 @@ impl TimelineRow {
                 false,
                 kit,
             ),
+            Self::WorkspaceMissing(thread) => {
+                crate::workspace_ui::missing_row(state, thread, kit).unwrap_or_else(el)
+            }
             Self::UnansweredStop => state
                 .extra
                 .stop_watch
@@ -1810,6 +1816,11 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
     }
     if state.unanswered_stop(&thread.summary.thread.id).is_some() {
         rows.push(TimelineRow::UnansweredStop);
+    }
+    if state.missing_workspace(&thread.summary.thread.id).is_some() {
+        rows.push(TimelineRow::WorkspaceMissing(
+            thread.summary.thread.id.clone(),
+        ));
     }
     rows
 }
@@ -4433,7 +4444,11 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         } else {
             t!("Send message")
         })
-        .help(t!("Send message"))
+        .help(if state.workspace_blocks() {
+            t!("Workspace folder missing")
+        } else {
+            t!("Send message")
+        })
         .size(32.0, 32.0)
         .center()
         .radius(16.0)
@@ -4636,6 +4651,12 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
         )),
         None => menu,
     };
+    if crate::workspace_ui::can_move(summary) {
+        menu = menu.item(
+            PopupItem::new("move-workspace", t!("Move to project…"))
+                .enabled(summary.activity == ThreadActivity::Idle),
+        );
+    }
     if state.can_turn_into_project(&summary.thread) {
         menu = menu.item(
             PopupItem::new("turn-into-project", t!("Turn into project"))

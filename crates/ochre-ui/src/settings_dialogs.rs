@@ -65,6 +65,7 @@ pub(crate) struct Extra {
     /// A setting to scroll to once its Settings page shows.
     pub(crate) setting_scroll: Option<String>,
     pub(crate) mcp_use: crate::mcp_use_ui::McpUse,
+    pub(crate) workspace: crate::workspace_ui::WorkspaceUi,
     pub(crate) stop_watch: Option<crate::now_rows::StopWatch>,
 }
 
@@ -74,6 +75,7 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     crate::text_generators_ui::dialogs(state, kit, overlays);
     crate::secrets_ui::dialogs(state, kit, overlays);
     crate::mcp_use_ui::dialog(state, kit, overlays);
+    crate::workspace_ui::dialog(state, kit, overlays);
 }
 
 impl AppState {

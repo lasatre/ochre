@@ -192,6 +192,7 @@ mod welcome_terminal;
 mod work_log;
 mod workflows_ui;
 mod workspace_sync;
+mod workspace_ui;
 
 use anyhow::anyhow;
 use rune::AppSpec;

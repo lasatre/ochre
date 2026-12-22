@@ -473,6 +473,8 @@ pub(crate) struct Browse {
     pub(crate) adding: bool,
     /// Set when the browser picks where to clone this URL rather than a folder to add.
     pub(crate) clone_url: Option<String>,
+    /// Set when the browser picks where a thread works.
+    pub(crate) folder_for: Option<crate::workspace_ui::FolderFor>,
 }
 
 pub(crate) struct AppState {
@@ -1443,6 +1445,7 @@ impl AppState {
         changed |= self.recent_tick();
         changed |= self.setting_scroll_tick(tx);
         changed |= self.stop_watch_tick(tx);
+        changed |= self.workspace_tick();
         let before = self.toasts.len();
         if let Some(at) = self.toast_tick() {
             tx.wake_at(at);
@@ -2965,6 +2968,10 @@ impl AppState {
 
     /// The browser's answer: add the folder, or clone into it when picking a clone destination.
     pub(crate) fn submit_folder(&mut self, path: PathBuf) {
+        if let Some(folder_for) = self.browse.as_ref().and_then(|b| b.folder_for.clone()) {
+            self.use_folder(folder_for, path.to_string_lossy().into_owned());
+            return;
+        }
         match self.browse.as_ref().and_then(|b| b.clone_url.clone()) {
             Some(url) => self.clone_into(url, path),
             None => self.add_project_at(path),
@@ -3740,6 +3747,9 @@ impl AppState {
                 false,
                 ochre_wire::source_control::Cta::None,
             );
+            return;
+        }
+        if self.workspace_blocks() {
             return;
         }
         // T3: Send while dictating finishes the dictation first, then sends.
@@ -5907,10 +5917,11 @@ impl AppState {
         let Some(thread) = self.view() else {
             return false;
         };
-        if self.is_running() || !self.cs().edit.text.trim().is_empty() {
+        if self.is_running() || !self.cs().edit.text.trim().is_empty() || self.workspace_blocks() {
             return false;
         }
         thread.turns.iter().any(|t| t.waiting && t.held)
+            || self.message_waits_for_folder()
             || thread
                 .turns
                 .iter()
@@ -5923,9 +5934,10 @@ impl AppState {
         let Some(thread_id) = self.subject_id() else {
             return;
         };
-        let held = self
-            .view()
-            .is_some_and(|t| t.turns.iter().any(|t| t.waiting && t.held));
+        let held = self.message_waits_for_folder()
+            || self
+                .view()
+                .is_some_and(|t| t.turns.iter().any(|t| t.waiting && t.held));
         let client = self.client.clone();
         self.spawn_unit(async move {
             if held {
@@ -5942,6 +5954,9 @@ impl AppState {
     }
 
     pub(crate) fn send_queued_now(&mut self, turn_id: TurnId) {
+        if self.workspace_blocks() {
+            return;
+        }
         let client = self.client.clone();
         self.spawn_unit(async move {
             client
@@ -6218,6 +6233,7 @@ impl AppState {
                 || !self.cs().pending.is_empty()
                 || self.voice_freezes(&self.subject_pane()))
             && self.has_subject()
+            && !self.workspace_blocks()
     }
 }
 
@@ -6296,6 +6312,7 @@ impl AppState {
             Some("fork") => self.fork_thread(thread_id),
             Some("tools") => self.thread_tools = Some(thread_id),
             Some("turn-into-project") => self.turn_into_project(thread_id),
+            Some("move-workspace") => self.open_move_dialog(thread_id, None, tx),
             Some("retitle") => {
                 self.regenerate_titles(vec![thread_id]);
             }

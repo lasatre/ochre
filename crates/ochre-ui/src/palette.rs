@@ -1405,9 +1405,14 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
     let typed = folders::target(&state.host_fs, &state.palette_query.text);
     let exists = typed.as_ref().is_some_and(|p| state.host_fs.is_dir(p));
     let cloning = browse.clone_url.is_some();
+    let picking = browse.folder_for.is_some();
     let input = TextArea::new(&state.palette_query)
         .label(jsx!("Folder path"))
-        .placeholder(t!("Enter path (e.g. ~/projects/my-app)"))
+        .placeholder(if picking {
+            t!("Choose a workspace folder")
+        } else {
+            t!("Enter path (e.g. ~/projects/my-app)")
+        })
         .plain()
         .width(None)
         .auto_grow(1, 1)
@@ -1445,6 +1450,7 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
         .build(kit)
         .key("palette-input");
     let label = match (cloning, exists || typed.is_none()) {
+        _ if picking => t!("Use folder"),
         (true, _) => t!("Clone here"),
         (false, true) => t!("Add"),
         (false, false) => t!("Create & Add"),
@@ -1506,6 +1512,8 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
             t!("Loading...")
         } else if folders::split(&state.palette_query.text).1.is_empty() {
             t!("No folders here.")
+        } else if picking {
+            t!("This folder does not exist.")
         } else if cloning {
             t!("Press Enter to clone into this new folder.")
         } else {
@@ -1558,7 +1566,9 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
 
     panel_frame(
         kit,
-        &if cloning {
+        &if picking {
+            t!("Choose folder")
+        } else if cloning {
             t!("Clone")
         } else {
             t!("Add project")
@@ -1569,8 +1579,22 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
             kit,
             &[
                 ("Tab", t!("Complete")),
-                ("Enter", t!("Open or add")),
-                ("Ctrl+Enter", t!("Add highlighted")),
+                (
+                    "Enter",
+                    if picking {
+                        t!("Open", context = "verb, opens a file")
+                    } else {
+                        t!("Open or add")
+                    },
+                ),
+                (
+                    "Ctrl+Enter",
+                    if picking {
+                        t!("Use folder")
+                    } else {
+                        t!("Add highlighted")
+                    },
+                ),
             ],
             // The system's folder dialog shows this machine's folders, not a remote host's.
             state
