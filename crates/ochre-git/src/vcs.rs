@@ -670,9 +670,20 @@ fn push_remote(cwd: &Path, branch: &str) -> Result<Option<String>> {
 /// Pushes the current branch (T3's `pushCurrentBranch`): `HEAD` to the same-named branch, or
 /// the upstream's, on the push remote; never forced. A branch without an upstream gets one.
 pub fn push(cwd: &Path) -> Result<PushOutcome> {
+    push_branch(cwd, None)
+}
+
+/// [`push`], refused when the checkout is no longer on `expected`.
+pub fn push_branch(cwd: &Path, expected: Option<&str>) -> Result<PushOutcome> {
     let Some(branch) = current_branch(cwd)? else {
         return Err(VcsError("Cannot push from detached HEAD.".into()));
     };
+    if let Some(expected) = expected.filter(|e| *e != branch) {
+        return Err(VcsError(format!(
+            "{expected} is no longer checked out at {}. Nothing was pushed.",
+            cwd.display()
+        )));
+    }
     let Some(remote) = push_remote(cwd, &branch)? else {
         return Err(VcsError(
             "Cannot push because no git remote is configured for this repository.".into(),
@@ -684,7 +695,11 @@ pub fn push(cwd: &Path) -> Result<PushOutcome> {
     let has_upstream = upstream_remote.is_some() && upstream_branch.is_some();
     if has_upstream {
         let status = local_status(cwd)?;
-        if status.ahead == 0 && status.behind == 0 && status.upstream.is_some() {
+        if status.ref_name.as_ref() == Some(&branch)
+            && status.ahead == 0
+            && status.behind == 0
+            && status.upstream.is_some()
+        {
             return Ok(PushOutcome::UpToDate { branch });
         }
     }
@@ -692,7 +707,8 @@ pub fn push(cwd: &Path) -> Result<PushOutcome> {
         (Some(r), Some(b)) if *r == remote => b.clone(),
         _ => branch.clone(),
     };
-    let refspec = format!("HEAD:refs/heads/{target}");
+    // By its own ref: a checkout that moves meanwhile cannot send another branch's commits.
+    let refspec = format!("refs/heads/{branch}:refs/heads/{target}");
     let args = ["push", "--", remote.as_str(), refspec.as_str()].map(String::from);
     let out = run_traced(
         cwd,
@@ -730,6 +746,47 @@ pub fn push(cwd: &Path) -> Result<PushOutcome> {
         upstream_branch: target,
         set_upstream,
     })
+}
+
+/// Whether the remote has the branch at its local commit, asked of the remote itself (T3's
+/// `verifyPublishedPrHead`).
+pub fn check_published(cwd: &Path, branch: &str) -> Result<()> {
+    let not_pushed =
+        || VcsError("Current branch has not been pushed. Push before creating a PR.".into());
+    let remote = push_remote(cwd, branch)?.ok_or_else(not_pushed)?;
+    let upstream = config(cwd, &format!("branch.{branch}.remote"))?.filter(|r| *r == remote);
+    let target = match upstream {
+        Some(_) => config(cwd, &format!("branch.{branch}.merge"))?,
+        None => None,
+    }
+    .unwrap_or_else(|| format!("refs/heads/{branch}"));
+    let local = run(cwd, &["rev-parse", &format!("refs/heads/{branch}")])?;
+    let out = git(
+        cwd,
+        &os_args(&["ls-remote", "--refs", "--", &remote, &target]),
+        &[("GIT_TERMINAL_PROMPT", OsString::from("0"))],
+        None,
+        true,
+    )?;
+    if out.code != 0 {
+        return Err(VcsError(
+            "Could not verify the remote branch for the pull request.".into(),
+        ));
+    }
+    // Git also lists refs that only end in the same name.
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    match text
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .find(|(_, name)| *name == target)
+    {
+        Some((sha, _)) if sha == local => Ok(()),
+        Some(_) => Err(VcsError(
+            "The remote branch points to a different commit. Push before opening the pull request."
+                .into(),
+        )),
+        None => Err(not_pushed()),
+    }
 }
 
 /// One lock per checkout, so a manual pull and an automatic one never run together (T3 #52950).

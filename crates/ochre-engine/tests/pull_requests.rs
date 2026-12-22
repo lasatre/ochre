@@ -1033,3 +1033,124 @@ async fn linking_a_linked_pull_request_again_reads_its_state() {
     assert_eq!(links[0].state.as_deref(), Some("merged"));
     assert_eq!(links[0].title.as_deref(), Some("Renamed"));
 }
+
+/// A clone that fetches only `main` never gets a remote-tracking ref for the branch it pushed.
+#[tokio::test]
+async fn a_single_branch_clone_opens_its_pull_request() {
+    use ochre_engine::source_control::{StackedAction, StackedRequest};
+    let e = env().await;
+    git(
+        &e.repo,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/main:refs/remotes/origin/main",
+        ],
+    );
+    let act = |action| {
+        e.ochre.run_git_action(
+            e.repo.clone(),
+            None,
+            action,
+            StackedRequest::default(),
+            |_| {},
+        )
+    };
+    let done = act(StackedAction::CreatePr).await.expect("opened");
+    assert_eq!(done.pr.map(|p| p.number), Some(1));
+
+    let tracking = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "-q", "refs/remotes/origin/feat"])
+        .current_dir(&e.repo)
+        .output()
+        .unwrap();
+    assert!(!tracking.status.success(), "no tracking ref was made");
+}
+
+/// Another client switches the checkout while Git pushes.
+#[tokio::test]
+async fn a_checkout_that_moves_during_the_push_does_not_open_the_other_branchs_request() {
+    use ochre_engine::source_control::{StackedAction, StackedRequest};
+    let e = env().await;
+    git(&e.repo, &["branch", "other"]);
+    e.set_state(json!({ "pulls": [{
+        "number": 7, "title": "Other work", "html_url": "https://github.com/o/r/pull/7",
+        "state": "open", "draft": false, "merged_at": null,
+        "head": { "ref": "other", "sha": "abc123" }, "base": { "ref": "main" },
+    }] }));
+    std::fs::write(
+        e.repo.join(".git/hooks/pre-push"),
+        "#!/bin/sh\ngit switch --quiet other\n",
+    )
+    .unwrap();
+    let err = e
+        .ochre
+        .run_git_action(
+            e.repo.clone(),
+            None,
+            StackedAction::CreatePr,
+            StackedRequest::default(),
+            |_| {},
+        )
+        .await
+        .map(|r| r.pr.map(|p| p.number))
+        .unwrap_err();
+    assert!(
+        err.message.contains("feat is no longer checked out"),
+        "{}",
+        err.message
+    );
+}
+
+/// Another client switches the checkout just before a step runs.
+#[tokio::test]
+async fn a_commit_or_push_stops_when_the_checkout_moved() {
+    use ochre_engine::source_control::{ActionProgress, StackedAction, StackedRequest};
+    let e = env().await;
+    git(&e.repo, &["branch", "other"]);
+    let rev = |name: &str| {
+        let out = std::process::Command::new("git")
+            .args(["rev-parse", name])
+            .current_dir(&e.repo)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let before = (rev("feat"), rev("other"));
+    std::fs::write(e.repo.join("more.txt"), "x\n").unwrap();
+    for (action, step, outcome) in [
+        (
+            StackedAction::Commit,
+            "Committing...",
+            "Nothing was committed.",
+        ),
+        (StackedAction::Push, "Pushing...", "Nothing was pushed."),
+    ] {
+        git(&e.repo, &["switch", "-q", "feat"]);
+        let repo = e.repo.clone();
+        let err = e
+            .ochre
+            .run_git_action(
+                e.repo.clone(),
+                None,
+                action,
+                StackedRequest::default(),
+                move |p| {
+                    if matches!(&p, ActionProgress::Phase { label, .. } if label == step) {
+                        git(&repo, &["switch", "-q", "other"]);
+                    }
+                },
+            )
+            .await
+            .map(|r| r.title)
+            .unwrap_err();
+        assert!(err.message.contains(outcome), "{}", err.message);
+    }
+    assert_eq!((rev("feat"), rev("other")), before);
+    let sent = std::process::Command::new("git")
+        .args(["ls-remote", "origin"])
+        .current_dir(&e.repo)
+        .output()
+        .unwrap();
+    assert!(sent.stdout.is_empty(), "nothing reached the remote");
+}

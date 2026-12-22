@@ -1,0 +1,76 @@
+//! What a pull request is made of: the repository's template, and a push of the branch that was
+//! checked out when it started.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use ochre_git::vcs;
+
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(cwd)
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn repo(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::TempDir::new().expect("temp");
+    let p = dir.path();
+    git(p, &["init", "-q", "-b", "main"]);
+    git(p, &["config", "user.email", "o@example.com"]);
+    git(p, &["config", "user.name", "O"]);
+    fs::write(p.join("a.txt"), "a").expect("write");
+    for (path, text) in files {
+        let path = p.join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(path, text).expect("write");
+    }
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-q", "-m", "one"]);
+    dir
+}
+
+/// Git asks an fsmonitor hook while it reads the status, which is when this checkout moves.
+#[test]
+fn a_push_sends_the_branch_it_started_on() {
+    let r = repo(&[]);
+    let p = r.path();
+    let bare = tempfile::TempDir::new().expect("temp");
+    git(bare.path(), &["init", "-q", "--bare"]);
+    git(
+        p,
+        &[
+            "remote",
+            "add",
+            "origin",
+            bare.path().to_str().expect("path"),
+        ],
+    );
+    git(p, &["branch", "other"]);
+    git(p, &["checkout", "-q", "-b", "feature"]);
+    vcs::push(p).expect("first push");
+    git(p, &["commit", "-q", "--allow-empty", "-m", "feature work"]);
+    let feature = git(p, &["rev-parse", "feature"]);
+    let hook = p.join(".git/hooks/moves");
+    fs::write(
+        &hook,
+        "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/other\nprintf '/\\0'\n",
+    )
+    .expect("hook");
+    git(p, &["config", "core.fsmonitor", ".git/hooks/moves"]);
+    let pushed = vcs::push(p);
+    assert_eq!(git(p, &["symbolic-ref", "--short", "HEAD"]), "other");
+    let on_remote = git(bare.path(), &["rev-parse", "feature"]);
+    match pushed {
+        Ok(_) => assert_eq!(on_remote, feature),
+        Err(e) => panic!("{e}"),
+    }
+}

@@ -66,6 +66,13 @@ pub(crate) fn no_forge_reason(cwd: &Path) -> String {
     }
 }
 
+fn moved(branch: &str, cwd: &Path, outcome: &str) -> String {
+    format!(
+        "{branch} is no longer checked out at {}. {outcome}",
+        cwd.display()
+    )
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(f).await.expect("blocking task")
 }
@@ -767,6 +774,9 @@ impl Ochre {
             }
             result.created_branch = Some(created);
         }
+        // Writing a message and pushing take a while, and another client may switch the checkout
+        // meanwhile: every step works on the branch the action started on.
+        let on_branch = result.created_branch.clone().or_else(|| branch.clone());
         let with_branch = |mut e: ActionError, r: &ActionResult| {
             e.created_branch = r.created_branch.clone();
             e
@@ -790,7 +800,13 @@ impl Ochre {
                 body.clone(),
             );
             let progress_hook = progress.clone();
+            let expected = on_branch.clone();
             let outcome = blocking(move || {
+                if let Some(expected) = &expected
+                    && vcs::current_branch(&c)?.as_ref() != Some(expected)
+                {
+                    return Err(VcsError(moved(expected, &c, "Nothing was committed.")));
+                }
                 vcs::commit(&c, &s, &b, files.as_deref(), &mut |e| match e {
                     CommitEvent::HookStarted(h) => {
                         progress_hook(ActionProgress::Phase {
@@ -817,8 +833,8 @@ impl Ochre {
 
         if wants_push {
             phase(Phase::Push, "Pushing...");
-            let c = cwd.clone();
-            let pushed = blocking(move || vcs::push(&c))
+            let (c, expected) = (cwd.clone(), on_branch.clone());
+            let pushed = blocking(move || vcs::push_branch(&c, expected.as_deref()))
                 .await
                 .map_err(|e| with_branch(fail(Some(Phase::Push), e.0), &result))?;
             match pushed {
@@ -844,6 +860,7 @@ impl Ochre {
                     &policy,
                     follow_templates,
                     &|l: &str| phase(Phase::Pr, l),
+                    on_branch.as_deref(),
                 )
                 .await
                 .map_err(|e| with_branch(fail(Some(Phase::Pr), e), &result))?;
@@ -866,6 +883,7 @@ impl Ochre {
     }
 
     /// T3's PR step: an open pull request from the branch, or a new one with generated text.
+    #[allow(clippy::too_many_arguments)]
     async fn open_pr_step(
         &self,
         env: &ForgeEnv,
@@ -874,6 +892,7 @@ impl Ochre {
         policy: &Policy,
         follow_templates: bool,
         phase: &(dyn Fn(&str) + Send + Sync),
+        expected: Option<&str>,
     ) -> Result<(PullRequest, &'static str), String> {
         let (e, c) = (env.clone(), cwd.to_owned());
         let target = match blocking(move || e.target(&c)).await {
@@ -893,14 +912,21 @@ impl Ochre {
             .ref_name
             .clone()
             .ok_or("Cannot create a pull request from detached HEAD.")?;
+        if let Some(expected) = expected.filter(|e| *e != branch) {
+            return Err(moved(expected, cwd, "No pull request was created."));
+        }
         let (c, b, e) = (cwd.to_owned(), branch.clone(), env.clone());
         if let Some(existing) = blocking(move || lookup_pr(&e, &c, &b, true)).await? {
             return Ok((existing, "opened_existing"));
         }
         if local.upstream.is_none() {
-            return Err("Current branch has not been pushed. Push before creating a PR.".into());
-        }
-        if local.ahead > 0 {
+            // A clone that fetches only some branches has no upstream to read for one it pushed,
+            // so the remote says whether the branch is there.
+            let (c, b) = (cwd.to_owned(), branch.clone());
+            blocking(move || vcs::check_published(&c, &b))
+                .await
+                .map_err(|e| e.0)?;
+        } else if local.ahead > 0 {
             return Err(format!(
                 "The branch has {} unpushed commit{}. Push before opening the PR.",
                 local.ahead,
