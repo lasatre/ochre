@@ -502,6 +502,8 @@ case "$target" in
     for mark in $(marks_of network-access | grep -v "^link$"); do
       fresh_copy "$home8" "$run/home8x"
       rm -f "$run"/bin/ochre-fake-{tailscale,cloudflared}.{state.json,calls.log}
+      # As after `ochre auth insecure on`: the addresses are plain HTTP, and a link may use them.
+      echo '{"allow_insecure_pairing":true}' > "$run/home8x/auth.json"
       OCHRE_TAILSCALE_BIN="$(fake tailscale)" OCHRE_CLOUDFLARED_BIN="$(fake cloudflared)" OCHRE_REACH_TRUST_ROUTES=1 \
         OCHRE_REACH_ADDRESSES=127.0.0.2,127.0.0.3 run_script "$here/network-access.json" "$run/home8x" "$project8" "$thread8" "$mark"
     done ;;

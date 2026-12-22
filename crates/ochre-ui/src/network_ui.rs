@@ -188,47 +188,42 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
             .color(kit.c.danger.fg)
             .wrap()
     } else if settings.network_access {
-        match shown {
-            Some(route) => {
-                let hidden = endpoints.len().saturating_sub(1);
-                let mut line = row().gap(8.0).center_y().child(
-                    text(t!(
-                        "Reachable at {url}",
-                        url = route.url.trim_end_matches('/').to_owned()
-                    ))
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted)
-                    .truncate(),
-                );
-                if hidden > 0 {
-                    line = line.child(
-                        Button::new(if ui.expanded {
-                            t!("Hide")
-                        } else {
-                            format!("+{hidden}")
-                        })
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(ControlSize::Small)
-                        .on_press(|state: &mut AppState| state.network_toggle_list())
-                        .build(kit)
-                        .key("network-list-toggle"),
-                    );
-                }
-                line
-            }
-            None if endpoints.iter().any(|r| r.needs_plain_http()) => muted(
+        // Refused until the owner allows plain HTTP: the hint says how, and the list stays in reach.
+        let refused = shown.is_none() && endpoints.iter().any(|r| r.needs_plain_http());
+        let hidden = endpoints.len() - usize::from(shown.is_some());
+        let line = match shown {
+            Some(route) => text(t!(
+                "Reachable at {url}",
+                url = route.url.trim_end_matches('/').to_owned()
+            ))
+            .font(kit.ty.small)
+            .color(kit.c.text_muted)
+            .truncate(),
+            None if refused => muted(
                 kit,
                 t!(
                     "Other devices need HTTPS: turn on Tailscale HTTPS or a Cloudflare tunnel. On a network you trust, {command} allows plain HTTP.",
                     command = "ochre auth insecure on".to_owned()
                 ),
-            ),
-            None => row().child(
-                text(t!("Exposed on all interfaces."))
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted),
-            ),
-        }
+            )
+            .shrink(),
+            None => text(t!("Exposed on all interfaces."))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        };
+        let toggle = ((shown.is_some() || refused) && hidden > 0).then(|| {
+            Button::new(if ui.expanded {
+                t!("Hide")
+            } else {
+                format!("+{hidden}")
+            })
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .on_press(|state: &mut AppState| state.network_toggle_list())
+            .build(kit)
+            .key("network-list-toggle")
+        });
+        row().gap(8.0).center_y().child(line).children(toggle)
     } else {
         muted(kit, t!("Limited to this machine."))
     };
