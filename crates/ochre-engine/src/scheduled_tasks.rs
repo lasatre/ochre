@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use chrono::{Datelike, TimeZone};
@@ -50,14 +51,12 @@ pub(crate) struct Tasks {
     list: Mutex<Option<Vec<ScheduledTask>>>,
     /// Runs in flight, so a trigger never overlaps one (T3's `activeRuns`).
     active: Mutex<HashSet<String>>,
+    /// Milliseconds the scheduler's clock is ahead of the wall clock; tests move it.
+    skew: std::sync::atomic::AtomicI64,
 }
 
 fn invalid(m: &str) -> OchreError {
     CommandError::Invalid(m.into()).into()
-}
-
-fn now_ms() -> Millis {
-    crate::provider::now_ms()
 }
 
 /// T3's `nextScheduledRunAt`: the first run after `from`; none for a paused task, a webhook
@@ -70,6 +69,16 @@ pub fn next_run(schedule: &Schedule, enabled: bool, from: Millis) -> Option<Mill
 /// slot's cadence, so a late tick or a slow dispatch does not push every later run back; slots
 /// that already passed are skipped (T3 #57025).
 pub fn next_run_due(
+    schedule: &Schedule,
+    enabled: bool,
+    from: Millis,
+    interval_due_at: Option<Millis>,
+) -> Option<Millis> {
+    next_run_in(&chrono::Local, schedule, enabled, from, interval_due_at)
+}
+
+fn next_run_in<Tz: TimeZone>(
+    zone: &Tz,
     schedule: &Schedule,
     enabled: bool,
     from: Millis,
@@ -98,17 +107,16 @@ pub fn next_run_due(
             weekdays,
         } => {
             let (h, m) = parse_time_of_day(time_of_day)?;
-            let base = chrono::Local.timestamp_millis_opt(from).single()?;
+            let base = zone.timestamp_millis_opt(from).single()?;
             (0..=7).find_map(|ahead| {
                 let day = base.date_naive() + chrono::Days::new(ahead);
                 let wall = day.and_hms_opt(h, m, 0)?;
-                let at = chrono::Local
+                let at = zone
                     .from_local_datetime(&wall)
                     .earliest()
                     // A wall time the clock skips (spring forward) runs an hour late.
                     .or_else(|| {
-                        chrono::Local
-                            .from_local_datetime(&(wall + chrono::Duration::hours(1)))
+                        zone.from_local_datetime(&(wall + chrono::Duration::hours(1)))
                             .earliest()
                     })?;
                 let weekday = day.weekday().num_days_from_sunday() as u8;
@@ -141,6 +149,21 @@ fn next_after_run(
         (_, None) => now,
     };
     next_run_due(&task.schedule, task.enabled, from, interval_due_at)
+}
+
+/// The next run once a run was sent. `task` is as the run read it, `saved` as it is now: an edit
+/// may have moved it meanwhile.
+fn next_after_dispatch(
+    task: &ScheduledTask,
+    saved: &ScheduledTask,
+    scheduled: bool,
+    started: Millis,
+    done: Millis,
+) -> Option<Millis> {
+    // Run now starts an interval afresh, unless an edit saved a new slot meanwhile.
+    let keep = scheduled || saved.schedule != task.schedule;
+    let slot = keep.then_some(saved.next_run_at).flatten();
+    next_after_run(saved, Some(started), done, slot)
 }
 
 /// The fixed-time slot that `now` is no more than the grace period past, if any. A server back
@@ -205,9 +228,15 @@ pub fn recovered_next_run(
             None
         };
     let retry = retry_at.is_some() && !dispatched;
-    // A dispatched run that was due when it started keeps the cadence of its slot.
-    let keeps_cadence =
-        dispatched && matches!((started, scheduled_next), (Some(s), Some(d)) if d <= s);
+    // A dispatched run that was due when it started keeps the cadence of its slot, and an edit
+    // during the run (which alone moves `updated_at`) the slot it saved.
+    let keeps_cadence = match (started, scheduled_next) {
+        (Some(started), Some(due)) if due <= started => dispatched,
+        (Some(started), Some(_)) => {
+            matches!(task.schedule, Schedule::Interval { .. }) && task.updated_at > started
+        }
+        _ => false,
+    };
     let next = match retry_at {
         Some(at) if retry => Some(at),
         _ if keeps_cadence => next_after_run(task, started, now, task.next_run_at),
@@ -250,6 +279,16 @@ fn validate(schedule: &Schedule, enabled: bool, now: Millis) -> Result<(), Ochre
 }
 
 impl Ochre {
+    fn task_now(&self) -> Millis {
+        crate::provider::now_ms() + self.inner.tasks.skew.load(Ordering::SeqCst)
+    }
+
+    /// Moves the scheduler's clock by `ms`, for tests.
+    #[doc(hidden)]
+    pub fn skew_task_clock(&self, ms: Millis) {
+        self.inner.tasks.skew.fetch_add(ms, Ordering::SeqCst);
+    }
+
     fn tasks_path(&self) -> std::path::PathBuf {
         self.inner.config.home.join("scheduled-tasks.json")
     }
@@ -342,7 +381,7 @@ impl Ochre {
     /// Creates or changes a task (T3's `scheduledTasks.upsert`): only given fields change; the
     /// next run moves only when the schedule or the switch did.
     pub fn upsert_scheduled_task(&self, input: TaskInput) -> Result<ScheduledTask, OchreError> {
-        let now = now_ms();
+        let now = self.task_now();
         let existing = input.id.as_deref().and_then(|id| self.scheduled_task(id));
         if input.id.is_some() && existing.is_none() && input.prompt.is_none() {
             return Err(CommandError::NotFound(format!(
@@ -637,7 +676,7 @@ impl Ochre {
         task: &ScheduledTask,
         trigger: Trigger,
     ) -> Result<Option<ThreadId>, OchreError> {
-        let started = now_ms();
+        let started = self.task_now();
         let scheduled = matches!(trigger, Trigger::Scheduled { .. });
         // The clock can step back after the tick picked a later slot for a missed one.
         if let Trigger::Scheduled { slot: Some(slot) } = trigger
@@ -689,7 +728,7 @@ impl Ochre {
                 // A clock step back during the gate must not offer the skipped slot again.
                 self.reschedule_skipped(
                     task,
-                    started.max(now_ms()),
+                    started.max(self.task_now()),
                     "gate script did not pass",
                     error,
                 );
@@ -708,8 +747,6 @@ impl Ochre {
             Trigger::Webhook { prompt, .. } => prompt.clone(),
             _ => task.prompt.clone(),
         };
-        // The slot this scheduled run answers for: the cadence of an interval counts from it.
-        let due = scheduled.then_some(task.next_run_at).flatten();
         self.update_task(&task.id, |t| {
             t.last_run_at = Some(started);
             t.last_run_status = RunStatus::Running;
@@ -719,26 +756,18 @@ impl Ochre {
             t.pending_turn = None;
         });
         let ran = self.dispatch_run(task, &prompt).await;
-        let done = now_ms();
+        let done = self.task_now();
         self.update_task(&task.id, |t| {
             t.run_count += 1;
             // Intervals and times count from the end of the run, a `once` from its start;
             // never from before the start (a clock that stepped back mid-run).
-            t.next_run_at = next_after_run(
-                t,
-                Some(started),
-                done,
-                due.filter(|_| t.next_run_at == task.next_run_at),
-            );
+            t.next_run_at = next_after_dispatch(task, t, scheduled, started, done);
             match &ran {
                 Ok(sent) => {
                     t.last_run_status = RunStatus::Succeeded;
                     t.last_run_in_progress = sent.turn.is_some();
                     t.last_run_queued = sent.queued;
                     t.pending_turn = sent.turn.as_ref().map(ToString::to_string);
-                    if t.thread_mode != ThreadMode::NewThread && t.thread_id.is_none() {
-                        t.thread_id = Some(sent.thread.clone());
-                    }
                 }
                 Err(e) => {
                     t.last_run_status = RunStatus::Failed;
@@ -776,7 +805,7 @@ impl Ochre {
                         thread_id: thread.clone(),
                         turn_id: turn.clone(),
                         kind: ochre_core::ItemKind::NewSession,
-                        created_at: now_ms(),
+                        created_at: crate::provider::now_ms(),
                     },
                 })
                 .await?;
@@ -845,12 +874,26 @@ impl Ochre {
                 worktree,
             )
             .await?;
+        // Bound before the message goes out: a restart now must not open a second thread.
+        self.bind_first_run(task, &thread);
         let turn = self.send_as(&thread, prompt, marker).await?;
         Ok(Sent {
             thread,
             turn: Some(turn),
             queued: false,
         })
+    }
+
+    /// The thread a task's first run made is the one its later runs post in.
+    fn bind_first_run(&self, task: &ScheduledTask, thread: &ThreadId) {
+        self.update_task(&task.id, |t| {
+            if t.thread_mode != ThreadMode::NewThread
+                && t.thread_id.is_none()
+                && t.project_id == task.project_id
+            {
+                t.thread_id = Some(thread.clone());
+            }
+        });
     }
 
     /// T3's `unattendedSteerAllowed`: whether a scheduled task's automatic send may join the
@@ -932,8 +975,9 @@ impl Ochre {
     /// Runs what is due (T3's `runDueTasks`): each in a task of its own, so a dispatch or a gate
     /// script that hangs stops no other task. A fixed-time run late by over 10 minutes moves to
     /// the slot the server is back on time for, if any, else to the next.
-    async fn run_due_tasks(&self) {
-        let now = now_ms();
+    #[doc(hidden)]
+    pub async fn run_due_tasks(&self) {
+        let now = self.task_now();
         let mut due: Vec<ScheduledTask> = self.with_tasks(|list| {
             list.iter()
                 .filter(|t| t.enabled && t.last_run_status != RunStatus::Running)
@@ -1005,6 +1049,11 @@ impl Ochre {
                             t.last_run_in_progress = running.is_some();
                             t.pending_turn = running.clone();
                             t.last_run_queued = false;
+                            if running.is_some()
+                                && t.last_run_error.as_deref() == Some(HELD_OCCURRENCE_ERROR)
+                            {
+                                t.last_run_error = None;
+                            }
                             changed = true;
                         }
                         if changed {
@@ -1025,6 +1074,19 @@ impl Ochre {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The held occurrence was sent after all.
+    fn clear_held_warning(&self, id: &str) {
+        if self
+            .scheduled_task(id)
+            .is_some_and(|t| t.last_run_error.as_deref() == Some(HELD_OCCURRENCE_ERROR))
+        {
+            self.update_task(id, |t| {
+                t.last_run_status = RunStatus::Succeeded;
+                t.last_run_error = None;
+            });
         }
     }
 
@@ -1056,7 +1118,7 @@ impl Ochre {
                 None if matches!(task.schedule, Schedule::Once { .. }) => {
                     let _ = self.delete_scheduled_task(&id);
                 }
-                None => {}
+                None => self.clear_held_warning(&id),
                 Some(error) => self.update_task(&id, |t| {
                     t.last_run_status = RunStatus::Failed;
                     t.last_run_error = Some(error);
@@ -1099,7 +1161,7 @@ impl Ochre {
                 && t.shelf.settled_at.is_none()
                 && t.shelf.pin.is_none()
                 && !t.shelf.never_auto_settle
-                && !t.shelf.sleeping(now_ms())
+                && !t.shelf.sleeping(self.task_now())
                 && s.pending_requests(Some(&t.id)).next().is_none()
                 && !s.turns_of(&t.id).any(|x| x.status.is_open())
                 && !t.pull_requests.iter().any(|l| l.watch.is_some())
@@ -1115,7 +1177,7 @@ impl Ochre {
 
     /// The tick and the follower. A run a restart cut short is put right at start.
     pub(crate) fn start_scheduled_tasks(&self) {
-        let now = now_ms();
+        let now = self.task_now();
         let stuck: Vec<ScheduledTask> = self.with_tasks(|list| {
             list.iter()
                 .filter(|t| t.last_run_status == RunStatus::Running)
@@ -1124,12 +1186,21 @@ impl Ochre {
         });
         for task in stuck {
             // The run's message went out if a turn was marked with the task since it began.
-            let dispatched = self.read(|s| {
-                s.turns.values().any(|t| {
-                    t.scheduled_task_id.as_deref() == Some(task.id.as_str())
-                        && task.last_run_at.is_none_or(|at| t.created_at >= at)
-                })
+            let thread = self.read(|s| {
+                s.turns
+                    .values()
+                    .find(|t| {
+                        t.scheduled_task_id.as_deref() == Some(task.id.as_str())
+                            && task.last_run_at.is_none_or(|at| t.created_at >= at)
+                    })
+                    .map(|t| t.thread_id.clone())
             });
+            let dispatched = thread.is_some();
+            // An edit during the run may have unbound the thread.
+            let edited = task.last_run_at.is_some_and(|at| task.updated_at > at);
+            if let Some(thread) = thread.filter(|_| !edited) {
+                self.bind_first_run(&task, &thread);
+            }
             let (next, retry) = recovered_next_run(&task, now, dispatched);
             self.update_task(&task.id, |t| {
                 t.last_run_status = RunStatus::Failed;
@@ -1494,6 +1565,135 @@ mod tests {
         t.next_run_at = next_run(&schedule, true, slot);
         let (next, _) = recovered_next_run(&t, slot + 120_000, false);
         assert_eq!(next, t.next_run_at);
+    }
+
+    #[test]
+    fn an_interval_edited_during_a_run_keeps_its_new_slot() {
+        let started = 5_000_000;
+        let done = started + 20_000;
+        let mut before = task(Schedule::Interval { every_ms: 600_000 });
+        before.next_run_at = Some(started - 1_000);
+        let mut saved = before.clone();
+        saved.last_run_at = Some(started);
+        // Untouched: a scheduled run keeps the cadence of its slot, Run now starts a new one.
+        assert_eq!(
+            next_after_dispatch(&before, &saved, true, started, done),
+            Some(started - 1_000 + 600_000)
+        );
+        assert_eq!(
+            next_after_dispatch(&before, &saved, false, started, done),
+            Some(done + 600_000)
+        );
+        // Edited meanwhile, which already gave it a next run: that one stays.
+        saved.schedule = Schedule::Interval {
+            every_ms: 1_800_000,
+        };
+        saved.next_run_at = Some(started + 5_000 + 1_800_000);
+        saved.updated_at = started + 5_000;
+        for scheduled in [true, false] {
+            assert_eq!(
+                next_after_dispatch(&before, &saved, scheduled, started, done),
+                saved.next_run_at
+            );
+        }
+        // The same when a restart cut the run short.
+        saved.last_run_status = RunStatus::Running;
+        for dispatched in [true, false] {
+            assert_eq!(
+                recovered_next_run(&saved, started + 60_000, dispatched),
+                (saved.next_run_at, false)
+            );
+        }
+    }
+
+    /// New York's clock in 2026: 5 hours behind, 4 from 8 March 07:00Z to 1 November 06:00Z.
+    #[derive(Clone, Copy)]
+    struct NewYork;
+
+    impl NewYork {
+        fn at(utc: &chrono::NaiveDateTime) -> chrono::FixedOffset {
+            let edge = |m, d, h| {
+                chrono::NaiveDate::from_ymd_opt(2026, m, d)
+                    .and_then(|day| day.and_hms_opt(h, 0, 0))
+                    .unwrap()
+            };
+            let summer = *utc >= edge(3, 8, 7) && *utc < edge(11, 1, 6);
+            chrono::FixedOffset::west_opt(if summer { 4 } else { 5 } * 3600).unwrap()
+        }
+    }
+
+    impl TimeZone for NewYork {
+        type Offset = chrono::FixedOffset;
+        fn from_offset(_: &chrono::FixedOffset) -> Self {
+            NewYork
+        }
+        fn offset_from_local_date(
+            &self,
+            _: &chrono::NaiveDate,
+        ) -> chrono::MappedLocalTime<chrono::FixedOffset> {
+            chrono::MappedLocalTime::None
+        }
+        fn offset_from_local_datetime(
+            &self,
+            local: &chrono::NaiveDateTime,
+        ) -> chrono::MappedLocalTime<chrono::FixedOffset> {
+            let fits = |hours: i32| {
+                let offset = chrono::FixedOffset::west_opt(hours * 3600).unwrap();
+                (Self::at(&(*local + chrono::Duration::hours(hours.into()))) == offset)
+                    .then_some(offset)
+            };
+            match (fits(4), fits(5)) {
+                (Some(a), Some(b)) => chrono::MappedLocalTime::Ambiguous(a, b),
+                (Some(a), None) | (None, Some(a)) => chrono::MappedLocalTime::Single(a),
+                (None, None) => chrono::MappedLocalTime::None,
+            }
+        }
+        fn offset_from_utc_date(&self, date: &chrono::NaiveDate) -> chrono::FixedOffset {
+            Self::at(&date.and_hms_opt(0, 0, 0).unwrap())
+        }
+        fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> chrono::FixedOffset {
+            Self::at(utc)
+        }
+    }
+
+    #[test]
+    fn a_daily_time_follows_the_clock_changes() {
+        let ms = |iso: &str| {
+            chrono::DateTime::parse_from_rfc3339(iso)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let runs = |time: &str, from: &str, n: usize| {
+            let schedule = Schedule::FixedTime {
+                time_of_day: time.into(),
+                weekdays: vec![],
+            };
+            let mut at = ms(from);
+            (0..n)
+                .map(|_| {
+                    at = next_run_in(&NewYork, &schedule, true, at, None).unwrap();
+                    chrono::DateTime::from_timestamp_millis(at)
+                        .unwrap()
+                        .format("%m-%dT%H:%MZ")
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+        };
+        // 09:00 stays 09:00 on the wall.
+        assert_eq!(
+            runs("09:00", "2026-03-07T00:00:00Z", 3),
+            ["03-07T14:00Z", "03-08T13:00Z", "03-09T13:00Z"]
+        );
+        // 02:30 is skipped on 8 March: it runs an hour late, once.
+        assert_eq!(
+            runs("02:30", "2026-03-07T12:00:00Z", 2),
+            ["03-08T07:30Z", "03-09T06:30Z"]
+        );
+        // 01:30 comes twice on 1 November: it runs the first time only.
+        assert_eq!(
+            runs("01:30", "2026-10-31T12:00:00Z", 2),
+            ["11-01T05:30Z", "11-02T06:30Z"]
+        );
     }
 
     #[test]
