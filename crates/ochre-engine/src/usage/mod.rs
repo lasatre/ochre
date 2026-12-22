@@ -92,6 +92,22 @@ fn merge(held: &mut Record, copy: &Record) {
 pub struct Root {
     pub provider: Provider,
     pub dir: PathBuf,
+    /// Another folder of the same history (Codex's archive), shown as part of `dir`.
+    pub archive: Option<PathBuf>,
+}
+
+impl Root {
+    pub fn new(provider: Provider, dir: PathBuf) -> Root {
+        Root {
+            provider,
+            dir,
+            archive: None,
+        }
+    }
+
+    fn dirs(&self) -> impl Iterator<Item = &PathBuf> {
+        std::iter::once(&self.dir).chain(&self.archive)
+    }
 }
 
 fn user_home() -> Option<PathBuf> {
@@ -109,54 +125,54 @@ fn env_dir(env: &BTreeMap<String, String>, key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Codex's sessions in its home. It moves the ones the user archives.
+fn codex_roots(home: &Path) -> Vec<Root> {
+    vec![Root {
+        archive: Some(home.join("archived_sessions")),
+        ..Root::new(Provider::Codex, home.join("sessions"))
+    }]
+}
+
 /// Each provider's log folders; `claude_env` is Claude Code's launch environment, whose
 /// `CLAUDE_CONFIG_DIR` picks its account.
 pub fn roots(claude_env: &BTreeMap<String, String>) -> Vec<Root> {
     let home = user_home().unwrap_or_default();
     let none = BTreeMap::new();
-    let mut out = vec![
-        Root {
-            provider: Provider::Codex,
-            dir: env_dir(&none, "CODEX_HOME")
-                .unwrap_or_else(|| home.join(".codex"))
-                .join("sessions"),
-        },
-        Root {
-            provider: Provider::Claude,
-            dir: env_dir(claude_env, "CLAUDE_CONFIG_DIR")
+    let mut out = codex_roots(&env_dir(&none, "CODEX_HOME").unwrap_or_else(|| home.join(".codex")));
+    out.extend([
+        Root::new(
+            Provider::Claude,
+            env_dir(claude_env, "CLAUDE_CONFIG_DIR")
                 .unwrap_or_else(|| home.join(".claude"))
                 .join("projects"),
-        },
-        Root {
-            provider: Provider::Grok,
-            dir: env_dir(&none, "GROK_HOME")
+        ),
+        Root::new(
+            Provider::Grok,
+            env_dir(&none, "GROK_HOME")
                 .unwrap_or_else(|| home.join(".grok"))
                 .join("sessions"),
-        },
-    ];
+        ),
+    ]);
     // Pi's own session folder, where `PI_CODING_AGENT_SESSION_DIR` or `PI_CODING_AGENT_DIR` move it
     // (T3's `resolvePiSessionsDir`); sessions Ochre launched with a `--session-dir` are not found.
-    out.push(Root {
-        provider: Provider::Pi,
-        dir: crate::provider::pi_wire::sessions_dir(&[], None),
-    });
+    out.push(Root::new(
+        Provider::Pi,
+        crate::provider::pi_wire::sessions_dir(&[], None),
+    ));
     match std::env::var("OPENCODE_DATA_DIR")
         .ok()
         .filter(|s| !s.trim().is_empty())
     {
-        Some(list) => out.extend(list.split(',').map(|d| Root {
-            provider: Provider::Opencode,
-            dir: PathBuf::from(d.trim()),
-        })),
+        Some(list) => out.extend(
+            list.split(',')
+                .map(|d| Root::new(Provider::Opencode, PathBuf::from(d.trim()))),
+        ),
         None => {
             let data = std::env::var_os("XDG_DATA_HOME")
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
                 .unwrap_or_else(|| home.join(".local").join("share"));
-            out.push(Root {
-                provider: Provider::Opencode,
-                dir: data.join("opencode"),
-            });
+            out.push(Root::new(Provider::Opencode, data.join("opencode")));
         }
     }
     out
@@ -186,8 +202,9 @@ fn resolve_alias(aliases: &BTreeMap<String, String>, model: &str) -> Option<Stri
 
 // ---- The scan cache ----
 
-/// 2: Claude thinking tokens and Grok costs below zero (T3 #55115, #57725).
-const CACHE_VERSION: u32 = 2;
+/// 2: Claude thinking tokens and Grok costs below zero (T3 #55115, #57725). 3: Pi's one-hour
+/// cache writes and OpenCode's free models and token-less spend (T3 #62225, #60083, #60980).
+const CACHE_VERSION: u32 = 3;
 /// Files older than the window start (less this slack) are not read.
 const MTIME_SLACK_MS: i64 = 36 * 3_600_000;
 
@@ -203,6 +220,8 @@ pub struct FileEntry {
     malformed: u32,
     offset: u64,
     guard: u32,
+    /// The file on disk, so one renamed over the path is read from its start.
+    id: Option<String>,
     state: ParserState,
 }
 
@@ -239,6 +258,8 @@ struct StoredFile {
     mr: u32,
     o: u64,
     g: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     st: ParserState,
 }
 
@@ -259,7 +280,7 @@ impl ScanCache {
         let Some(stored) = std::fs::read(cache_path(home))
             .ok()
             .and_then(|b| serde_json::from_slice::<StoredCache>(&b).ok())
-            .filter(|c| c.version == CACHE_VERSION || c.version == 1)
+            .filter(|c| (1..=CACHE_VERSION).contains(&c.version))
         else {
             return ScanCache::default();
         };
@@ -286,7 +307,8 @@ impl ScanCache {
         };
         // An older cache keeps its history, but the files whose reading changed are read again.
         let reread = |f: &StoredFile| {
-            stored.version < CACHE_VERSION && matches!(f.p, Provider::Claude | Provider::Grok)
+            (stored.version < 2 && matches!(f.p, Provider::Claude | Provider::Grok))
+                || (stored.version < 3 && matches!(f.p, Provider::Pi | Provider::Opencode))
         };
         ScanCache {
             files: stored
@@ -304,6 +326,7 @@ impl ScanCache {
                             malformed: f.mr,
                             offset: f.o,
                             guard: f.g,
+                            id: f.id.clone(),
                             state: f.st.clone(),
                         },
                     )
@@ -368,6 +391,7 @@ impl ScanCache {
                     mr: f.malformed,
                     o: f.offset,
                     g: f.guard,
+                    id: f.id.clone(),
                     st: f.state.clone(),
                 },
             );
@@ -404,6 +428,24 @@ fn fnv(bytes: &[u8]) -> u32 {
 
 const GUARD_LEN: u64 = 64;
 
+/// The volume and file number of an open file.
+#[cfg(windows)]
+fn file_id(f: &std::fs::File) -> Option<String> {
+    let info = winapi_util::file::information(f).ok()?;
+    Some(format!(
+        "{}:{}",
+        info.volume_serial_number(),
+        info.file_index()
+    ))
+}
+
+#[cfg(unix)]
+fn file_id(f: &std::fs::File) -> Option<String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = f.metadata().ok()?;
+    Some(format!("{}:{}", meta.dev(), meta.ino()))
+}
+
 /// Reads a JSONL file from `entry`'s resume point (or the start), into `entry`.
 fn read_jsonl(
     path: &Path,
@@ -413,7 +455,9 @@ fn read_jsonl(
     mtime: i64,
 ) -> std::io::Result<()> {
     let mut f = std::fs::File::open(path)?;
-    let resume = entry.provider == Some(provider) && size > entry.size && entry.offset > 0 && {
+    let id = file_id(&f);
+    let same = entry.provider == Some(provider) && entry.id.is_some() && entry.id == id;
+    let resume = same && size > entry.size && entry.offset > 0 && {
         let start = entry.offset.saturating_sub(GUARD_LEN);
         let mut buf = vec![0u8; (entry.offset - start) as usize];
         f.seek(std::io::SeekFrom::Start(start)).is_ok()
@@ -458,6 +502,7 @@ fn read_jsonl(
     entry.guard = fnv(&guard);
     entry.size = size;
     entry.mtime = mtime;
+    entry.id = id;
     Ok(())
 }
 
@@ -471,7 +516,7 @@ fn mtime_ms(m: &std::fs::Metadata) -> i64 {
 /// The log files of a root: JSONL files (Grok: only `updates.jsonl`, Muse: `session.jsonl`), or
 /// OpenCode databases.
 fn list_files(root: &Root, unreadable: &mut u64) -> Option<Vec<(PathBuf, std::fs::Metadata)>> {
-    if !root.dir.is_dir() {
+    if !root.dirs().any(|dir| dir.is_dir()) {
         return None;
     }
     if root.provider == Provider::Opencode {
@@ -495,26 +540,55 @@ fn list_files(root: &Root, unreadable: &mut u64) -> Option<Vec<(PathBuf, std::fs
         return Some(dbs);
     }
     let mut out = vec![];
-    for e in walkdir::WalkDir::new(&root.dir).follow_links(false) {
-        let Ok(e) = e else {
+    // Linked folders are read after the ones they are in, each real folder once: two links to
+    // one, or a link back up, count nothing twice.
+    let mut pending: std::collections::VecDeque<PathBuf> =
+        root.dirs().filter(|dir| dir.is_dir()).cloned().collect();
+    let mut walked: HashSet<PathBuf> = HashSet::new();
+    while let Some(dir) = pending.pop_front() {
+        let Ok(real) = std::fs::canonicalize(&dir) else {
             *unreadable += 1;
             continue;
         };
-        if !e.file_type().is_file() {
+        if !walked.insert(real.clone()) {
             continue;
         }
-        let name = e.file_name().to_string_lossy();
-        let wanted = match root.provider {
-            Provider::Grok => name == "updates.jsonl",
-            Provider::Muse => name == "session.jsonl",
-            _ => name.ends_with(".jsonl"),
-        };
-        if !wanted {
-            continue;
-        }
-        match e.metadata() {
-            Ok(m) => out.push((e.path().to_path_buf(), m)),
-            Err(_) => *unreadable += 1,
+        let walk = walkdir::WalkDir::new(&dir)
+            .min_depth(1)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| {
+                !e.file_type().is_dir()
+                    || e.path()
+                        .strip_prefix(&dir)
+                        .is_ok_and(|below| walked.insert(real.join(below)))
+            });
+        for e in walk {
+            let Ok(e) = e else {
+                *unreadable += 1;
+                continue;
+            };
+            let name = e.file_name().to_string_lossy();
+            let wanted = match root.provider {
+                Provider::Grok => name == "updates.jsonl",
+                Provider::Muse => name == "session.jsonl",
+                _ => name.ends_with(".jsonl"),
+            };
+            let link = e.path_is_symlink();
+            if e.file_type().is_dir() && !link {
+                continue;
+            }
+            if !link && !wanted {
+                continue;
+            }
+            match std::fs::metadata(e.path()) {
+                Ok(m) if m.is_dir() => pending.push_back(e.path().to_path_buf()),
+                Ok(m) if m.is_file() && wanted => out.push((e.path().to_path_buf(), m)),
+                Ok(_) => {}
+                // A link to nothing.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => *unreadable += 1,
+            }
         }
     }
     Some(out)
@@ -706,7 +780,10 @@ pub fn summarize(
         let b = &mut a.bucket;
         b.totals.add(&r.totals);
         b.cost_usd += p.cost;
-        b.cache_savings_usd += p.savings;
+        if let Some(saved) = p.savings {
+            b.cache_savings_usd += saved;
+            b.priced_cached_input += r.totals.cached_input;
+        }
         if let Some(c) = p.categories {
             a.categories = true;
             let cats = b.category_cost_usd.get_or_insert([0.0; 4]);
@@ -744,12 +821,17 @@ pub fn summarize(
         // The folder's files, and saved records of logs deleted since.
         let mut paths: Vec<PathBuf> = s.files.clone().unwrap_or_default();
         let listed: HashSet<PathBuf> = paths.iter().cloned().collect();
+        let names: HashSet<&std::ffi::OsStr> =
+            listed.iter().filter_map(|p| p.file_name()).collect();
         let mut gone: Vec<PathBuf> = cache
             .files
             .iter()
             .filter(|(p, e)| {
                 !listed.contains(*p)
-                    && p.starts_with(&s.root.dir)
+                    && s.root.dirs().any(|dir| p.starts_with(dir))
+                    // A session Codex archived is read where it went.
+                    && !(s.root.archive.is_some()
+                        && p.file_name().is_some_and(|name| names.contains(name)))
                     && e.provider == Some(s.root.provider)
                     && e.mtime >= since.max(cutoff.unwrap_or(i64::MIN))
                     && !p.exists()
@@ -915,10 +997,7 @@ mod tests {
             format!("{}\n", claude_line(&ts, "m1", 7, "s2")),
         )
         .unwrap();
-        let roots = vec![Root {
-            provider: Provider::Claude,
-            dir: projects.clone(),
-        }];
+        let roots = vec![Root::new(Provider::Claude, projects.clone())];
         let window = Window::days(7, now.timestamp_millis(), &LocalZone);
         let mut cache = ScanCache::default();
         let (buckets, sources) = summarize(
@@ -1013,5 +1092,150 @@ mod tests {
         let h = Window::past_day(now, &LocalZone);
         assert_eq!(h.periods(&LocalZone).len(), 24);
         assert!(h.hourly);
+    }
+
+    /// A folder link: a junction on Windows, where symlinks need a privilege.
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    fn read(cache: &mut ScanCache, roots: &[Root], now: i64) -> (Vec<Bucket>, Vec<Source>) {
+        let window = Window::days(7, now, &LocalZone);
+        summarize(
+            cache,
+            roots,
+            &window,
+            Some(92),
+            &table(),
+            &Options::default(),
+            now,
+        )
+    }
+
+    #[test]
+    fn transcripts_in_linked_folders_count_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join("projects");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(projects.join("a")).unwrap();
+        std::fs::create_dir_all(outside.join("deep")).unwrap();
+        let now = chrono::Utc::now();
+        let ts = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        // Without ids nothing tells two readings of one request apart.
+        let line = |out: u64| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"{ts}","sessionId":"s","message":{{"model":"claude-test","usage":{{"input_tokens":1,"output_tokens":{out}}}}}}}"#
+            ) + "\n"
+        };
+        std::fs::write(projects.join("a/one.jsonl"), line(1)).unwrap();
+        std::fs::write(outside.join("deep/two.jsonl"), line(10)).unwrap();
+        link_dir(&outside, &projects.join("linked"));
+        link_dir(&outside.join("deep"), &projects.join("again"));
+        // A loop, and a link to a folder that is read anyway.
+        link_dir(&projects, &outside.join("loop"));
+        link_dir(&projects.join("a"), &projects.join("same"));
+        let roots = [Root::new(Provider::Claude, projects.clone())];
+        let (buckets, sources) = read(&mut ScanCache::default(), &roots, now.timestamp_millis());
+        assert_eq!(buckets[0].totals.output, 11);
+        assert_eq!(sources[0].status, SourceStatus::Ok);
+    }
+
+    #[test]
+    fn a_grown_file_that_replaced_another_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        let now = chrono::Utc::now();
+        let ts = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let same = claude_line(&ts, "m2", 5, "s1");
+        let path = projects.join("one.jsonl");
+        std::fs::write(
+            &path,
+            format!("{}\n{same}\n", claude_line(&ts, "m1", 3, "s1")),
+        )
+        .unwrap();
+        let roots = [Root::new(Provider::Claude, projects.clone())];
+        let mut cache = ScanCache::default();
+        read(&mut cache, &roots, now.timestamp_millis());
+        // Rewritten beside it and moved over: the bytes before the resume point still match.
+        let other = projects.join("one.tmp");
+        std::fs::write(
+            &other,
+            format!(
+                "{}\n{same}\n{}\n",
+                claude_line(&ts, "m9", 8, "s1"),
+                claude_line(&ts, "m3", 1, "s1")
+            ),
+        )
+        .unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        let (buckets, _) = read(&mut cache, &roots, now.timestamp_millis());
+        assert_eq!(buckets[0].totals.output, 8 + 5 + 1);
+        // Also when the cache was saved in between.
+        cache.save(dir.path());
+        let mut cache = ScanCache::load(dir.path());
+        std::fs::write(
+            &other,
+            format!(
+                "{}\n{same}\n{}\n{}\n",
+                claude_line(&ts, "m9", 9, "s1"),
+                claude_line(&ts, "m3", 1, "s1"),
+                claude_line(&ts, "m4", 1, "s1"),
+            ),
+        )
+        .unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        let (buckets, _) = read(&mut cache, &roots, now.timestamp_millis());
+        assert_eq!(buckets[0].totals.output, 9 + 5 + 1 + 1);
+    }
+
+    #[test]
+    fn archived_codex_sessions_count_and_an_archived_one_counts_once() {
+        let home = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now();
+        let ts = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let session = |id: &str, tokens: u64| {
+            format!(
+                r#"{{"timestamp":"{ts}","type":"session_meta","payload":{{"id":"{id}"}}}}
+{{"timestamp":"{ts}","type":"turn_context","payload":{{"model":"gpt-test"}}}}
+{{"timestamp":"{ts}","type":"event_msg","payload":{{"type":"token_count","info":{{"last_token_usage":{{"input_tokens":{tokens},"output_tokens":0}}}}}}}}
+"#
+            )
+        };
+        let live = home.path().join("sessions/2026/12/21");
+        let archived = home.path().join("archived_sessions");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::create_dir_all(&archived).unwrap();
+        std::fs::write(live.join("rollout-a.jsonl"), session("a", 100)).unwrap();
+        std::fs::write(archived.join("rollout-b.jsonl"), session("b", 7)).unwrap();
+        let roots = codex_roots(home.path());
+        let mut cache = ScanCache::default();
+        let (buckets, sources) = read(&mut cache, &roots, now.timestamp_millis());
+        assert_eq!(buckets[0].totals.uncached_input, 107);
+        assert_eq!(sources.len(), 1, "one Codex row on the page");
+        // Codex moves a session it archives; its saved history is the same session.
+        std::fs::rename(
+            live.join("rollout-a.jsonl"),
+            archived.join("rollout-a.jsonl"),
+        )
+        .unwrap();
+        let (buckets, _) = read(&mut cache, &roots, now.timestamp_millis());
+        assert_eq!(buckets[0].totals.uncached_input, 107);
+        // No archive folder is no problem.
+        std::fs::remove_dir_all(&archived).unwrap();
+        let (_, sources) = read(&mut ScanCache::default(), &roots, now.timestamp_millis());
+        assert_eq!(sources[0].status, SourceStatus::Ok);
     }
 }

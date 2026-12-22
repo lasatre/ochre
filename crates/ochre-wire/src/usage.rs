@@ -257,6 +257,9 @@ pub struct Bucket {
     pub totals: Totals,
     pub cost_usd: f64,
     pub cache_savings_usd: f64,
+    /// Cached input whose price is known; the savings of the rest are unknown.
+    #[serde(default)]
+    pub priced_cached_input: u64,
     /// input, cache read, cache write, output; when some record was priced from a rate.
     pub category_cost_usd: Option<[f64; 4]>,
     pub fast_cost_usd: f64,
@@ -347,6 +350,15 @@ pub struct PeriodRow {
     pub by_provider: BTreeMap<Provider, (f64, u64)>,
 }
 
+/// How much of the cache savings is known (T3's `cacheSavingsStatus`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Savings {
+    #[default]
+    Unavailable,
+    Partial,
+    Complete,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
     pub cost_usd: f64,
@@ -360,6 +372,7 @@ pub struct View {
     pub periods: Vec<PeriodRow>,
     pub unpriced_share: f64,
     pub cache_savings_usd: f64,
+    pub cache_savings: Savings,
     /// input, cache read, cache write, output, other.
     pub category_cost: [f64; 5],
     /// standard, fast, ultrafast, premium.
@@ -403,6 +416,7 @@ impl View {
             })
             .collect();
         let mut unpriced = 0u64;
+        let mut priced_cached = 0u64;
         let mut categorized = [0.0f64; 4];
         let (mut fast, mut ultra, mut premium) = (0.0, 0.0, 0.0);
         for b in summary
@@ -416,6 +430,7 @@ impl View {
             v.totals.add(&b.totals);
             v.records += b.records;
             v.cache_savings_usd += b.cache_savings_usd;
+            priced_cached += b.priced_cached_input;
             unpriced += b.unpriced_records;
             if let Some(c) = b.category_cost_usd {
                 for i in 0..4 {
@@ -453,6 +468,15 @@ impl View {
             e.0 += b.cost_usd;
             e.1 += tokens;
         }
+        v.cache_savings = if v.records == 0 {
+            Savings::Unavailable
+        } else if priced_cached >= v.totals.cached_input {
+            Savings::Complete
+        } else if priced_cached > 0 {
+            Savings::Partial
+        } else {
+            Savings::Unavailable
+        };
         // Sessions per provider count each folder's distinct sessions (with a model filter,
         // the buckets' instead).
         for s in &summary.sources {
@@ -596,5 +620,32 @@ mod tests {
         assert_eq!(serde_json::from_str::<Summary>(&text).unwrap(), summary);
         let view = View::new(&summary, &[], None, &Plus1);
         assert_eq!(view.models.len(), 1);
+    }
+
+    #[test]
+    fn unknown_cache_savings_are_not_zero() {
+        let bucket = |cached: u64, priced: u64| Bucket {
+            provider: Some(Provider::Claude),
+            records: 1,
+            totals: Totals {
+                cached_input: cached,
+                ..Default::default()
+            },
+            priced_cached_input: priced,
+            ..Default::default()
+        };
+        let savings = |buckets: Vec<Bucket>| {
+            let summary = Summary {
+                buckets,
+                ..Default::default()
+            };
+            View::new(&summary, &[], None, &Plus1).cache_savings
+        };
+        assert_eq!(savings(vec![]), Savings::Unavailable);
+        assert_eq!(savings(vec![bucket(10, 0)]), Savings::Unavailable);
+        assert_eq!(savings(vec![bucket(10, 0), bucket(5, 5)]), Savings::Partial);
+        assert_eq!(savings(vec![bucket(5, 5)]), Savings::Complete);
+        // Nothing was read from the cache, so nothing is unknown.
+        assert_eq!(savings(vec![bucket(0, 0)]), Savings::Complete);
     }
 }

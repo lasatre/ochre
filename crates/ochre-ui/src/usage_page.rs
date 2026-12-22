@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use ochre_wire::usage::Provider;
 use ochre_wire::usage::limits::{LimitWindow, Limits};
-use ochre_wire::usage::{ModelRow, Summary, View, Window};
+use ochre_wire::usage::{ModelRow, Savings, Summary, View, Window};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch, TextInput,
@@ -568,6 +568,14 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
     page = page.child(row().w_full().gap(32.0).child(left).child(right));
 
     // Totals.
+    let savings = match v.cache_savings {
+        Savings::Unavailable => t!("Unavailable"),
+        Savings::Partial => t!(
+            "{amount} (partial)",
+            amount = usd(v.cache_savings_usd).as_str()
+        ),
+        Savings::Complete => usd(v.cache_savings_usd),
+    };
     let stat = |label: &str, value: String| {
         col()
             .gap(2.0)
@@ -600,7 +608,7 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
                         &t!("Output", context = "output tokens"),
                         tokens(v.totals.output as f64),
                     ))
-                    .child(stat(&t!("Cache savings"), usd(v.cache_savings_usd))),
+                    .child(stat(&t!("Cache savings"), savings)),
             ),
     );
 

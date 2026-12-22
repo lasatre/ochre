@@ -229,7 +229,7 @@ fn pi(s: &mut PiState, v: &Value, out: &mut Vec<Record>) {
         rate_model,
         session: s.session.clone(),
         totals,
-        cache_1h: 0,
+        cache_1h: count(&usage["cacheWrite1h"]).min(totals.cache_creation),
         reported_cost: cost,
         speed: Speed::Standard,
         model_calls: 1,
@@ -768,14 +768,20 @@ pub fn opencode_db(path: &std::path::Path, since_ms: i64) -> Result<Vec<Record>,
             let Some(model) = model.filter(|m| !m.is_empty()) else {
                 continue;
             };
-            if totals.sum() == 0 {
+            let cost = d["cost"].as_f64().filter(|c| c.is_finite());
+            if totals.sum() == 0 && cost.is_none_or(|c| c <= 0.0) {
                 continue;
             }
-            let cost = d["cost"].as_f64().filter(|c| c.is_finite());
             let gateway = matches!(provider_id, "opencode" | "opencode-go");
+            // Free gateway models without the usual `-free` suffix.
+            let free = model.ends_with("-free")
+                || matches!(
+                    (provider_id, model),
+                    ("opencode", "big-pickle") | ("opencode-go", "beam-contributor")
+                );
             let reported = match cost {
                 Some(c) if c > 0.0 => Some(c),
-                Some(c) if c == 0.0 && gateway && model.ends_with("-free") => Some(0.0),
+                Some(c) if c == 0.0 && gateway && free => Some(0.0),
                 _ => None,
             };
             let key = match (seq, created_col) {
@@ -934,5 +940,58 @@ mod tests {
         );
         assert_eq!(out[0].dedupe, out[1].dedupe);
         assert_ne!(out[0].dedupe, out[2].dedupe);
+    }
+
+    #[test]
+    fn pis_one_hour_cache_writes_are_told_apart() {
+        let line = |hour: &str| {
+            format!(
+                r#"{{"type":"message","id":"m1","timestamp":"2026-11-17T07:27:58.032Z","message":{{"role":"assistant","provider":"anthropic","model":"claude-opus-5-5","usage":{{"input":10,"output":5,"cacheRead":0,"cacheWrite":100{hour}}}}}}}"#
+            )
+        };
+        let of = |hour: &str| run(Provider::Pi, &[&line(hour)]).0[0].cache_1h;
+        assert_eq!(of(r#","cacheWrite1h":60"#), 60);
+        assert_eq!(of(r#","cacheWrite1h":600"#), 100, "never more than written");
+        assert_eq!(of(""), 0);
+    }
+
+    #[test]
+    fn opencode_counts_free_gateway_models_and_spend_without_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opencode.db");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT)",
+        )
+        .unwrap();
+        let add = |id: &str, provider: &str, model: &str, cost: f64, input: u64| {
+            let data = serde_json::json!({ "role": "assistant", "providerID": provider, "modelID": model,
+                "cost": cost, "tokens": { "input": input, "output": 0 }, "time": { "created": 1000 } });
+            db.execute(
+                "INSERT INTO message VALUES (?1, 's', 1000, ?2)",
+                [id, &data.to_string()],
+            )
+            .unwrap();
+        };
+        add("free", "opencode", "big-pickle", 0.0, 10);
+        add("free-go", "opencode-go", "beam-contributor", 0.0, 10);
+        add("other", "openrouter", "big-pickle", 0.0, 10);
+        add("paid", "openrouter", "tool", 0.25, 0);
+        add("nothing", "openrouter", "tool", 0.0, 0);
+        let mut found: Vec<_> = opencode_db(&path, 0)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.dedupe.unwrap(), r.reported_cost))
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            found,
+            [
+                ("opencode:free".to_owned(), Some(0.0)),
+                ("opencode:free-go".to_owned(), Some(0.0)),
+                ("opencode:other".to_owned(), None),
+                ("opencode:paid".to_owned(), Some(0.25)),
+            ]
+        );
     }
 }

@@ -4099,6 +4099,7 @@ dependencies = [
  "walkdir",
  "which",
  "win32job",
+ "winapi-util",
  "winreg 0.56.0",
 ]
 

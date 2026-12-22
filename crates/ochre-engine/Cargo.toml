@@ -48,6 +48,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2"
+winapi-util = "0.1"
 winreg = "0.56"
 
 [dev-dependencies]

@@ -1,7 +1,7 @@
 //! Model prices (T3's `usagePricing.ts`): LiteLLM's public table, fetched and kept for a day,
 //! plus the user's own prices. T3 ships no prices of its own, and neither does Ochre.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
@@ -24,14 +24,17 @@ const UNPRICEABLE: [&str; 6] = [
     "haiku",
     "fable",
 ];
-const FIRST_PARTY: [&str; 7] = [
+const FIRST_PARTY: [&str; 10] = [
     "anthropic",
     "deepseek",
     "gemini",
     "meta",
+    "minimax",
     "mistral",
+    "moonshot",
     "openai",
     "xai",
+    "zai",
 ];
 
 /// Per-token USD rates of one speed.
@@ -39,17 +42,22 @@ const FIRST_PARTY: [&str; 7] = [
 pub struct Rates {
     pub input: f64,
     pub output: f64,
-    pub cache_read: f64,
+    /// `None` when unpublished: costs then count it as input, and savings are unknown.
+    pub cache_read: Option<f64>,
     pub cache_write: f64,
     pub cache_write_1h: f64,
 }
 
 impl Rates {
+    fn cache_read_or_input(&self) -> f64 {
+        self.cache_read.unwrap_or(self.input)
+    }
+
     fn scaled(&self, by: f64) -> Rates {
         Rates {
             input: self.input * by,
             output: self.output * by,
-            cache_read: self.cache_read * by,
+            cache_read: self.cache_read.map(|r| r * by),
             cache_write: self.cache_write * by,
             cache_write_1h: self.cache_write_1h * by,
         }
@@ -96,8 +104,10 @@ fn rates_with(entry: &Value, suffix: &str, fallback: Option<&Rates>) -> Option<R
             .filter(|f| f.input > 0.0)
             .map_or(input, |f| pick(f) / f.input * input)
     };
-    let cache_read = num(entry, &format!("cache_read_input_token_cost{suffix}"))
-        .unwrap_or_else(|| ratio(|r| r.cache_read));
+    let cache_read = num(entry, &format!("cache_read_input_token_cost{suffix}")).or_else(|| {
+        let f = fallback.filter(|f| f.input > 0.0)?;
+        Some(f.cache_read? / f.input * input)
+    });
     let cache_write = num(entry, &format!("cache_creation_input_token_cost{suffix}"))
         .unwrap_or_else(|| ratio(|r| r.cache_write));
     let cache_write_1h = num(
@@ -179,51 +189,201 @@ fn class(key: &str) -> bool {
     FIRST_PARTY.contains(&prefix)
 }
 
+/// A name's bare form: without its provider prefix or Bedrock's vendor one.
+fn bare_name(key: &str) -> Option<&str> {
+    match key.rsplit_once('/') {
+        Some((_, bare)) => Some(bare),
+        None => key.strip_prefix("anthropic."),
+    }
+    .filter(|bare| !bare.is_empty())
+}
+
+/// Two entries' shared rate, `None` when they disagree. Resellers often leave out speeds and
+/// tiers, so what one lacks the other fills in (T3's `mergeAliasRate`).
+fn merge_rates(a: &ModelRate, b: &ModelRate) -> Option<ModelRate> {
+    let tokens = |a: &Rates, b: &Rates| -> Option<Rates> {
+        let same = a.input == b.input
+            && a.output == b.output
+            && a.cache_read_or_input() == b.cache_read_or_input()
+            && a.cache_write == b.cache_write
+            && a.cache_write_1h == b.cache_write_1h;
+        same.then_some(Rates {
+            cache_read: a.cache_read.and(b.cache_read),
+            ..*a
+        })
+    };
+    let either = |a: Option<Rates>, b: Option<Rates>| match (a, b) {
+        (Some(a), Some(b)) => tokens(&a, &b).map(Some),
+        (a, b) => Some(a.or(b)),
+    };
+    let speeds = |a: &SpeedRates, b: &SpeedRates| {
+        Some(SpeedRates {
+            standard: tokens(&a.standard, &b.standard)?,
+            fast: either(a.fast, b.fast)?,
+            ultrafast: either(a.ultrafast, b.ultrafast)?,
+        })
+    };
+    let tiers = match (a.tiers.is_empty(), b.tiers.is_empty()) {
+        (true, _) => b.tiers.clone(),
+        (_, true) => a.tiers.clone(),
+        _ if a.tiers.len() != b.tiers.len() => return None,
+        _ => a
+            .tiers
+            .iter()
+            .zip(&b.tiers)
+            .map(|((at, a), (bt, b))| (at == bt).then(|| speeds(a, b)).flatten().map(|r| (*at, r)))
+            .collect::<Option<_>>()?,
+    };
+    Some(ModelRate {
+        base: speeds(&a.base, &b.base)?,
+        tiers,
+    })
+}
+
+type RateMap = HashMap<String, ModelRate>;
+
+/// Adds bare names: the first-party provider wins; equal claims that differ are dropped.
+/// Returns the ones a reseller's price supplied.
+fn add_bare_names(rates: &mut RateMap) -> Vec<String> {
+    let mut claims: HashMap<String, (bool, Option<ModelRate>)> = HashMap::new();
+    for (key, rate) in &*rates {
+        let Some(bare) = bare_name(key).filter(|b| !rates.contains_key(*b)) else {
+            continue;
+        };
+        let first = class(key);
+        match claims.get_mut(bare) {
+            Some((held_first, _)) if *held_first && !first => {}
+            Some((held_first, held)) if *held_first == first => {
+                *held = held.as_ref().and_then(|h| merge_rates(h, rate));
+            }
+            _ => {
+                claims.insert(bare.to_owned(), (first, Some(rate.clone())));
+            }
+        }
+    }
+    let mut reseller = vec![];
+    for (bare, (first, rate)) in claims {
+        let Some(rate) = rate else { continue };
+        if !first {
+            reseller.push(bare.clone());
+        }
+        rates.insert(bare, rate);
+    }
+    reseller
+}
+
+/// The priced entry a chain of `alias_of` ends at; a chain that loops ends nowhere.
+fn alias_end<'a>(
+    rates: &RateMap,
+    targets: &'a HashMap<String, String>,
+    key: &str,
+) -> Option<&'a str> {
+    let mut next = targets.get(key)?;
+    for _ in 0..=targets.len() {
+        if rates.contains_key(next) {
+            return Some(next);
+        }
+        next = targets.get(next)?;
+    }
+    None
+}
+
+/// T3's `correctResellerNames`: a maker's own `alias_of` beats the bare name a reseller's price
+/// supplied. Names whose corrections depend on each other in a circle, and names the makers
+/// disagree on, keep the reseller's, so entry order never matters.
+fn correct_reseller_names(
+    rates: &RateMap,
+    targets: &HashMap<String, String>,
+    reseller: &[String],
+) -> RateMap {
+    let mut makers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for key in targets.keys() {
+        let Some(name) = bare_name(key).filter(|n| reseller.iter().any(|r| r == n)) else {
+            continue;
+        };
+        if class(key)
+            && !rates.contains_key(key)
+            && let Some(end) = alias_end(rates, targets, key)
+        {
+            makers.entry(name).or_default().insert(end);
+        }
+    }
+    fn reaches<'a>(
+        makers: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+        from: &str,
+        to: &str,
+        seen: &mut BTreeSet<&'a str>,
+    ) -> bool {
+        makers.get(from).into_iter().flatten().any(|target| {
+            *target == to || (seen.insert(target) && reaches(makers, target, to, seen))
+        })
+    }
+    fn settled(
+        rates: &RateMap,
+        makers: &BTreeMap<&str, BTreeSet<&str>>,
+        done: &mut RateMap,
+        name: &str,
+    ) -> Option<ModelRate> {
+        if let Some(rate) = done.get(name) {
+            return Some(rate.clone());
+        }
+        let own = rates.get(name)?.clone();
+        let Some(targets) = makers.get(name) else {
+            return Some(own);
+        };
+        let mut found = targets
+            .iter()
+            .map(|target| settled(rates, makers, done, target))
+            .collect::<Vec<_>>()
+            .into_iter();
+        let first = found.next().flatten();
+        let merged = found.fold(first, |a, b| merge_rates(&a?, &b?));
+        let rate = merged.unwrap_or(own);
+        done.insert(name.to_owned(), rate.clone());
+        Some(rate)
+    }
+    let mut done = RateMap::new();
+    for name in makers.keys() {
+        if reaches(&makers, name, name, &mut BTreeSet::new())
+            && let Some(rate) = rates.get(*name)
+        {
+            done.insert((*name).to_owned(), rate.clone());
+        }
+    }
+    for name in makers.keys() {
+        settled(rates, &makers, &mut done, name);
+    }
+    done
+}
+
 impl RateTable {
     pub fn parse(doc: &Value) -> RateTable {
-        let mut rates: HashMap<String, ModelRate> = HashMap::new();
         let Some(entries) = doc.as_object() else {
             return RateTable::default();
         };
+        let mut rates = RateMap::new();
+        let mut targets: HashMap<String, String> = HashMap::new();
         for (name, entry) in entries {
+            let key = name.trim().to_lowercase();
             if let Some(r) = parse_entry(entry) {
-                rates.insert(name.trim().to_lowercase(), r);
+                rates.insert(key, r);
+            } else if let Some(target) = entry["alias_of"].as_str() {
+                targets.insert(key, target.trim().to_lowercase());
             }
         }
-        // Bare names: the first-party provider wins; equal claims that differ are dropped.
-        let mut aliases: HashMap<String, Option<(bool, ModelRate)>> = HashMap::new();
-        for (key, rate) in &rates {
-            let bare = if let Some((_, b)) = key.rsplit_once('/') {
-                b.to_owned()
-            } else if let Some(b) = key.strip_prefix("anthropic.") {
-                b.to_owned()
-            } else {
-                continue;
-            };
-            if rates.contains_key(&bare) {
-                continue;
-            }
-            let first = class(key);
-            match aliases.get_mut(&bare) {
-                None => {
-                    aliases.insert(bare, Some((first, rate.clone())));
-                }
-                Some(slot) => {
-                    if let Some((held_first, held)) = slot.clone() {
-                        if first && !held_first {
-                            *slot = Some((true, rate.clone()));
-                        } else if first == held_first && held != *rate {
-                            *slot = None;
-                        }
-                    }
-                }
-            }
-        }
-        for (bare, r) in aliases {
-            if let Some((_, r)) = r {
-                rates.insert(bare, r);
-            }
-        }
+        let reseller = add_bare_names(&mut rates);
+        rates.extend(correct_reseller_names(&rates, &targets, &reseller));
+        // After the priced entries, so an alias never replaces a name one of them supplied.
+        let aliases: Vec<(String, ModelRate)> = targets
+            .keys()
+            .filter(|key| !rates.contains_key(*key))
+            .filter_map(|key| {
+                let end = alias_end(&rates, &targets, key)?;
+                Some((key.clone(), rates.get(end)?.clone()))
+            })
+            .collect();
+        rates.extend(aliases);
+        add_bare_names(&mut rates);
         RateTable { rates }
     }
 
@@ -250,9 +410,12 @@ fn override_rate(price: &PriceOverride) -> ModelRate {
     let standard = Rates {
         input,
         output: price.output_cost_per_million_tokens * m,
-        cache_read: price
-            .cache_read_cost_per_million_tokens
-            .map_or(input, |r| r * m),
+        // A user who leaves it empty pays the input price for it: no savings, and known.
+        cache_read: Some(
+            price
+                .cache_read_cost_per_million_tokens
+                .map_or(input, |r| r * m),
+        ),
         cache_write: write,
         cache_write_1h: write,
     };
@@ -274,7 +437,8 @@ pub struct Priced {
     /// input, cache read, cache write, output.
     pub categories: Option<[f64; 4]>,
     pub premium: f64,
-    pub savings: f64,
+    /// `None` when no price says what reading from the cache saved.
+    pub savings: Option<f64>,
 }
 
 fn category_costs(r: &Rates, rec: &Record) -> [f64; 4] {
@@ -282,7 +446,7 @@ fn category_costs(r: &Rates, rec: &Record) -> [f64; 4] {
     let one_hour = rec.cache_1h.min(t.cache_creation) as f64;
     [
         t.uncached_input as f64 * r.input,
-        t.cached_input as f64 * r.cache_read,
+        t.cached_input as f64 * r.cache_read_or_input(),
         (t.cache_creation as f64 - one_hour) * r.cache_write + one_hour * r.cache_write_1h,
         t.output as f64 * r.output,
     ]
@@ -334,6 +498,9 @@ pub fn price(
     let Some(rates) = applicable(rate, rec, rec.speed) else {
         return Priced::default();
     };
+    let savings = rates
+        .cache_read
+        .map(|read| rec.totals.cached_input as f64 * (rates.input - read));
     let cats = category_costs(&rates, rec);
     let list: f64 = cats.iter().sum();
     if let Some(cost) = reported
@@ -342,6 +509,7 @@ pub fn price(
         return Priced {
             cost,
             source: CostSource::ProviderReported,
+            savings,
             ..Default::default()
         };
     }
@@ -364,7 +532,7 @@ pub fn price(
         },
         categories: Some(cats.map(|c| c * scale)),
         premium: premium * scale,
-        savings: rec.totals.cached_input as f64 * (rates.input - rates.cache_read),
+        savings,
     }
 }
 
@@ -495,7 +663,7 @@ mod tests {
         let p = price(&r, &t, &BTreeMap::new());
         assert_eq!(p.source, CostSource::ModelPriced);
         assert!(p.premium > 0.0 && (p.premium - p.cost / 2.0).abs() < 1e-12);
-        assert!((p.savings - 2000.0 * (1e-5 - 1e-6)).abs() < 1e-12);
+        assert!((p.savings.unwrap() - 2000.0 * (1e-5 - 1e-6)).abs() < 1e-12);
 
         // A user's price wins, even over a provider's own figure.
         let mut r = rec("my-model", small, Speed::Standard);
@@ -523,5 +691,91 @@ mod tests {
             .source,
             CostSource::Unpriced
         );
+    }
+
+    fn input_of(doc: &Value, model: &str) -> Option<f64> {
+        RateTable::parse(doc)
+            .lookup(model)
+            .map(|r| r.base.standard.input)
+    }
+
+    #[test]
+    fn models_listed_by_alias_are_priced() {
+        let doc = json!({
+            "priced-1": { "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6 },
+            "vendor/latest": { "alias_of": "Priced-1" },
+            "vendor/newest": { "alias_of": "vendor/latest" },
+            "vendor/loop-a": { "alias_of": "vendor/loop-b" },
+            "vendor/loop-b": { "alias_of": "vendor/loop-a" },
+            "vendor/nowhere": { "alias_of": "missing" }
+        });
+        for model in ["vendor/latest", "latest", "vendor/newest", "newest"] {
+            assert_eq!(input_of(&doc, model), Some(1e-6), "{model}");
+        }
+        for model in ["loop-a", "vendor/loop-b", "nowhere"] {
+            assert_eq!(input_of(&doc, model), None, "{model}");
+        }
+    }
+
+    #[test]
+    fn a_makers_alias_beats_a_resellers_price_for_the_bare_name() {
+        let price = |n: f64| json!({ "input_cost_per_token": n, "output_cost_per_token": n });
+        let doc = json!({
+            "reseller/glm-9": price(9e-6),
+            "zai/glm-9": { "alias_of": "zai/glm-9-0101" },
+            "zai/glm-9-0101": price(1e-6),
+            "reseller/kimi-9": price(9e-6),
+            "moonshot/kimi-9": price(2e-6),
+            "reseller/m-9": price(9e-6),
+            "minimax/m-9": price(3e-6)
+        });
+        assert_eq!(input_of(&doc, "glm-9"), Some(1e-6));
+        assert_eq!(input_of(&doc, "kimi-9"), Some(2e-6));
+        assert_eq!(input_of(&doc, "m-9"), Some(3e-6));
+        // A priced entry of the name itself is not an alias.
+        assert_eq!(input_of(&doc, "reseller/glm-9"), Some(9e-6));
+        // Corrections that depend on each other keep the reseller's prices, in any order.
+        let doc = json!({
+            "reseller/a": price(4e-6), "reseller/b": price(5e-6),
+            "zai/a": { "alias_of": "b" }, "zai/b": { "alias_of": "a" }
+        });
+        assert_eq!(input_of(&doc, "a"), Some(4e-6));
+        assert_eq!(input_of(&doc, "b"), Some(5e-6));
+    }
+
+    #[test]
+    fn a_reseller_that_leaves_out_tiers_does_not_void_the_bare_name() {
+        let doc = json!({
+            "one/m": { "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6 },
+            "two/m": { "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6,
+                "input_cost_per_token_priority": 2e-6, "output_cost_per_token_priority": 4e-6 }
+        });
+        let table = RateTable::parse(&doc);
+        assert_eq!(table.lookup("m").unwrap().base.fast.unwrap().input, 2e-6);
+    }
+
+    #[test]
+    fn savings_are_unknown_without_a_cache_price() {
+        let doc = json!({
+            "bare": { "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6 },
+            "same": { "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6, "cache_read_input_token_cost": 1e-6 }
+        });
+        let table = RateTable::parse(&doc);
+        let cached = |model: &str| {
+            let totals = Totals {
+                cached_input: 1000,
+                ..Default::default()
+            };
+            price(
+                &rec(model, totals, Speed::Standard),
+                &table,
+                &BTreeMap::new(),
+            )
+        };
+        // Priced as input, but nobody said what the cache costs.
+        assert!((cached("bare").cost - 1e-3).abs() < 1e-12);
+        assert_eq!(cached("bare").savings, None);
+        assert_eq!(cached("same").savings, Some(0.0));
+        assert_eq!(cached("unknown").savings, None);
     }
 }

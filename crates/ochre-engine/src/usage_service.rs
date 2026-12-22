@@ -53,10 +53,10 @@ impl Ochre {
         // stay in Pi's own folder, which is read too).
         // Muse's sessions live in the home it reports; a host asked once says where.
         if let Some(home) = self.muse_home() {
-            roots.push(crate::usage::Root {
-                provider: Provider::Muse,
-                dir: home.join("sessions"),
-            });
+            roots.push(crate::usage::Root::new(
+                Provider::Muse,
+                home.join("sessions"),
+            ));
         }
         let pi = settings.provider(ProviderKind::Pi);
         let env: Vec<(String, String)> = pi.env.into_iter().collect();
@@ -72,10 +72,7 @@ impl Ochre {
                 .iter()
                 .any(|r| r.provider == Provider::Pi && r.dir == dir)
             {
-                roots.push(crate::usage::Root {
-                    provider: Provider::Pi,
-                    dir,
-                });
+                roots.push(crate::usage::Root::new(Provider::Pi, dir));
             }
         }
         roots
