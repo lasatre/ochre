@@ -75,6 +75,7 @@ const PAGE_SCRIPT: &str = r#"(() => {
   window.__ochreStopFind = () => { find.text = ''; find.active = 0; getSelection().removeAllRanges(); };
   const forwarded = new Set(__KEYS__);
   addEventListener('keydown', (e) => {
+    if (!e.isTrusted) return;
     if (!(e.ctrlKey || e.metaKey || e.altKey)) return;
     const key = (e.key || '').toLowerCase();
     if (!key || key === 'control' || key === 'shift' || key === 'alt' || key === 'meta') return;
@@ -368,6 +369,7 @@ impl ViewFactory for WryFactory {
         let sandboxed = spec.sandbox.is_some();
         let on_ipc = {
             let sink = sink.clone();
+            let forward_keys = spec.forward_keys.clone();
             move |request: wry::http::Request<String>| {
                 let body = request.body().as_str();
                 if sandboxed {
@@ -386,7 +388,10 @@ impl ViewFactory for WryFactory {
                     sink(ViewEvent::Input);
                 } else if let Some(on) = body.strip_prefix("focus:") {
                     sink(ViewEvent::Focus(on == "1"));
-                } else if let Some(combo) = body.strip_prefix("key:") {
+                } else if let Some(combo) = body.strip_prefix("key:")
+                    // The page can post here too, so only what the script would.
+                    && forward_keys.iter().any(|k| k == combo)
+                {
                     sink(ViewEvent::Key(combo.to_owned()));
                 }
             }

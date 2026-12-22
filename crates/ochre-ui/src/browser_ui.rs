@@ -379,6 +379,13 @@ fn combo_command(
         .map(|r| r.rule.command.clone())
 }
 
+/// Whether a page's word is enough to run `command`. A page can claim a key nobody pressed, and
+/// the user may have given any key to anything, a project's own script included; what is on this
+/// list only opens and closes parts of the window.
+fn page_may_run(command: &str) -> bool {
+    FORWARDED_COMMANDS.contains(&command)
+}
+
 impl AppState {
     pub(crate) fn browser_thread(&self) -> Option<ThreadId> {
         self.selected.clone()
@@ -1012,7 +1019,7 @@ impl AppState {
             return;
         }
         if let Some(combo) = self.apply_event(tab, event) {
-            self.forwarded_key(&combo, tx);
+            self.forwarded_key(tab, &combo, tx);
         }
     }
 
@@ -1166,12 +1173,15 @@ impl AppState {
     }
 
     /// A page handed over a shortcut: the key rules say what it runs.
-    fn forwarded_key(&mut self, combo: &str, tx: &mut Tx) {
+    fn forwarded_key(&mut self, tab: &str, combo: &str, tx: &mut Tx) {
+        // On screen, in the panel or floating.
+        let shown = self.browser.pages.get(tab).is_some_and(|p| p.visible.get());
         let kb = self.client.keybindings();
         let context = self.key_context(tx);
         let Some(command) = combo_command(&kb.rules, combo, &|name: &str| {
             name == "previewFocus" || context(name)
-        }) else {
+        })
+        .filter(|command| shown && page_may_run(command)) else {
             return;
         };
         // The keyboard is in the page; commands that move on to Ochre's own fields need it back.
@@ -1716,6 +1726,11 @@ pub(crate) mod tests {
         assert_eq!(command("mod+-").as_deref(), Some("preview.zoomOut"));
         assert_eq!(command("mod+0").as_deref(), Some("preview.resetZoom"));
         assert_eq!(command("mod+f").as_deref(), Some("preview.find"));
+        // A page can say any key was pressed; it runs nothing but the window's own commands.
+        assert!(page_may_run("preview.refresh") && page_may_run("chat.new"));
+        for command in ["script.deploy.run", "composer.send", "thread.archive"] {
+            assert!(!page_may_run(command), "{command}");
+        }
         // Refresh and focus-URL belong to the preview only while it has the keyboard.
         assert_eq!(combo_command(&kb.rules, "mod+r", &|_| false), None);
         let combos = state.forwarded_combos();
