@@ -24,6 +24,7 @@ pub enum PageError {
     File(String),
     FileTooLarge { path: String, size: u64 },
     ImagesNotFound(Vec<String>),
+    LocalImagesDenied(Vec<String>),
     ImageTooLarge { path: String, size: u64 },
     PageTooLarge(u64),
     ViewportHeight(String),
@@ -45,6 +46,11 @@ impl fmt::Display for PageError {
             Self::ImagesNotFound(paths) => write!(
                 f,
                 "These local images could not be read: {}. Use absolute paths to existing image files, or remove them.",
+                paths.join(", ")
+            ),
+            Self::LocalImagesDenied(paths) => write!(
+                f,
+                "Embed these images as data: URIs instead of local paths: {}. Only full-access threads may pass a local image path.",
                 paths.join(", ")
             ),
             Self::ImageTooLarge { path, size } => write!(
@@ -917,8 +923,19 @@ fn read_image(path: &Path) -> Option<Vec<u8>> {
 
 /// T3's `inlineLocalImages`: every absolute image path the page names that holds an image is
 /// replaced by a data URI; paths that do not are reported as missing.
-pub fn inline_local_images(html: &str) -> Result<Inlined, PageError> {
+/// `allowed` is whether the caller may have local files read for it; without it a page that names
+/// one is refused before any file is touched.
+pub fn inline_local_images(html: &str, allowed: bool) -> Result<Inlined, PageError> {
     let references = find_local_images(html);
+    if !allowed && !references.is_empty() {
+        let mut paths: Vec<String> = Vec::new();
+        for reference in references {
+            if !paths.contains(&reference.path) {
+                paths.push(reference.path);
+            }
+        }
+        return Err(PageError::LocalImagesDenied(paths));
+    }
     let mut sizes: HashMap<String, Option<u64>> = HashMap::new();
     let mut files: Vec<(String, Option<PathBuf>)> = Vec::new();
     for reference in &references {
@@ -1262,7 +1279,7 @@ mod tests {
         let secret = write(dir.path(), "key.png", b"-----BEGIN KEY-----");
         let missing = dir.path().join("nope.png").to_string_lossy().into_owned();
         let html = format!("<img src=\"{png}\"><img src=\"{secret}\"><img src=\"{missing}\">");
-        let inlined = inline_local_images(&html).expect("inlined");
+        let inlined = inline_local_images(&html, true).expect("inlined");
         assert!(
             inlined
                 .html
@@ -1278,7 +1295,7 @@ mod tests {
         let mut big = b"\x89PNG".to_vec();
         big.resize((MAX_IMAGE_BYTES + 1) as usize, 0);
         let path = write(dir.path(), "big.png", &big);
-        let error = inline_local_images(&format!("<img src=\"{path}\">")).err();
+        let error = inline_local_images(&format!("<img src=\"{path}\">"), true).err();
         assert_eq!(
             error.map(|e| e.to_string()),
             Some(format!(
@@ -1297,7 +1314,7 @@ mod tests {
             let path = write(dir.path(), &format!("{n}.png"), &image);
             html.push_str(&format!("<img src=\"{path}\">"));
         }
-        let error = inline_local_images(&html).err();
+        let error = inline_local_images(&html, true).err();
         assert!(
             matches!(error, Some(PageError::PageTooLarge(_))),
             "{error:?}"

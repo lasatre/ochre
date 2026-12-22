@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use ochre_core::ThreadId;
+use ochre_core::{PermissionMode, ThreadId};
 
 use super::Ochre;
 use crate::html_render::capture::{
@@ -73,10 +73,20 @@ impl Ochre {
 
     /// The page as published: the bootstrap in, local images inlined. The bootstrap goes in
     /// first so its head scan never runs over inlined image data.
-    async fn prepare_page(&self, html: String) -> Result<page::Inlined, HtmlRenderError> {
+    async fn prepare_page(
+        &self,
+        thread: &ThreadId,
+        html: String,
+    ) -> Result<page::Inlined, HtmlRenderError> {
+        // The server reads the images for the agent, so the thread must read without asking.
+        let local_images = self.read(|s| {
+            s.threads
+                .get(thread)
+                .is_some_and(|t| t.permission_mode == PermissionMode::FullAccess)
+        });
         tokio::task::spawn_blocking(move || {
             page::reject_viewport_height(&html)?;
-            page::inline_local_images(&bootstrap::inject(&html))
+            page::inline_local_images(&bootstrap::inject(&html), local_images)
         })
         .await
         .map_err(|e| failure(e.to_string()))?
@@ -86,7 +96,7 @@ impl Ochre {
     /// A page rendered to a PNG at `width` in the dark or light appearance (T3's `preview`).
     pub async fn html_preview(
         &self,
-        _thread: &ThreadId,
+        thread: &ThreadId,
         source: HtmlSource,
         width: Option<u32>,
         appearance: Option<&str>,
@@ -95,7 +105,7 @@ impl Ochre {
             .unwrap_or(COLUMN_WIDTH)
             .clamp(MIN_PREVIEW_WIDTH, MAX_PREVIEW_WIDTH);
         let html = self.page_source(source).await?;
-        let prepared = self.prepare_page(html).await?;
+        let prepared = self.prepare_page(thread, html).await?;
         let host = self.html_host().ok_or_else(|| {
             failure("No HTML capture view is available. Ochre's window may be starting, or not running. html_render still publishes a page without a preview.")
         })?;
@@ -217,7 +227,7 @@ impl Ochre {
         height: u32,
     ) -> Result<Reference, HtmlRenderError> {
         let html = self.page_source(source).await?;
-        let prepared = self.prepare_page(html).await?;
+        let prepared = self.prepare_page(thread, html).await?;
         if !prepared.missing.is_empty() {
             return Err(PageError::ImagesNotFound(prepared.missing).into());
         }

@@ -4809,6 +4809,60 @@ fn page_files(e: &Env) -> Vec<String> {
     names
 }
 
+/// T3 #49265: the server reads the image, so the thread must be one that reads without asking.
+#[tokio::test]
+async fn only_a_full_access_thread_has_local_images_inlined() {
+    use ochre_engine::html_render::HtmlSource;
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    let image = e.repo.join("private.png");
+    std::fs::write(&image, b"\x89PNG\r\n\x1a\nnot for the agent").unwrap();
+    let image = image.to_string_lossy().replace('\\', "/");
+    let html = format!("<!doctype html><img src=\"{image}\">");
+    let render = || {
+        e.ochre
+            .html_render(&thread, HtmlSource::Html(html.clone()), "img", 300)
+    };
+    for mode in [
+        PermissionMode::Supervised,
+        PermissionMode::AcceptEdits,
+        PermissionMode::Plan,
+    ] {
+        e.ochre
+            .set_thread_settings(&thread, None, Default::default(), mode)
+            .await
+            .unwrap();
+        let refused = render().await.expect_err("refused").message;
+        assert!(refused.contains("Only full-access threads"), "{refused}");
+        let preview = e
+            .ochre
+            .html_preview(&thread, HtmlSource::Html(html.clone()), None, None)
+            .await
+            .err()
+            .expect("refused")
+            .message;
+        assert!(preview.contains("Only full-access threads"), "{preview}");
+    }
+    assert!(page_files(&e).is_empty());
+
+    e.ochre
+        .set_thread_settings(
+            &thread,
+            None,
+            Default::default(),
+            PermissionMode::FullAccess,
+        )
+        .await
+        .unwrap();
+    let page = render().await.unwrap();
+    let file = e.ochre.html_render_file(&page.attachment_id).unwrap();
+    assert!(
+        std::fs::read_to_string(file)
+            .unwrap()
+            .contains("data:image/png;base64,")
+    );
+}
+
 #[tokio::test]
 async fn html_render_publishes_a_page_and_the_thread_takes_it_along_when_deleted() {
     use ochre_engine::html_render::HtmlSource;
@@ -4861,6 +4915,10 @@ async fn html_render_publishes_a_page_and_the_thread_takes_it_along_when_deleted
             .message
             .starts_with("The page uses a viewport height unit (100vh).")
     );
+    e.ochre
+        .set_thread_settings(&one, None, Default::default(), PermissionMode::FullAccess)
+        .await
+        .unwrap();
     let missing = e
         .ochre
         .html_render(
