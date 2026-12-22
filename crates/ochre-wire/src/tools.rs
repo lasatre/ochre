@@ -35,7 +35,25 @@ pub enum McpTransport {
         url: String,
         #[serde(default)]
         headers: Vec<McpVar>,
+        /// A client the user registered with the server, for servers such as Google's that do not
+        /// let an agent register one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        oauth: Option<McpOAuth>,
     },
+}
+
+/// The variable name a client's secret is kept under.
+pub const CLIENT_SECRET: &str = "client_secret";
+
+/// T3's `McpServerOAuth`. The agents sign in themselves, so it has no issuer or token endpoint,
+/// which only T3's own sign-in reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpOAuth {
+    pub client_id: String,
+    /// Named [`CLIENT_SECRET`]; kept as a sensitive variable is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<McpVar>,
 }
 
 impl McpTransport {
@@ -277,12 +295,16 @@ impl AgentMcpServer {
                     env: e,
                 },
             ) if command == c && same_args(args, a) => (env, e, false),
-            (McpTransport::Http { url, headers }, McpTransport::Http { url: u, headers: h })
-                if url == u
-                    || self
-                        .values_to_enter
-                        .iter()
-                        .any(|v| v.ends_with("in the URL")) =>
+            (
+                McpTransport::Http { url, headers, .. },
+                McpTransport::Http {
+                    url: u, headers: h, ..
+                },
+            ) if url == u
+                || self
+                    .values_to_enter
+                    .iter()
+                    .any(|v| v.ends_with("in the URL")) =>
             {
                 (headers, h, true)
             }

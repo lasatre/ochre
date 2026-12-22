@@ -23,6 +23,12 @@ pub(crate) struct ServerEditor {
     env: TextEdit,
     url: TextEdit,
     headers: TextEdit,
+    /// The user registered a client with the server, and its id and secret.
+    manual: bool,
+    client_id: TextEdit,
+    client_secret: TextEdit,
+    /// A secret is stored, kept while nothing is typed over it.
+    secret_saved: bool,
     /// The variables as loaded, in order: name and whether it was a secret.
     loaded: Vec<(String, bool)>,
     /// An agent's server being added, with what was left behind in its file.
@@ -70,7 +76,7 @@ impl ServerEditor {
                 String::new(),
                 String::new(),
             ),
-            Some(McpTransport::Http { url, headers }) => (
+            Some(McpTransport::Http { url, headers, .. }) => (
                 1,
                 String::new(),
                 String::new(),
@@ -87,7 +93,21 @@ impl ServerEditor {
                 String::new(),
             ),
         };
+        let oauth = match transport {
+            Some(McpTransport::Http { oauth, .. }) => oauth.clone(),
+            _ => None,
+        };
+        let secret = oauth.as_ref().and_then(|o| o.client_secret.as_ref());
         ServerEditor {
+            manual: oauth.is_some(),
+            client_id: edit(oauth.as_ref().map_or("", |o| o.client_id.as_str())),
+            // A `${NAME}` is not the secret itself, so it shows.
+            client_secret: edit(
+                secret
+                    .filter(|s| !s.sensitive)
+                    .map_or("", |s| s.value.as_str()),
+            ),
+            secret_saved: secret.is_some_and(|s| s.sensitive),
             editing: name.map(str::to_owned),
             name: edit(name.unwrap_or("")),
             kind,
@@ -150,7 +170,20 @@ impl ServerEditor {
                 "env": pairs(&self.env.text, '='),
             })
         } else {
-            json!({ "url": self.url.text.trim(), "headers": pairs(&self.headers.text, ':') })
+            let mut server =
+                json!({ "url": self.url.text.trim(), "headers": pairs(&self.headers.text, ':') });
+            if self.manual {
+                server["oauth"] = json!({ "client_id": self.client_id.text.trim() });
+                let typed = self.client_secret.text.trim();
+                if typed.contains("${") {
+                    server["oauth"]["client_secret"] = json!(typed);
+                } else if !typed.is_empty() {
+                    server["oauth"]["client_secret"] = json!({ "secret": typed });
+                } else if self.secret_saved {
+                    server["oauth"]["client_secret"] = json!({ "stored": true });
+                }
+            }
+            server
         }
     }
 }
@@ -372,13 +405,60 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                     .build(kit)
                     .key("mcp-headers"),
             );
+        body = body
+            .child(help(&jsx!("One Name: value per line. ${VAR} reads Ochre's environment; ${VAR:-default} falls back. A typed value is kept in Ochre's secret store and shows as \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}.")))
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(field(&jsx!("Client registration")).grow(1.0))
+                    .child(
+                        SegmentedControl::new(
+                            &[&jsx!("Automatic"), &jsx!("Manual")],
+                            Some(usize::from(e.manual)),
+                        )
+                        .label(t!("Client registration"))
+                        .fit()
+                        .on_pick(|state: &mut AppState, i, _| editor(state).manual = i == 1)
+                        .build(kit)
+                        .key("mcp-client"),
+                    ),
+            )
+            .child(help(&if e.manual {
+                jsx!("Use a client you registered with the server, for servers such as Google's that don't let agents register one.")
+            } else {
+                jsx!("The agent registers a client itself when the server signs in with OAuth and allows it.")
+            }));
+        if e.manual {
+            body = body
+                .child(field(&jsx!("Client ID")))
+                .child(
+                    TextInput::new(&e.client_id)
+                        .label(jsx!("Client ID"))
+                        .width(None)
+                        .on_edit(|state: &mut AppState| &mut editor(state).client_id)
+                        .build(kit)
+                        .key("mcp-client-id"),
+                )
+                .child(field(&jsx!("Client secret")))
+                .child(
+                    TextInput::new(&e.client_secret)
+                        .label(jsx!("Client secret"))
+                        .placeholder(if e.secret_saved {
+                            t!("Saved. Type to replace it.")
+                        } else {
+                            t!("Only if the client has one")
+                        })
+                        .secure()
+                        .width(None)
+                        .on_edit(|state: &mut AppState| &mut editor(state).client_secret)
+                        .build(kit)
+                        .key("mcp-client-secret"),
+                );
+        }
     }
     body = body
-        .child(help(&if e.kind == 0 {
-            jsx!("One KEY=value per line. ${VAR} reads Ochre's environment; ${VAR:-default} falls back. A typed value is kept in Ochre's secret store and shows as \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}.")
-        } else {
-            jsx!("One Name: value per line. ${VAR} reads Ochre's environment; ${VAR:-default} falls back. A typed value is kept in Ochre's secret store and shows as \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}.")
-        }))
+        .children((e.kind == 0).then(|| help(&jsx!("One KEY=value per line. ${VAR} reads Ochre's environment; ${VAR:-default} falls back. A typed value is kept in Ochre's secret store and shows as \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}."))))
         .children(e.import.iter().flat_map(|server| {
             let mut notes = Vec::new();
             if !server.values_to_enter.is_empty() {
@@ -535,7 +615,9 @@ fn found_rows(state: &AppState, kit: &Kit) -> Vec<El> {
                     .build(kit),
             );
         }
-        FoundServers::Read(servers) if servers.is_empty() => {
+        FoundServers::Read(servers)
+            if servers.is_empty() && state.settings.disabled_agent_mcp_servers.is_empty() =>
+        {
             return note(
                 jsx!("No MCP servers found"),
                 Some(jsx!(
@@ -561,6 +643,30 @@ fn found_rows(state: &AppState, kit: &Kit) -> Vec<El> {
         })
         .collect();
     listed.sort_by_key(|(rank, _, s)| (*rank, s.name.to_lowercase()));
+    // One turned off may come from a file Ochre does not read, such as a plugin's.
+    let unlisted: Vec<El> = state
+        .settings
+        .disabled_agent_mcp_servers
+        .iter()
+        .filter(|name| state.agent_server_off(name) && !servers.iter().any(|s| s.name == **name))
+        .map(|name| {
+            let back = name.clone();
+            crate::settings_view::plain_row(
+                kit,
+                name,
+                None,
+                Button::new(t!(
+                    "Turn on",
+                    context = "lets agents load an MCP server again"
+                ))
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(move |state: &mut AppState| state.switch_agent_server(&back, true))
+                .build(kit)
+                .key(format!("agent-mcp-on-{name}")),
+            )
+        })
+        .collect();
     listed
         .into_iter()
         .map(|(rank, index, server)| {
@@ -571,7 +677,26 @@ fn found_rows(state: &AppState, kit: &Kit) -> Vec<El> {
                     .color(kit.c.text_muted)
                     .help(help)
             };
+            let off = state.agent_server_off(&server.name);
             let action = match rank {
+                _ if off => {
+                    let name = server.name.clone();
+                    Button::new(t!(
+                        "Turn on",
+                        context = "lets agents load an MCP server again"
+                    ))
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |state: &mut AppState| {
+                        state.switch_agent_server(&name, true)
+                    })
+                    .build(kit)
+                    .label(t!(
+                        "Turn {server} back on for agents in Ochre",
+                        server = server.name.as_str()
+                    ))
+                    .key(format!("agent-mcp-on-{index}"))
+                }
                 2 => quiet(
                     t!(
                         "Unsupported",
@@ -618,7 +743,32 @@ fn found_rows(state: &AppState, kit: &Kit) -> Vec<El> {
                 .transport
                 .as_ref()
                 .map_or_else(|| jsx!("SSE transport"), McpTransport::summary);
-            let ink = if rank == 0 {
+            // Only Claude and Codex can be told to leave out a server of their own.
+            let can_stop = !off
+                && !state.settings.mcp_servers.contains_key(&server.name)
+                && server
+                    .sources
+                    .iter()
+                    .any(|s| !s.disabled && matches!(s.agent.as_str(), "Claude" | "Codex"));
+            let stop = can_stop.then(|| {
+                let name = server.name.clone();
+                Button::new(t!("Turn off"))
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |state: &mut AppState| {
+                        state.switch_agent_server(&name, false)
+                    })
+                    .build(kit)
+                    .label(t!(
+                        "Turn off {server} for agents in Ochre",
+                        server = server.name.as_str()
+                    ))
+                    .help(t!(
+                        "Agents in Ochre will stop loading this server. The original config stays in place. You can turn it back on under Found in your agents."
+                    ))
+                    .key(format!("agent-mcp-off-{index}"))
+            });
+            let ink = if rank == 0 && !off {
                 kit.c.text_base
             } else {
                 kit.c.text_muted
@@ -655,12 +805,32 @@ fn found_rows(state: &AppState, kit: &Kit) -> Vec<El> {
                         .truncate()
                         .help(full),
                 )
+                .children(stop)
                 .child(action)
         })
+        .chain(unlisted)
         .collect()
 }
 
 impl AppState {
+    /// A server of the agents' own that Ochre's sessions skip; one Ochre gives has its own switch.
+    fn agent_server_off(&self, name: &str) -> bool {
+        let off = &self.settings.disabled_agent_mcp_servers;
+        off.iter().any(|n| n == name) && !self.settings.mcp_servers.contains_key(name)
+    }
+
+    /// Keeps a server of the agents' own config out of Ochre's sessions, or lets it back in. The
+    /// config file stays as it is.
+    fn switch_agent_server(&mut self, name: &str, on: bool) {
+        let off = &mut self.settings.disabled_agent_mcp_servers;
+        off.retain(|n| n != name);
+        if !on {
+            off.push(name.to_owned());
+            off.sort();
+        }
+        self.save_settings();
+    }
+
     /// The first look, however the Tools page was reached.
     pub(crate) fn agent_servers_tick(&mut self) {
         if self.settings_open

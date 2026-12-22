@@ -2846,6 +2846,48 @@ async fn a_waited_setup_that_fails_stops_the_start_and_settling_runs_the_settle_
 }
 
 #[tokio::test]
+async fn a_servers_own_oauth_client_keeps_its_secret_in_the_store() {
+    let e = env().await;
+    let save = |previous: Option<&str>, name: &str, secret: serde_json::Value| {
+        let server = serde_json::json!({
+            "url": "https://mcp.example/x",
+            "oauth": { "client_id": "app-1", "client_secret": secret },
+        });
+        e.ochre
+            .mcp_server_save(None, previous, name, Some(&server), true)
+    };
+    // An agent's plain value is a secret here too.
+    save(None, "mail", serde_json::json!("hush")).unwrap();
+    let file = || std::fs::read_to_string(e._dirs.0.path().join("settings.json")).unwrap();
+    assert!(file().contains("app-1") && !file().contains("hush"));
+    save(Some("mail"), "post", serde_json::json!({ "stored": true })).unwrap();
+    assert_eq!(
+        e.ochre.mcp_servers_read(None)["servers"]["post"]["oauth"],
+        serde_json::json!({ "client_id": "app-1", "client_secret": { "stored": true } })
+    );
+    let kept = |name: &str| {
+        let name = ochre_engine::secrets::client_secret_name("env", name);
+        e.ochre.secrets().get(&name).unwrap()
+    };
+    assert_eq!(
+        (kept("mail"), kept("post").as_deref()),
+        (None, Some("hush"))
+    );
+    // Automatic again: the secret goes.
+    let plain = serde_json::json!({ "url": "https://mcp.example/x" });
+    e.ochre
+        .mcp_server_save(None, None, "post", Some(&plain), true)
+        .unwrap();
+    assert_eq!(kept("post"), None);
+    let nameless = serde_json::json!({ "url": "https://x", "oauth": { "client_id": " " } });
+    assert!(
+        e.ochre
+            .mcp_server_save(None, None, "bad", Some(&nameless), true)
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn mcp_servers_and_tool_switches_follow_settings_project_and_thread() {
     let e = env().await;
     e.ochre

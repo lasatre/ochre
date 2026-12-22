@@ -95,9 +95,24 @@ impl Ochre {
                     v["args"] = json!(args);
                     v["env"] = vars(server, env, false);
                 }
-                Some(McpTransport::Http { url, headers }) => {
+                Some(McpTransport::Http {
+                    url,
+                    headers,
+                    oauth,
+                }) => {
                     v["url"] = json!(url);
                     v["headers"] = vars(server, headers, true);
+                    if let Some(o) = oauth {
+                        let secret = o.client_secret.iter().map(|s| {
+                            let name = crate::secrets::client_secret_name(&owner, server);
+                            !s.value.is_empty()
+                                || (s.value_redacted && matches!(store.get(&name), Ok(Some(_))))
+                        });
+                        v["oauth"] = json!({ "client_id": o.client_id });
+                        for stored in secret {
+                            v["oauth"]["client_secret"] = json!({ "stored": stored });
+                        }
+                    }
                 }
                 None => {}
             }
@@ -222,7 +237,8 @@ impl Ochre {
     }
 }
 
-/// A transport from T3's server shape: `command` (+ `args`, `env`) or `url` (+ `headers`), or
+/// A transport from T3's server shape: `command` (+ `args`, `env`) or `url` (+ `headers`, and
+/// `oauth` with `client_id` and `client_secret`), or
 /// none for a bare `{ enabled }`. A value is a string saved as written, `{ "stored": true }`
 /// (optionally `"as"`, the variable's name before an edit) to keep a stored secret, or with
 /// `typed_secrets` `{ "secret": value }`.
@@ -233,7 +249,12 @@ fn transport_from(
     typed_secrets: bool,
 ) -> Result<Option<McpTransport>, OchreError> {
     let kept = |name: &str, header: bool| -> Option<McpVar> {
+        let secret = match previous {
+            Some(McpTransport::Http { oauth: Some(o), .. }) if !header => &o.client_secret,
+            _ => &None,
+        };
         let vars = match previous {
+            Some(McpTransport::Http { .. }) if !header => secret.as_slice(),
             Some(McpTransport::Stdio { env, .. }) if !header => env.as_slice(),
             Some(McpTransport::Http { headers, .. }) if header => headers.as_slice(),
             _ => &[],
@@ -243,46 +264,44 @@ fn transport_from(
             .cloned()
     };
     let invalid = |m: String| -> OchreError { CommandError::Invalid(m).into() };
-    let vars = |field: &str, header: bool| -> Result<Vec<McpVar>, OchreError> {
-        let Some(m) = v[field].as_object() else {
-            return Ok(vec![]);
+    let var = |name: &str, value: &Value, header: bool| -> Result<McpVar, OchreError> {
+        let plain = |value: String, sensitive: bool| McpVar {
+            name: name.to_owned(),
+            value,
+            sensitive,
+            ..Default::default()
         };
-        m.iter()
-            .map(|(name, value)| {
-                let plain = |value: String, sensitive: bool| McpVar {
-                    name: name.clone(),
-                    value,
-                    sensitive,
-                    ..Default::default()
-                };
-                Ok(match value {
-                    Value::String(s) => plain(s.clone(), false),
-                    Value::Object(o) if o.get("stored").and_then(Value::as_bool) == Some(true) => {
-                        let was = o.get("as").and_then(Value::as_str).unwrap_or(name);
-                        let mut var = kept(was, header).ok_or_else(|| {
-                            invalid(format!("No secret is stored for {name}."))
-                        })?;
-                        var.stored_as = Some((server.to_owned(), was.to_owned()));
-                        var.name = name.clone();
-                        var
-                    }
-                    Value::Object(o) if typed_secrets && o.contains_key("secret") => plain(
-                        o["secret"].as_str().unwrap_or_default().to_owned(),
-                        true,
-                    ),
-                    Value::Object(o) if o.contains_key("secretRef") || o.contains_key("secret_ref") => {
-                        return Err(invalid(
-                            "A `secretRef` can only be used from the thread that asked for it."
-                                .into(),
-                        ));
-                    }
-                    _ => {
-                        return Err(invalid(format!(
-                            "{name}: give a string, or {{ \"stored\": true }} to keep a stored secret."
-                        )));
-                    }
-                })
-            })
+        Ok(match value {
+            Value::String(s) => plain(s.clone(), false),
+            Value::Object(o) if o.get("stored").and_then(Value::as_bool) == Some(true) => {
+                let was = o.get("as").and_then(Value::as_str).unwrap_or(name);
+                let mut var = kept(was, header)
+                    .ok_or_else(|| invalid(format!("No secret is stored for {name}.")))?;
+                var.stored_as = Some((server.to_owned(), was.to_owned()));
+                name.clone_into(&mut var.name);
+                var
+            }
+            Value::Object(o) if typed_secrets && o.contains_key("secret") => {
+                plain(o["secret"].as_str().unwrap_or_default().to_owned(), true)
+            }
+            Value::Object(o) if o.contains_key("secretRef") || o.contains_key("secret_ref") => {
+                return Err(invalid(
+                    "A `secretRef` can only be used from the thread that asked for it.".into(),
+                ));
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "{name}: give a string, or {{ \"stored\": true }} to keep a stored secret."
+                )));
+            }
+        })
+    };
+    let vars = |field: &str, header: bool| -> Result<Vec<McpVar>, OchreError> {
+        v[field]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| var(name, value, header))
             .collect()
     };
     if let Some(command) = v["command"].as_str() {
@@ -309,9 +328,36 @@ fn transport_from(
                 CommandError::Invalid("`url` must start with http:// or https://.".into()).into(),
             );
         }
+        let oauth = match &v["oauth"] {
+            Value::Null => None,
+            o => {
+                let client_id = o["client_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                if client_id.is_empty() {
+                    return Err(invalid("`oauth` needs a `client_id`.".into()));
+                }
+                let mut client_secret = match o.get(crate::tools::CLIENT_SECRET) {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(var(crate::tools::CLIENT_SECRET, value, false)?),
+                };
+                // Unlike a header, a client's secret is one however it was given.
+                if let Some(s) = &mut client_secret {
+                    s.sensitive = s.sensitive || !s.value.contains("${");
+                }
+                Some(crate::tools::McpOAuth {
+                    client_id,
+                    client_secret: client_secret
+                        .filter(|s| s.value_redacted || !s.value.is_empty()),
+                })
+            }
+        };
         return Ok(Some(McpTransport::Http {
             url: url.trim().to_owned(),
             headers: vars("headers", true)?,
+            oauth,
         }));
     }
     Ok(None)

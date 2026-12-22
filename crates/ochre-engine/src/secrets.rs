@@ -104,9 +104,24 @@ pub fn mcp_name(owner: &str, server: &str, header: bool, variable: &str) -> Stri
     )
 }
 
+/// Where the secret of a server's own OAuth client is kept (T3's `mcpServerOAuthSecretName`).
+pub fn client_secret_name(owner: &str, server: &str) -> String {
+    format!("mcp-{owner}-{}-oauth-client", encode(server))
+}
+
 /// Every MCP variable in the settings with the store name it would have.
 fn each_var(settings: &mut Settings, mut f: impl FnMut(String, &str, &mut McpVar, bool)) {
     let mut visit = |owner: &str, server: &str, t: &mut McpTransport| {
+        if let McpTransport::Http { oauth: Some(o), .. } = t
+            && let Some(secret) = &mut o.client_secret
+        {
+            let name = client_secret_name(owner, server);
+            let from = secret
+                .stored_as
+                .as_ref()
+                .map_or_else(|| name.clone(), |(s, _)| client_secret_name(owner, s));
+            f(name, &from, secret, false);
+        }
         let (vars, header) = match t {
             McpTransport::Stdio { env, .. } => (env, false),
             McpTransport::Http { headers, .. } => (headers, true),
@@ -259,18 +274,19 @@ pub fn materialize(
     server: &str,
     secret: &dyn Fn(&str) -> Option<String>,
 ) -> McpTransport {
+    let filled = |v: &McpVar, name: String| -> Option<McpVar> {
+        if !(v.sensitive && v.value_redacted && v.value.is_empty()) {
+            return Some(v.clone());
+        }
+        secret(&name).map(|value| McpVar {
+            value,
+            value_redacted: false,
+            ..v.clone()
+        })
+    };
     let fill = |vars: &[McpVar], header: bool| -> Vec<McpVar> {
         vars.iter()
-            .filter_map(|v| {
-                if !(v.sensitive && v.value_redacted && v.value.is_empty()) {
-                    return Some(v.clone());
-                }
-                secret(&mcp_name(owner, server, header, &v.name)).map(|value| McpVar {
-                    value,
-                    value_redacted: false,
-                    ..v.clone()
-                })
-            })
+            .filter_map(|v| filled(v, mcp_name(owner, server, header, &v.name)))
             .collect()
     };
     match transport {
@@ -279,9 +295,20 @@ pub fn materialize(
             args: args.clone(),
             env: fill(env, false),
         },
-        McpTransport::Http { url, headers } => McpTransport::Http {
+        McpTransport::Http {
+            url,
+            headers,
+            oauth,
+        } => McpTransport::Http {
             url: url.clone(),
             headers: fill(headers, true),
+            oauth: oauth.as_ref().map(|o| crate::tools::McpOAuth {
+                client_id: o.client_id.clone(),
+                client_secret: o
+                    .client_secret
+                    .as_ref()
+                    .and_then(|s| filled(s, client_secret_name(owner, server))),
+            }),
         },
     }
 }

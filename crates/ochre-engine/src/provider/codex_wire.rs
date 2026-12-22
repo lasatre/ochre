@@ -176,10 +176,23 @@ fn mcp_server(transport: &McpTransport) -> Value {
             "args": args,
             "env": env.iter().map(|v| (v.name.clone(), json!(v.value))).collect::<Map<_, _>>(),
         }),
-        McpTransport::Http { url, headers } => json!({
-            "url": url,
-            "http_headers": headers.iter().map(|v| (v.name.clone(), json!(v.value))).collect::<Map<_, _>>(),
-        }),
+        McpTransport::Http {
+            url,
+            headers,
+            oauth,
+        } => {
+            let mut v = json!({
+                "url": url,
+                "http_headers": headers.iter().map(|v| (v.name.clone(), json!(v.value))).collect::<Map<_, _>>(),
+            });
+            if let Some(o) = oauth {
+                v["oauth"] = json!({ "client_id": o.client_id });
+                if let Some(secret) = &o.client_secret {
+                    v["oauth"]["client_secret"] = json!(secret.value);
+                }
+            }
+            v
+        }
     }
 }
 
@@ -211,6 +224,20 @@ pub fn thread_config(config: &SessionConfig) -> Value {
     let tools = &config.tools;
     for (name, transport) in &tools.servers {
         c.insert(format!("mcp_servers.{name}"), mcp_server(transport));
+    }
+    // A partial entry for a server Codex has no definition of fails the thread, so only the names
+    // its config defines are switched off. A dot in one would name another key.
+    if !tools.agent_servers_off.is_empty() {
+        let defined = crate::agent_mcp::codex_names(&config.env.iter().cloned().collect());
+        for name in &tools.agent_servers_off {
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+            if defined.contains(name)
+                && name.chars().all(plain)
+                && !c.contains_key(&format!("mcp_servers.{name}"))
+            {
+                c.insert(format!("mcp_servers.{name}.enabled"), json!(false));
+            }
+        }
     }
     if let Some(ochre) = &tools.ochre {
         c.insert(

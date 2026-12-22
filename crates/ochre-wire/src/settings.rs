@@ -238,6 +238,9 @@ pub struct Settings {
     /// T3's `mcpServers` and `disabledSkills`: what every agent session gets.
     pub mcp_servers: BTreeMap<String, crate::tools::McpServer>,
     pub disabled_skills: Vec<String>,
+    /// MCP servers from the agents' own configs that Ochre's agent sessions skip, by name. The
+    /// configs stay as they are.
+    pub disabled_agent_mcp_servers: Vec<String>,
     /// T3's `projectSettingsOverrides`: per project id, the settings it sets for itself.
     pub project_overrides: BTreeMap<String, ProjectOverrides>,
     /// T3's `sourceControlHosts`: what Settings keeps of each host besides its tokens (those are
@@ -1387,6 +1390,7 @@ impl Default for Settings {
             source_hosts: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             disabled_skills: Vec::new(),
+            disabled_agent_mcp_servers: Vec::new(),
             usage_retention_days: retention_default(),
             usage_price_overrides: BTreeMap::new(),
             usage_model_aliases: BTreeMap::new(),

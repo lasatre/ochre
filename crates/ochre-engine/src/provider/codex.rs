@@ -2742,6 +2742,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_servers_codex_defines_are_switched_off_and_its_config_is_not_written() {
+        let home = ochre_testdir::tempdir().unwrap();
+        let file = home.path().join("config.toml");
+        let text = "# mine\n[mcp_servers.figma]\ncommand = \"figma\" # keep\n\n[mcp_servers.other]\nurl = \"https://o\"\n";
+        std::fs::write(&file, text).unwrap();
+        let mut c = config(None, None, false);
+        c.env = vec![(
+            "CODEX_HOME".into(),
+            home.path().to_string_lossy().into_owned(),
+        )];
+        c.tools.agent_servers_off = vec!["figma".into(), "gone".into()];
+        let sent = wire::thread_config(&c);
+        assert_eq!(sent["mcp_servers.figma.enabled"], false);
+        assert!(sent.get("mcp_servers.gone.enabled").is_none());
+        assert!(sent.get("mcp_servers.other.enabled").is_none());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    }
+
     fn line(v: Value) -> String {
         v.to_string()
     }

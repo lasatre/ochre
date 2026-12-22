@@ -5,13 +5,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use ochre_wire::tools::{
-    DefinedBy, ListedServer, McpServer, McpTransport, McpVar, ProjectMcpServer,
+    CLIENT_SECRET, DefinedBy, ListedServer, McpOAuth, McpServer, McpTransport, McpVar,
+    ProjectMcpServer,
 };
 /// The tools a session gets: enabled servers with `${VAR}`s expanded, and the skills turned off.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentTools {
     pub servers: Vec<(String, McpTransport)>,
     pub disabled_skills: Vec<String>,
+    /// Servers of the agent's own config it must not load.
+    pub agent_servers_off: Vec<String>,
     /// Ochre's own server for this thread, when one runs.
     pub ochre: Option<crate::thread_mcp::OchreServer>,
 }
@@ -69,6 +72,16 @@ pub fn project_servers(
         }
     }
     out
+}
+
+/// Whether Ochre gives some agent a server of this name (T3's `isT3McpServer`).
+pub fn is_ours(settings: &crate::settings::Settings, name: &str) -> bool {
+    settings.mcp_servers.contains_key(name)
+        || settings.project_overrides.values().any(|o| {
+            o.mcp_servers
+                .get(name)
+                .is_some_and(|s| s.transport.is_some())
+        })
 }
 
 /// The skills turned off for a project's threads (T3's `mergeProjectDisabledSkills`).
@@ -158,6 +171,15 @@ pub fn resolve(
     AgentTools {
         servers,
         disabled_skills: disabled.into_values().collect(),
+        // A server Ochre itself gives agents has its own switch.
+        agent_servers_off: settings
+            .disabled_agent_mcp_servers
+            .iter()
+            .filter(|n| !is_ours(settings, n))
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
         ochre: None,
     }
 }
@@ -231,9 +253,20 @@ fn expand_transport(
                 .collect::<Result<_, _>>()?,
             env: expand_vars(vars, env)?,
         },
-        McpTransport::Http { url, headers } => McpTransport::Http {
+        McpTransport::Http {
+            url,
+            headers,
+            oauth,
+        } => McpTransport::Http {
             url: expand(url, env)?,
             headers: expand_vars(headers, env)?,
+            oauth: match oauth {
+                Some(o) => Some(McpOAuth {
+                    client_id: expand(&o.client_id, env)?,
+                    client_secret: expand_vars(o.client_secret.as_slice(), env)?.pop(),
+                }),
+                None => None,
+            },
         },
     })
 }
@@ -252,9 +285,23 @@ pub fn claude_mcp_config(servers: &[(String, McpTransport)]) -> serde_json::Valu
                 McpTransport::Stdio { command, args, env } => serde_json::json!({
                     "type": "stdio", "command": command, "args": args, "env": map(env),
                 }),
-                McpTransport::Http { url, headers } => serde_json::json!({
-                    "type": "http", "url": url, "headers": map(headers),
-                }),
+                McpTransport::Http {
+                    url,
+                    headers,
+                    oauth,
+                } => {
+                    let mut v = serde_json::json!({
+                        "type": "http", "url": url, "headers": map(headers),
+                    });
+                    // The shape `claude mcp add --client-id` writes.
+                    if let Some(o) = oauth {
+                        v["oauth"] = serde_json::json!({ "clientId": o.client_id });
+                        if let Some(secret) = &o.client_secret {
+                            v["oauth"]["clientSecret"] = secret.value.clone().into();
+                        }
+                    }
+                    v
+                }
             };
             (name.clone(), v)
         })
@@ -281,7 +328,7 @@ pub fn acp_mcp_servers(servers: &[(String, McpTransport)], http: bool) -> Vec<se
                     "name": name, "command": command, "args": args, "env": pairs(env),
                 }))
             }
-            McpTransport::Http { url, headers } => http.then(|| {
+            McpTransport::Http { url, headers, .. } => http.then(|| {
                 serde_json::json!({ "type": "http", "name": name, "url": url, "headers": pairs(headers) })
             }),
         })
@@ -289,9 +336,15 @@ pub fn acp_mcp_servers(servers: &[(String, McpTransport)], http: bool) -> Vec<se
 }
 
 /// Claude Code's `--settings`: the user's own settings argument with `skillOverrides` turning
-/// the disabled skills off (T3's `withThreadSkillSettings`).
-pub fn claude_skill_settings(user: Option<&str>, disabled: &[String]) -> Option<String> {
-    if disabled.is_empty() {
+/// the disabled skills off, and `deniedMcpServers` keeping out servers of Claude's own config
+/// (T3's `claudeToolSwitchSettings`). Claude merges that list from every settings source, so
+/// no file of the user's is edited.
+pub fn claude_switch_settings(
+    user: Option<&str>,
+    disabled: &[String],
+    servers_off: &[String],
+) -> Option<String> {
+    if disabled.is_empty() && servers_off.is_empty() {
         return None;
     }
     let mut base: serde_json::Value = match user {
@@ -307,15 +360,28 @@ pub fn claude_skill_settings(user: Option<&str>, disabled: &[String]) -> Option<
     if !base.is_object() {
         base = serde_json::json!({});
     }
-    let overrides = base["skillOverrides"]
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    let mut overrides = overrides;
-    for skill in disabled {
-        overrides.insert(skill.clone(), serde_json::Value::String("off".into()));
+    if !disabled.is_empty() {
+        let mut overrides = base["skillOverrides"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        for skill in disabled {
+            overrides.insert(skill.clone(), serde_json::Value::String("off".into()));
+        }
+        base["skillOverrides"] = serde_json::Value::Object(overrides);
     }
-    base["skillOverrides"] = serde_json::Value::Object(overrides);
+    if !servers_off.is_empty() {
+        let mut denied = base["deniedMcpServers"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        denied.extend(
+            servers_off
+                .iter()
+                .map(|name| serde_json::json!({ "serverName": name })),
+        );
+        base["deniedMcpServers"] = serde_json::Value::Array(denied);
+    }
     Some(base.to_string())
 }
 
@@ -395,6 +461,7 @@ mod tests {
             ProjectMcpServer {
                 enabled: true,
                 transport: Some(McpTransport::Http {
+                    oauth: None,
                     url: "http://localhost/${MISSING:-mcp}".into(),
                     headers: vec![],
                 }),
@@ -412,6 +479,7 @@ mod tests {
         assert_eq!(
             tools.servers[0].1,
             McpTransport::Http {
+                oauth: None,
                 url: "http://localhost/mcp".into(),
                 headers: vec![]
             }
@@ -424,10 +492,57 @@ mod tests {
 
     #[test]
     fn skill_settings_merge_into_the_users_own() {
-        let merged = claude_skill_settings(Some(r#"{"model":"x"}"#), &["deploy".into()]).unwrap();
+        let merged = claude_switch_settings(
+            Some(r#"{"model":"x","deniedMcpServers":[{"serverUrl":"https://x/*"}]}"#),
+            &["deploy".into()],
+            &["figma".into()],
+        )
+        .unwrap();
         let v: serde_json::Value = serde_json::from_str(&merged).unwrap();
         assert_eq!(v["model"], "x");
         assert_eq!(v["skillOverrides"]["deploy"], "off");
-        assert_eq!(claude_skill_settings(None, &[]), None);
+        assert_eq!(
+            v["deniedMcpServers"],
+            serde_json::json!([{ "serverUrl": "https://x/*" }, { "serverName": "figma" }])
+        );
+        assert_eq!(claude_switch_settings(None, &[], &[]), None);
+    }
+
+    #[test]
+    fn a_registered_client_reaches_the_agents_and_only_their_own_servers_are_turned_off() {
+        let mut s = crate::settings::Settings::default();
+        let server = |id: &str| McpServer {
+            enabled: true,
+            transport: McpTransport::Http {
+                url: "https://mcp.example/x".into(),
+                headers: vec![],
+                oauth: Some(McpOAuth {
+                    client_id: id.into(),
+                    client_secret: Some(McpVar {
+                        name: CLIENT_SECRET.into(),
+                        sensitive: true,
+                        value_redacted: true,
+                        ..Default::default()
+                    }),
+                }),
+            },
+        };
+        s.mcp_servers.insert("docs".into(), server("${APP}"));
+        s.disabled_agent_mcp_servers = vec!["figma".into(), "docs".into(), "figma".into()];
+        let secret = |name: &str| {
+            assert_eq!(name, crate::secrets::client_secret_name("env", "docs"));
+            Some("hush".to_owned())
+        };
+        let env = |name: &str| (name == "APP").then(|| "app-1".to_owned());
+        let tools = resolve(&s, "", &Default::default(), &env, &secret);
+        // A server of Ochre's own with that name keeps its own switch.
+        assert_eq!(tools.agent_servers_off, ["figma"]);
+        let claude = claude_mcp_config(&tools.servers);
+        assert_eq!(
+            claude["mcpServers"]["docs"]["oauth"],
+            serde_json::json!({ "clientId": "app-1", "clientSecret": "hush" })
+        );
+        // The secret is not in what the settings file keeps.
+        assert!(!serde_json::to_string(&s).unwrap().contains("hush"));
     }
 }
