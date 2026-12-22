@@ -1249,6 +1249,7 @@ impl AppState {
         state.sync_instances();
         state.extra.cli_path = crate::cli_path::CliPath::new(state.platform.path_offer());
         crate::shelf::pin_now(state.platform.env("OCHRE_UI_SNOOZE_NOW"));
+        crate::usage::pin_same_day(state.platform.env("OCHRE_UI_SAME_DAY"));
         crate::view::pin_settle_marks(state.platform.env("OCHRE_UI_SETTLE_MARKS"));
         state.refresh_endpoint();
         state.refresh_editors();
@@ -2218,7 +2219,16 @@ impl AppState {
         self.threads = all.iter().filter(|s| !s.thread.archived).cloned().collect();
         self.archived = archived_of(all);
         self.sync_thread_watch();
-        self.thread = self.selected.as_ref().and_then(|id| self.read_view(id));
+        let view = self.selected.as_ref().and_then(|id| self.read_view(id));
+        if let (Some(old), Some(new)) = (&self.thread, &view)
+            && old.summary.thread.id == new.summary.thread.id
+        {
+            self.main_composer.picker.follow_model(
+                old.summary.thread.model.as_deref(),
+                new.summary.thread.model.as_deref(),
+            );
+        }
+        self.thread = view;
         // A thread whose history has not arrived yet is loading, not gone.
         if self
             .selected

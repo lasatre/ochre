@@ -45,6 +45,30 @@ fn matches(route: &Value, method: &str, target: &str) -> bool {
     target == path || (!path.contains('?') && target.split('?').next() == Some(path))
 }
 
+/// Writes a fake's state file in one step: Ochre runs several fakes at once, and one that read a
+/// half-written file would answer as if it knew no routes.
+pub fn save_state(path: &std::path::Path, state: &Value) {
+    let mut own = path.as_os_str().to_owned();
+    own.push(format!(".{}", std::process::id()));
+    let own = std::path::PathBuf::from(own);
+    if std::fs::write(
+        &own,
+        serde_json::to_string_pretty(state).unwrap_or_default(),
+    )
+    .is_err()
+    {
+        return;
+    }
+    // Windows refuses while another fake reads it.
+    for _ in 0..50 {
+        if std::fs::rename(&own, path).is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let _ = std::fs::remove_file(&own);
+}
+
 /// The first route that answers `method target`.
 pub fn lookup(routes: &Value, method: &str, target: &str) -> Option<Hit> {
     let route = routes

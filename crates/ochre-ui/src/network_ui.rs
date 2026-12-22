@@ -270,7 +270,11 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
         muted(
             kit,
             tailscale_text(&status.tailscale, settings.tailscale_port),
-        ),
+        )
+        .key(match status.tailscale {
+            TailscaleState::Serving { .. } => "tailscale-ready",
+            _ => "tailscale-status",
+        }),
         Switch::new(ts_on)
             .web()
             .label(t!("Enable Tailscale HTTPS"))
@@ -297,7 +301,11 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
     out.push(row_with(
         kit,
         t!("Cloudflare tunnel"),
-        muted(kit, tunnel_text(&status.tunnel, status.host_port)),
+        // A headless script waits for the key: the connector answers in its own time.
+        muted(kit, tunnel_text(&status.tunnel, status.host_port)).key(match status.tunnel {
+            TunnelState::Ready { .. } => "tunnel-ready",
+            _ => "tunnel-status",
+        }),
         Switch::new(tunnel_on)
             .web()
             .label(t!("Enable Cloudflare tunnel"))

@@ -34,10 +34,7 @@ fn load() -> Value {
 }
 
 fn save(v: &Value) {
-    let _ = std::fs::write(
-        state_path(),
-        serde_json::to_string_pretty(v).unwrap_or_default(),
-    );
+    ochre_engine::forge::fakes::save_state(&state_path(), v);
 }
 
 /// What glab prints for a refused request.

@@ -113,10 +113,33 @@ pub(crate) fn message_tooltip(at: Millis) -> String {
     format!("{time}, {day}{suffix} {month} {}", civil.year)
 }
 
+static SAME_DAY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// `OCHRE_UI_SAME_DAY=1` reads the messages of the last hours as today's, so a headless run that
+/// crosses midnight shows "11:58 PM" and not "yesterday at 11:58 PM". The first call decides.
+pub(crate) fn pin_same_day(text: Option<String>) {
+    let _ = SAME_DAY.get_or_init(|| text.as_deref() == Some("1"));
+}
+
+fn same_day() -> bool {
+    SAME_DAY.get().copied().unwrap_or(false)
+}
+
+/// The moment a message's day is measured from.
+fn day_of_reading(at: Millis, now: Millis, same_day: bool) -> Millis {
+    const RUN: Millis = 12 * 3_600_000;
+    if same_day && (0..RUN).contains(&(now - at)) {
+        at
+    } else {
+        now
+    }
+}
+
 /// A message's day-aware time with its tooltip, for the timeline's hover rows (T3's
 /// `formatDayAwareTimestamp`, which reads as `when` does for a past time).
 pub(crate) fn message_time(at: Millis, kit: &Kit) -> El {
-    text(when(at, crate::view::now_millis()))
+    let now = crate::view::now_millis();
+    text(when(at, day_of_reading(at, now, same_day())))
         .font(kit.ty.small)
         .color(kit.c.text_muted)
         .help(message_tooltip(at))
@@ -464,6 +487,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_pinned_run_reads_its_messages_as_todays() {
+        const HOUR: Millis = 3_600_000;
+        // Whatever the zone, one of these hours is the last of its day.
+        let crosses = |same_day: bool| {
+            (0..24).any(|h| {
+                let at = 1_796_128_200_000 + h * HOUR;
+                when(at, day_of_reading(at, at + HOUR, same_day)).contains("yesterday")
+            })
+        };
+        assert!(crosses(false));
+        assert!(!crosses(true));
+        assert_eq!(day_of_reading(0, 13 * HOUR, true), 13 * HOUR, "an old one");
+    }
 
     #[test]
     fn token_counts_read_like_t3() {

@@ -1,0 +1,227 @@
+{
+ "accounts": [
+  {
+   "host": "https://codeberg.org",
+   "user": "tester",
+   "active": true
+  }
+ ],
+ "routes": [
+  {
+   "path": "/api/v1/user",
+   "body": {
+    "login": "tester",
+    "full_name": "Tester"
+   }
+  },
+  {
+   "path": "/api/v1/repos/o/r",
+   "body": {
+    "full_name": "o/r",
+    "default_branch": "main",
+    "permissions": {
+     "push": true,
+     "admin": false
+    },
+    "allow_merge_commits": true,
+    "allow_squash_merge": true,
+    "allow_rebase": false,
+    "default_delete_branch_after_merge": false
+   }
+  },
+  {
+   "path": "/api/v1/repos/o/r/pulls/7",
+   "body": {
+    "number": 7,
+    "title": "Add x",
+    "body": "Body",
+    "html_url": "https://codeberg.org/o/r/pulls/7",
+    "user": {
+     "login": "tester",
+     "full_name": "Tester"
+    },
+    "state": "open",
+    "merged": false,
+    "mergeable": true,
+    "head": {
+     "ref": "f1",
+     "sha": "0000001aaaa",
+     "repo": {
+      "full_name": "o/r"
+     }
+    },
+    "base": {
+     "ref": "main",
+     "sha": "b1",
+     "repo": {
+      "full_name": "o/r"
+     }
+    },
+    "merge_base": "b1",
+    "created_at": "2026-12-01T00:00:00Z",
+    "updated_at": "2026-12-02T00:00:00Z",
+    "closed_at": null,
+    "merged_at": null,
+    "additions": 3,
+    "deletions": 1,
+    "changed_files": 1,
+    "comments": 1,
+    "labels": [
+     {
+      "id": 4,
+      "name": "bug",
+      "color": "d73a4a"
+     }
+    ],
+    "requested_reviewers": [
+     {
+      "login": "alice",
+      "full_name": "Alice"
+     }
+    ]
+   }
+  },
+  {
+   "path": "/api/v1/repos/o/r/pulls",
+   "body": [
+    {
+     "number": 7,
+     "title": "Add x",
+     "body": "Body",
+     "html_url": "https://codeberg.org/o/r/pulls/7",
+     "user": {
+      "login": "tester",
+      "full_name": "Tester"
+     },
+     "state": "open",
+     "merged": false,
+     "mergeable": true,
+     "head": {
+      "ref": "f1",
+      "sha": "0000001aaaa",
+      "repo": {
+       "full_name": "o/r"
+      }
+     },
+     "base": {
+      "ref": "main",
+      "sha": "b1",
+      "repo": {
+       "full_name": "o/r"
+      }
+     },
+     "merge_base": "b1",
+     "created_at": "2026-12-01T00:00:00Z",
+     "updated_at": "2026-12-02T00:00:00Z",
+     "closed_at": null,
+     "merged_at": null,
+     "additions": 3,
+     "deletions": 1,
+     "changed_files": 1,
+     "comments": 1,
+     "labels": [
+      {
+       "id": 4,
+       "name": "bug",
+       "color": "d73a4a"
+      }
+     ],
+     "requested_reviewers": [
+      {
+       "login": "alice",
+       "full_name": "Alice"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "path": "/api/v1/repos/o/r/statuses/0000001aaaa*",
+   "body": [
+    {
+     "id": 2,
+     "context": "ci/build",
+     "status": "success",
+     "description": "ok",
+     "target_url": null,
+     "updated_at": "2026-12-02T00:00:02Z"
+    },
+    {
+     "id": 3,
+     "context": "ci/lint",
+     "status": "failure",
+     "description": "bad",
+     "target_url": null,
+     "updated_at": "2026-12-02T00:00:03Z"
+    }
+   ]
+  },
+  {
+   "path": "/api/v1/repos/o/r/branches/main",
+   "body": {
+    "enable_status_check": true,
+    "status_check_contexts": [
+     "ci/*"
+    ]
+   }
+  },
+  {
+   "path": "/api/v1/repos/o/r/issues/7/timeline*",
+   "body": []
+  },
+  {
+   "path": "/api/v1/repos/o/r/issues/7/comments",
+   "body": [
+    {
+     "id": 11,
+     "body": "looks fine",
+     "user": {
+      "login": "alice",
+      "full_name": "Alice"
+     },
+     "created_at": "2026-12-02T01:00:00Z",
+     "updated_at": "2026-12-02T01:00:00Z"
+    }
+   ]
+  },
+  {
+   "path": "/api/v1/repos/o/r/pulls/7/reviews*",
+   "body": [
+    {
+     "id": 21,
+     "body": "",
+     "user": {
+      "login": "alice",
+      "full_name": "Alice"
+     },
+     "state": "APPROVED",
+     "submitted_at": "2026-12-02T02:00:00Z",
+     "comments_count": 0
+    }
+   ]
+  },
+  {
+   "path": "/api/v1/repos/o/r/pulls/7/commits*",
+   "body": [
+    {
+     "sha": "0000001aaaa",
+     "author": {
+      "login": "tester",
+      "full_name": "Tester"
+     },
+     "commit": {
+      "message": "Add x\n\nmore",
+      "committer": {
+       "date": "2026-12-01T00:00:00Z"
+      }
+     },
+     "parents": []
+    }
+   ]
+  },
+  {
+   "path": "/api/v1/repos/o/r/pulls/7.diff",
+   "text": "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1,3 @@\n-old\n+new\n+newer\n+newest\n"
+  }
+ ]
+}

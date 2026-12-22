@@ -112,7 +112,9 @@ impl Tools {
             if let Ok(list) = std::env::var("OCHRE_REACH_ADDRESSES") {
                 let found: Vec<Candidate> = list
                     .split(',')
-                    .filter_map(|ip| ip.trim().parse().ok())
+                    .filter_map(|ip| ip.trim().parse::<std::net::Ipv4Addr>().ok())
+                    // A headless run never listens on a real interface.
+                    .filter(std::net::Ipv4Addr::is_loopback)
                     .map(|ip| Candidate {
                         ip,
                         kind: AddrKind::Lan,

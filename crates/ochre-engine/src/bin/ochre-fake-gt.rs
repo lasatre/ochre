@@ -112,10 +112,7 @@ fn api(args: &[String], state: &mut Value) {
     if let Some(log) = state["log"].as_array_mut() {
         log.push(entry);
     }
-    let _ = std::fs::write(
-        state_path(),
-        serde_json::to_string_pretty(state).unwrap_or_default(),
-    );
+    ochre_engine::forge::fakes::save_state(&state_path(), state);
     let Some(hit) = hit else {
         eprintln!("HTTP/1.1 404 Not Found");
         println!("{}", json!({ "message": "no such route" }));

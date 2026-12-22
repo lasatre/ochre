@@ -1,0 +1,147 @@
+{
+ "routes": [
+  {
+   "args": "account show --query user",
+   "stdout": {
+    "name": "tess@example.com"
+   }
+  },
+  {
+   "args": "account show",
+   "stdout": {
+    "user": {
+     "name": "tess@example.com"
+    }
+   }
+  },
+  {
+   "args": "repos show --repository web",
+   "stdout": {
+    "defaultBranch": "refs/heads/main"
+   }
+  },
+  {
+   "args": "repos pr show --id 42",
+   "stdout": {
+    "pullRequestId": 42,
+    "title": "Add x",
+    "description": "Body",
+    "status": "active",
+    "isDraft": false,
+    "mergeStatus": "succeeded",
+    "createdBy": {
+     "displayName": "Tess",
+     "uniqueName": "tess@example.com"
+    },
+    "reviewers": [
+     {
+      "displayName": "Al",
+      "uniqueName": "al@example.com"
+     }
+    ],
+    "labels": [
+     {
+      "name": "bug"
+     }
+    ],
+    "sourceRefName": "refs/heads/feature/x",
+    "targetRefName": "refs/heads/main",
+    "lastMergeSourceCommit": {
+     "commitId": "0000001aaaa"
+    },
+    "creationDate": "2026-12-01T10:00:00Z",
+    "closedDate": null,
+    "autoCompleteSetBy": null,
+    "repository": {
+     "name": "web",
+     "webUrl": "https://dev.azure.com/acme/proj/_git/web",
+     "project": {
+      "name": "proj"
+     }
+    }
+   }
+  },
+  {
+   "args": "repos pr list",
+   "stdout": [
+    {
+     "pullRequestId": 42,
+     "title": "Add x",
+     "description": "Body",
+     "status": "active",
+     "isDraft": false,
+     "mergeStatus": "succeeded",
+     "createdBy": {
+      "displayName": "Tess",
+      "uniqueName": "tess@example.com"
+     },
+     "reviewers": [
+      {
+       "displayName": "Al",
+       "uniqueName": "al@example.com"
+      }
+     ],
+     "labels": [
+      {
+       "name": "bug"
+      }
+     ],
+     "sourceRefName": "refs/heads/feature/x",
+     "targetRefName": "refs/heads/main",
+     "lastMergeSourceCommit": {
+      "commitId": "0000001aaaa"
+     },
+     "creationDate": "2026-12-01T10:00:00Z",
+     "closedDate": null,
+     "autoCompleteSetBy": null,
+     "repository": {
+      "name": "web",
+      "webUrl": "https://dev.azure.com/acme/proj/_git/web",
+      "project": {
+       "name": "proj"
+      }
+     }
+    }
+   ]
+  },
+  {
+   "args": "repos pr policy list --id 42",
+   "stdout": [
+    {
+     "status": "approved",
+     "context": {
+      "buildId": 5
+     },
+     "configuration": {
+      "type": {
+       "id": "0609b952-1397-4640-95ec-e00a01b2c241"
+      },
+      "isBlocking": true,
+      "isEnabled": true,
+      "settings": {
+       "displayName": "CI"
+      },
+      "url": "https://dev.azure.com/acme/proj/_apis/policy/configurations/3"
+     }
+    },
+    {
+     "status": "rejected",
+     "context": {
+      "buildId": 5
+     },
+     "configuration": {
+      "type": {
+       "id": "0609b952-1397-4640-95ec-e00a01b2c241"
+      },
+      "isBlocking": true,
+      "isEnabled": true,
+      "settings": {
+       "displayName": "Lint"
+      },
+      "url": "https://dev.azure.com/acme/proj/_apis/policy/configurations/3"
+     }
+    }
+   ]
+  }
+ ]
+}

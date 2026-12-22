@@ -1,1 +1,11 @@
-{"events":[{"t":0.3,"type":"tap","key":"project-scope"},{"t":0.6,"type":"menu-pick","id":"add"},{"t":1.2,"type":"mark","name":"sources"},{"t":1.3,"type":"type","text":"t3"},{"t":2.0,"type":"mark","name":"search"},{"t":2.1,"type":"key","name":"Escape"},{"t":2.4,"type":"tap","key":"new-thread"},{"t":3.2,"type":"mark","name":"newthread"}]}
+{"events":[
+{"t":0.3,"type":"tap","key":"project-scope"},
+{"t":1.0,"type":"mark","name":"scope"},
+{"t":1.2,"type":"tap","key":"scope-row-0"},
+{"t":2.0,"type":"mark","name":"sources"},
+{"t":2.1,"type":"type","text":"loc","every":0.004},
+{"t":2.8,"type":"mark","name":"search"},
+{"t":2.9,"type":"key","name":"Escape"},
+{"t":3.3,"type":"key","name":"Escape"},
+{"t":3.8,"type":"tap","key":"new-thread"},
+{"t":4.8,"type":"mark","name":"newthread"}]}

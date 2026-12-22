@@ -11,6 +11,7 @@
 # holds ochre.exe and the ochre-fake-* binaries; OCHRE_RUN_DIR is where the scratch home and
 # the binary copies go (default: a new directory under $TEMP, removed at the end). A directory an
 # earlier run left is emptied first, so every run starts from the same world.
+# OCHRE_SNAP=1 also draws each tree to <run dir>/out/<tag>.png, to look at.
 # Only scripts that run on a home with one project and one thread are included; the rest need
 # seeding of their own (see README.md). Snapshots are not kept: the trees are the oracle.
 set -u
@@ -62,7 +63,8 @@ export OCHRE_GT_BIN="$(fake gt)" OCHRE_AZ_BIN="$(fake az)" OCHRE_FAKE_WEBVIEW=ok
 # (the OpenCode model catalog comes from the real `opencode` on PATH). Every home and config
 # directory is a scratch one, PATH holds only the fakes and the system tools, and OpenCode is a
 # fake ACP agent. Every ochre call below runs through `env "${iso[@]}"`.
-mkdir -p "$run/iso/home" "$run/iso/appdata" "$run/iso/localappdata" "$run/iso/xdg/data" "$run/iso/xdg/config" "$run/iso/xdg/cache" "$run/iso/xdg/state"
+# PowerShell keeps a cache in the profile's AppData/Local, or in the current folder without one.
+mkdir -p "$run/iso/home/AppData/Local" "$run/iso/appdata" "$run/iso/localappdata" "$run/iso/xdg/data" "$run/iso/xdg/config" "$run/iso/xdg/cache" "$run/iso/xdg/state"
 export OCHRE_OPENCODE_BIN="$(fake acp)"
 # Terminals run a scripted shell (fixed banner and prompt), never this machine's PowerShell.
 export OCHRE_TERMINAL_SHELL="$(fake shell)"
@@ -70,6 +72,10 @@ export OCHRE_TERMINAL_SHELL="$(fake shell)"
 export OCHRE_NO_CLI_PATH_ROW=1
 # The snooze menu lists different rows at different hours; pin its clock (a Wednesday morning).
 export OCHRE_UI_SNOOZE_NOW=2026-12-16T10:00
+# A run that crosses midnight would read "yesterday at" on every message.
+export OCHRE_UI_SAME_DAY=1
+# The model picker's default follows this variable; this machine's own must not reach the trees.
+unset ANTHROPIC_MODEL
 iso=(USERPROFILE="$(winpath "$run/iso/home")" HOME="$(winpath "$run/iso/home")"
   APPDATA="$(winpath "$run/iso/appdata")" LOCALAPPDATA="$(winpath "$run/iso/localappdata")"
   XDG_DATA_HOME="$(winpath "$run/iso/xdg/data")" XDG_CONFIG_HOME="$(winpath "$run/iso/xdg/config")"
@@ -93,8 +99,9 @@ stop_owner() {
     rm -f "$endpoint"
   fi
 }
-# An interrupted run must not leave an owner behind.
-trap 'for home in "$run"/home*; do stop_owner "$home"; done' EXIT
+# An interrupted run must not leave an owner behind, nor the theme registry.
+registry_pid=""
+trap 'for home in "$run"/home*; do stop_owner "$home"; done; [ -n "$registry_pid" ] && kill "$registry_pid" 2>/dev/null' EXIT
 trap 'exit 130' INT TERM
 # The turn's checkpoint, which its changed-files row needs, comes a moment after the turn.
 sleep 3
@@ -260,6 +267,20 @@ child_row() {
 }
 task_item="$(child_row "$thread9")"; sub_item="$(child_row "$thread9s")"
 
+# A tenth home for the other code hosts: a project on codeberg.org and one on dev.azure.com, their
+# hosts answered by the fake gt and az from `seed/`.
+home10="$run/home10"; mkdir -p "$home10"
+host_project() {
+  mkdir -p "$run/$1"
+  (cd "$run/$1" && git init -q -b main . && printf 'hi\n' > readme.txt && git add . && git -c user.name=t -c user.email=t@t commit -qm init &&
+    git remote add origin "$2")
+  OCHRE_HOME="$(winpath "$home10")" env "${iso[@]}" "$exe" project create "$(winpath "$run/$1")" 2>/dev/null | field project_id
+}
+project10="$(host_project repo-fj https://codeberg.org/o/r.git)"
+host_project repo-az https://dev.azure.com/acme/proj/_git/web >/dev/null
+sleep 3
+stop_owner "$home10"
+
 fail=0
 # run_script <script file> <home> <project> <thread>
 run_script() {
@@ -267,7 +288,7 @@ run_script() {
   name="$(basename "$script" .json)"; tag="$name${mark:+@$mark}"
   # OCHRE_ONLY=<regex> runs only the scripts whose name matches (for iterating on one).
   if [ -n "${OCHRE_ONLY:-}" ] && ! [[ "$name" =~ $OCHRE_ONLY ]]; then return; fi
-  sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g; s/TASK_ITEM/${task_item:-none}/g; s/SUB_ITEM/${sub_item:-none}/g" "$script" > "$run/out/$name.json"
+  sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g; s|PICK_DIR|$(dirname "${files_dir:-none}")/pick|g; s/TASK_ITEM/${task_item:-none}/g; s/SUB_ITEM/${sub_item:-none}/g" "$script" > "$run/out/$name.json"
   # Wait for the host's answers (git state) where the baseline shows them, not for the clock.
   python3 -I "$here/seed/await_keys.py" "$run/out/$name.json" "$here/baseline/$tag.tree.json" "$mark"
   # The scripts that send and then look at the timeline wait for the empty changed-files row.
@@ -284,7 +305,7 @@ json.dump(d, open(p, "w", encoding="utf-8", newline="\n"))' "$(winpath "$home/se
   # Under OCHRE_PARITY=ws the window is a client of an `ochre serve` on the same home (S32).
   [ "${OCHRE_PARITY:-}" = ws ] && serve_start "$home"
   OCHRE_UI_SETTLE_MARKS="$settle" OCHRE_UI_LINK="${OCHRE_PARITY:-local}" OCHRE_UI_TERMINAL_DUMP="$(winpath "$run/out/$tag.terms.raw.json")" OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
-    ${mark:+--at mark:$mark} --size 1280x800 >/dev/null 2>"$run/out/$tag.err"
+    ${OCHRE_SNAP:+--snap "$(winpath "$run/out/$tag.png")"} ${mark:+--at mark:$mark} --size 1280x800 >/dev/null 2>"$run/out/$tag.err"
   [ "${OCHRE_PARITY:-}" = ws ] && stop_owner "$home"
   if [ ! -f "$run/out/$tag.tree.json" ]; then
     echo "SKIP  $tag ($(tail -1 "$run/out/$tag.err"))"
@@ -294,7 +315,7 @@ json.dump(d, open(p, "w", encoding="utf-8", newline="\n"))' "$(winpath "$home/se
   # The run directory's name differs on every run; JSON writes each backslash twice.
   rundir_json="$(winpath "$run" | sed 's/\\/\\\\\\\\/g')"
   rundir_slash="$(cygpath -m "$run" 2>/dev/null || echo "$run")"
-  sed -E "s|$rundir_json|RUNDIR|g; s|$rundir_slash|RUNDIR|g; s/$thread/THREAD/g; s/$project/PROJECT/g; s/wfr_[0-9a-f]+/RUN/g; s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/UUID/g; s/[0-9]{13}/MILLIS/g; s/[0-9]{1,2}:[0-9]{2}( [AP]M)?/CLOCK/g" \
+  sed -E "s|$rundir_json|RUNDIR|g; s|$rundir_slash|RUNDIR|g; s/$thread/THREAD/g; s/$project/PROJECT/g; s/wfr_[0-9a-f]+/RUN/g; s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/UUID/g; s/(127\.0\.0\.[0-9]+|localhost):[0-9]{5}/\1:PORT/g; s/[0-9]{13}/MILLIS/g; s/[0-9]{1,2}:[0-9]{2}( [AP]M)?/CLOCK/g" \
     "$run/out/$tag.tree.json" | FOCUSLESS="$([ "$name" = workflows ] && echo 1)" python3 -c '
 import os, re, sys
 # Fractional layout values, memory sizes and relative times differ between runs; the tree:
@@ -310,6 +331,7 @@ text = re.sub(r"\n +\"(?:animating|moving)\": (?:true|false),?", "", text)
 if os.environ.get("FOCUSLESS"):
     text = re.sub(r",\n +\"states\": \[\n +\"focused\"\n +\]", "", text)
     text = re.sub(r"\"focus(Visible|ed)\": true", "\"focus\\1\": false", text)
+text = re.sub(r"expires at [A-Z][a-z]{2} [0-9]{1,2}, 20[0-9]{2}", "expires at DATE", text)
 text = re.sub(r"/pair#[A-Za-z0-9_-]+", "/pair#SECRET", text)
 text = re.sub(r"(access-(?:revoke-)?grant)-[A-Za-z0-9_-]+", r"\1-ID", text)
 text = re.sub(r"\b[0-9a-f]{32}\b", "HEX", text)
@@ -353,6 +375,8 @@ for script in "$here"/*.json; do
   # seeding than this home has are listed in the README and skipped here.
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
+  # These need a home or a stand-in of their own, below.
+  case "$name" in add-project|forge-azure|forge-forgejo|network-access|palette-views|theme-search) continue ;; esac
   # These two run against the second home, below.
   case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
@@ -447,5 +471,50 @@ for name in queue shelves sidebar-drag plan-ready prompt-suggestion question-att
     run_script "$here/$name.json" "$run/home8x" "$project8" "$thread8" "$mark"
   done
 done
+marks_of() { grep -oE '"mark", *"name": *"[a-z-]+"[,}]?' "$here/$1.json" | grep -v ',$' | grep -oE '"[a-z-]+"}?$' | tr -d '"}'; }
+# The first project of an empty home, typed into the folder picker.
+mkdir -p "$run/pick/folder"
+for mark in $(marks_of add-project); do
+  clear_dir "$run/home0x"; mkdir -p "$run/home0x"
+  printf '{"onboarding_completed_at":"2026-12-01T00:00:00.000Z"}' > "$run/home0x/settings.json"
+  run_script "$here/add-project.json" "$run/home0x" no-project no-thread "$mark"
+done
+for mark in $(marks_of palette-views); do
+  fresh_copy "$home8" "$run/home8x"
+  run_script "$here/palette-views.json" "$run/home8x" "$project8" "$thread8" "$mark"
+done
+# The other hosts' pull requests. Git may ask such a remote for a branch: it gets a closed port,
+# never the real host.
+for name in forge-forgejo forge-azure; do
+  for mark in $(marks_of "$name"); do
+    fresh_copy "$home10" "$run/home10x"
+    cp "$here/seed/forgejo-gt.json" "$run/gt-state.json"; cp "$here/seed/azure-az.json" "$run/az-state.json"
+    OCHRE_FAKE_GT_STATE="$(winpath "$run/gt-state.json")" OCHRE_FAKE_AZ_STATE="$(winpath "$run/az-state.json")" \
+      OCHRE_FJ_BIN="$(winpath "$run/bin/no-fj")" OCHRE_FJ_KEYS="$(winpath "$run/iso/no-fj-keys.json")" \
+      GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.proxy GIT_CONFIG_VALUE_0=http://127.0.0.1:9 \
+      run_script "$here/$name.json" "$run/home10x" "$project10" no-thread "$mark"
+  done
+done
+# The theme search asks a registry on loopback.
+python3 -I "$here/seed/open_vsx.py" "$(winpath "$run/registry")" & registry_pid=$!
+for _ in $(seq 50); do [ -s "$run/registry" ] && break; sleep 0.2; done
+for mark in $(marks_of theme-search); do
+  fresh_copy "$home8" "$run/home8x"
+  OCHRE_OPEN_VSX_URL="$(cat "$run/registry")" run_script "$here/theme-search.json" "$run/home8x" "$project8" "$thread8" "$mark"
+done
+kill "$registry_pid" 2>/dev/null; registry_pid=""
+# Network access, only with a debug build: a release build does not know OCHRE_REACH_ADDRESSES and
+# would listen on this machine's real addresses. Both addresses are loopback ones.
+case "$target" in
+  */debug)
+    # `link` draws the QR code of a fresh secret, box by box.
+    for mark in $(marks_of network-access | grep -v "^link$"); do
+      fresh_copy "$home8" "$run/home8x"
+      rm -f "$run"/bin/ochre-fake-{tailscale,cloudflared}.{state.json,calls.log}
+      OCHRE_TAILSCALE_BIN="$(fake tailscale)" OCHRE_CLOUDFLARED_BIN="$(fake cloudflared)" OCHRE_REACH_TRUST_ROUTES=1 \
+        OCHRE_REACH_ADDRESSES=127.0.0.2,127.0.0.3 run_script "$here/network-access.json" "$run/home8x" "$project8" "$thread8" "$mark"
+    done ;;
+  *) echo "SKIP  network-access (needs a debug build)" ;;
+esac
 { [ -z "${OCHRE_RUN_DIR:-}" ] || [ -n "$own_run" ]; } && clear_dir "$run"
 exit $fail

@@ -57,6 +57,12 @@ every answer to `<file>.out.json`. An argument written `aria-ref=@text` becomes 
 `schedules.json` and `workflows.json` run in `run-all.sh` against a second home (`seed/`: Workflows on, `greet.ts`, a run that asks a question, three scheduled tasks with fixed ids); the harness takes one tree per mark (`name@mark`).
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
 `run-all.sh` empties `OCHRE_RUN_DIR` of what it seeds before it starts, so a folder can be used again; it stops with a list of PIDs when a process of an earlier run still holds something there.
+`add-project.json` adds the first project of an empty home through the folder picker (`typed`, `tabbed`: Tab completes the folder, `end`). `palette-views.json` goes from the project filter to Add project and back to a new thread.
+`forge-forgejo.json` and `forge-azure.json` open a pull request of codeberg.org and of dev.azure.com, answered by the fake `gt` and `az` from `seed/forgejo-gt.json` and `seed/azure-az.json`; Git's HTTP goes to a closed local port, so the real hosts are never asked.
+`theme-search.json` searches the registry `seed/open_vsx.py` serves on 127.0.0.1.
+`network-access.json` listens on 127.0.0.2 and 127.0.0.3 only: debug builds drop every address in `OCHRE_REACH_ADDRESSES` that is not a loopback one, and the script is skipped with a release build, which does not know the variable. Its `link` mark is left out of the run: the QR code of a new secret is different every time (look at it with `--snap`).
+Clocks: `OCHRE_UI_SNOOZE_NOW` pins the snooze menu, and `OCHRE_UI_SAME_DAY=1` reads messages of the last 12 hours as today's, so a run may cross midnight.
+`OCHRE_SNAP=1` with `run-all.sh` also draws every tree to `<run dir>/out/<tag>.png`.
 Synthetic Win32 input (SetCursorPos, mouse_event) once made a scrolling page look broken;
 prefer this over driving a real window: it needs no focus, no cursor and is repeatable.
 
@@ -86,7 +92,7 @@ headless `ochre ui` run on the same home.
 `muse.json` (OCHRE_MUSE_BIN set to `ochre-fake-muse`, Muse Code turned on in `<home>/settings.json` as `{"providers":{"muse":{"enabled":true}}}`; `THREAD_KEY` a Muse thread, started with `--provider muse`) sends `cmd:cargo test --workspace` so the thread waits on a Bash approval (`approval`), shows the picker's Muse tab (`picker`) and Settings > Providers (`providers`).
 `replay-tools:<file>` (ochre-fake-claude) shows a JSON list of `{name, input, output, is_error}` calls on the thread as tool calls, to check how the timeline words and groups them (for example `mcp__ochre__pull_request_create`); expand the "Worked for" row to see the group's summary.
 `network-access.json` walks Settings > Sharing & access: the Network access confirmation (`confirm`), on with the address list (`on`, `list`), the Tailscale dialog and row
-(`tailscale-dialog`, `tailscale`), the Cloudflare tunnel dialog (`tunnel-dialog`, `tunnel-named`) and row (`tunnel`), and a pairing link with the route picker (`link`). Run it with
+(`tailscale-dialog`, `tailscale`), the Cloudflare tunnel dialog (`tunnel-dialog`, `tunnel-named`) and row (`tunnel`), and a pairing link with the route picker (`link`). `run-all.sh` runs it with
 `OCHRE_TAILSCALE_BIN` and `OCHRE_CLOUDFLARED_BIN` set to copies of `ochre-fake-tailscale` / `ochre-fake-cloudflared`, `OCHRE_REACH_TRUST_ROUTES=1` and
 `OCHRE_REACH_ADDRESSES=127.0.0.2,127.0.0.3` (debug builds), so nothing real is started and no firewall prompt appears.
 `settings-parity.json` walks the settings pages the T3 parity audit changed (`general`, `threads`,

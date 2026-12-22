@@ -1,1 +1,11 @@
-{"events":[{"t":0.2,"type":"tap","key":"empty-add-project"},{"t":0.6,"type":"mark","name":"open"},{"t":0.7,"type":"key","name":"Backspace"},{"t":0.75,"type":"key","name":"Backspace"},{"t":0.9,"type":"type","text":"C:/path/to/a/fol","every":0.004},{"t":2.0,"type":"mark","name":"typed"},{"t":2.1,"type":"key","name":"Tab"},{"t":2.5,"type":"mark","name":"tabbed"},{"t":2.6,"type":"key","name":"Enter"},{"t":3.6,"type":"mark","name":"end"}]}
+{"events":[
+{"t":0.5,"type":"tap","key":"no-projects-add"},
+{"t":1.4,"type":"mark","name":"open"},
+{"t":1.6,"type":"tap","key":"palette-row-1"},
+{"t":2.4,"type":"key","cmd":true,"name":"a"},
+{"t":2.5,"type":"type","text":"PICK_DIR/fol","every":0.004},
+{"t":3.5,"type":"mark","name":"typed"},
+{"t":3.6,"type":"key","name":"Tab"},
+{"t":4.4,"type":"mark","name":"tabbed"},
+{"t":4.6,"type":"key","name":"Enter"},
+{"t":7.0,"type":"mark","name":"end"}]}

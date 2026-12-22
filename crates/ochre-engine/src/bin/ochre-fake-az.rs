@@ -70,10 +70,7 @@ fn main() {
                 .find(|r| call.starts_with(r["args"].as_str().unwrap_or("\u{0}")))
         })
         .cloned();
-    let _ = std::fs::write(
-        state_path(),
-        serde_json::to_string_pretty(&state).unwrap_or_default(),
-    );
+    ochre_engine::forge::fakes::save_state(&state_path(), &state);
     match route {
         Some(r) => {
             let out = match &r["stdout"] {
