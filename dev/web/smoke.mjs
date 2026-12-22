@@ -337,7 +337,9 @@ async function main() {
     ]);
     check('a sent file opens as a download, with its own bytes', readFileSync(await download.path(), 'utf8') === 'picked by hand');
 
-    const [picture] = await Promise.all([context.waitForEvent('page', { timeout: 20000 }), tap(page.getByText('photo', { exact: true }))]);
+    // The mirror has no box for a link inside a paragraph: "photo" is the second word below the text.
+    const said3 = await page.getByText('three files', { exact: true }).first().boundingBox();
+    const [picture] = await Promise.all([context.waitForEvent('page', { timeout: 20000 }), page.mouse.click(said3.x + 80, said3.y + said3.height / 2 + 34)]);
     await picture.waitForURL(/^blob:/, { timeout: 20000 });
     check('a sent picture opens in a tab of its own', await picture.evaluate(() => document.images[0]?.naturalWidth === 64));
     await picture.close();

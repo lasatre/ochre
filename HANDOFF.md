@@ -2534,4 +2534,6 @@ T3's `ModelManifest.ts`: `model_manifest.rs` (decoder, home copy, download), `mo
 - **A Claude turn does not end before its tool rows.** A row whose MCP app is still being read shows what the tool said when the turn ends; the app joins it when it has come.
 - **Harness.** `OCHRE_UI_SETTLE_MARKS=keys` (set for every script) keeps a branch button's key back until the host has named the branch, and `await_keys.py` waits for it. That showed that the thread a window opens on never asked
   for its branches; it does now (`AppState::setup`).
+- **Size and speed, release builds.** `app_bg.wasm` is 11,597,785 B gzip (budget 12 MB; the whole folder 12,134,360 B), so Block D has about 0.4 MB. Scrolling a sidebar of 2,000 active threads takes 22-26 ms of CPU a frame
+  (median of three runs beside other builds; p95 43-56 ms, slowest 138 ms), over the 16.7 ms of a 60 Hz frame. Where that time goes was not looked into (the list draws only the rows in view). `synth_home` with `--features rune/tooling` on `ochre-ui` gives the numbers.
 - **"Only when a thread needs you"** silences sounds and system notices only, as in T3; the in-app notice has its own switch. A page's attach menu has Files and Secret, no Folder.
