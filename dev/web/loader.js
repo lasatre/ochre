@@ -41,6 +41,20 @@ async function who() {
     }
 }
 
+/**
+ * The app would not load. When the host was updated after this page was, the page asks for files
+ * that are gone: it loads again once, without what the service worker kept of the old build.
+ */
+async function replaced(error) {
+    const tried = 'ochre-reloaded';
+    if (sessionStorage.getItem(tried) === BUILD) throw error;
+    sessionStorage.setItem(tried, BUILD);
+    const names = (await globalThis.caches?.keys()) ?? [];
+    await Promise.all(names.filter((name) => name.startsWith('ochre-static-')).map((name) => caches.delete(name)));
+    location.reload();
+    return new Promise(() => {});
+}
+
 async function main() {
     // Over plain HTTP from another machine every thread would cross the network in the clear:
     // the host must have been told that is fine (`ochre auth insecure on`).
@@ -77,12 +91,14 @@ async function main() {
     }
     // Keeps the static files, so a reload works while the host is away (HTTPS or localhost only).
     navigator.serviceWorker?.register('/app/sw.js', { scope: '/' }).catch(() => {});
-    const [{ default: init, run }, kept] = await Promise.all([
-        import('./app.js?v=__BUILD__'),
+    const [app, kept] = await Promise.all([
+        import('./app.js?v=__BUILD__').then(async (app) => {
+            await app.default();
+            return app;
+        }).catch(replaced),
         store.load(me),
     ]);
-    await init();
-    run(BUILD, me.home, me.session, kept, store);
+    app.run(BUILD, me.home, me.session, kept, store);
     status.remove();
 }
 

@@ -44,3 +44,9 @@ dev/web/smoke.sh                      # OCHRE_SMOKE_WEB picks the web folder (de
 The page draws on a canvas, so checks read the accessibility mirror (`getByRole`, `getByText`) for
 where things are and tap by coordinates. Headless Chromium has no real GPU: rune rejects the
 software adapter and stays on its CPU canvas, which is what the screenshots show.
+
+At the end a second browser runs as a phone (`phone.mjs`: 390x844, a finger for a pointer; touches go
+to the renderer). `OCHRE_SMOKE_ONLY=phone` runs that part alone.
+
+`manifest.webmanifest` and `icons/` make the page installable. The icons are `packaging/make_icon.py`'s
+drawing at 32, 180, 192 and 512 pixels; the maskable and Apple ones have it at 80% on its own background.
