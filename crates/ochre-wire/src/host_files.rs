@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// `folder_list`: the folders under `path` on the host (`~` is the host's home folder).
+/// `folder_list`: the folders under `path` on the host (`~` is the host's home folder), for the
+/// one thing that looks around the whole disk: adding a project, so it needs `operate` as that
+/// does.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderListParams {
     pub path: String,

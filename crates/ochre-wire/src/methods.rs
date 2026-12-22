@@ -250,7 +250,7 @@ macro_rules! method_table {
             asset_get: AssetGet(AssetRef) -> Asset, Files;
             asset_stat: AssetStatMethod(AssetRef) -> $crate::host_files::AssetStat, Files;
             open_asset_on_host: OpenAssetOnHost(AssetRef) -> Empty, Admin;
-            folder_list: FolderListMethod($crate::host_files::FolderListParams) -> $crate::host_files::FolderList, Files;
+            folder_list: FolderListMethod($crate::host_files::FolderListParams) -> $crate::host_files::FolderList, Operate;
             link_probe: LinkProbeMethod($crate::host_files::LinkProbeParams) -> $crate::host_files::LinkProbed, Files;
             skill_descriptions: SkillDescriptionsMethod($crate::host_files::SkillsParams) -> $crate::host_files::Skills, Read;
             skill_text: SkillTextMethod($crate::host_files::SkillTextParams) -> $crate::host_files::SkillText, Read;

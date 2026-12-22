@@ -2125,11 +2125,12 @@ mod handlers {
     }
 
     pub async fn folder_list(
-        _: &Ctx,
+        ctx: &Ctx,
         p: ochre_wire::host_files::FolderListParams,
     ) -> Result<ochre_wire::host_files::FolderList, WireError> {
         let home = host_home()
             .ok_or_else(|| WireError::new("not-found", "The host has no home folder."))?;
+        let remote = ctx.session_id.is_some();
         tokio::task::spawn_blocking(move || {
             let dir = match p.path.strip_prefix('~') {
                 Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
@@ -2139,6 +2140,9 @@ mod handlers {
             };
             if !dir.is_absolute() {
                 return Err(WireError::new("invalid", "Not an absolute folder."));
+            }
+            if remote {
+                crate::named::on_this_disk(&dir)?;
             }
             let read = std::fs::read_dir(&dir).map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => {
@@ -2203,9 +2207,10 @@ mod handlers {
     }
 
     pub async fn skill_descriptions(
-        _: &Ctx,
+        ctx: &Ctx,
         p: ochre_wire::host_files::SkillsParams,
     ) -> Result<ochre_wire::host_files::Skills, WireError> {
+        crate::named::Known::to(ctx).check(p.project_root.as_deref())?;
         tokio::task::spawn_blocking(move || {
             let config = std::env::var_os("CLAUDE_CONFIG_DIR")
                 .map(std::path::PathBuf::from)
@@ -2222,9 +2227,10 @@ mod handlers {
     }
 
     pub async fn skill_text(
-        _: &Ctx,
+        ctx: &Ctx,
         p: ochre_wire::host_files::SkillTextParams,
     ) -> Result<ochre_wire::host_files::SkillText, WireError> {
+        crate::named::Known::to(ctx).check(p.project_root.as_deref())?;
         tokio::task::spawn_blocking(move || {
             let config = std::env::var_os("CLAUDE_CONFIG_DIR")
                 .map(std::path::PathBuf::from)

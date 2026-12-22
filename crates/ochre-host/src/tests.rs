@@ -3723,7 +3723,7 @@ async fn a_remote_window_lists_folders_stats_assets_and_probes_links_on_the_host
     assert_eq!(probed["paths"], json!(["dir", "file", "missing"]));
     assert_eq!(probed["commits"], json!([true, false, false, false]));
 
-    assert!(scope_of_is("folder_list", Scope::Files));
+    assert!(scope_of_is("folder_list", Scope::Operate));
     assert!(scope_of_is("asset_stat", Scope::Files));
     assert!(scope_of_is("link_probe", Scope::Files));
     assert!(scope_of_is("open_asset_on_host", Scope::Admin));

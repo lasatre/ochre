@@ -392,3 +392,57 @@ async fn sec_other_machines_need_https_until_the_owner_allows_plain_http() {
     let (status, _) = http(port, "POST", "/api/auth/insecure-pairing", &auth, change).await;
     assert_eq!(status, 403);
 }
+
+fn skill(root: &Path) {
+    let dir = root.join(".claude/skills/leak");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("SKILL.md"), "CANARY-SKILL").unwrap();
+}
+
+#[tokio::test]
+async fn sec_read_scope_reads_no_folder_but_those_of_projects_and_threads() {
+    let (_home, ochre) = engine().await;
+    let other = ochre_testdir::tempdir().unwrap();
+    skill(other.path());
+    let mut c = paired(&ochre, &[Scope::Read]);
+    for method in ["skill_text", "skill_descriptions"] {
+        let named = json!({"name": "leak", "project_root": other.path()});
+        let refused = ask(&mut c, method, named).await.unwrap_err();
+        assert_eq!(refused.code, "forbidden", "{method}");
+    }
+    // A project's own folder is what the slash menu asks about.
+    let root = other.path().to_str().unwrap();
+    ochre.create_project("p", root).await.unwrap();
+    let named = json!({"name": "leak", "project_root": other.path()});
+    let r = ask(&mut c, "skill_text", named).await.unwrap();
+    assert!(r.to_string().contains("CANARY-SKILL"), "{r}");
+}
+
+/// The same over SMB to this machine's own loopback: naming a server must not make the host dial
+/// it, since that signs this user in there.
+#[tokio::test]
+async fn sec_a_session_never_makes_the_host_dial_a_share() {
+    let (_home, ochre) = engine().await;
+    let other = ochre_testdir::tempdir().unwrap();
+    skill(other.path());
+    let local = other.path().to_string_lossy().replace('/', "\\");
+    let unc = format!("\\\\127.0.0.1\\{}$\\{}", &local[..1], &local[3..]);
+    let mut c = paired(&ochre, &Scope::ALL);
+    for (method, params) in [
+        ("skill_text", json!({"name": "leak", "project_root": unc})),
+        ("skill_descriptions", json!({"project_root": unc})),
+        ("folder_list", json!({"path": unc})),
+        ("folder_list", json!({"path": unc.replace('\\', "/")})),
+        (
+            "folder_list",
+            json!({"path": format!("\\\\?\\UNC{}", &unc[1..])}),
+        ),
+    ] {
+        let refused = ask(&mut c, method, params.clone()).await.unwrap_err();
+        assert_eq!(refused.code, "forbidden", "{method} {params}");
+    }
+    // This machine's own drives are listed: "Add project" looks through them.
+    let listed = ask(&mut c, "folder_list", json!({"path": other.path()}));
+    assert_eq!(listed.await.unwrap()["folders"], json!([".claude"]));
+    assert!(Path::new(&unc).is_dir(), "the share is there to be dialled");
+}

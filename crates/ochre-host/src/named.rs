@@ -44,6 +44,17 @@ impl Known {
         plain(path).is_some_and(|path| folders.contains(&path))
     }
 
+    /// Refuses a folder a request names that is none of these.
+    pub(crate) fn check(&self, folder: Option<&str>) -> Result<(), WireError> {
+        if folder.is_none_or(|folder| self.holds(folder)) {
+            return Ok(());
+        }
+        Err(WireError::new(
+            "forbidden",
+            "Only the folders of this Ochre's projects and threads can be read.",
+        ))
+    }
+
     /// Something in one of the folders, or the `.git` of a folder above one (how a window finds
     /// out that a project lies inside a repository).
     pub(crate) fn holds(&self, path: &str) -> bool {
