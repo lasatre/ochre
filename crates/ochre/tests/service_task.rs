@@ -46,6 +46,12 @@ fn a_real_task_installs_runs_restarts_and_goes_away() {
         dir.path().join("home"),
     );
     std::fs::create_dir_all(&plan.home).unwrap();
+    // The task's owner gets no variables from here: this keeps it from asking for a model list.
+    std::fs::write(
+        plan.home.join("settings.json"),
+        r#"{"provider_update_checks":false}"#,
+    )
+    .unwrap();
     let manager = Manager {
         runner: &SystemRunner,
         session,

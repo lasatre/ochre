@@ -13,6 +13,7 @@ fn ochre(home: &std::path::Path, args: &[&str]) -> Command {
         .env("OCHRE_CLAUDE_BIN", "ochre-no-such-claude")
         .env("OCHRE_GH_BIN", "ochre-no-such-gh")
         .env("OCHRE_GLAB_BIN", "ochre-no-such-glab")
+        .env("OCHRE_MODEL_MANIFEST_URL", "off")
         .stdin(Stdio::null());
     cmd
 }
