@@ -761,3 +761,9 @@ Needs a real mouse, real agents or real accounts; everything else was looked at 
 - Leave Ochre open until T3 publishes a new Claude model. Within about an hour, or on opening the model picker, it is listed without a restart, in a browser client too, and `<home>/model-manifest.json` has the new `updatedAt`. A thread that is open keeps its model.
 - With a real Claude Code older than a listed model needs: the model is missing from the picker, the notice names the version, and after "Update now" the model appears.
 - A real Codex older than 0.177.3: the picker says GPT-6.3 Astra needs an update, and older GPT models are under "Show more".
+
+## Codex gaps (branch `feat/codex-gaps`)
+- A real Codex in Supervised: "spawn one subagent that runs `echo hi > x.txt`". Expect the approval on the thread itself, naming the subagent, and the file only after Allow.
+- "Spawn a subagent that sleeps two minutes, do not wait for it, and end your turn." Expect the subagent's row to stay running, and a turn with "Subagent ... finished" when it is done, once. If Codex now also starts a turn by itself, the thread is told twice: then drop `subagent_news`.
+- The same, then Stop on the idle thread: the subagent ends, and nothing wakes the thread.
+- Restart Ochre after a subagent finished and ask Codex to send that subagent more work: its thread gets a second turn.

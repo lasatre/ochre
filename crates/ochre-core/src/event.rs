@@ -207,6 +207,7 @@ pub enum Command {
         parent_thread_id: ThreadId,
         child_thread_id: ThreadId,
         tool_use_id: String,
+        native_id: Option<String>,
         title: String,
         turn_id: TurnId,
         item_id: ItemId,
@@ -378,6 +379,10 @@ pub enum Command {
     /// After a restart: hand a queued turn that never started to the provider again.
     RequeueTurn {
         turn_id: TurnId,
+    },
+    /// The provider no longer waits for an answer to a request.
+    WithdrawRequest {
+        request_id: RequestId,
     },
     RespondRequest {
         request_id: RequestId,

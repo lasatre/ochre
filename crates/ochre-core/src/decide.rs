@@ -478,6 +478,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             parent_thread_id,
             child_thread_id,
             tool_use_id,
+            native_id,
             title,
             turn_id,
             item_id,
@@ -488,7 +489,11 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 return Ok(d);
             }
             let child = match state.threads.get(child_thread_id) {
-                Some(c) => c.clone(),
+                Some(c) => {
+                    let mut c = c.clone();
+                    c.permission_mode = parent.permission_mode;
+                    c
+                }
                 None => {
                     let mut c = parent.clone();
                     c.id = child_thread_id.clone();
@@ -516,6 +521,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     c.provider_subagent = Some(ProviderSubagent {
                         parent_thread_id: parent_thread_id.clone(),
                         tool_use_id: tool_use_id.clone(),
+                        native_id: native_id.clone(),
                     });
                     c
                 }
@@ -1398,6 +1404,20 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 None => "Stopped by an agent".to_owned(),
             };
             stop_turns(state, thread_id, &message, now, &mut d);
+        }
+        Command::WithdrawRequest { request_id } => {
+            let Some(r) = state
+                .requests
+                .get(request_id)
+                .filter(|r| r.decision.is_none())
+            else {
+                return Ok(d);
+            };
+            let mut r = r.clone();
+            r.decision = Some(RequestDecision::Deny {
+                message: Some("The agent no longer needs an answer.".into()),
+            });
+            d.events.push(Event::RequestUpserted { request: r });
         }
         Command::RespondRequest {
             request_id,

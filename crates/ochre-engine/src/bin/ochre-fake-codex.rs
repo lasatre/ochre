@@ -20,6 +20,14 @@
 //!   `mcpServerStatus/list`, `mcpServer/resource/read` and `mcpServer/tool/call` from it.
 //! - `spawn`: a `collabAgentToolCall` that spawns a subagent thread (`thr-child`), which runs one
 //!   turn of its own (a command and a message) on the same connection, then the call's states.
+//! - `subagent:<prompt>`: a subagent by the second multi-agent protocol (`subAgentActivity`, as in
+//!   T3's recorded `subagent_v2*` transcripts), which runs `<prompt>` on a thread of its own:
+//!   `cmd:<command>`, `ask`, `subagent:<prompt>` (one of its own), `wait` (until interrupted, or
+//!   until a turn's prompt is `release`), or anything else, which it echoes. The reply is what it
+//!   said.
+//! - `background:<prompt>`: the same, but the turn ends first and the subagent goes on.
+//! - `poke:<prompt>`: gives the subagent started last more to do (`interacted`), also in a later
+//!   process.
 //! - `wake`: the turn completes, then Codex starts a turn of its own with a message (as after a
 //!   subagent finished). `imagegen`: an `imageGeneration` item that saves `generated.png`.
 //! - `tail`: a command that has printed a line and keeps running until interrupted.
@@ -145,6 +153,12 @@ struct Fake {
     steered: Vec<String>,
     /// A turn of Codex's own follows this one (`wake`).
     wake: bool,
+    /// The subagent that starts once the turn is over: its prompt.
+    later: Option<(String, (String, String))>,
+    /// The subagent started last: its thread and path.
+    agent: Option<(String, String)>,
+    /// A subagent that waits may end.
+    released: bool,
 }
 
 enum Waited {
@@ -184,7 +198,7 @@ impl Fake {
             })
             .collect();
         let state = json!({ "threads": threads, "thread": self.next_thread, "turn": self.next_turn,
-                            "item": self.next_item });
+                            "item": self.next_item, "agent": self.agent });
         let _ = std::fs::write(file, state.to_string());
     }
 
@@ -200,6 +214,7 @@ impl Fake {
         self.next_thread = state["thread"].as_u64().unwrap_or(0) as u32;
         self.next_turn = state["turn"].as_u64().unwrap_or(0) as u32;
         self.next_item = state["item"].as_u64().unwrap_or(0) as u32;
+        self.agent = serde_json::from_value(state["agent"].clone()).unwrap_or_default();
         for (id, t) in state["threads"].as_object().into_iter().flatten() {
             self.threads.insert(
                 id.clone(),
@@ -619,12 +634,13 @@ impl Fake {
                         ran = "ran for the session\n";
                     }
                 }
-                Waited::Answer(_) => {
+                Waited::Answer(a) => {
                     notify(
                         "item/completed",
                         json!({ "threadId": tid, "turnId": turn, "completedAtMs": at,
                         "item": base("declined", None, None) }),
                     );
+                    self.interrupted |= a["decision"] == "cancel";
                     return false;
                 }
                 Waited::Interrupted => return false,
@@ -640,6 +656,109 @@ impl Fake {
             "item": base("completed", Some(ran), Some(0)) }),
         );
         true
+    }
+
+    /// What a subagent of `tid`'s running turn says once it ended; `None` when it was stopped.
+    fn subagent(&mut self, tid: &str, turn: &str, prompt: &str, cwd: &str) -> Option<String> {
+        let agent = self.spawn_agent(tid, turn);
+        self.agent_turn(tid, turn, prompt, cwd, &agent)
+    }
+
+    fn spawn_agent(&mut self, tid: &str, turn: &str) -> (String, String) {
+        self.next_item += 1;
+        let parent = match &self.agent {
+            Some((thread, path)) if thread == tid => path.clone(),
+            _ => "/root".to_owned(),
+        };
+        let agent = (
+            format!("agent-{}", self.next_item),
+            format!("{parent}/helper"),
+        );
+        self.agent = Some(agent.clone());
+        self.save();
+        self.activity(tid, turn, "started", &agent);
+        agent
+    }
+
+    fn activity(&mut self, tid: &str, turn: &str, kind: &str, agent: &(String, String)) {
+        let id = self.item_id();
+        for method in ["item/started", "item/completed"] {
+            notify(
+                method,
+                json!({ "threadId": tid, "turnId": turn, "startedAtMs": now_secs() * 1000,
+                "item": { "type": "subAgentActivity", "id": id, "kind": kind,
+                          "agentThreadId": agent.0, "agentPath": agent.1 } }),
+            );
+        }
+    }
+
+    fn agent_turn(
+        &mut self,
+        tid: &str,
+        turn: &str,
+        prompt: &str,
+        cwd: &str,
+        agent: &(String, String),
+    ) -> Option<String> {
+        let mine = self.begin_turn(&agent.0);
+        let user = self.item_id();
+        notify(
+            "item/completed",
+            json!({ "threadId": agent.0, "turnId": mine, "completedAtMs": now_secs() * 1000,
+            "item": { "type": "userMessage", "id": user, "clientId": null,
+                      "content": [{ "type": "text", "text": prompt }] } }),
+        );
+        let said = if let Some(command) = prompt.strip_prefix("cmd:") {
+            match self.command(&agent.0, &mine, command, cwd) {
+                true => Some("Written.".to_owned()),
+                false if self.interrupted => None,
+                false => Some("It was declined.".to_owned()),
+            }
+        } else if let Some(inner) = prompt.strip_prefix("subagent:") {
+            self.subagent(&agent.0, &mine, inner, cwd)
+        } else if prompt == "ask" {
+            let answer = self.ask(
+                "item/tool/requestUserInput",
+                json!({ "threadId": agent.0, "turnId": mine, "itemId": "agent-ask", "isBlocking": true,
+                "questions": [{ "id": "branch", "header": "Branch", "question": "Which branch?",
+                    "options": [{ "label": "main", "description": "" }, { "label": "dev", "description": "" }] }] }),
+            );
+            match answer {
+                Waited::Answer(a) => {
+                    let branch = &a["answers"]["branch"]["answers"][0];
+                    Some(format!("branch={}", branch.as_str().unwrap_or("none")))
+                }
+                Waited::Interrupted => None,
+            }
+        } else if prompt == "wait" {
+            self.released = false;
+            loop {
+                if self.released {
+                    break Some("Waited.".to_owned());
+                }
+                let v = self.input.next()?;
+                if v["method"] == "turn/interrupt" && v["params"]["turnId"] == json!(mine) {
+                    respond(&v["id"], json!({}));
+                    break None;
+                }
+                self.handle(v);
+            }
+        } else {
+            Some(format!("agent echo: {prompt}"))
+        };
+        if let Some(said) = &said {
+            self.message(&agent.0, &mine, said);
+            self.activity(tid, turn, "completed", agent);
+        } else {
+            self.interrupted = true;
+        }
+        let status = if said.is_some() {
+            "completed"
+        } else {
+            "interrupted"
+        };
+        self.end_turn(&agent.0, &mine, status, None);
+        said
     }
 
     fn turn(&mut self, id: &Value, p: &Value) {
@@ -932,6 +1051,28 @@ impl Fake {
                     json!({ "thr-child": { "status": "completed", "message": "the docs are fine" } })) }),
             );
             self.message(&tid, &turn, "spawned");
+        } else if let Some(inner) = prompt
+            .strip_prefix("subagent:")
+            .or_else(|| prompt.strip_prefix("poke:"))
+        {
+            let said = match self.agent.clone().filter(|_| prompt.starts_with("poke:")) {
+                Some(agent) => {
+                    self.activity(&tid, &turn, "interacted", &agent);
+                    self.agent_turn(&tid, &turn, inner, &cwd, &agent)
+                }
+                None => self.subagent(&tid, &turn, inner, &cwd),
+            };
+            match said {
+                Some(said) => self.message(&tid, &turn, &format!("the subagent said: {said}")),
+                None => status = "interrupted",
+            }
+        } else if let Some(inner) = prompt.strip_prefix("background:") {
+            let agent = self.spawn_agent(&tid, &turn);
+            self.message(&tid, &turn, "started it");
+            self.later = Some((inner.to_owned(), agent));
+        } else if prompt == "release" {
+            self.message(&tid, &turn, "released");
+            self.released = true;
         } else if prompt == "wake" {
             self.message(&tid, &turn, "waiting for the subagent");
             self.wake = true;
@@ -1065,6 +1206,11 @@ impl Fake {
             );
         }
         self.end_turn(&tid, &turn, status, error);
+        if let Some((inner, agent)) = self.later.take() {
+            let _ = self.agent_turn(&tid, &turn, &inner, &cwd, &agent);
+            self.interrupted = false;
+            return;
+        }
         // The client's next requests (a goal's activation) are answered before the turn goes on.
         self.serve_for(100);
         if std::mem::take(&mut self.wake) {
@@ -1173,6 +1319,9 @@ fn main() {
         interrupted: false,
         steered: vec![],
         wake: false,
+        later: None,
+        agent: None,
+        released: false,
     };
     let _ = &fake.steered;
     fake.load();

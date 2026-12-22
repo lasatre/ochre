@@ -627,6 +627,10 @@ pub struct ProviderSubagent {
     pub parent_thread_id: ThreadId,
     /// The parent's `Agent` tool call.
     pub tool_use_id: String,
+    /// The provider's id for the subagent's conversation (Codex), by which a later session knows
+    /// it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_id: Option<String>,
 }
 
 /// An issue linked to a thread (T3's `ThreadIssueLink`): tracker-level identity with the host

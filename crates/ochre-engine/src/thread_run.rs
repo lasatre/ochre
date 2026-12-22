@@ -274,6 +274,7 @@ impl Ochre {
                     .map(|c| c.id.clone())
                     .collect()
             });
+            pending.extend(self.working_subagents(&thread));
             for child in children {
                 if self.read(|s| s.open_turn(&child).is_some()) {
                     self.mark_task_cancelled(&child).await;

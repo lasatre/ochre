@@ -1198,3 +1198,289 @@ async fn a_restart_carries_the_steer_codex_never_read_and_a_stop_drops_it() {
     assert!(e.last_text(&thread).starts_with("echo: after the stop"));
     assert_eq!(asked(&e, "never mind"), 0);
 }
+
+impl Env {
+    /// The threads of Codex's own subagents directly under `thread`, oldest first.
+    fn subagents(&self, thread: &ThreadId) -> Vec<Thread> {
+        let mut found: Vec<Thread> = self.ochre.read(|s| {
+            s.threads
+                .values()
+                .filter(|t| {
+                    t.provider_subagent
+                        .as_ref()
+                        .is_some_and(|p| &p.parent_thread_id == thread)
+                })
+                .cloned()
+                .collect()
+        });
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        found
+    }
+
+    async fn request_of(&self, thread: &ThreadId) -> Request {
+        self.until("a request", |e| {
+            !e.ochre.pending_requests(Some(thread)).is_empty()
+        })
+        .await;
+        self.ochre.pending_requests(Some(thread)).pop().unwrap()
+    }
+
+    fn sends(&self, method: &str) -> usize {
+        self.sent().iter().filter(|(m, _)| m == method).count()
+    }
+}
+
+#[tokio::test]
+async fn a_subagents_approval_shows_on_the_thread_that_started_it() {
+    let e = env().await;
+    let (thread, activity) = e.launch("subagent:cmd:touch x").await;
+    assert_eq!(activity, ThreadActivity::WaitingOnRequest);
+    let request = e.request_of(&thread).await;
+    let RequestKind::ToolApproval {
+        tool_name, input, ..
+    } = &request.kind
+    else {
+        panic!("{:?}", request.kind);
+    };
+    assert_eq!(tool_name, "Bash");
+    assert_eq!(input["command"], "touch x");
+    assert_eq!(input["subagent"], "/root/helper");
+    let child = e.subagents(&thread).pop().unwrap();
+    assert_eq!(child.title, "/root/helper");
+    assert!(e.ochre.pending_requests(Some(&child.id)).is_empty());
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    assert_eq!(e.last_text(&thread), "the subagent said: Written.");
+    assert_eq!(e.tools(&child.id)[0].2.as_deref(), Some("ran\n"));
+    assert_eq!(e.last_text(&child.id), "Written.");
+    assert_eq!(e.last_turn(&child.id).status, TurnStatus::Completed);
+    // It is not told again what it heard inside its turn.
+    assert_eq!(e.ochre.read(|s| s.turns_of(&thread).count()), 1);
+
+    // Declined, the subagent goes on without having run it.
+    e.ochre.send(&thread, "subagent:cmd:rm x").await.unwrap();
+    let request = e.request_of(&thread).await;
+    e.ochre
+        .respond(&request.id, RequestDecision::Deny { message: None })
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(e.last_text(&thread), "the subagent said: It was declined.");
+}
+
+#[tokio::test]
+async fn a_nested_subagents_requests_and_questions_reach_the_top_thread() {
+    let e = env().await;
+    let (thread, _) = e.launch("subagent:subagent:cmd:ls").await;
+    let request = e.request_of(&thread).await;
+    let RequestKind::ToolApproval { input, .. } = &request.kind else {
+        panic!("{:?}", request.kind);
+    };
+    assert_eq!(input["subagent"], "/root/helper/helper");
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    // The inner one belongs to the outer one, not to the thread.
+    let outer = e.subagents(&thread);
+    assert_eq!(outer.len(), 1);
+    let inner = e.subagents(&outer[0].id);
+    assert_eq!(inner.len(), 1);
+    assert_eq!(e.tools(&inner[0].id)[0].2.as_deref(), Some("ran\n"));
+    assert_eq!(e.last_text(&outer[0].id), "Written.");
+    assert!(e.tools(&outer[0].id).iter().any(|t| t.0 == "spawn_agent"));
+
+    e.ochre.send(&thread, "subagent:ask").await.unwrap();
+    let request = e.request_of(&thread).await;
+    assert!(
+        matches!(&request.kind, RequestKind::Questions { questions } if questions[0].question == "Which branch?")
+    );
+    let answers = [("Which branch?".to_owned(), "dev".to_owned())].into();
+    e.ochre
+        .respond(&request.id, RequestDecision::Answer { answers })
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(e.last_text(&thread), "the subagent said: branch=dev");
+}
+
+#[tokio::test]
+async fn a_subagent_follows_the_permission_mode_of_its_thread() {
+    let e = env().await;
+    // Full access asks for nothing, for the subagent as for the thread.
+    let (thread, activity) = e
+        .launch_in(PermissionMode::FullAccess, "background:wait")
+        .await;
+    assert_eq!(activity, ThreadActivity::Idle);
+    let child = e.subagents(&thread).pop().unwrap().id;
+    assert!(e.ochre.read(|s| s.open_turn(&child).is_some()));
+    // Stricter now: what started under Full access does not go on with it.
+    e.ochre
+        .set_thread_settings(
+            &thread,
+            None,
+            Default::default(),
+            PermissionMode::Supervised,
+        )
+        .await
+        .unwrap();
+    e.until("the subagent stops", |e| {
+        e.last_turn(&child).status == TurnStatus::Interrupted
+    })
+    .await;
+    // And one it starts, or takes up again, asks.
+    for prompt in ["poke:cmd:one", "subagent:cmd:two"] {
+        e.ochre.send(&thread, prompt).await.unwrap();
+        let request = e.request_of(&thread).await;
+        e.ochre
+            .respond(&request.id, RequestDecision::Deny { message: None })
+            .await
+            .unwrap();
+        e.ochre.wait(&thread, WAIT).await.unwrap();
+        assert_eq!(e.last_text(&thread), "the subagent said: It was declined.");
+    }
+    assert_eq!(e.subagents(&thread).len(), 2);
+    assert_eq!(e.ochre.read(|s| s.turns_of(&child).count()), 2);
+}
+
+#[tokio::test]
+async fn a_stop_ends_a_subagent_that_waits_for_an_answer() {
+    let e = env().await;
+    let (thread, _) = e.launch("subagent:cmd:ls").await;
+    e.request_of(&thread).await;
+    let child = e.subagents(&thread).pop().unwrap().id;
+    e.ochre.interrupt(&thread).await.unwrap();
+    e.until("both stop", |e| {
+        e.last_turn(&thread).status == TurnStatus::Interrupted
+            && e.last_turn(&child).status == TurnStatus::Interrupted
+            && e.sends("turn/interrupt") == 2
+    })
+    .await;
+    assert!(e.ochre.pending_requests(None).is_empty());
+    e.send(&thread, "hello").await;
+    assert!(e.last_text(&thread).starts_with("echo: hello"));
+}
+
+#[tokio::test]
+async fn a_subagent_outlives_its_turn_and_its_result_wakes_the_thread() {
+    let e = env().await;
+    let (thread, _) = e.launch("background:wait").await;
+    assert_eq!(e.last_text(&thread), "started it");
+    let child = e.subagents(&thread).pop().unwrap().id;
+    assert!(e.ochre.read(|s| s.open_turn(&child).is_some()));
+    // The thread takes messages meanwhile; one of them lets the subagent end.
+    e.send(&thread, "hello").await;
+    assert!(e.ochre.read(|s| s.open_turn(&child).is_some()));
+    e.send(&thread, "release").await;
+    e.until("the result", |e| {
+        e.last_turn(&child).status == TurnStatus::Completed
+            && e.ochre.read(|s| s.turns_of(&thread).count()) == 4
+            && e.last_turn(&thread).status == TurnStatus::Completed
+    })
+    .await;
+    assert_eq!(e.last_text(&child), "Waited.");
+    let notice = e.last_turn(&thread).notification.unwrap();
+    assert_eq!(
+        (notice.outcome.as_str(), notice.summary.as_str()),
+        ("completed", "Subagent \"/root/helper\" finished")
+    );
+    assert_eq!(asked(&e, "Subagent completed: /root/helper"), 1);
+}
+
+#[tokio::test]
+async fn a_subagent_asks_after_its_turn_and_a_stop_ends_it() {
+    let e = env().await;
+    let (thread, _) = e.launch("background:cmd:ls").await;
+    let child = e.subagents(&thread).pop().unwrap().id;
+    // Nothing runs on the thread to ask on: the card is the subagent's, and shows on the parent.
+    let request = e.request_of(&child).await;
+    let family = e.ochre.family_approvals(&thread);
+    assert_eq!(family.len(), 1);
+    assert_eq!(family[0].0, "/root/helper");
+    assert_eq!(e.ochre.read(|s| s.activity(&thread)), ThreadActivity::Idle);
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    e.until("the subagent ends", |e| {
+        e.last_turn(&child).status == TurnStatus::Completed
+    })
+    .await;
+    assert_eq!(e.tools(&child)[0].2.as_deref(), Some("ran\n"));
+    e.until("the wake", |e| {
+        e.ochre.read(|s| s.turns_of(&thread).count()) == 2
+            && e.ochre.read(|s| s.activity(&thread)) == ThreadActivity::Idle
+    })
+    .await;
+
+    // Stop on the thread, which runs nothing itself, ends the next one; nobody is told.
+    e.send(&thread, "background:wait").await;
+    let child = e.subagents(&thread).pop().unwrap().id;
+    e.until("it runs", |e| {
+        e.ochre.read(|s| s.open_turn(&child).is_some())
+    })
+    .await;
+    e.ochre.interrupt(&thread).await.unwrap();
+    assert_eq!(e.last_turn(&child).status, TurnStatus::Interrupted);
+    e.until("Codex hears", |e| e.sends("turn/interrupt") == 1)
+        .await;
+    e.send(&thread, "hello").await;
+    assert_eq!(e.ochre.read(|s| s.turns_of(&thread).count()), 4);
+
+    // And Stop on the subagent's own thread.
+    e.send(&thread, "background:wait").await;
+    let child = e.subagents(&thread).pop().unwrap().id;
+    e.ochre.interrupt(&child).await.unwrap();
+    e.until("Codex hears", |e| e.sends("turn/interrupt") == 2)
+        .await;
+    e.send(&thread, "hello again").await;
+    assert_eq!(e.last_turn(&child).status, TurnStatus::Interrupted);
+}
+
+#[tokio::test]
+async fn a_restart_ends_a_working_subagent_and_the_next_session_takes_it_up_again() {
+    let e = env().await;
+    let (thread, _) = e.launch("background:wait").await;
+    let child = e.subagents(&thread).pop().unwrap().id;
+    let home = e._dirs.0.path().to_path_buf();
+    let reopened = Ochre::open(Config {
+        home,
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        glab_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let e = Env {
+        ochre: reopened,
+        ..e
+    };
+    assert!(matches!(
+        e.last_turn(&child).status,
+        TurnStatus::Failed { .. }
+    ));
+    e.send(&thread, "poke:carry on").await;
+    assert_eq!(
+        e.last_text(&thread),
+        "the subagent said: agent echo: carry on"
+    );
+    // The same thread goes on, with what its agent was told.
+    assert_eq!(e.subagents(&thread).len(), 1);
+    let view = e.ochre.read_thread(&child).unwrap();
+    assert_eq!(view.turns.len(), 2);
+    assert!(
+        view.items
+            .iter()
+            .any(|i| matches!(&i.kind, ItemKind::UserMessage { text } if text == "carry on"))
+    );
+    assert_eq!(e.last_text(&child), "agent echo: carry on");
+}

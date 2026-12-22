@@ -1274,6 +1274,16 @@ because the Labs switch and store live on main (`feat` small batch 2): after mer
   writer model setting as before.
 - (Done since, see "Gaps batch F".) Live command output deltas are not shown (the row gets the whole output when the command ends).
 
+## Codex gaps (branch `feat/codex-gaps`, stacked on `fix/r4`, 2026-12-22)
+Closes what the R4 section lists as still open for Codex. Tests drive `ochre-fake-codex` end to end (`ochre-engine/tests/codex.rs`); nothing has run against a real Codex.
+
+**Subagents.**
+- Codex's second multi-agent protocol (`subAgentActivity` items, what Codex 0.145 and later sends) was ignored before: such a subagent now has its row and its thread, like a `collabAgentToolCall`'s. A subagent's own subagents hang under it (`SubagentEvent::Started.parent`). What Codex reports of a thread before the item that names it is kept until then, and its requests are refused if nothing does by the end of the turn.
+- A subagent's approvals and questions show on the thread that owns the session while a turn runs there (T3's `rootCodexTurn`); an approval's input carries `subagent`, its path. With no turn running there the card is on the subagent's own thread, which `family_approvals` shows on the parent. Cards still open when the parent's turn ends move there. T3 leaves a question on the subagent's thread always.
+- A subagent goes on after its turn (`close_provider_subagents` skips Codex unless the turn was stopped). Its result then wakes the thread with T3's text (`Subagent completed: ...`), because Codex itself does not. Stop on the thread, busy or idle, and Stop on the subagent's thread both reach Codex (`SessionInput::InterruptSubagent`); one that starts after the Stop is stopped as it starts.
+- `ProviderSubagent.native_id` keeps Codex's thread id, so a later session records a subagent's next turn on the same thread. A restart fails the turn it was on: it lived in the Codex process.
+- The permission mode is the session's, so it covers the subagents. A mode change ends the session, and with it a subagent still working under the old mode. T3 lets that one finish under the old mode.
+
 ## Pi and SnapShots (branch `feat/pi-snapshots`, stacked on `feat/codex`, 2026-12-10)
 
 ### Pi

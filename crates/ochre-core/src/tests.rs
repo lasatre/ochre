@@ -1395,6 +1395,7 @@ fn a_side_chat_cannot_start_another_and_a_subagent_cannot_start_one() {
     s.threads.get_mut(&t).unwrap().provider_subagent = Some(ProviderSubagent {
         parent_thread_id: ThreadId::new(),
         tool_use_id: "tu".into(),
+        native_id: None,
     });
     let child = decide(
         &s,

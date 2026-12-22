@@ -2301,7 +2301,7 @@ async fn run(
             }
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
-                Some(SessionInput::Tools(_)) => {}
+                Some(SessionInput::Tools(_) | SessionInput::InterruptSubagent { .. }) => {}
                 Some(SessionInput::Control { reply, .. }) => {
                     let _ = reply.send(Err("This agent has no control channel.".to_owned()));
                 }
@@ -2516,6 +2516,7 @@ mod tests {
             checkpoints: true,
             app_context: Default::default(),
             prompt_suggestions: false,
+            subagents: Default::default(),
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),

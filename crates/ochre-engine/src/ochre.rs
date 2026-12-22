@@ -1532,17 +1532,33 @@ impl Ochre {
                 }
             }
             Effect::InterruptTurn { thread_id, turn_id } => {
+                // A provider's subagent works in the session of the thread that started it.
+                let subagent = self.read(|s| {
+                    let p = s.threads.get(&thread_id)?.provider_subagent.as_ref()?;
+                    Some((
+                        delegation::session_owner(s, &thread_id),
+                        p.tool_use_id.clone(),
+                    ))
+                });
+                let (thread_id, input) = match subagent {
+                    Some((owner, tool_use_id)) => {
+                        (owner, SessionInput::InterruptSubagent { tool_use_id })
+                    }
+                    None => (thread_id, SessionInput::Interrupt { turn_id }),
+                };
                 if let Some(tx) = sessions.get(&thread_id) {
                     // A turn the agent never began has nothing to confirm.
-                    if self.read(|s| {
-                        s.turns
-                            .get(&turn_id)
-                            .is_some_and(|t| t.started_at.is_some())
-                    }) {
+                    if let SessionInput::Interrupt { turn_id } = &input
+                        && self.read(|s| {
+                            s.turns
+                                .get(turn_id)
+                                .is_some_and(|t| t.started_at.is_some())
+                        })
+                    {
                         self.stops_asked()
                             .insert(thread_id.clone(), turn_id.clone());
                     }
-                    let _ = tx.send(SessionInput::Interrupt { turn_id });
+                    let _ = tx.send(input);
                 }
             }
             Effect::AnswerRequest {
@@ -1551,7 +1567,8 @@ impl Ochre {
                 decision,
                 ..
             } => {
-                if let Some(tx) = sessions.get(&thread_id) {
+                let owner = self.read(|s| delegation::session_owner(s, &thread_id));
+                if let Some(tx) = sessions.get(&owner) {
                     let _ = tx.send(SessionInput::Answer {
                         native_id,
                         decision,
@@ -1828,6 +1845,11 @@ impl Ochre {
                     && thread.delegated_from.is_none()
                     && thread.side_chat.is_none(),
                 goal: thread.goal.clone(),
+                subagents: if thread.provider == ProviderKind::Codex {
+                    self.known_subagents(thread_id)
+                } else {
+                    Vec::new()
+                },
             },
             self.inner.outputs.clone(),
         )
@@ -1998,6 +2020,22 @@ impl Ochre {
                 }
                 SessionOutput::Item(item) => Command::RecordItem { item },
                 SessionOutput::Request(request) => Command::OpenRequest { request },
+                SessionOutput::BackgroundResult { text, notification } => {
+                    let listed =
+                        self.read(|s| s.threads.get(&thread_id).is_some_and(|t| !t.archived));
+                    if listed
+                        && let Err(e) = self
+                            .send_notice(&thread_id, &text, notification, false)
+                            .await
+                    {
+                        tracing::warn!(error = %e, "could not report background work");
+                    }
+                    continue;
+                }
+                SessionOutput::RequestClosed { native_id } => {
+                    self.close_request(&thread_id, &native_id).await;
+                    continue;
+                }
                 SessionOutput::CacheTtl(ttl_ms) => Command::RecordCacheTtl {
                     thread_id: thread_id.clone(),
                     ttl_ms,
@@ -2054,8 +2092,17 @@ impl Ochre {
                     {
                         self.note_antigravity_signed_out();
                     }
-                    // A subagent still open when its parent's turn ends ends with it (T3).
-                    self.close_provider_subagents(&thread_id, &status).await;
+                    // A subagent still open when its parent's turn ends ends with it (T3). Codex's
+                    // go on in its process; the session says when each is done.
+                    if status == TurnStatus::Interrupted
+                        || self.read(|s| {
+                            s.threads
+                                .get(&thread_id)
+                                .is_none_or(|t| t.provider != ProviderKind::Codex)
+                        })
+                    {
+                        self.close_provider_subagents(&thread_id, &status).await;
+                    }
                     let completed = status == TurnStatus::Completed;
                     self.turn_over(&thread_id, &turn_id);
                     // T3 refreshes the search index when a run ends: the turn may have added files.
@@ -3431,6 +3478,7 @@ impl Ochre {
 
     /// Whether the thread's provider session is running (T3's `canDetachThreadProviderSession`).
     pub fn has_live_session(&self, thread_id: &ThreadId) -> bool {
+        let thread_id = &self.read(|s| delegation::session_owner(s, thread_id));
         self.inner
             .sessions
             .lock()
@@ -3485,10 +3533,15 @@ impl Ochre {
     }
 
     pub async fn interrupt(&self, thread_id: &ThreadId) -> Result<(), OchreError> {
+        let subagents = self.working_subagents(thread_id);
         self.dispatch(Command::Interrupt {
             thread_id: thread_id.clone(),
         })
-        .await
+        .await?;
+        for thread_id in subagents {
+            self.dispatch(Command::Interrupt { thread_id }).await?;
+        }
+        Ok(())
     }
 
     pub fn pending_requests(&self, thread_id: Option<&ThreadId>) -> Vec<Request> {
