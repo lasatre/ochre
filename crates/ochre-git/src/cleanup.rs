@@ -19,6 +19,16 @@ fn succeeds(cwd: &Path, args: &[&str]) -> bool {
 
 /// Why `cwd`'s local files keep it, in T3's words, or `None` when nothing does.
 pub fn local_changes_reason(cwd: &Path, keep_when: KeepWhen) -> Option<String> {
+    local_changes_reason_beside(cwd, keep_when, &[])
+}
+
+/// [local_changes_reason] of a checkout that has others inside it, at `nested`: looked at on
+/// their own, so where this one records them as gitlinks they may differ on disk (T3 #50153).
+pub fn local_changes_reason_beside(
+    cwd: &Path,
+    keep_when: KeepWhen,
+    nested: &[String],
+) -> Option<String> {
     let untracked = if keep_when == KeepWhen::TrackedChanges {
         "--untracked-files=no"
     } else {
@@ -47,6 +57,14 @@ pub fn local_changes_reason(cwd: &Path, keep_when: KeepWhen) -> Option<String> {
     let mut count = 0;
     let mut i = 0;
     while i < records.len() {
+        if records[i].starts_with(' ')
+            && records[i]
+                .get(3..)
+                .is_some_and(|path| nested.iter().any(|n| n == path))
+        {
+            i += 1;
+            continue;
+        }
         count += 1;
         let b = records[i].as_bytes();
         // A rename or copy record is followed by its source path.
@@ -148,9 +166,41 @@ pub fn operation_in_progress(cwd: &Path) -> bool {
     listed.len() != STATES.len() || listed.iter().any(|p| cwd.join(p).exists())
 }
 
-/// Whether `head` is already contained in `base` (`git merge-base --is-ancestor`).
-pub fn is_ancestor(cwd: &Path, head: &str, base: &str) -> bool {
+/// Whether `base` has what `head` has: its commits, or the same changes landed by a rebase or
+/// cherry-pick, which gives them new ids (T3 #51445). A merge commit never counts as landed.
+pub fn is_integrated(cwd: &Path, head: &str, base: &str) -> bool {
+    let range = format!("{base}...{head}");
     succeeds(cwd, &["merge-base", "--is-ancestor", head, base])
+        || run_ok(cwd, &["rev-list", "--cherry-pick", "--right-only", &range])
+            .is_some_and(|left| left.is_empty())
+}
+
+/// Whether the only gitlinks of `cwd` with a folder behind them are the checkouts at `nested`.
+/// Those are gone when `cwd` is removed, which Git then does only by force; and status does not
+/// see the files in any other gitlink's folder.
+pub fn nested_gitlinks_only(cwd: &Path, nested: &[String]) -> bool {
+    if nested.is_empty() {
+        return false;
+    }
+    let args = os_args(&["ls-files", "--stage", "-z"]);
+    let Ok(index) = git(cwd, &args, &[], None, false) else {
+        return false;
+    };
+    let mut found = false;
+    for entry in String::from_utf8_lossy(&index.stdout).split('\0') {
+        let Some((head, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        if !head.starts_with("160000 ") {
+            continue;
+        }
+        if nested.iter().any(|n| n == path) {
+            found = true;
+        } else if cwd.join(path).exists() {
+            return false;
+        }
+    }
+    found
 }
 
 /// The commit a revision names in `cwd`.

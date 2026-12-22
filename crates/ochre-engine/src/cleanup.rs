@@ -57,6 +57,31 @@ struct Candidate {
     task_folder: Option<ochre_core::TaskFolder>,
 }
 
+/// The folders that go when a worktree is removed, as [`worktree_key`]s: the worktree, or a task
+/// folder with its checkouts.
+fn removed_keys(path: &str, task_folder: Option<&ochre_core::TaskFolder>) -> Vec<String> {
+    let mut keys = vec![worktree_key(path)];
+    if let Some(folder) = task_folder {
+        keys.push(worktree_key(&folder.root));
+        keys.extend(
+            folder
+                .repositories
+                .iter()
+                .map(|r| worktree_key(&r.worktree_path)),
+        );
+    }
+    keys
+}
+
+fn is_in(key: &str, folders: &[String]) -> bool {
+    folders.iter().any(|f| {
+        key == f
+            || key
+                .strip_prefix(f.as_str())
+                .is_some_and(|r| r.starts_with('/'))
+    })
+}
+
 fn sentence(text: &str) -> String {
     let mut c = text.chars();
     match c.next() {
@@ -72,7 +97,7 @@ fn path_key(p: &str) -> String {
 /// Which threads share a worktree: its path with symbolic links resolved, because a thread can
 /// store the same folder through a link (T3 #53454). Network paths stay as written, since
 /// touching one from Windows signs in to its host.
-fn worktree_key(p: &str) -> String {
+pub(crate) fn worktree_key(p: &str) -> String {
     let normalized = p.replace('\\', "/");
     if normalized.starts_with("//") {
         return path_key(p);
@@ -214,6 +239,16 @@ impl Ochre {
                     groups.entry(worktree_key(&w.path)).or_default().push(t);
                 }
             }
+            // Threads in another checkout or a folder inside what would go share it too
+            // (T3 #49939, #50790).
+            let elsewhere = |own: &str, path: &str, folder: Option<&ochre_core::TaskFolder>| {
+                let removed = removed_keys(path, folder);
+                groups
+                    .iter()
+                    .filter(|(key, _)| *key != own && is_in(key, &removed))
+                    .map(|(_, threads)| threads.len())
+                    .sum::<usize>()
+            };
             let mut out = vec![];
             let mut seen = HashSet::new();
             for d in &deleted {
@@ -225,7 +260,9 @@ impl Ochre {
                     path: d.worktree.path.clone(),
                     thread: d.thread.clone(),
                     branch: d.worktree.branch.clone(),
-                    members: 1 + group.len(),
+                    members: 1
+                        + group.len()
+                        + elsewhere(&key, &d.worktree.path, d.worktree.task_folder.as_ref()),
                     deleted: true,
                     idle: group.iter().all(|t| facts(t).0),
                     activity,
@@ -251,11 +288,15 @@ impl Ochre {
                     continue;
                 };
                 let (path, branch, task_folder) = (w.path, w.branch, w.task_folder);
+                let elsewhere = elsewhere(&key, &path, task_folder.as_ref());
                 out.push(Candidate {
                     path: path.clone(),
                     thread: thread.clone(),
                     branch: branch.clone(),
-                    members: if owner.is_some() { 1 } else { group.len() },
+                    members: match elsewhere {
+                        0 if owner.is_some() => 1,
+                        n => group.len() + n,
+                    },
                     deleted: false,
                     idle: group.iter().all(|t| facts(t).0),
                     activity: group.iter().map(|t| facts(t).1).max().unwrap_or(0),
@@ -419,7 +460,7 @@ impl Ochre {
         if let Some(reason) = self.path_reason(repo, path) {
             return keep(reason);
         }
-        if self.contains_project(path) {
+        if self.project_in(&c.path, None).is_some() {
             return keep("contains a project checkout");
         }
         if ochre_git::vcs::current_branch(path)
@@ -464,7 +505,7 @@ impl Ochre {
                 }
             };
             let integrated = git::resolve_commit(path, &default_ref)
-                .is_some_and(|base| git::is_ancestor(path, &head, &base));
+                .is_some_and(|base| git::is_integrated(path, &head, &base));
             eligible = integrated && unchanged_applies;
             if eligible {
                 removal = if remote.is_none() {
@@ -474,16 +515,17 @@ impl Ochre {
                 };
             }
             if !eligible && remote.is_some() && rules.on_merge {
-                let pr =
-                    super::source_control::lookup_pr(&self.forge_env(path), path, &c.branch, false)
+                let env = self.forge_env(path);
+                let pr = match checked_out_pull_request(&c.branch) {
+                    Some(number) => super::source_control::pull_request(&env, path, number)
                         .ok()
-                        .flatten();
+                        .flatten(),
+                    None => super::source_control::lookup_pr(&env, path, &c.branch, false)
+                        .ok()
+                        .flatten(),
+                };
                 eligible = pr.is_some_and(|pr| {
-                    pr.state == crate::github::PrState::Merged
-                        && (integrated
-                            || (pr.head_ref == c.branch
-                                && pr.base_ref == default_branch
-                                && pr.head_sha == head))
+                    has_landed(&pr, &c.branch, &default_branch, &head, integrated)
                 });
                 if eligible {
                     removal = "pull request was merged".into();
@@ -511,6 +553,9 @@ impl Ochre {
         }
         if !c.deleted && !self.still_idle(&c.thread_ids) {
             return keep("thread is running or has pending work");
+        }
+        if let Some(reason) = self.joined_since(c) {
+            return keep(&reason);
         }
         if ochre_git::vcs::current_branch(path)
             .ok()
@@ -558,19 +603,42 @@ impl Ochre {
             .map(|r| git::folder_size(Path::new(&r.worktree_path)))
             .sum();
         let inspect = |checkout: &crate::task_folders::Checkout| {
+            // Removed before the checkout that holds them.
+            let nested: Vec<String> = folder
+                .repositories
+                .iter()
+                .filter(|r| Path::new(&r.worktree_path) != checkout.worktree_path)
+                .filter_map(|r| {
+                    let inside = Path::new(&r.worktree_path).strip_prefix(&checkout.worktree_path);
+                    Some(inside.ok()?.to_string_lossy().replace('\\', "/"))
+                })
+                .collect();
             let keep = if git::operation_in_progress(&checkout.worktree_path) {
                 Some("repository or branch changed".to_owned())
+            } else if let Some(reason) = self.joined_since(c) {
+                Some(reason)
             } else {
-                git::local_changes_reason(&checkout.worktree_path, keep_when)
+                git::local_changes_reason_beside(&checkout.worktree_path, keep_when, &nested)
             };
             crate::task_folders::Verdict {
                 keep,
-                force: keep_when == KeepWhen::TrackedChanges,
+                force: keep_when == KeepWhen::TrackedChanges
+                    || git::nested_gitlinks_only(&checkout.worktree_path, &nested),
             }
         };
+        let keep = |reason: &str| Some(entry(CleanupOutcome::Kept, reason, None));
+        if self.project_in(&c.path, Some(folder)).is_some() {
+            return keep("contains a project checkout");
+        }
         // New activity since the checks above cancels the removal.
         if self.has_terminal(&c.thread_ids) {
-            return Some(entry(CleanupOutcome::Kept, "open terminal", None));
+            return keep("open terminal");
+        }
+        if !c.deleted && !self.still_idle(&c.thread_ids) {
+            return keep("thread is running or has pending work");
+        }
+        if let Some(reason) = self.joined_since(c) {
+            return keep(&reason);
         }
         let gate = self.layout_gate(&c.thread.project_id, None);
         let kept_branches = std::collections::HashSet::new();
@@ -651,8 +719,8 @@ impl Ochre {
     ) -> Option<String> {
         self.scratch_keep_reason(path, &c.thread_ids, rules)
             .or_else(|| {
-                self.contains_project(path)
-                    .then(|| "contains a project checkout".to_owned())
+                self.project_in(&c.path, None)
+                    .map(|_| "contains a project checkout".to_owned())
             })
             .or_else(|| {
                 self.has_terminal(&c.thread_ids)
@@ -721,13 +789,47 @@ impl Ochre {
         None
     }
 
-    fn contains_project(&self, path: &Path) -> bool {
-        let key = path_key(&path.to_string_lossy());
+    /// The title of a project whose folder is in what would go with a worktree, also through a
+    /// link (T3 #52116).
+    fn project_in(
+        &self,
+        path: &str,
+        task_folder: Option<&ochre_core::TaskFolder>,
+    ) -> Option<String> {
+        let removed = removed_keys(path, task_folder);
         self.read(|s| {
             s.projects
                 .values()
-                .any(|p| path_key(&p.root) == key || is_inside(Path::new(&p.root), path))
+                .find(|p| is_in(&worktree_key(&p.root), &removed))
+                .map(|p| p.name.clone())
         })
+    }
+
+    /// The threads that work in what would go with a worktree (T3 #59129).
+    fn threads_in(
+        &self,
+        path: &str,
+        task_folder: Option<&ochre_core::TaskFolder>,
+    ) -> Vec<ThreadId> {
+        let removed = removed_keys(path, task_folder);
+        self.read(|s| {
+            s.threads
+                .values()
+                .filter(|t| {
+                    t.worktree
+                        .as_ref()
+                        .is_some_and(|w| is_in(&worktree_key(&w.path), &removed))
+                })
+                .map(|t| t.id.clone())
+                .collect()
+        })
+    }
+
+    /// Why a candidate stays when threads came to it after the sweep listed it.
+    fn joined_since(&self, c: &Candidate) -> Option<String> {
+        let now = self.threads_in(&c.path, c.task_folder.as_ref());
+        let joined = now.iter().any(|id| !c.thread_ids.contains(id));
+        joined.then(|| format!("shared by {} threads", now.len()))
     }
 
     /// Folders in the worktrees folder that no thread uses: reported, never removed.
@@ -813,7 +915,7 @@ impl Ochre {
             });
             (!shared).then_some(w.path)
         })?;
-        Path::new(&path).is_dir().then_some(path)
+        (Path::new(&path).is_dir() && self.project_in(&path, None).is_none()).then_some(path)
     }
 
     /// Removes a worktree of a project's repository, uncommitted work and all (the answer to
@@ -826,7 +928,17 @@ impl Ochre {
         let repo = self
             .read(|s| s.projects.get(project_id).map(|p| p.root.clone()))
             .ok_or_else(|| "The project is gone.".to_owned())?;
+        let ochre = self.clone();
         tokio::task::spawn_blocking(move || {
+            // The answer can come long after the question: a thread may have joined since.
+            if let Some(project) = ochre.project_in(&path, None) {
+                return Err(format!(
+                    "The worktree is still used by the project \"{project}\"."
+                ));
+            }
+            if !ochre.threads_in(&path, None).is_empty() {
+                return Err("The worktree is still used by a thread.".to_owned());
+            }
             ochre_git::remove_worktree(Path::new(&repo), Path::new(&path), false, true)
                 .map_err(|e| e.to_string())
         })
@@ -880,27 +992,51 @@ impl Ochre {
     }
 }
 
+/// The pull request whose head was checked out as `pr-<number>-<branch>`, the name a fork's
+/// branch gets (T3 #51671).
+fn checked_out_pull_request(branch: &str) -> Option<u64> {
+    let (number, _) = branch.strip_prefix("pr-")?.split_once('-')?;
+    number.parse().ok()
+}
+
+/// Whether the pull request a worktree's branch belongs to is merged with all the worktree has
+/// (T3's `storageCleanupPullRequestMerged`).
+fn has_landed(
+    pr: &crate::github::PullRequest,
+    branch: &str,
+    default_branch: &str,
+    head: &str,
+    integrated: bool,
+) -> bool {
+    let is_its_branch =
+        pr.head_ref == branch || branch == format!("pr-{}-{}", pr.number, pr.head_ref);
+    pr.state == crate::github::PrState::Merged
+        && (integrated || (is_its_branch && pr.base_ref == default_branch && pr.head_sha == head))
+}
+
+/// The thread a subagent, a delegated task or a side chat belongs to.
+pub(crate) fn parent_of(t: &Thread) -> Option<ThreadId> {
+    t.side_chat
+        .as_ref()
+        .map(|s| s.parent_thread_id.clone())
+        .or_else(|| {
+            t.delegated_from
+                .as_ref()
+                .map(|d| d.parent_thread_id.clone())
+        })
+        .or_else(|| {
+            t.provider_subagent
+                .as_ref()
+                .map(|p| p.parent_thread_id.clone())
+        })
+}
+
 /// T3's `worktreeOwner`: only a complete chain of subagents and side chats under one top
 /// thread shares that thread's folder with it; any other group of threads is shared.
 fn worktree_owner<'a>(threads: &[&'a Thread]) -> Option<&'a Thread> {
     if threads.len() == 1 {
         return threads.first().copied();
     }
-    let parent_of = |t: &Thread| {
-        t.side_chat
-            .as_ref()
-            .map(|s| s.parent_thread_id.clone())
-            .or_else(|| {
-                t.delegated_from
-                    .as_ref()
-                    .map(|d| d.parent_thread_id.clone())
-            })
-            .or_else(|| {
-                t.provider_subagent
-                    .as_ref()
-                    .map(|p| p.parent_thread_id.clone())
-            })
-    };
     let by_id: HashMap<&ThreadId, &Thread> = threads.iter().map(|t| (&t.id, *t)).collect();
     let tops: Vec<&Thread> = threads
         .iter()
@@ -973,6 +1109,24 @@ mod owner_tests {
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    #[test]
+    fn a_squash_merged_fork_checkout_has_landed() {
+        assert_eq!(checked_out_pull_request("pr-12-fix/it"), Some(12));
+        for other in ["pr-fix", "pr-x-1", "fix-12-a", "pr-12"] {
+            assert_eq!(checked_out_pull_request(other), None);
+        }
+        let pr: crate::github::PullRequest = serde_json::from_value(serde_json::json!({
+            "number": 12, "title": "t", "url": "u", "base_ref": "main", "head_ref": "fix/it",
+            "state": "merged", "is_draft": false, "head_sha": "abc",
+        }))
+        .unwrap();
+        let landed = |branch, head| has_landed(&pr, branch, "main", head, false);
+        assert!(landed("fix/it", "abc") && landed("pr-12-fix/it", "abc"));
+        assert!(!landed("pr-12-fix/it", "abd"), "work on top of it");
+        assert!(!landed("pr-13-fix/it", "abc") && !landed("other", "abc"));
+        assert!(has_landed(&pr, "other", "main", "abd", true));
     }
 
     #[test]
