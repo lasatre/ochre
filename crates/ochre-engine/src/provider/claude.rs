@@ -310,6 +310,29 @@ fn next_goal(current: Option<&ProviderGoal>, v: &Value) -> Option<Option<Provide
     Some(Some(goal))
 }
 
+/// The model Claude Code was asked for and the one it goes on with, when a safeguard fell back
+/// to another or the organization restricts the pick.
+fn model_switch(v: &Value) -> Option<(&str, &str)> {
+    if v["type"] != "system" {
+        return None;
+    }
+    let (from, to) = match v["subtype"].as_str()? {
+        // A `local` fallback answers one side request.
+        "model_refusal_fallback" if v["scope"] != "local" => {
+            (&v["original_model"], &v["fallback_model"])
+        }
+        "informational" => {
+            let restriction = &v["model_restriction"];
+            (
+                &restriction["requested_model"],
+                &restriction["effective_model"],
+            )
+        }
+        _ => return None,
+    };
+    Some((from.as_str()?, to.as_str()?))
+}
+
 /// Whether a message is the main agent answering: a turn is running. What Claude Code makes up
 /// itself (`<synthetic>`) does not count.
 fn main_agent_speaks(v: &Value) -> bool {
@@ -708,6 +731,12 @@ impl Translator {
             self.awaited.clear();
         }
         self.track_goal(&v, &mut out);
+        if let Some((from, to)) = model_switch(&v) {
+            out.push(Action::Out(SessionOutput::ModelChanged {
+                from: Some(from.to_owned()),
+                to: to.to_owned(),
+            }));
+        }
         // Tasks start and finish between turns too.
         if v["type"] == "system"
             && let Some(task) = v["task_id"].as_str()
@@ -847,6 +876,20 @@ impl Translator {
                             kind,
                             created_at: created,
                         },
+                    ));
+                }
+            }
+            // Claude Code's own sentence says why the model changed.
+            "system" if model_switch(&v).is_some() => {
+                if let Some(content) = v["content"].as_str().filter(|c| !c.trim().is_empty()) {
+                    out.push(self.item(
+                        &turn_id,
+                        ItemId::new(),
+                        ItemKind::Notice {
+                            title: "Model changed".into(),
+                            message: content.trim().to_owned(),
+                        },
+                        now,
                     ));
                 }
             }
@@ -2028,6 +2071,16 @@ async fn run(
                                 config.resume_at = None;
                                 config.fork = false;
                                 send(SessionOutput::SessionId(id));
+                            }
+                            Action::Out(SessionOutput::ModelChanged { from, to }) => {
+                                use crate::models::claude_slug;
+                                let to = claude_slug(Some(&to));
+                                let current = claude_slug(config.model.as_deref());
+                                // A process started later uses the model Claude Code settled on.
+                                if claude_slug(from.as_deref()) == current && to != current {
+                                    let from = config.model.replace(to.clone());
+                                    send(SessionOutput::ModelChanged { from, to });
+                                }
                             }
                             Action::Out(SessionOutput::WakeTurn(turn_id)) => {
                                 send(SessionOutput::WakeTurn(turn_id.clone()));

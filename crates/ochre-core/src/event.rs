@@ -60,6 +60,13 @@ pub enum Command {
         turn_id: TurnId,
         kind: IdleCompaction,
     },
+    /// The provider went on with another model than the one picked. Applies only while the
+    /// thread still has `from`, so a newer pick wins.
+    RecordModelChange {
+        thread_id: ThreadId,
+        from: Option<String>,
+        to: String,
+    },
     RecordUsageLimit {
         thread_id: ThreadId,
         reset_at: Option<Millis>,

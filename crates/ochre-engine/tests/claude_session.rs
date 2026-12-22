@@ -323,6 +323,38 @@ async fn a_background_agents_question_after_the_turn_is_asked() {
 }
 
 #[tokio::test]
+async fn the_thread_follows_the_model_claude_code_switched_to() {
+    let e = env().await;
+    let log = e.log_args();
+    let thread = e.start("fallback", Some("opus-5.5")).await;
+    e.idle(&thread).await;
+    assert_eq!(
+        e.thread(&thread).model.as_deref(),
+        Some("claude-sonnet-5-5")
+    );
+    assert_eq!(e.notices(&thread), ["Switched to Sonnet 5.5."]);
+    // A process started after a crash uses it too.
+    e.send(&thread, "die").await;
+    e.send(&thread, "again").await;
+    let models: Vec<_> = logged(&log)
+        .iter()
+        .map(|a| value_of(a, "--model").unwrap())
+        .collect();
+    assert_eq!(models, ["opus-5.5", "claude-sonnet-5-5"]);
+
+    // The organization allows another model than the pick.
+    let thread = e.start("restricted", Some("claude-opus-5-5")).await;
+    e.idle(&thread).await;
+    assert_eq!(e.thread(&thread).model.as_deref(), Some("claude-haiku-5-5"));
+    // A fallback for a side request leaves the thread's model, and so does another model's.
+    for prompt in ["fallback:local", "fallback:other"] {
+        let thread = e.start(prompt, Some("claude-opus-5-5")).await;
+        e.idle(&thread).await;
+        assert_eq!(e.thread(&thread).model.as_deref(), Some("claude-opus-5-5"));
+    }
+}
+
+#[tokio::test]
 async fn claude_installed_as_an_npm_launcher_starts() {
     let e = env().await;
     let log = e.log_args();

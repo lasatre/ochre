@@ -286,6 +286,21 @@ pub fn apply_prompt_effort_prefix(
     format!("Ultrathink:\n{trimmed}")
 }
 
+/// The catalog's id of a Claude model as Claude Code names it, which can be an alias, carry a
+/// date or the 1M window's suffix (T3's `resolveClaudeReportedModelSlug`). `None` is the default.
+pub fn claude_slug(reported: Option<&str>) -> String {
+    let m = claude();
+    let id = reported.unwrap_or(m.default.as_str()).trim();
+    let id = id.strip_suffix("[1m]").unwrap_or(id);
+    let undated = id
+        .rsplit_once('-')
+        .filter(|(_, date)| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
+        .map(|(id, _)| id);
+    find(m, id)
+        .or_else(|| find(m, undated?))
+        .map_or_else(|| id.to_owned(), |x| x.slug.clone())
+}
+
 /// The model id Claude Code is started with: the model plus the suffix its chosen options add
 /// (T3's `resolveClaudeCatalogApiModelId`: Opus 4.6's 1M context window is `[1m]`).
 pub fn claude_model_arg(model: &str, options: &BTreeMap<String, String>) -> String {

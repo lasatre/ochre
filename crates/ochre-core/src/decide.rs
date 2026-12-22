@@ -934,6 +934,17 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             turn.idle_compaction = Some(*kind);
             d.events.push(Event::TurnUpserted { turn });
         }
+        Command::RecordModelChange {
+            thread_id,
+            from,
+            to,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if t.model == *from {
+                t.model = normalize_model(Some(to));
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+        }
         Command::RecordUsageLimit {
             thread_id,
             reset_at,

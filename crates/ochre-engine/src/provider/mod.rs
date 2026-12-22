@@ -172,6 +172,12 @@ pub enum SessionOutput {
     /// The provider's live subscription limit windows (Codex's `account/rateLimits/updated`),
     /// for the Usage page.
     RateLimits(crate::usage::limits::Limits),
+    /// The provider went on with another model than the session was given: a safeguard's
+    /// fallback, or one the organization allows.
+    ModelChanged {
+        from: Option<String>,
+        to: String,
+    },
     /// The provider's usage limit stopped the turn.
     UsageLimit {
         reset_at: Option<ochre_core::Millis>,

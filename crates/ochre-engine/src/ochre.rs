@@ -1718,6 +1718,11 @@ impl Ochre {
                     used,
                     window,
                 },
+                SessionOutput::ModelChanged { from, to } => Command::RecordModelChange {
+                    thread_id,
+                    from,
+                    to,
+                },
                 SessionOutput::Goal(goal) => Command::RecordProviderGoal {
                     thread_id: thread_id.clone(),
                     goal,
