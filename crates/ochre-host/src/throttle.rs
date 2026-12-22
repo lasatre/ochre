@@ -1,7 +1,7 @@
 //! A brake on guessing pairing secrets. A link's secret is 192 random bits, so guessing it is
 //! hopeless in any case; the brake keeps a client that tries anyway from filling the log and
-//! costing hash work, now that `/api/auth/pair` can be reached from other machines (T3 has no
-//! such throttle).
+//! costing work, now that `/api/auth/pair` can be reached from other machines (T3 has no such
+//! throttle). It holds back failures only: a good link always pairs.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

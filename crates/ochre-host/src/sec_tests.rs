@@ -575,3 +575,31 @@ async fn sec_a_saved_key_goes_only_to_the_server_it_was_saved_for() {
     assert!(!elsewhere.lock().unwrap()[0].contains("CANARY"));
     assert!(at_home.lock().unwrap()[0].contains("sk-CANARY-KEY"));
 }
+
+#[tokio::test]
+async fn sec_bad_guesses_never_hold_back_a_good_link() {
+    let (_home, ochre) = engine().await;
+    let port = serve_network(&ochre).await;
+    let mut last = 0;
+    for i in 0..=100 {
+        let ip = format!("203.0.113.{i}");
+        let from = [("CF-Connecting-IP", ip.as_str())];
+        let guess = "{\"secret\":\"x\"}";
+        last = http(port, "POST", "/api/auth/pair", &from, guess).await.0;
+    }
+    assert_eq!(last, 429, "guessing is still slowed down");
+    let link = ochre
+        .access()
+        .create_grant(
+            crate::methods::now_ms(),
+            &Scopes::owner(),
+            None,
+            &[Scope::Read],
+        )
+        .unwrap();
+    let good = json!({ "secret": link.secret }).to_string();
+    assert_eq!(
+        http(port, "POST", "/api/auth/pair", &[], &good).await.0,
+        200
+    );
+}

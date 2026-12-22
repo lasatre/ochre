@@ -172,7 +172,17 @@ async fn pair(
         .and_then(|v| v.to_str().ok());
     let access = host.ochre.access();
     let client = client_key(peer.ip(), &headers);
-    if let Err(wait) = host.throttle.check(&client, std::time::Instant::now()) {
+    // A good link pairs however many bad ones were tried: the secret is 192 random bits, so
+    // holding one back guards nothing and would let anyone who has the address lock pairing.
+    let tried = access.exchange(
+        now_ms(),
+        &params.secret,
+        params.label,
+        params.scopes.as_deref(),
+    );
+    if tried.is_err()
+        && let Err(wait) = host.throttle.check(&client, std::time::Instant::now())
+    {
         let mut response = error(
             StatusCode::TOO_MANY_REQUESTS,
             WireError::new(
@@ -185,12 +195,7 @@ async fn pair(
         }
         return response;
     }
-    let paired = match access.exchange(
-        now_ms(),
-        &params.secret,
-        params.label,
-        params.scopes.as_deref(),
-    ) {
+    let paired = match tried {
         Ok(p) => p,
         Err(e) => {
             host.throttle.failed(&client, std::time::Instant::now());

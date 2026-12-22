@@ -868,11 +868,18 @@ async fn guessing_pairing_secrets_is_slowed_down_per_client() {
     }
     let r = pair(&s, "not-a-secret", None).await;
     assert_eq!(r.status, 429, "{:?}", r.body);
-    // Even the right secret waits: the client is held, not told which guess was close.
-    let g = grant(&s, &["read"]).await;
-    let held = pair(&s, g["secret"].as_str().unwrap(), None).await;
-    assert_eq!(held.status, 429);
     // Another client (as a proxy names it) is not held.
+    let other = http(
+        s.port,
+        "POST",
+        "/api/auth/pair",
+        &[("cf-connecting-ip", "203.0.113.51")],
+        Some(json!({"secret": "not-a-secret"})),
+    )
+    .await;
+    assert_eq!(other.status, 400);
+    // The right secret pairs all the same.
+    let g = grant(&s, &["read"]).await;
     let other = http(
         s.port,
         "POST",
