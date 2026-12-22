@@ -1628,7 +1628,7 @@ fn app_notes(
 }
 
 async fn run(
-    config: SessionConfig,
+    mut config: SessionConfig,
     mut rx: mpsc::UnboundedReceiver<SessionInput>,
     own: mpsc::WeakUnboundedSender<SessionInput>,
     out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
@@ -1863,6 +1863,14 @@ async fn run(
                                 config
                                     .folder_checkpoints(&thread_id, &turn_id, CheckpointPhase::After, &send)
                                     .await;
+                            }
+                            Action::Out(SessionOutput::SessionId(id)) => {
+                                // A process started later in this session goes on with this
+                                // conversation, already rewound or branched.
+                                config.resume = Some(id.clone());
+                                config.resume_at = None;
+                                config.fork = false;
+                                send(SessionOutput::SessionId(id));
                             }
                             Action::Out(o) => send(o),
                             Action::Write(v) => {

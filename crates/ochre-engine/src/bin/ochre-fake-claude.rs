@@ -14,6 +14,7 @@
 //! - `quiet`: ends the turn with no reply at all.
 //! - `fail`: ends the turn with an error result.
 //! - `OCHRE_FAKE_CLAUDE_FAIL_FORK=1`: `--fork-session` exits at once, the way a missing session does.
+//! - `die`: the process exits in the middle of the turn, as a crash does.
 //! - `hang`: waits until it receives an interrupt.
 //! - `mcp-script:<file>`: runs the tool calls of a JSON list (`{name, arguments}` or
 //!   `{sleep_ms}`; an argument `"@tab"` is the last tabId an answer carried, `"@auth"` the last `authChallengeId`) on the `ochre` MCP server and writes every answer to `<file>.out.json`. An
@@ -602,6 +603,9 @@ impl Fake {
             }
         } else if prompt.trim() == "fail" {
             self.result(Some("boom"));
+        } else if prompt.trim() == "die" {
+            eprintln!("the fake crashed");
+            std::process::exit(3);
         } else if prompt.trim() == "hang" {
             while let Some(Ok(line)) = self.lines.next() {
                 let v: Value = serde_json::from_str(&line).unwrap_or_default();

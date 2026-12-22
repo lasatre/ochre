@@ -321,6 +321,40 @@ async fn stop_holds_follow_ups_and_resume_runs_them() {
     assert!(e.last_text(&thread).starts_with("echo: after"));
 }
 
+fn provider_session(e: &Env, thread: &ThreadId) -> Option<String> {
+    e.ochre
+        .read(|s| s.threads[thread].provider_session_id.clone())
+}
+
+#[tokio::test]
+async fn a_thread_keeps_its_claude_conversation_when_the_process_dies() {
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    let last_turn = |t: &ThreadId| e.ochre.read(|s| s.turns_of(t).last().cloned()).unwrap();
+    let session = provider_session(&e, &thread);
+    assert!(session.is_some());
+    e.send(&thread, "die").await;
+    let died = last_turn(&thread);
+    assert!(
+        matches!(&died.status, TurnStatus::Failed { message } if message.contains("the fake crashed")),
+        "{died:?}"
+    );
+    e.send(&thread, "again").await;
+    assert_eq!(e.last_text(&thread), "echo: again [resume-at=none]");
+    assert_eq!(provider_session(&e, &thread), session);
+
+    // A fork that has its own conversation goes on with it instead of branching off again.
+    let at = last_turn(&thread).id;
+    let fork = e.ochre.fork_thread(&thread, &at, "").await.unwrap();
+    e.send(&fork, "forked").await;
+    let forked = provider_session(&e, &fork);
+    assert_ne!(forked, session);
+    e.send(&fork, "die").await;
+    e.send(&fork, "again").await;
+    assert_eq!(e.last_text(&fork), "echo: again [resume-at=none]");
+    assert_eq!(provider_session(&e, &fork), forked);
+}
+
 #[tokio::test]
 async fn context_is_tracked_and_a_usage_limit_resumes_at_reset() {
     let e = env().await;
