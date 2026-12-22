@@ -88,7 +88,8 @@ impl Env {
     fn request(&self, mode: PermissionMode, prompt: &str) -> LaunchThread {
         LaunchThread {
             project_id: self.project.clone(),
-            title: String::new(),
+            // Muse would write one: there is no Claude to.
+            title: "A thread".into(),
             provider: ProviderKind::Muse,
             provider_instance: None,
             model: None,

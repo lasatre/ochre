@@ -449,3 +449,81 @@ async fn a_change_claude_code_refuses_takes_a_new_process() {
     );
     assert!(value_of(&last, "--resume").is_some());
 }
+
+/// The start of a request is what the prompt cache is keyed on: the tools, the system prompt and
+/// the arguments that choose them. If this test fails, every restart of a session makes the whole
+/// conversation be read again at full price. Put what changes into the turn's message instead.
+#[tokio::test]
+async fn two_launches_of_a_thread_start_claude_code_the_same() {
+    use ochre_engine::tools::{McpServer, McpTransport};
+    let e = env().await;
+    e.ochre.set_mcp_port(4321);
+    let log = e.log_args();
+    let mut settings = e.ochre.settings();
+    for name in ["zebra", "docs", "alpha"] {
+        let transport = McpTransport::Http {
+            url: format!("https://{name}.example.com/mcp"),
+            headers: vec![],
+        };
+        settings.mcp_servers.insert(
+            name.into(),
+            McpServer {
+                enabled: true,
+                transport,
+            },
+        );
+    }
+    settings.disabled_skills = vec!["deploy".into(), "audit".into()];
+    e.ochre.update_settings(settings).unwrap();
+    e.claude(|c| c.args = vec!["--settings".into(), r#"{"z":1,"a":{"y":1,"b":2}}"#.into()]);
+
+    let thread = e.start("hello", Some(OPUS)).await;
+    e.idle(&thread).await;
+    // What happens to a thread between two launches, and is not for the start of its prompt.
+    e.ochre
+        .rename_thread(&thread, "Another title")
+        .await
+        .unwrap();
+    e.ochre.disconnect_session(&thread).await.unwrap();
+    std::fs::write(e.dirs.1.path().join("new.txt"), "changed").unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    e.send(&thread, "again").await;
+    // The session's own restart, and another thread, which shares the tools and system prompt.
+    e.send(&thread, "die").await;
+    e.send(&thread, "again").await;
+    let other = e.start("hello", Some(OPUS)).await;
+    e.idle(&other).await;
+
+    let starts: Vec<Vec<String>> = logged(&log)
+        .into_iter()
+        .map(|args| {
+            let mut kept = Vec::new();
+            let mut args = args.into_iter();
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    // The conversation, which the cache is about.
+                    "--resume" => drop(args.next()),
+                    "--mcp-config" => {
+                        let mut config: Value =
+                            serde_json::from_str(&args.next().unwrap()).unwrap();
+                        // Its order is kept: `config` prints as it was written.
+                        let token = &mut config["mcpServers"]["ochre"]["headers"]["Authorization"];
+                        assert!(token.as_str().unwrap().starts_with("Bearer "));
+                        *token = "per session".into();
+                        kept.push(config.to_string());
+                    }
+                    _ => kept.push(arg),
+                }
+            }
+            kept
+        })
+        .collect();
+    assert_eq!(starts.len(), 4);
+    for (i, start) in starts.iter().enumerate().skip(1) {
+        assert_eq!(start, &starts[0], "launch {}", i + 1);
+    }
+    let prompt = value_of(&starts[0], "--append-system-prompt").unwrap();
+    assert!(prompt.contains("## Ochre"));
+    let today = ochre_wire::thread_notify::iso(ochre_core::time::now_millis());
+    assert!(!prompt.contains(&today[..10]), "a date changes every day");
+}

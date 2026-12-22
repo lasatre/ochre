@@ -942,3 +942,62 @@ async fn an_agents_messages_keep_their_order_and_a_long_queue_goes_first() {
     assert_eq!(send("second", json!({})).await, "queued");
     assert_eq!(e.status(&running), TurnStatus::Running);
 }
+
+/// The tool definitions lead every request, so an agent that gets other ones than last time reads
+/// its whole conversation again at full price (`two_launches_of_a_thread_start_claude_code_the_same`
+/// in ochre-engine guards the rest). For every provider, whatever happens to the thread meanwhile.
+#[tokio::test]
+async fn a_threads_tools_are_the_same_bytes_every_time() {
+    let e = env().await;
+    let list = async |thread: &ThreadId| {
+        let answer = ochre_mcp::handle_as(
+            &e.ochre,
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+            &Caller::Thread(thread.clone()),
+        )
+        .await
+        .unwrap();
+        answer["result"]["tools"].to_string()
+    };
+    let mut settings = e.ochre.settings();
+    for provider in ProviderKind::SUPPORTED {
+        let mut p = settings.provider(provider);
+        p.enabled = true;
+        settings.providers.insert(provider, p);
+    }
+    e.ochre.update_settings(settings).unwrap();
+    for provider in ProviderKind::SUPPORTED {
+        let start = async || {
+            e.ochre
+                .launch_thread(ochre_engine::LaunchThread {
+                    project_id: e.project.clone(),
+                    title: "one".into(),
+                    provider,
+                    provider_instance: None,
+                    model: None,
+                    model_options: Default::default(),
+                    permission_mode: PermissionMode::Supervised,
+                    prompt: None,
+                    delegated_from: None,
+                })
+                .await
+                .unwrap()
+                .0
+        };
+        let thread = start().await;
+        let first = list(&thread).await;
+        assert!(first.len() > 10_000, "{provider:?}: {}", first.len());
+        e.ochre.rename_thread(&thread, "two").await.unwrap();
+        e.ochre
+            .set_thread_settings(
+                &thread,
+                Some("another".into()),
+                Default::default(),
+                PermissionMode::FullAccess,
+            )
+            .await
+            .unwrap();
+        assert_eq!(list(&thread).await, first, "{provider:?}");
+        assert_eq!(list(&start().await).await, first, "{provider:?}");
+    }
+}
