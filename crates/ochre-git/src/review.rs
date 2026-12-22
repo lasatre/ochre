@@ -285,16 +285,7 @@ fn upstream(cwd: &Path, branch: &str) -> Result<Option<Base>, CheckpointError> {
 }
 
 fn current_branch(cwd: &Path) -> Result<Option<String>, CheckpointError> {
-    let out = git(
-        cwd,
-        &os_args(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
-        &[],
-        None,
-        true,
-    )?;
-    Ok((out.code == 0)
-        .then(|| out.text())
-        .filter(|b| !b.is_empty()))
+    crate::vcs::current_branch(cwd).map_err(|e| CheckpointError::Project(e.0))
 }
 
 fn primary_remote(cwd: &Path) -> Result<Option<String>, CheckpointError> {

@@ -245,7 +245,7 @@ pub fn create_worktree_with_prefix(
 
     let mut add = os_args(&["worktree", "add", "-b", &branch_name, "--"]);
     add.push(OsString::from(path.as_os_str()));
-    add.push(OsString::from(base_ref));
+    add.push(OsString::from(qualified_branch(repo, base_ref)?));
     let added = git(repo, &add, &[], None, true)?;
     if added.code != 0 {
         // Git moved nothing; abandon the generated branch, but keep a checkout hooks left behind.
@@ -467,6 +467,14 @@ pub fn flatten_temporary_branch_name(name: &str) -> String {
 /// `git worktree add` reads `-` as the previous checkout, so probes resolve it the same way.
 fn base_probe(base_ref: &str) -> &str {
     if base_ref == "-" { "@{-1}" } else { base_ref }
+}
+
+/// `base_ref` as Git should read it: a local branch by its full name, since a tag of the same
+/// name comes first (T3 #61238).
+fn qualified_branch(repo: &Path, base_ref: &str) -> Result<String, CheckpointError> {
+    let full = format!("refs/heads/{base_ref}");
+    let is_branch = !base_ref.starts_with([':', '-']) && ref_exists(repo, &full)?;
+    Ok(if is_branch { full } else { base_ref.to_owned() })
 }
 
 fn refuse_option_like_base(base_ref: &str) -> Result<(), WorktreeError> {
@@ -1287,7 +1295,7 @@ pub fn add_worktree_at(
             refuse_option_like_base(start)?;
             add.extend(os_args(&["-b", branch, "--"]));
             add.push(OsString::from(path.as_os_str()));
-            add.push(OsString::from(start));
+            add.push(OsString::from(qualified_branch(repo, start)?));
         }
         None => {
             add.push(OsString::from("--"));

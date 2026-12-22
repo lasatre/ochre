@@ -42,7 +42,9 @@ pub(crate) fn run_ok(cwd: &Path, args: &[&str]) -> Result<Option<String>> {
 
 /// The current branch, `None` when HEAD is detached or unborn-and-detached.
 pub fn current_branch(cwd: &Path) -> Result<Option<String>> {
-    Ok(run_ok(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"])?.filter(|b| !b.is_empty()))
+    // Not `--short`, which says `heads/main` when a tag has the branch's name.
+    Ok(run_ok(cwd, &["symbolic-ref", "--quiet", "HEAD"])?
+        .and_then(|full| full.strip_prefix("refs/heads/").map(str::to_owned)))
 }
 
 pub(crate) fn has_head(cwd: &Path) -> Result<bool> {

@@ -960,3 +960,32 @@ fn a_branch_being_bisected_in_a_detached_worktree_stays_held() {
         "{feat:?}"
     );
 }
+
+/// T3 #61238: Git takes the tag for a name a tag and a branch share.
+#[test]
+fn a_tag_named_like_the_base_branch_is_not_the_base() {
+    let (dir, ws) = repo();
+    write_file(&ws, "a.txt", "one\n");
+    commit_all(&ws);
+    run_git(&ws, &["tag", "main"]);
+    write_file(&ws, "a.txt", "two\n");
+    commit_all(&ws);
+    let tip = run_git(&ws, &["rev-parse", "refs/heads/main"]);
+    assert_eq!(default_base(&ws).expect("base"), "main");
+    assert_eq!(
+        ochre_git::vcs::current_branch(&ws).expect("ok").as_deref(),
+        Some("main")
+    );
+    let made = create_worktree(&ws, &dir.path().join("wt"), "main", None).expect("created");
+    assert_eq!(run_git(&made.path, &["rev-parse", "HEAD"]), tip);
+    let path = dir.path().join("task");
+    ochre_git::add_worktree_at(&ws, &path, "task", Some("main")).expect("created");
+    assert_eq!(run_git(&path, &["rev-parse", "HEAD"]), tip);
+    let current = ochre_git::review_diff(
+        &path,
+        &ochre_git::ReviewSource::Changes { base: None },
+        false,
+    )
+    .expect("diff");
+    assert_eq!(current.files, []);
+}
