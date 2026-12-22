@@ -73,6 +73,8 @@ pub mod secret_requests;
 mod settle;
 #[path = "source_control.rs"]
 pub mod source_control;
+#[path = "steers.rs"]
+pub mod steers;
 #[path = "theme_service.rs"]
 mod theme_service;
 #[path = "thread_groups.rs"]
@@ -368,6 +370,11 @@ struct Inner {
     /// Turns whose session branches a native fork that has not reported a session yet, with the
     /// prompt they started with: a failure before then falls back to a portable fork.
     fork_starts: Mutex<HashMap<TurnId, (ThreadId, String)>>,
+    /// Who wrote into which running turn, until the turn is over.
+    steers: Mutex<steers::Book>,
+    /// Counts the times a pull request watch was called off, so one that is still being set up
+    /// does not start after it.
+    watch_stops: Mutex<HashMap<String, u64>>,
     /// How many times in a row Ochre resumed a thread after a usage limit and got no turn done.
     limit_resumes: Mutex<HashMap<ThreadId, usize>>,
     /// Woken when settings are saved, for tasks that follow a setting.
@@ -528,6 +535,8 @@ impl Ochre {
                 stops_asked: Mutex::new(HashMap::new()),
                 deliveries: Mutex::new(HashMap::new()),
                 fork_starts: Mutex::new(HashMap::new()),
+                steers: Default::default(),
+                watch_stops: Default::default(),
                 limit_resumes: Mutex::new(HashMap::new()),
                 settings_changed: tokio::sync::Notify::new(),
                 feeds: Default::default(),
@@ -1287,6 +1296,35 @@ impl Ochre {
                 turn_id,
                 text,
             } => {
+                // Compacting only rewrites the conversation: a worktree removed after its work
+                // landed stays removed until a message needs it.
+                let compacting_nowhere = handoff::is_compact_command(&text)
+                    && self.read(|s| {
+                        let idle = s
+                            .turns
+                            .get(&turn_id)
+                            .is_some_and(|t| t.idle_compaction.is_some());
+                        let removed = s
+                            .threads
+                            .get(&thread_id)
+                            .and_then(|t| t.worktree.as_ref())
+                            .is_some_and(|w| {
+                                !w.branch.is_empty() && thread_workspace::is_missing(&w.path)
+                            });
+                        removed && !idle
+                    });
+                if compacting_nowhere {
+                    let _ = self.inner.outputs.send((
+                        thread_id,
+                        SessionOutput::TurnFinished {
+                            turn_id,
+                            status: TurnStatus::Failed {
+                                message: COMPACT_WITHOUT_WORKTREE.into(),
+                            },
+                        },
+                    ));
+                    return;
+                }
                 if self.read(|s| {
                     s.threads
                         .get(&thread_id)
@@ -1355,6 +1393,16 @@ impl Ochre {
                     }
                     leading.push_str(&context);
                 }
+                // A slash command only works at the start of a prompt, so it is told later.
+                if !handoff::is_slash_command(&text)
+                    && let Some(note) = self
+                        .read(|s| crate::pr_watch::stopped_watches_note(s, &thread_id, &turn_id))
+                {
+                    if !leading.is_empty() {
+                        leading.push_str("\n\n");
+                    }
+                    leading.push_str(&note);
+                }
                 let text = handoff::with_inline_context(&leading, &text);
                 // A turn asked for a result as data is told how to return it.
                 let text = match self
@@ -1407,15 +1455,36 @@ impl Ochre {
                         }
                     },
                 };
-                let _ = tx.send(SessionInput::Turn { turn_id, text });
+                let suggest = self.read(|s| self.asked_by_a_person(s, &turn_id));
+                let _ = tx.send(SessionInput::Turn {
+                    turn_id,
+                    text,
+                    suggest,
+                });
             }
             Effect::SteerTurn {
                 thread_id,
                 turn_id,
+                item_id,
                 text,
             } => {
-                if let Some(tx) = sessions.get(&thread_id) {
-                    let _ = tx.send(SessionInput::Steer { turn_id, text });
+                let sent = sessions.get(&thread_id).is_some_and(|tx| {
+                    tx.send(SessionInput::Steer {
+                        turn_id: turn_id.clone(),
+                        item_id: item_id.clone(),
+                        text,
+                    })
+                    .is_ok()
+                });
+                if !sent {
+                    let _ = self.inner.outputs.send((
+                        thread_id,
+                        SessionOutput::SteersUnread {
+                            turn_id,
+                            item_ids: vec![item_id],
+                            ended: None,
+                        },
+                    ));
                 }
             }
             Effect::InterruptTurn { thread_id, turn_id } => {
@@ -1885,6 +1954,15 @@ impl Ochre {
                         .await;
                     continue;
                 }
+                SessionOutput::SteersUnread {
+                    turn_id,
+                    item_ids,
+                    ended,
+                } => {
+                    self.steers_unread(&thread_id, &turn_id, item_ids, ended)
+                        .await;
+                    continue;
+                }
                 SessionOutput::TurnFinished { turn_id, status } => {
                     self.preview_agent_turn(&thread_id, turn_id.as_str(), false);
                     self.stop_confirmed(&thread_id, &turn_id);
@@ -1925,6 +2003,7 @@ impl Ochre {
                     // A subagent still open when its parent's turn ends ends with it (T3).
                     self.close_provider_subagents(&thread_id, &status).await;
                     let completed = status == TurnStatus::Completed;
+                    self.turn_over(&thread_id, &turn_id);
                     // T3 refreshes the search index when a run ends: the turn may have added files.
                     if let Some(root) = self.read(|s| s.thread_cwd(&thread_id)) {
                         self.inner.files.invalidate(std::path::Path::new(&root));
@@ -3218,24 +3297,15 @@ impl Ochre {
             self.stop_for_goal(thread_id, &command).await?;
             return self.send(thread_id, text).await.map(|_| ());
         }
-        let (provider, running) = self
-            .read(|s| {
-                let t = s.threads.get(thread_id)?;
-                let running = s
-                    .turns_of(thread_id)
-                    .any(|t| t.status == TurnStatus::Running);
-                Some((t.provider, running))
-            })
-            .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
-        if running && crate::provider::capabilities(provider).steer {
-            self.dispatch(Command::SteerMessage {
-                thread_id: thread_id.clone(),
-                item_id: ItemId::new(),
-                text: text.into(),
-            })
-            .await
-        } else {
-            self.send(thread_id, text).await.map(|_| ())
+        if self.read(|s| !s.threads.contains_key(thread_id)) {
+            return Err(CommandError::NotFound(format!("thread {thread_id}")).into());
+        }
+        match self
+            .steer_running(thread_id, text, steers::SteerFrom::User)
+            .await?
+        {
+            Some(_) => Ok(()),
+            None => self.send(thread_id, text).await.map(|_| ()),
         }
     }
 
@@ -4336,10 +4406,22 @@ impl Ochre {
         thread_id: &ThreadId,
         kind: ochre_core::IdleCompaction,
     ) -> Result<TurnId, OchreError> {
-        let turn_id = self.send(thread_id, "/compact").await?;
-        self.dispatch(Command::MarkIdleCompaction {
+        self.compact_idle(thread_id, kind, None).await
+    }
+
+    async fn compact_idle(
+        &self,
+        thread_id: &ThreadId,
+        kind: ochre_core::IdleCompaction,
+        measured_at: Option<Millis>,
+    ) -> Result<TurnId, OchreError> {
+        let turn_id = TurnId::new();
+        self.dispatch(Command::CompactIdle {
+            thread_id: thread_id.clone(),
             turn_id: turn_id.clone(),
+            item_id: ItemId::new(),
             kind,
+            measured_at,
         })
         .await?;
         Ok(turn_id)
@@ -4375,7 +4457,8 @@ impl Ochre {
         let Some((expires, at)) = self.read(|s| {
             let t = s.threads.get(thread_id)?;
             let c = t.context.as_ref()?;
-            let on = t.provider == ProviderKind::ClaudeCode && c.used >= 200_000;
+            let on = t.provider == ProviderKind::ClaudeCode
+                && c.used >= ochre_core::queue::IDLE_COMPACTION_TOKENS;
             on.then_some((c.at + c.cache_ttl_ms? as Millis, c.at))
         }) else {
             return;
@@ -4396,36 +4479,17 @@ impl Ochre {
                 u64::try_from(expires - LEAD_MS - provider::now_ms()).unwrap_or(0)
             };
             tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
-            let now = provider::now_ms();
             let due = ochre.read(|s| {
-                let Some(t) = s.threads.get(&thread_id) else {
-                    return false;
-                };
-                let latest = s.turns_of(&thread_id).max_by_key(|x| x.created_at);
-                // Never compact a compaction.
-                let compacted_last = latest.is_some_and(|x| {
-                    x.idle_compaction.is_some()
-                        || s.items_of(&thread_id).any(|i| {
-                            i.turn_id == x.id
-                                && matches!(&i.kind, ItemKind::UserMessage { text, .. } if text.trim() == "/compact")
-                        })
-                });
-                !t.archived
-                    && t.is_listed()
-                    && t.shelf.settled_at.is_none()
-                    && !t.shelf.sleeping(now)
-                    && t.context
-                        .as_ref()
-                        .is_some_and(|c| c.at == at && c.used >= 200_000)
-                    && latest.is_some_and(|x| x.status == TurnStatus::Completed)
-                    && !compacted_last
-                    && s.pending_requests(Some(&thread_id)).next().is_none()
-                    && s.activity(&thread_id) == ThreadActivity::Idle
-                    && now < expires
+                ochre_core::queue::idle_compaction_due(s, &thread_id, at, provider::now_ms())
             });
+            // Asked again as it is sent: a Snooze or Settle since then is not undone.
             if due
                 && let Err(e) = ochre
-                    .send_idle_compaction(&thread_id, ochre_core::IdleCompaction::BeforeCacheExpires)
+                    .compact_idle(
+                        &thread_id,
+                        ochre_core::IdleCompaction::BeforeCacheExpires,
+                        Some(at),
+                    )
                     .await
             {
                 tracing::warn!(error = %e, "idle compaction skipped");
@@ -4503,6 +4567,7 @@ impl Ochre {
         let ochre = self.clone();
         let thread_id = thread_id.clone();
         let mut updates = self.subscribe();
+        let asked_at = provider::now_ms();
         let _wait = tokio::spawn(async move {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(60 * 60);
             let Some(turn) = ochre.read(|s| s.open_turn(&thread_id).map(|t| t.id.clone())) else {
@@ -4518,7 +4583,15 @@ impl Ochre {
                     let behind = s
                         .turns_of(&thread_id)
                         .any(|t| t.id != turn && t.status.is_open());
-                    Some(Some(done && !behind))
+                    // An unsettle since then calls it off, and so does a watch the agent
+                    // started since: settling would end it.
+                    let t = s.threads.get(&thread_id)?;
+                    let taken_back = t.shelf.unsettled_at.is_some_and(|at| at >= asked_at)
+                        || t.pull_requests
+                            .iter()
+                            .filter_map(|l| l.watch.as_ref())
+                            .any(|w| w.started_at >= asked_at);
+                    Some(Some(done && !behind && !taken_back))
                 });
                 match state {
                     // The turn is gone, or it ended in a way that leaves the thread active.
@@ -6969,6 +7042,10 @@ const MAX_PROMPT_SUGGESTIONS: usize = 256;
 pub use ochre_wire::threads::PromptSuggestion;
 
 pub use ochre_wire::threads::RESUME_PROMPT;
+
+/// T3's refusal of a `/compact` on a thread whose worktree was removed.
+const COMPACT_WITHOUT_WORKTREE: &str =
+    "This thread's worktree was removed. Send a message to recreate it before compacting.";
 
 /// T3's `refusedContinuationRetryAt`: how long to wait after the `refused`th resume in a row the
 /// provider refused. It gives up after three.

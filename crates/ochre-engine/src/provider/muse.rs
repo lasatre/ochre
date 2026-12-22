@@ -2055,7 +2055,7 @@ async fn run(
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
                 Some(SessionInput::Tools(_)) => {}
-                Some(SessionInput::Turn { turn_id, text }) => s.queue.push_back((turn_id, text)),
+                Some(SessionInput::Turn { turn_id, text, .. }) => s.queue.push_back((turn_id, text)),
                 Some(SessionInput::Interrupt { turn_id }) => {
                     s.queue.retain(|(t, _)| t != &turn_id);
                     if s.tr.current_turn() == Some(&turn_id) {
@@ -2075,11 +2075,17 @@ async fn run(
                         }
                     }
                 }
-                Some(SessionInput::Steer { turn_id, text }) => {
+                Some(SessionInput::Steer { turn_id, item_id, text }) => {
                     if s.tr.current_turn() == Some(&turn_id) {
                         let (message, images) = user_input(&s.config, &text);
                         let actions = s.tr.steer(&message, &images);
                         s.apply(actions).await;
+                    } else {
+                        s.send(SessionOutput::SteersUnread {
+                            turn_id,
+                            item_ids: vec![item_id],
+                            ended: None,
+                        });
                     }
                 }
                 Some(SessionInput::Answer { native_id, decision }) => {

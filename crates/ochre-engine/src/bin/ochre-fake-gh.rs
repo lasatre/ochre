@@ -14,6 +14,8 @@
 //! `events`, `closing_prs`), and `repo_labels`, `known_users`, `planning_statuses` (when set,
 //! the preview status queries answer; otherwise they are refused as an old server does),
 //! `no_triage` (labels and assignees are silently dropped on update).
+//!
+//! While `<state>.hold` exists every call waits, after leaving `<state>.held`.
 
 use std::io::Read;
 
@@ -186,6 +188,16 @@ fn main() {
     }
     if args.first().map(String::as_str) != Some("api") {
         std::process::exit(1);
+    }
+    let (hold, held) = (
+        state_path().with_extension("hold"),
+        state_path().with_extension("held"),
+    );
+    if hold.exists() {
+        let _ = std::fs::write(&held, "");
+        while hold.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
     let call = parse(&args);
     let out = if call.path == "graphql" {

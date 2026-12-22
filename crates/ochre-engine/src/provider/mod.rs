@@ -133,6 +133,8 @@ pub enum SessionInput {
     Turn {
         turn_id: TurnId,
         text: String,
+        /// Whether a suggested next prompt is wanted after it.
+        suggest: bool,
     },
     Interrupt {
         turn_id: TurnId,
@@ -144,6 +146,7 @@ pub enum SessionInput {
     /// A message for the running turn.
     Steer {
         turn_id: TurnId,
+        item_id: ItemId,
         text: String,
     },
     /// The MCP servers and disabled skills as the settings have them now, sent ahead of a turn
@@ -161,6 +164,13 @@ pub enum SessionInput {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionOutput {
     SessionId(String),
+    /// Steers the agent did not read before their turn ended as `ended`, sent ahead of its
+    /// [`SessionOutput::TurnFinished`]; `None` when the turn was over before they came.
+    SteersUnread {
+        turn_id: TurnId,
+        item_ids: Vec<ItemId>,
+        ended: Option<TurnStatus>,
+    },
     /// The provider's slash commands and skills, as its session reported them.
     Catalog(Catalog),
     /// Tokens in the context now, and the model's window when reported.

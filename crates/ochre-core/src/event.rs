@@ -55,11 +55,6 @@ pub enum Command {
         thread_id: ThreadId,
         ttl_ms: u64,
     },
-    /// Marks a turn as an idle compaction.
-    MarkIdleCompaction {
-        turn_id: TurnId,
-        kind: IdleCompaction,
-    },
     /// The provider went on with another model than the one picked. Applies only while the
     /// thread still has `from`, so a newer pick wins.
     RecordModelChange {
@@ -86,6 +81,35 @@ pub enum Command {
         thread_id: ThreadId,
         item_id: ItemId,
         text: String,
+        /// A person steers: it closes the secret card the agent waits on. An agent or a
+        /// schedule leaves the card open, and is refused while the turn waits on a question.
+        by_user: bool,
+    },
+    /// Sends a steer the agent never read as a message of its own, ahead of the queue. `held`
+    /// leaves it for the user to resume.
+    RequeueSteer {
+        item_id: ItemId,
+        turn_id: TurnId,
+        notification: Option<Notification>,
+        held: bool,
+    },
+    /// Queues a scheduled task's run that starts a fresh session, behind the running turn.
+    QueueFreshRun {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        item_id: ItemId,
+        marker_id: ItemId,
+        text: String,
+        scheduled_task_id: String,
+    },
+    /// Sends `/compact` as an idle compaction. With `measured_at` only while the thread is still
+    /// as idle as when its context was measured then (T3's "Before the cache expires").
+    CompactIdle {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        item_id: ItemId,
+        kind: IdleCompaction,
+        measured_at: Option<Millis>,
     },
     /// Moves a queued message into the running turn.
     SteerQueuedTurn {
@@ -531,6 +555,8 @@ pub enum Effect {
     SteerTurn {
         thread_id: ThreadId,
         turn_id: TurnId,
+        #[serde(default)]
+        item_id: ItemId,
         text: String,
     },
     StartTurn {

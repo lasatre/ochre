@@ -898,6 +898,7 @@ fn queued_messages_steer_start_or_cancel() {
             thread_id: t.clone(),
             item_id: ItemId::new(),
             text: "also".into(),
+            by_user: true,
         },
     );
     assert!(matches!(&d.effects[..], [Effect::SteerTurn { .. }]));
@@ -914,7 +915,8 @@ fn queued_messages_steer_start_or_cancel() {
             &Command::SteerMessage {
                 thread_id: t.clone(),
                 item_id: ItemId::new(),
-                text: "late".into()
+                text: "late".into(),
+                by_user: true,
             },
             0
         )

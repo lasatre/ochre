@@ -535,3 +535,216 @@ fn sending_a_queued_message_now_closes_the_secret_card_it_would_wait_behind() {
     run(&mut s, Command::SteerQueuedTurn { turn_id: queued });
     assert_eq!(card_status(&s, &card), SecretStatus::Pending);
 }
+
+fn steer(s: &mut State, t: &ThreadId, text: &str) -> ItemId {
+    let id = ItemId::new();
+    run(
+        s,
+        Command::SteerMessage {
+            thread_id: t.clone(),
+            item_id: id.clone(),
+            text: text.into(),
+            by_user: true,
+        },
+    );
+    id
+}
+
+fn requeue(s: &mut State, item: &ItemId, held: bool) -> (TurnId, Decision) {
+    let id = TurnId::new();
+    let d = run(
+        s,
+        Command::RequeueSteer {
+            item_id: item.clone(),
+            turn_id: id.clone(),
+            notification: None,
+            held,
+        },
+    );
+    (id, d)
+}
+
+fn messages(s: &State, t: &ThreadId, text: &str) -> usize {
+    s.items_of(t)
+        .filter(|i| matches!(&i.kind, ItemKind::UserMessage { text: x } if x == text))
+        .count()
+}
+
+#[test]
+fn an_unread_steer_goes_ahead_of_the_queue_as_one_message() {
+    let (mut s, t) = setup();
+    let (running, _) = send_as(&mut s, &t, "go", None, None);
+    start(&mut s, &running);
+    let (queued, _) = send_as(&mut s, &t, "later", None, None);
+    let item = steer(&mut s, &t, "and the tests");
+    let (again, _) = requeue(&mut s, &item, false);
+    assert_eq!(s.items[&item].turn_id, again);
+    let d = end(&mut s, &running, TurnStatus::Completed);
+    assert!(
+        d.effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartTurn { turn_id, text, .. }
+            if *turn_id == again && text == "and the tests"))
+    );
+    assert!(s.turns[&queued].waiting);
+    assert_eq!(messages(&s, &t, "and the tests"), 1);
+
+    // With nothing running it starts at once; held, it waits for the user.
+    let (mut s, t) = setup();
+    let (running, _) = send_as(&mut s, &t, "go", None, None);
+    start(&mut s, &running);
+    let (a, b) = (steer(&mut s, &t, "a"), steer(&mut s, &t, "b"));
+    end(&mut s, &running, TurnStatus::Completed);
+    let (first, d) = requeue(&mut s, &a, true);
+    assert!(d.effects.is_empty() && s.turns[&first].held);
+    let (mut s2, t2) = (s.clone(), t.clone());
+    let (second, d) = requeue(&mut s2, &b, false);
+    assert!(s2.turns[&second].held && d.effects.is_empty(), "{t2}");
+    run(
+        &mut s,
+        Command::CancelQueuedTurn {
+            turn_id: first.clone(),
+        },
+    );
+    let (_, d) = requeue(&mut s, &b, false);
+    assert!(
+        d.effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartTurn { .. }))
+    );
+}
+
+#[test]
+fn a_schedules_next_fresh_run_does_not_join_the_hold_of_another_message() {
+    let (mut s, t) = setup();
+    let (first, _) = send_as(&mut s, &t, "check", Some("task"), None);
+    start(&mut s, &first);
+    let fresh = |s: &mut State| {
+        let id = TurnId::new();
+        run(
+            s,
+            Command::QueueFreshRun {
+                thread_id: t.clone(),
+                turn_id: id.clone(),
+                item_id: ItemId::new(),
+                marker_id: ItemId::new(),
+                text: "check".into(),
+                scheduled_task_id: "task".into(),
+            },
+        );
+        id
+    };
+    let second = fresh(&mut s);
+    let (typed, _) = send_as(&mut s, &t, "and this", None, None);
+    end(&mut s, &first, failed());
+    assert!(s.turns[&typed].held);
+    start(&mut s, &second);
+    let third = fresh(&mut s);
+    assert!(!s.turns[&third].held);
+    end(&mut s, &second, failed());
+    assert!(
+        !s.turns[&third].waiting,
+        "failure after failure, it goes on"
+    );
+    assert!(s.turns[&typed].held);
+}
+
+#[test]
+fn an_idle_compaction_leaves_a_thread_that_was_put_away_alone() {
+    let (mut s, t) = setup();
+    exchange(&mut s, &t, "one", "sess");
+    run(
+        &mut s,
+        Command::RecordContextUsage {
+            thread_id: t.clone(),
+            used: 250_000,
+            window: None,
+        },
+    );
+    run(
+        &mut s,
+        Command::RecordCacheTtl {
+            thread_id: t.clone(),
+            ttl_ms: 60_000,
+        },
+    );
+    let compact = |s: &State| {
+        decide(
+            s,
+            &Command::CompactIdle {
+                thread_id: t.clone(),
+                turn_id: TurnId::new(),
+                item_id: ItemId::new(),
+                kind: IdleCompaction::BeforeCacheExpires,
+                measured_at: Some(1),
+            },
+            2,
+        )
+    };
+    let sent = compact(&s).unwrap();
+    assert!(
+        sent.events
+            .iter()
+            .any(|e| matches!(e, Event::TurnUpserted { turn }
+        if turn.idle_compaction == Some(IdleCompaction::BeforeCacheExpires)))
+    );
+    let shelf = s.threads[&t].shelf.clone();
+    for put_away in [shelf.snoozed(Some(1_000), 1), shelf.settled(1)] {
+        let mut s = s.clone();
+        run(
+            &mut s,
+            Command::SetThreadShelf {
+                thread_id: t.clone(),
+                shelf: put_away,
+            },
+        );
+        assert!(compact(&s).is_err());
+    }
+    // Another model has no warm cache.
+    run(
+        &mut s,
+        Command::SetThreadSettings {
+            thread_id: t.clone(),
+            model: Some("haiku".into()),
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+        },
+    );
+    assert!(compact(&s).is_err());
+}
+
+#[test]
+fn an_agents_steer_does_not_reach_past_a_question() {
+    let (mut s, t) = setup();
+    let (running, _) = send_as(&mut s, &t, "go", None, None);
+    start(&mut s, &running);
+    let request = RequestId::new();
+    run(
+        &mut s,
+        Command::OpenRequest {
+            request: Request {
+                id: request.clone(),
+                thread_id: t.clone(),
+                turn_id: running,
+                native_id: "n".into(),
+                kind: RequestKind::Questions { questions: vec![] },
+                decision: None,
+                created_at: 1,
+            },
+        },
+    );
+    let refused = decide(
+        &s,
+        &Command::SteerMessage {
+            thread_id: t.clone(),
+            item_id: ItemId::new(),
+            text: "Red".into(),
+            by_user: false,
+        },
+        1,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("Nothing was sent") && refused.contains(request.as_str()));
+    steer(&mut s, &t, "a person may");
+}

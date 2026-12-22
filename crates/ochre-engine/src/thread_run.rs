@@ -5,11 +5,12 @@
 use std::time::Duration;
 
 use ochre_core::{
-    Command, CommandError, ItemId, ItemKind, Notification, State, ThreadActivity, ThreadId, Turn,
-    TurnId, TurnStatus,
+    Command, CommandError, ItemKind, Notification, State, ThreadActivity, ThreadId, Turn, TurnId,
+    TurnStatus,
 };
 use serde_json::Value;
 
+use crate::steers::SteerFrom;
 use crate::{Ochre, OchreError};
 
 /// T3's `DEFAULT_WAIT_TIMEOUT_MS` and `MAX_WAIT_TIMEOUT_MS` for `thread_wait`.
@@ -122,6 +123,11 @@ impl Ochre {
                         Some(id) => s.turns.get(id).is_none_or(|t| !t.status.is_open()),
                         None => activity != ThreadActivity::Running,
                     } || activity == ThreadActivity::WaitingOnRequest;
+                    // A queued message removed before it ran has no answer; another turn's reply
+                    // is not it.
+                    if target.is_some() && watched.is_none() {
+                        return Some((activity, true, target.clone().map(|id| (id, "cancelled"))));
+                    }
                     let mut finished = run_done;
                     if finished && options.until_output {
                         finished = output_of(s, thread_id) != Some(None);
@@ -142,6 +148,9 @@ impl Ochre {
                 return Ok(self.read(|s| {
                     let result_run = (finished && options.until_delegated_work_settled)
                         .then(|| {
+                            if let Some((id, "cancelled")) = &outcome_turn {
+                                return Some((id.clone(), "cancelled"));
+                            }
                             s.turns_of(thread_id)
                                 .filter(|t| !t.status.is_open() && t.idle_compaction.is_none())
                                 .max_by(|a, b| a.id.cmp(&b.id))
@@ -250,22 +259,8 @@ impl Ochre {
                 stopped = running;
             }
             // Its watches end; the links stay.
-            let watched: Vec<_> = self
-                .thread_pull_requests(&thread)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|l| l.watch.is_some())
-                .collect();
-            for link in watched {
-                let target = crate::pr_watch::Target {
-                    host: link.host,
-                    repository: link.repository,
-                    number: link.number,
-                    url: link.url,
-                };
-                if let Err(e) = self.watch_pull_request(&thread, &target, false, None).await {
-                    tracing::warn!(error = %e, "could not end a pull request watch on stop");
-                }
+            if let Err(e) = self.stop_pull_request_watches(&thread).await {
+                tracing::warn!(error = %e, "could not end the pull request watches on stop");
             }
             // Its delegates stop as `task_cancel` stops them.
             let children: Vec<ThreadId> = self.read(|s| {
@@ -321,7 +316,8 @@ impl Ochre {
     }
 
     /// T3's `notifyOnCompletion` for a launched thread: once its first run and the work it
-    /// delegated end, one queued message wakes `caller` with how it ended. Best effort and
+    /// delegated end, one message tells `caller` how it ended, into its running turn when it can
+    /// take it. Best effort and
     /// detached from the tool call: a restart, an archived or deleted caller, or any error
     /// drops it.
     pub fn notify_when_launch_ends(
@@ -362,25 +358,16 @@ impl Ochre {
                 "failed" => "failed",
                 _ => "updated",
             };
-            let sent = ochre
-                .dispatch(Command::SendMessage {
-                    thread_id: caller,
-                    turn_id: TurnId::new(),
-                    item_id: ItemId::new(),
-                    text: format!(
-                        "The thread you launched, {}, ended: {status}. Read it with thread_read thread_id {launched}.",
-                        link.as_deref().unwrap_or(launched.as_str())
-                    ),
-                    scheduled_task_id: None,
-                    output_schema: None,
-                    notification: Some(Notification {
-                        outcome: outcome.into(),
-                        summary: format!("Launched thread {status}"),
-                        pull_requests: Vec::new(),
-                    }),
-                    selection: None,
-                })
-                .await;
+            let text = format!(
+                "The thread you launched, {}, ended: {status}. Read it with thread_read thread_id {launched}.",
+                link.as_deref().unwrap_or(launched.as_str())
+            );
+            let notification = Notification {
+                outcome: outcome.into(),
+                summary: format!("Launched thread {status}"),
+                pull_requests: Vec::new(),
+            };
+            let sent = ochre.send_notice(&caller, &text, notification, false).await;
             if let Err(e) = sent {
                 tracing::debug!(error = %e, "dropped a launch notice");
             }
@@ -413,6 +400,21 @@ impl Ochre {
         fresh: bool,
         output_schema: Option<Value>,
     ) -> Result<SendOutcome, OchreError> {
+        self.send_from(None, thread_id, text, mode, fresh, output_schema)
+            .await
+    }
+
+    /// [`Ochre::send_in_mode`] for the agent of `sender`: its automatic messages keep their
+    /// order, and it hears when Stop dropped one.
+    pub async fn send_from(
+        &self,
+        sender: Option<&ThreadId>,
+        thread_id: &ThreadId,
+        text: &str,
+        mode: SendMode,
+        fresh: bool,
+        output_schema: Option<Value>,
+    ) -> Result<SendOutcome, OchreError> {
         let (provider, running, child) = self
             .read(|s| {
                 let t = s.threads.get(thread_id)?;
@@ -430,41 +432,59 @@ impl Ochre {
             )
             .into());
         }
-        // A send to a delegated task's thread starts that task again, and its result is handed
-        // back once more.
-        if child {
-            self.set_delivery(thread_id, true, false).await;
-        }
-        let steerable = crate::provider::capabilities(provider).steer;
-        let mut delivery = "started";
-        if mode == SendMode::Restart && running.is_some() {
-            self.interrupt_run(
-                thread_id,
-                running.as_ref(),
-                Some("restarted by a new message"),
-            )
-            .await?;
-            delivery = "restarted";
-        }
-        let steer_now = plain
+        let steers = plain
             && running.is_some()
-            && steerable
-            && matches!(mode, SendMode::Auto | SendMode::Steer);
-        let turn_id = if steer_now {
-            self.steer(thread_id, text).await?;
-            delivery = "steered";
-            running.clone().expect("a running turn")
-        } else {
+            && crate::provider::capabilities(provider).steer
+            && match mode {
+                SendMode::Steer => true,
+                SendMode::Auto => !self.queue_goes_first(thread_id, sender),
+                SendMode::Queue | SendMode::Restart => false,
+            };
+        let send = async {
+            let mut delivery = "started";
+            if mode == SendMode::Restart
+                && let Some(turn) = &running
+            {
+                // What the agent has not read yet of the turn that ends goes on with it.
+                self.note_restarting(turn);
+                self.interrupt_run(thread_id, Some(turn), Some("restarted by a new message"))
+                    .await?;
+                delivery = "restarted";
+            }
+            // A goal command never joins the running turn.
+            if steers && ochre_core::parse_goal_command(text).is_some() {
+                self.steer(thread_id, text).await?;
+                let latest = self.read(|s| s.turns_of(thread_id).last().map(|t| t.id.clone()));
+                let turn = latest.or_else(|| running.clone()).unwrap_or_default();
+                return Ok((turn, "steered"));
+            }
+            if steers
+                && let Some(turn) = self
+                    .steer_running(thread_id, text, SteerFrom::Agent(sender.cloned()))
+                    .await?
+            {
+                return Ok((turn, "steered"));
+            }
             let id = match (fresh, output_schema) {
                 (_, Some(schema)) => self.send_for_output(thread_id, text, schema).await?,
                 (true, None) => self.send_fresh(thread_id, text).await?,
                 (false, None) => self.send(thread_id, text).await?,
             };
+            if mode != SendMode::Queue {
+                self.note_agent_turn(&id, sender);
+            }
             if delivery != "restarted" {
                 let waiting = self.read(|s| s.turns.get(&id).is_some_and(|t| t.waiting));
                 delivery = if waiting { "queued" } else { "started" };
             }
-            id
+            Ok((id, delivery))
+        };
+        // A send to a delegated task's thread starts that task again, and its result is handed
+        // back once more.
+        let (turn_id, delivery) = if child {
+            self.send_to_task(thread_id, send).await?
+        } else {
+            send.await?
         };
         Ok(self.read(|s| SendOutcome {
             message_id: s.items.values().find_map(|i| match &i.kind {

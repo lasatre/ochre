@@ -1099,3 +1099,98 @@ async fn text_generation_runs_codex_exec_with_a_strict_schema() {
     assert!(logged.contains("prompt name it"), "{logged}");
     assert!(logged.contains("--model gpt-fake-mini"), "{logged}");
 }
+
+/// How often Codex was sent `text`, as a turn or a steer that it read.
+fn asked(e: &Env, text: &str) -> usize {
+    e.sent()
+        .iter()
+        .filter(|(m, p)| m == "turn/start" && p["input"].to_string().contains(text))
+        .count()
+}
+
+/// T3 95b847df7: Codex says it took a steer, and proves it read it by recording it.
+const PROVES_STEERS: &[(&str, &str)] = &[("OCHRE_FAKE_CODEX_VERSION", "0.170.0")];
+
+#[tokio::test]
+async fn a_steer_codex_never_read_is_its_next_turn() {
+    let e = env_with(PROVES_STEERS).await;
+    let (thread, _) = e
+        .ochre
+        .launch_thread(e.request(PermissionMode::Supervised, "deaf"))
+        .await
+        .unwrap();
+    e.until_running(&thread).await;
+    e.ochre.steer(&thread, "and the tests").await.unwrap();
+    e.until("the steer is answered", |e| {
+        e.last_text(&thread).starts_with("echo: and the tests")
+    })
+    .await;
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(asked(&e, "and the tests"), 1);
+    let view = e.ochre.read_thread(&thread).unwrap();
+    assert_eq!(view.turns.len(), 2);
+    let shown = view
+        .items
+        .iter()
+        .filter(|i| matches!(&i.kind, ItemKind::UserMessage { text } if text == "and the tests"))
+        .count();
+    assert_eq!(shown, 1, "it moves to the turn that answers it");
+
+    // One it read stays where it was.
+    let (thread, _) = e
+        .ochre
+        .launch_thread(e.request(PermissionMode::Supervised, "hang"))
+        .await
+        .unwrap();
+    e.until("the turn runs", |e| asked(e, "hang") == 1).await;
+    e.ochre.steer(&thread, "read me").await.unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    e.send(&thread, "next").await;
+    assert_eq!(asked(&e, "read me"), 0);
+}
+
+#[tokio::test]
+async fn a_restart_carries_the_steer_codex_never_read_and_a_stop_drops_it() {
+    use ochre_engine::thread_run::SendMode;
+    let e = env_with(PROVES_STEERS).await;
+    let (thread, _) = e
+        .ochre
+        .launch_thread(e.request(PermissionMode::Supervised, "deaf-hang"))
+        .await
+        .unwrap();
+    e.until_running(&thread).await;
+    e.ochre.steer(&thread, "first this").await.unwrap();
+    e.until("Codex has the steer", |e| {
+        e.sent().iter().any(|(m, _)| m == "turn/steer")
+    })
+    .await;
+    e.ochre
+        .send_in_mode(&thread, "now that", SendMode::Restart, false, None)
+        .await
+        .unwrap();
+    e.until("both are answered", |e| {
+        let texts = e.texts(&thread);
+        ["echo: first this", "echo: now that"]
+            .iter()
+            .all(|want| texts.iter().any(|t| t.starts_with(want)))
+    })
+    .await;
+    assert_eq!((asked(&e, "first this"), asked(&e, "now that")), (1, 1));
+
+    let (thread, _) = e
+        .ochre
+        .launch_thread(e.request(PermissionMode::Supervised, "deaf-hang"))
+        .await
+        .unwrap();
+    e.until("the turn runs", |e| asked(e, "deaf-hang") == 2)
+        .await;
+    e.ochre.steer(&thread, "never mind").await.unwrap();
+    e.until("Codex has the steer", |e| {
+        e.sent().iter().filter(|(m, _)| m == "turn/steer").count() == 2
+    })
+    .await;
+    e.ochre.interrupt(&thread).await.unwrap();
+    e.send(&thread, "after the stop").await;
+    assert!(e.last_text(&thread).starts_with("echo: after the stop"));
+    assert_eq!(asked(&e, "never mind"), 0);
+}

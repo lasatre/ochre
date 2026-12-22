@@ -12,6 +12,8 @@
 //! - `search`: a web search item. `image`: an `imageView` item.
 //! - `fail`: the turn ends failed. `limit`: ends failed with `usageLimitExceeded` and a
 //!   rate-limit update. `hang`: waits for `turn/interrupt` (or a `turn/steer`, which it echoes).
+//!   `deaf`: takes a `turn/steer` and ends the turn without reading it. `deaf-hang`: the same, but
+//!   the turn waits for `turn/interrupt`.
 //! - `mcp:<server>/<tool>`: an `mcpToolCall` of the scenario in `OCHRE_FAKE_CODEX_MCP_APPS`
 //!   (a JSON file like fake-claude's: `servers: [{name, tools: [{name, _meta, result}],
 //!   resources: {uri: contents entry}, calls: {tool: result}}]`). It also answers
@@ -674,12 +676,12 @@ impl Fake {
         notify(
             "item/started",
             json!({ "threadId": tid, "turnId": turn, "startedAtMs": at,
-            "item": { "type": "userMessage", "id": user, "content": content } }),
+            "item": { "type": "userMessage", "id": user, "clientId": p["clientUserMessageId"], "content": content } }),
         );
         notify(
             "item/completed",
             json!({ "threadId": tid, "turnId": turn, "completedAtMs": at,
-            "item": { "type": "userMessage", "id": user, "content": content } }),
+            "item": { "type": "userMessage", "id": user, "clientId": p["clientUserMessageId"], "content": content } }),
         );
         let mut status = "completed";
         let mut error = None;
@@ -953,7 +955,7 @@ impl Fake {
             error = Some(
                 json!({ "message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded" }),
             );
-        } else if prompt == "hang" {
+        } else if matches!(prompt, "hang" | "deaf" | "deaf-hang") {
             // Waits for an interrupt; a steer is echoed and ends the turn.
             while let Some(v) = self.input.next() {
                 match v["method"].as_str() {
@@ -964,6 +966,19 @@ impl Fake {
                     }
                     Some("turn/steer") => {
                         respond(&v["id"], json!({ "turnId": turn }));
+                        if prompt == "deaf" {
+                            break;
+                        }
+                        if prompt == "deaf-hang" {
+                            continue;
+                        }
+                        let user = self.item_id();
+                        notify(
+                            "item/completed",
+                            json!({ "threadId": tid, "turnId": turn, "completedAtMs": at,
+                            "item": { "type": "userMessage", "id": user,
+                                "clientId": v["params"]["clientUserMessageId"], "content": v["params"]["input"] } }),
+                        );
                         self.message(
                             &tid,
                             &turn,

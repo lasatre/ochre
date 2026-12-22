@@ -9,8 +9,8 @@ use std::time::Duration;
 use crate::github::{CheckStatus, Mergeability, PrState, Remark, WatchCheck, WatchRead};
 use crate::{Ochre, OchreError};
 use ochre_core::{
-    Command, CommandError, ItemId, ItemKind, Millis, Notification, NotifiedPullRequest,
-    PullRequestLink, PullRequestWatch, ThreadId, TurnId, WatchBaseline,
+    Command, CommandError, ItemKind, Millis, Notification, NotifiedPullRequest, PullRequestLink,
+    PullRequestWatch, ThreadId, TurnId, WatchBaseline,
 };
 pub use ochre_wire::pr_watch::{
     Target, TargetInput, WatchOutcome, change_request_url, parse_change_request_url,
@@ -410,6 +410,7 @@ pub fn evaluate(
             checks_awaited_since,
             checks_pending: Some(checks_pending),
             until_merged: watch.until_merged,
+            stopped_at: None,
         },
         exhausted: comments_only && wakes >= WAKE_LIMIT,
     }
@@ -955,7 +956,111 @@ fn checks_state(checks: &[WatchCheck]) -> Option<&'static str> {
     }
 }
 
+/// Whether a tool call is the `pull_request_merge` that merges `number` now: not one left to the
+/// host for when the checks pass. A stack merge takes the layers below the one it names.
+fn merges(name: &str, input: &serde_json::Value, number: u64) -> bool {
+    if !name.ends_with("pull_request_merge") {
+        return false;
+    }
+    let fields = if input["args"].is_object() {
+        &input["args"]
+    } else {
+        input
+    };
+    let named = fields["number"].as_u64().or_else(|| {
+        fields["url"]
+            .as_str()
+            .and_then(parse_change_request_url)
+            .map(|t| t.1.number)
+    });
+    fields["auto"] != true && (fields["stack"] == true || named.is_none_or(|named| named == number))
+}
+
+/// What the agent is told ahead of the first turn after Stop ended its watches (T3's
+/// `stoppedPullRequestWatchesNote`), until one of its turns got through.
+pub(crate) fn stopped_watches_note(
+    s: &ochre_core::State,
+    thread_id: &ThreadId,
+    turn_id: &TurnId,
+) -> Option<String> {
+    let thread = s.threads.get(thread_id)?;
+    let told_at = s
+        .turns_of(thread_id)
+        .filter(|t| {
+            t.id != *turn_id
+                && t.status == ochre_core::TurnStatus::Completed
+                && !s.items_of(thread_id).any(|i| {
+                    i.turn_id == t.id
+                        && matches!(&i.kind, ItemKind::UserMessage { text }
+                            if ochre_core::handoff::is_slash_command(text))
+                })
+        })
+        .map(|t| t.created_at)
+        .max()
+        .unwrap_or(Millis::MIN);
+    // A session started since knows nothing of the watches.
+    let known_since = s
+        .turns_of(thread_id)
+        .filter(|t| t.id != *turn_id)
+        .filter(|t| thread.context_boundary.as_ref().is_none_or(|b| t.id > *b))
+        .map(|t| t.created_at)
+        .min()?;
+    let stopped: Vec<&PullRequestLink> = thread
+        .pull_requests
+        .iter()
+        .filter(|l| {
+            l.watch.is_none()
+                && !matches!(l.state.as_deref(), Some("merged" | "closed"))
+                && l.ended_watch
+                    .as_ref()
+                    .and_then(|w| w.stopped_at)
+                    .is_some_and(|at| known_since <= at && told_at < at)
+        })
+        .collect();
+    if stopped.is_empty() {
+        return None;
+    }
+    let mut lines = vec!["Note: Stop on this thread also stopped watching these pull requests. Ochre will not wake you on their changes unless you call watch_pull_request again:".to_owned()];
+    lines.extend(
+        stopped
+            .iter()
+            .take(LISTED)
+            .map(|l| format!("- #{} ({})", l.number, l.url)),
+    );
+    if stopped.len() > LISTED {
+        lines.push(format!("- and {} more", stopped.len() - LISTED));
+    }
+    Some(lines.join("\n"))
+}
+
+fn stop_key(thread_id: &ThreadId, target: &Target) -> String {
+    format!(
+        "{thread_id} {} {} {}",
+        target.host.to_lowercase(),
+        target.repository.to_lowercase(),
+        target.number
+    )
+}
+
 impl Ochre {
+    fn watch_stops(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
+        self.inner
+            .watch_stops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How often this watch, or every watch of the thread, was called off.
+    fn times_stopped(&self, thread_id: &ThreadId, target: &Target) -> (u64, u64) {
+        let stops = self.watch_stops();
+        let of = |key: &str| stops.get(key).copied().unwrap_or(0);
+        (of(&stop_key(thread_id, target)), of(thread_id.as_str()))
+    }
+
+    fn note_stopped(&self, key: String) {
+        *self.watch_stops().entry(key).or_default() += 1;
+    }
+
     /// A target from a URL, or from a repository and number on the project's host.
     pub fn resolve_pull_request(
         &self,
@@ -1101,6 +1206,9 @@ impl Ochre {
         targets: &[Target],
     ) -> Result<usize, OchreError> {
         let mut links = self.pull_request_links(thread_id)?;
+        for target in targets {
+            self.note_stopped(stop_key(thread_id, target));
+        }
         let before = links.len();
         links.retain(|l| !targets.iter().any(|t| same(l, t)));
         let removed = before - links.len();
@@ -1178,6 +1286,10 @@ impl Ochre {
             checks_state: None,
             next: None,
         };
+        if !watching {
+            self.note_stopped(stop_key(thread_id, target));
+        }
+        let stops = self.times_stopped(thread_id, target);
         let mut start_read = None;
         if watching && !was_watching {
             let gh = self.forge_in(cwd, &target.host);
@@ -1202,6 +1314,11 @@ impl Ochre {
             }
         }
         if !watching && !was_watching {
+            return Ok(outcome);
+        }
+        // Called off while this read the pull request: the stop already returned, so it wins.
+        if watching && !was_watching && self.times_stopped(thread_id, target) != stops {
+            outcome.watching = false;
             return Ok(outcome);
         }
         let now = now_ms();
@@ -1277,38 +1394,54 @@ impl Ochre {
 
     /// Ends every watch on the thread (Stop on a waiting thread, and settling it).
     pub async fn end_pull_request_watches(&self, thread_id: &ThreadId) -> Result<(), OchreError> {
+        self.end_watches(thread_id, None).await
+    }
+
+    /// [`Ochre::end_pull_request_watches`] by Stop, which the agent hears of with its next turn.
+    pub(crate) async fn stop_pull_request_watches(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<(), OchreError> {
+        self.end_watches(thread_id, Some(now_ms())).await
+    }
+
+    async fn end_watches(
+        &self,
+        thread_id: &ThreadId,
+        stopped_at: Option<Millis>,
+    ) -> Result<(), OchreError> {
+        self.note_stopped(thread_id.to_string());
         let mut links = self.pull_request_links(thread_id)?;
         if !links.iter().any(|l| l.watch.is_some()) {
             return Ok(());
         }
         for l in links.iter_mut().filter(|l| l.watch.is_some()) {
             l.ended_watch = l.watch.take();
+            if let Some(w) = &mut l.ended_watch {
+                w.stopped_at = stopped_at;
+            }
         }
         self.set_pull_request_links(thread_id, links).await
     }
 
-    /// Sends a wake: a queued message carrying its notification.
+    /// Sends a wake: a message carrying its notification, behind the running turn or, while a
+    /// goal keeps that going, into it.
     async fn send_wake(&self, thread_id: &ThreadId, wake: Wake) -> Result<(), OchreError> {
-        self.dispatch(Command::SendMessage {
-            thread_id: thread_id.clone(),
-            turn_id: TurnId::new(),
-            item_id: ItemId::new(),
-            text: wake.text,
-            scheduled_task_id: None,
-            output_schema: None,
-            notification: Some(wake.notification),
-            selection: None,
-        })
-        .await
+        self.send_notice(thread_id, &wake.text, wake.notification, true)
+            .await
     }
 
-    /// The agent merged or closed it itself through `gh`, so the end is no news to it.
+    /// The agent merged or closed it itself, through `gh` or `pull_request_merge`, so the end is
+    /// no news to it.
     fn ended_by_agent(&self, thread_id: &ThreadId, link: &PullRequestLink, since: Millis) -> bool {
         let number = link.number.to_string();
         self.read(|s| {
             s.items_of(thread_id).any(|i| {
                 i.created_at >= since
-                    && matches!(&i.kind, ItemKind::ToolCall { input, .. } if {
+                    && matches!(&i.kind, ItemKind::ToolCall { name, input, is_error, .. } if {
+                        if merges(name, input, link.number) {
+                            return !is_error;
+                        }
                         let text = input.to_string();
                         (text.contains("pr merge") || text.contains("pr close"))
                             && (text.contains(&number) || !text.chars().any(|c| c.is_ascii_digit()))
@@ -1868,5 +2001,26 @@ mod tests {
         // The failed wake lists every check when all failed.
         let all = next(&watching("a"), &read("a", vec![check("ci", Failure)]));
         assert!(matches!(&all.changes[..], [Change::ChecksFailed(_)]));
+    }
+
+    #[test]
+    fn the_agents_own_merge_is_known_by_its_call() {
+        use serde_json::json;
+        let tool = "mcp__ochre__pull_request_merge";
+        assert!(merges(tool, &json!({ "number": 7 }), 7));
+        assert!(merges(
+            "pull_request_merge",
+            &json!({ "args": { "number": 7 } }),
+            7
+        ));
+        assert!(merges(
+            tool,
+            &json!({ "url": "https://github.com/o/r/pull/7" }),
+            7
+        ));
+        assert!(merges(tool, &json!({ "number": 9, "stack": true }), 7));
+        assert!(!merges(tool, &json!({ "number": 8 }), 7));
+        assert!(!merges(tool, &json!({ "number": 7, "auto": true }), 7));
+        assert!(!merges("pull_request_read", &json!({ "number": 7 }), 7));
     }
 }

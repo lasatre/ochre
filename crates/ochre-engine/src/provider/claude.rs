@@ -170,7 +170,7 @@ pub struct Translator {
     /// The last top-level assistant message of the current turn (`--resume-session-at` target).
     cursor: Option<String>,
     /// Steering messages written into the turn and not yet echoed back by Claude Code.
-    steers: std::collections::HashSet<String>,
+    steers: HashMap<String, ItemId>,
     /// The current message's usage, merged from `message_start` and `message_delta`.
     usage: Value,
     /// Last context size reported, so a window learned later can be sent with it.
@@ -785,7 +785,18 @@ impl Translator {
         {
             self.missing = true;
             // Nothing read them, and nothing will.
-            self.steers.clear();
+            let item_ids = self.take_unread();
+            if let Some(turn_id) = self.turn.clone()
+                && !item_ids.is_empty()
+            {
+                out.push(Action::Out(SessionOutput::SteersUnread {
+                    turn_id,
+                    item_ids,
+                    ended: Some(TurnStatus::Failed {
+                        message: CONVERSATION_GONE.into(),
+                    }),
+                }));
+            }
             self.awaited.clear();
         }
         self.track_goal(&v, &mut out);
@@ -1672,6 +1683,13 @@ impl Translator {
         self.scheduled || !self.background.is_empty()
     }
 
+    /// The steers written into the turn that Claude did not read, oldest first.
+    fn take_unread(&mut self) -> Vec<ItemId> {
+        let mut items: Vec<ItemId> = self.steers.drain().map(|(_, item)| item).collect();
+        items.sort();
+        items
+    }
+
     /// The user stopped the turn: what to tell Claude Code, and the turn when no `result` will
     /// come to end it: Claude Code already sent the one that was held, or its main agent is idle.
     pub fn interrupt(&mut self) -> (Vec<Value>, Option<TurnId>) {
@@ -1679,7 +1697,7 @@ impl Translator {
         // of its own after the stop.
         let mut writes: Vec<Value> = self
             .steers
-            .drain()
+            .keys()
             .map(|uuid| {
                 control_request(json!({ "subtype": "cancel_async_message", "message_uuid": uuid }))
             })
@@ -1698,11 +1716,11 @@ impl Translator {
     }
 
     /// Records a steer written into the current turn; `false` when no turn is running.
-    pub fn begin_steer(&mut self, turn_id: &TurnId, uuid: &str) -> bool {
+    pub fn begin_steer(&mut self, turn_id: &TurnId, uuid: &str, item_id: ItemId) -> bool {
         if self.turn.as_ref() != Some(turn_id) {
             return false;
         }
-        self.steers.insert(uuid.to_owned());
+        self.steers.insert(uuid.to_owned(), item_id);
         true
     }
 }
@@ -2040,6 +2058,8 @@ async fn run(
         let _ = out.send((thread_id.clone(), o));
     };
     let mut queue: VecDeque<(TurnId, String)> = VecDeque::new();
+    // Queued turns nobody typed, which no suggestion should follow.
+    let mut no_suggestion: std::collections::HashSet<TurnId> = Default::default();
     let mut tr = Translator::new(thread_id.clone());
     tr.goal = config.goal.clone();
     tr.window = crate::models::claude_context_window(
@@ -2056,6 +2076,18 @@ async fn run(
     let fail_all =
         |queue: &mut VecDeque<(TurnId, String)>, tr: &mut Translator, message: String| {
             let current = tr.current_turn().cloned();
+            let unread = tr.take_unread();
+            if let Some(turn_id) = current.clone()
+                && !unread.is_empty()
+            {
+                send(SessionOutput::SteersUnread {
+                    turn_id,
+                    item_ids: unread,
+                    ended: Some(TurnStatus::Failed {
+                        message: message.clone(),
+                    }),
+                });
+            }
             for turn_id in current.into_iter().chain(queue.drain(..).map(|(t, _)| t)) {
                 send(SessionOutput::TurnFinished {
                     turn_id,
@@ -2125,7 +2157,9 @@ async fn run(
             }
             if let Some(p) = proc.as_mut() {
                 tr.begin_turn(turn_id.clone());
-                tr.continuation(text.starts_with(crate::RESUME_PROMPT));
+                tr.continuation(
+                    no_suggestion.remove(&turn_id) || text.starts_with(crate::RESUME_PROMPT),
+                );
                 let (notes, now_offered) = app_notes(&config, &delivered);
                 offered = now_offered.filter(|_| !ochre_core::handoff::is_slash_command(&text));
                 let prompt = crate::models::apply_prompt_effort_prefix(
@@ -2164,13 +2198,27 @@ async fn run(
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
                 Some(SessionInput::Tools(tools)) => wanted_tools = Some(*tools),
-                Some(SessionInput::Turn { turn_id, text }) => queue.push_back((turn_id, text)),
+                Some(SessionInput::Turn { turn_id, text, suggest }) => {
+                    if !suggest {
+                        no_suggestion.insert(turn_id.clone());
+                    }
+                    queue.push_back((turn_id, text));
+                }
                 Some(SessionInput::Interrupt { turn_id }) => {
                     queue.retain(|(t, _)| t != &turn_id);
+                    no_suggestion.remove(&turn_id);
                     if tr.current_turn() == Some(&turn_id)
                         && let Some(p) = proc.as_mut()
                     {
                         let (writes, ended) = tr.interrupt();
+                        let unread = tr.take_unread();
+                        if !unread.is_empty() {
+                            send(SessionOutput::SteersUnread {
+                                turn_id: turn_id.clone(),
+                                item_ids: unread,
+                                ended: Some(TurnStatus::Interrupted),
+                            });
+                        }
                         for line in &writes {
                             if write(&mut p.stdin, line).await.is_err() {
                                 hang_up(p);
@@ -2182,10 +2230,19 @@ async fn run(
                         }
                     }
                 }
-                Some(SessionInput::Steer { turn_id, text }) => {
+                Some(SessionInput::Steer { turn_id, item_id, .. })
+                    if tr.current_turn() != Some(&turn_id) =>
+                {
+                    send(SessionOutput::SteersUnread {
+                        turn_id,
+                        item_ids: vec![item_id],
+                        ended: None,
+                    });
+                }
+                Some(SessionInput::Steer { turn_id, item_id, text }) => {
                     let uuid = uuid::Uuid::new_v4().to_string();
                     let (notes, now_offered) = app_notes(&config, offered.as_ref().unwrap_or(&delivered));
-                    if tr.begin_steer(&turn_id, &uuid)
+                    if tr.begin_steer(&turn_id, &uuid, item_id)
                         && let Some(p) = proc.as_mut()
                         && write(&mut p.stdin, &steer_message(&text, &uuid, &config.attachments, &skills_now(&tr, &config), &notes)).await.is_err()
                     {
@@ -2375,9 +2432,18 @@ async fn run(
                         if missing {
                             message = CONVERSATION_GONE.into();
                         }
+                        let status = TurnStatus::Failed { message };
+                        let item_ids = tr.take_unread();
+                        if !item_ids.is_empty() {
+                            send(SessionOutput::SteersUnread {
+                                turn_id: turn_id.clone(),
+                                item_ids,
+                                ended: Some(status.clone()),
+                            });
+                        }
                         send(SessionOutput::TurnFinished {
                             turn_id: turn_id.clone(),
-                            status: TurnStatus::Failed { message },
+                            status,
                         });
                         if missing {
                             forget_conversation(&mut config);
@@ -2833,7 +2899,7 @@ mod tests {
         let mut tr = Translator::new(ThreadId::new());
         let turn = TurnId::new();
         tr.begin_turn(turn.clone());
-        assert!(tr.begin_steer(&turn, "s1"));
+        assert!(tr.begin_steer(&turn, "s1", ItemId::new()));
         let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"done"}"#;
         let finished = |acts: &[Action]| {
             acts.iter()
@@ -2851,7 +2917,10 @@ mod tests {
             finished(&tr.on_line(result, 3)),
             "the steer's turn ends the turn"
         );
-        assert!(!tr.begin_steer(&turn, "s2"), "no turn is running");
+        assert!(
+            !tr.begin_steer(&turn, "s2", ItemId::new()),
+            "no turn is running"
+        );
     }
 
     #[test]

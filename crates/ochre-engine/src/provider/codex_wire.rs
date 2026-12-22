@@ -43,17 +43,23 @@ pub fn app_server_args(extra: &[String]) -> Vec<String> {
 /// Whether this Codex keeps a turn's additional context through a compaction: 0.171 and later
 /// do, and an older one needs it resent. `user_agent` reads `name/version ...`.
 pub fn compaction_keeps_context(user_agent: &str) -> bool {
-    let Some(version) = user_agent.split('/').nth(1) else {
-        return true;
-    };
-    let mut parts = version
+    version(user_agent).is_none_or(|(major, minor)| major > 0 || minor >= 171)
+}
+
+/// Whether this Codex records a user message under the `clientUserMessageId` it was sent with
+/// (T3's `supportsRestartSteerReceipts`): 0.166 and later.
+pub fn names_messages(user_agent: &str) -> bool {
+    version(user_agent).is_some_and(|(major, minor)| major > 0 || minor >= 166)
+}
+
+fn version(user_agent: &str) -> Option<(u64, u64)> {
+    let mut parts = user_agent
+        .split('/')
+        .nth(1)?
         .split(|c: char| !c.is_ascii_digit())
         .filter(|p| !p.is_empty())
         .map(|p| p.parse::<u64>().unwrap_or(0));
-    match (parts.next(), parts.next()) {
-        (Some(major), Some(minor)) => major > 0 || minor >= 171,
-        _ => true,
-    }
+    Some((parts.next()?, parts.next()?))
 }
 
 /// Additional context entries as the response items `thread/inject_items` takes (T3's

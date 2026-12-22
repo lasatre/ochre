@@ -2,6 +2,7 @@ use crate::event::{Command, CommandError, Decision, Effect, Event};
 use crate::handoff;
 use crate::merge;
 use crate::model::*;
+use crate::queue;
 use crate::side_chat;
 use crate::state::State;
 use crate::thread_group;
@@ -1027,14 +1028,66 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
         }
-        Command::MarkIdleCompaction { turn_id, kind } => {
-            let mut turn = state
-                .turns
-                .get(turn_id)
-                .ok_or_else(|| CommandError::NotFound(format!("turn {turn_id}")))?
-                .clone();
-            turn.idle_compaction = Some(*kind);
-            d.events.push(Event::TurnUpserted { turn });
+        Command::CompactIdle {
+            thread_id,
+            turn_id,
+            item_id,
+            kind,
+            measured_at,
+        } => {
+            if measured_at.is_some_and(|at| !queue::idle_compaction_due(state, thread_id, at, now))
+            {
+                return Err(CommandError::Conflict(
+                    "the thread is not idle as it was".into(),
+                ));
+            }
+            let mut sent = decide(
+                state,
+                &Command::SendMessage {
+                    thread_id: thread_id.clone(),
+                    turn_id: turn_id.clone(),
+                    item_id: item_id.clone(),
+                    text: "/compact".into(),
+                    scheduled_task_id: None,
+                    notification: None,
+                    selection: None,
+                    output_schema: None,
+                },
+                now,
+            )?;
+            for e in &mut sent.events {
+                if let Event::TurnUpserted { turn } = e {
+                    turn.idle_compaction = Some(*kind);
+                }
+            }
+            return Ok(sent);
+        }
+        Command::RequeueSteer {
+            item_id,
+            turn_id,
+            notification,
+            held,
+        } => {
+            return queue::requeue_steer(state, item_id, turn_id, notification.clone(), *held, now);
+        }
+        Command::QueueFreshRun {
+            thread_id,
+            turn_id,
+            item_id,
+            marker_id,
+            text,
+            scheduled_task_id,
+        } => {
+            return queue::queue_fresh_run(
+                state,
+                thread_id,
+                turn_id,
+                item_id,
+                marker_id,
+                text,
+                scheduled_task_id,
+                now,
+            );
         }
         Command::RecordModelChange {
             thread_id,
@@ -1082,6 +1135,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             thread_id,
             item_id,
             text,
+            by_user,
         } => {
             let mut t = thread(state, thread_id)?.clone();
             if text.trim().is_empty() {
@@ -1091,6 +1145,16 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 .turns_of(thread_id)
                 .find(|t| t.status == TurnStatus::Running)
                 .ok_or_else(|| CommandError::Conflict("no turn is running to steer".into()))?;
+            if *by_user {
+                close_secret_cards(state, &running.id, &mut d);
+            } else {
+                let questions = queue::open_questions(state, running);
+                if !questions.is_empty() {
+                    return Err(CommandError::Invalid(queue::question_blocks_send(
+                        thread_id, &questions,
+                    )));
+                }
+            }
             t.updated_at = now;
             d.events.push(Event::ThreadUpserted { thread: t });
             d.events.push(Event::ItemUpserted {
@@ -1105,12 +1169,14 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             d.effects.push(Effect::SteerTurn {
                 thread_id: thread_id.clone(),
                 turn_id: running.id.clone(),
+                item_id: item_id.clone(),
                 text: text.clone(),
             });
         }
         Command::SteerQueuedTurn { turn_id } => {
             let queued = waiting_turn(state, turn_id)?;
             let (item, text) = turn_message(state, turn_id)?;
+            let item_id = item.id.clone();
             let running = state
                 .turns_of(&queued.thread_id)
                 .find(|t| t.status == TurnStatus::Running)
@@ -1133,6 +1199,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             d.effects.push(Effect::SteerTurn {
                 thread_id: queued.thread_id.clone(),
                 turn_id: running.id.clone(),
+                item_id,
                 text,
             });
         }

@@ -2305,7 +2305,7 @@ async fn run(
                 Some(SessionInput::Control { reply, .. }) => {
                     let _ = reply.send(Err("This agent has no control channel.".to_owned()));
                 }
-                Some(SessionInput::Turn { turn_id, text }) => queue.push_back((turn_id, text)),
+                Some(SessionInput::Turn { turn_id, text, .. }) => queue.push_back((turn_id, text)),
                 Some(SessionInput::Interrupt { turn_id }) => {
                     queue.retain(|(t, _)| t != &turn_id);
                     if tr.current_turn() == Some(&turn_id) {
@@ -2321,7 +2321,7 @@ async fn run(
                     }
                 }
                 // Only Antigravity steers (its CAPABILITIES); others never get one.
-                Some(SessionInput::Steer { turn_id, text }) => {
+                Some(SessionInput::Steer { turn_id, item_id, text }) => {
                     if tr.current_turn() == Some(&turn_id) {
                         let text = super::attachments::expand(&text, &config.attachments, false).text;
                         if let Some(msg) = tr.steer(&text)
@@ -2331,6 +2331,12 @@ async fn run(
                             proc = None;
                         }
                         last_progress = tokio::time::Instant::now();
+                    } else {
+                        send(SessionOutput::SteersUnread {
+                            turn_id,
+                            item_ids: vec![item_id],
+                            ended: None,
+                        });
                     }
                 }
                 Some(SessionInput::Answer { native_id, decision }) => {

@@ -725,6 +725,9 @@ pub struct PullRequestWatch {
     /// T3's `until: "merged"`: the thread stays working until the pull request ends, not only
     /// until checks finish.
     pub until_merged: bool,
+    /// On an ended watch: when Stop ended it, which its agent is told with its next message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped_at: Option<Millis>,
 }
 
 /// What the watch's first read records without waking (T3's `awaitingBaseline`).

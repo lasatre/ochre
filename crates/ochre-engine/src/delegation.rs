@@ -10,6 +10,7 @@ use ochre_core::{
     Command, Delegation, Event, ItemKind, PermissionMode, ProviderKind, RequestKind, ThreadId,
     TurnStatus,
 };
+use ochre_core::{ItemId, Millis, State, Turn, TurnId};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -23,6 +24,11 @@ pub const MAX_WAIT_MS: u64 = 45_000;
 // Results inlined into a wake, in bytes (T3's 16,000).
 const WAKE_BUDGET: usize = 16_000;
 const TITLE_MAX: usize = 72;
+/// The waits before a result is handed over again when the parent's agent did not start (T3's
+/// `DELEGATED_DELIVERY_START_RETRY_DELAYS_MS`).
+const WAKE_RETRY_MS: [u64; 2] = [5_000, 30_000];
+/// After a restart, results that ended longer ago than this are left in their threads.
+const OVERDUE_MS: Millis = 24 * 60 * 60 * 1000;
 
 pub fn rank(mode: PermissionMode) -> u8 {
     match mode {
@@ -118,6 +124,22 @@ fn delivery() -> &'static tokio::sync::Mutex<()> {
     D.get_or_init(Default::default)
 }
 
+/// The turn a task's state and result come from (T3's `delegatedTaskResultRun`): the one running,
+/// else the next in its queue, else the last that ended. What waits in a held queue is passed
+/// over: nothing runs it until the user resumes the thread.
+fn result_turn<'s>(s: &'s State, task: &ThreadId) -> Option<&'s Turn> {
+    let mut queued = s.turns_of(task).filter(|t| t.waiting && !t.held);
+    s.open_turn(task)
+        .or_else(|| queued.next())
+        .or_else(|| s.turns_of(task).filter(|t| !t.status.is_open()).last())
+}
+
+/// The task's work is over, its own delegates' too, and there is a result.
+fn settled(s: &State, task: &ThreadId) -> bool {
+    result_turn(s, task).is_some_and(|t| !t.status.is_open())
+        && !crate::thread_run::delegated_work_open(s, task)
+}
+
 impl Ochre {
     /// Starts a delegated task for the agent of `parent` (T3's `delegate_task`). The child's
     /// modes never go past the parent's.
@@ -162,11 +184,18 @@ impl Ochre {
                 provider.label()
             )));
         }
-        let same = provider == parent.provider;
-        let model = args
-            .model
-            .clone()
-            .or_else(|| same.then(|| parent.model.clone()).flatten());
+        let same = provider == parent.provider
+            && args
+                .provider_instance
+                .as_ref()
+                .is_none_or(|i| Some(i) == parent.provider_instance.as_ref());
+        let model = args.model.clone().or_else(|| {
+            if same {
+                parent.model.clone()
+            } else {
+                self.starred_model(provider, args.provider_instance.as_deref())
+            }
+        });
         let model_options = args.model_options.clone().unwrap_or_else(|| {
             if same {
                 parent.model_options.clone()
@@ -223,7 +252,12 @@ impl Ochre {
         if title.is_empty() {
             title = format!("{} subagent {}", parent.title, count + 1);
         }
-        let prompt = match args.role.as_deref().filter(|r| *r != "general") {
+        // A slash command runs only at the start of a prompt.
+        let role = args
+            .role
+            .as_deref()
+            .filter(|r| *r != "general" && !ochre_core::handoff::is_slash_command(&args.task));
+        let prompt = match role {
             Some(role) => format!(
                 "Act as the {role} sub-agent for this task.\n\n{}",
                 args.task
@@ -313,6 +347,36 @@ impl Ochre {
             .await;
     }
 
+    /// The user's top starred model of a provider, for a task that names none.
+    fn starred_model(&self, provider: ProviderKind, instance: Option<&str>) -> Option<String> {
+        let starred = self.settings().favorite_models;
+        self.models_for(provider, instance)
+            .into_iter()
+            .map(|m| m.slug)
+            .find(|slug| {
+                starred.contains(&crate::settings::favorite_model_key(
+                    provider, instance, slug,
+                ))
+            })
+    }
+
+    /// Sends an agent's message to a delegated task's thread. The task then owes its parent a
+    /// result again; no hand-over runs in between, so neither result is taken for the other.
+    pub(crate) async fn send_to_task<T>(
+        &self,
+        child: &ThreadId,
+        send: impl Future<Output = Result<(TurnId, T), OchreError>>,
+    ) -> Result<(TurnId, T), OchreError> {
+        let _held = delivery().lock().await;
+        let sent = send.await?;
+        self.dispatch(Command::OweTaskResult {
+            thread_id: child.clone(),
+            turn_id: Some(sent.0.clone()),
+        })
+        .await?;
+        Ok(sent)
+    }
+
     /// One task of `caller`'s (T3's `task_status`). Reading a result marks it delivered, so no
     /// wake repeats it.
     pub fn task_view(
@@ -328,7 +392,8 @@ impl Ochre {
                     return None;
                 }
                 let turns: Vec<_> = s.turns_of(task).collect();
-                let open = turns.iter().find(|t| t.status.is_open());
+                let result = result_turn(s, task);
+                let open = result.filter(|t| t.status.is_open());
                 let pending: Vec<_> = s.pending_requests(Some(task)).collect();
                 let has_pending_question = pending
                     .iter()
@@ -339,7 +404,7 @@ impl Ochre {
                     .min_by_key(|r| r.created_at)
                     .map(|r| json!({ "request_id": r.id, "kind": "tool-approval", "turn_id": r.turn_id }));
                 let children_open = crate::thread_run::delegated_work_open(s, task);
-                let (status, work_state) = match (open, turns.last()) {
+                let (status, work_state) = match (open, result) {
                     (Some(t), _) => (
                         match t.status {
                             TurnStatus::Queued => "queued",
@@ -363,7 +428,7 @@ impl Ochre {
                     (None, None) => ("starting", "working"),
                 };
                 let summary = (work_state == "result_available").then(|| {
-                    let last = turns.last();
+                    let last = result;
                     if let Some(TurnStatus::Failed { message }) = last.map(|t| &t.status) {
                         return message.clone();
                     }
@@ -403,18 +468,18 @@ impl Ochre {
             .ok_or_else(|| CommandError::NotFound(format!("Delegated task {task} was not found.")))?;
         if mark_read && view.work_state == "result_available" {
             let (ochre, task) = (self.clone(), task.clone());
+            let read = self.read(|s| result_turn(s, &task).map(|t| t.id.clone()));
             tokio::spawn(async move {
                 let _held = delivery().lock().await;
-                let wake = ochre
-                    .read(|s| {
-                        s.threads
-                            .get(&task)?
-                            .delegated_from
-                            .as_ref()
-                            .map(|d| d.wake)
-                    })
-                    .unwrap_or(true);
-                ochre.set_delivery(&task, wake, true).await;
+                // Not for a result that came after the one read.
+                let wake = ochre.read(|s| {
+                    let same = result_turn(s, &task).map(|t| &t.id) == read.as_ref();
+                    let d = s.threads.get(&task)?.delegated_from.as_ref()?;
+                    same.then_some(d.wake)
+                });
+                if let Some(wake) = wake {
+                    ochre.set_delivery(&task, wake, true).await;
+                }
             });
         }
         Ok(view)
@@ -460,10 +525,11 @@ impl Ochre {
         let _held = delivery().lock().await;
         let Some((d, title, settled)) = self.read(|s| {
             let t = s.threads.get(child)?;
-            let settled = s.open_turn(child).is_none()
-                && s.turns_of(child).next().is_some()
-                && !crate::thread_run::delegated_work_open(s, child);
-            Some((t.delegated_from.clone()?, t.title.clone(), settled))
+            Some((
+                t.delegated_from.clone()?,
+                t.title.clone(),
+                settled(s, child),
+            ))
         }) else {
             return;
         };
@@ -493,9 +559,117 @@ impl Ochre {
             "Delegated task {child} ({title}) in child thread {child} [{}]:\n{result}",
             view.status
         );
-        self.set_delivery(child, true, true).await;
-        if let Err(e) = self.send(&d.parent_thread_id, &text).await {
+        // One commit: a result is never noted as handed over without its message, nor sent
+        // without the note.
+        let woken = self
+            .dispatch(Command::WakeParent {
+                thread_id: child.clone(),
+                turn_id: TurnId::new(),
+                item_id: ItemId::new(),
+                text,
+            })
+            .await;
+        if let Err(e) = woken {
             tracing::warn!(error = %e, "could not wake the parent of a delegated task");
+        }
+    }
+
+    /// A turn of a task ended: its result goes to the parent. A follow-up that had waited in a
+    /// held queue when the last result went out owes one of its own.
+    async fn on_task_turn_ended(&self, child: &ThreadId, turn: &TurnId) {
+        let owes = self.read(|s| {
+            s.threads.get(child).is_some_and(|t| {
+                t.delegated_from.as_ref().is_some_and(|d| d.delivered)
+                    && t.track.task.follow_ups.contains(turn)
+            })
+        });
+        if owes {
+            let _ = self
+                .dispatch(Command::OweTaskResult {
+                    thread_id: child.clone(),
+                    turn_id: None,
+                })
+                .await;
+        }
+        self.deliver(child).await;
+    }
+
+    /// The task whose latest result `turn` was to carry, when the parent's agent never started
+    /// on it, and how long to wait before another try (T3's `delegatedDeliveryStartRetry`).
+    fn failed_wake(s: &State, turn: &Turn) -> Option<(ThreadId, u64)> {
+        let TurnStatus::Failed { message } = &turn.status else {
+            return None;
+        };
+        // Resuming the thread sends a message that found its folder gone.
+        if turn.started_at.is_some()
+            || ochre_core::workspace::missing_workspace_path(message).is_some()
+        {
+            return None;
+        }
+        let task = s.threads.values().find(|t| {
+            t.delegated_from.as_ref().is_some_and(|d| d.delivered)
+                && t.track.task.wakes.last() == Some(&turn.id)
+        })?;
+        let delay = WAKE_RETRY_MS.get(task.track.task.wakes.len() - 1)?;
+        Some((task.id.clone(), *delay))
+    }
+
+    /// Hands a result over again after a while, unless the parent cannot run at all.
+    fn retry_wake(&self, turn: TurnId, child: ThreadId, delay: u64) {
+        let ochre = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            {
+                let _held = delivery().lock().await;
+                let same = ochre.read(|s| {
+                    let turn = s.turns.get(&turn)?;
+                    let provider = s.threads.get(&turn.thread_id)?.provider;
+                    Self::failed_wake(s, turn)
+                        .is_some_and(|(task, _)| task == child)
+                        .then_some(provider)
+                });
+                let Some(provider) = same else { return };
+                if ochre.managed_policy().provider_denial(provider).is_some()
+                    || (provider != ProviderKind::Acp
+                        && !ochre.settings().provider(provider).enabled)
+                {
+                    return;
+                }
+                ochre.set_delivery(&child, true, false).await;
+            }
+            ochre.deliver(&child).await;
+        });
+    }
+
+    /// Hands over what no event will: results from before a restart, or from a moment this
+    /// could not keep up with the events.
+    async fn sweep_tasks(&self) {
+        let now = crate::provider::now_ms();
+        let (tasks, wakes): (Vec<_>, Vec<_>) = self.read(|s| {
+            let recent = |t: &Turn| t.ended_at.is_some_and(|at| now - at < OVERDUE_MS);
+            let tasks = s
+                .threads
+                .values()
+                .filter(|t| t.delegated_from.is_some())
+                .filter_map(|t| {
+                    let turn = result_turn(s, &t.id).filter(|x| recent(x))?;
+                    Some((t.id.clone(), turn.id.clone()))
+                })
+                .collect();
+            let wakes = s
+                .threads
+                .values()
+                .filter_map(|t| s.turns.get(t.track.task.wakes.last()?))
+                .filter(|x| recent(x))
+                .filter_map(|x| Self::failed_wake(s, x).map(|(task, d)| (x.id.clone(), task, d)))
+                .collect();
+            (tasks, wakes)
+        });
+        for (child, turn) in tasks {
+            self.on_task_turn_ended(&child, &turn).await;
+        }
+        for (turn, child, delay) in wakes {
+            self.retry_wake(turn, child, delay);
         }
     }
 
@@ -665,10 +839,15 @@ pub(crate) async fn run(ochre: Ochre) {
         ochre.set_delivery(&child, true, false).await;
         ochre.deliver(&child).await;
     }
+    ochre.sweep_tasks().await;
     loop {
         let events = match rx.recv().await {
             Ok(Update::Committed(events)) => events,
-            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Ok(_) => continue,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                ochre.sweep_tasks().await;
+                continue;
+            }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         };
         for e in events.iter() {
@@ -681,7 +860,10 @@ pub(crate) async fn run(ochre: Ochre) {
                             .map(|t| t.id.clone())
                     });
                     if let Some(child) = child {
-                        ochre.deliver(&child).await;
+                        ochre.on_task_turn_ended(&child, &turn.id).await;
+                    }
+                    if let Some((task, delay)) = ochre.read(|s| Ochre::failed_wake(s, turn)) {
+                        ochre.retry_wake(turn.id.clone(), task, delay);
                     }
                 }
                 Event::RequestUpserted { request }

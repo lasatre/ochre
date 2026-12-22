@@ -65,7 +65,7 @@ enum Pending {
         activate_goal: bool,
     },
     Compact(TurnId),
-    Steer,
+    Steer(ItemId),
     Interrupt,
     /// The goal commands' steps.
     GoalGet(TurnId, GoalCommand),
@@ -92,6 +92,22 @@ enum Served {
     Input(Value, Vec<(String, String)>),
     /// `execCommandApproval` and `applyPatchApproval` of older Codex versions.
     Legacy(Value),
+}
+
+/// A message written into the running turn that Codex has not recorded reading.
+struct Steer {
+    item_id: ItemId,
+    input: Vec<Value>,
+    sent: Sent,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Sent {
+    /// Waits for Codex to name the turn.
+    Not,
+    /// On its way, or taken: whether Codex read it is not known yet.
+    Yes,
+    Refused,
 }
 
 struct Slot {
@@ -141,7 +157,16 @@ pub struct Translator {
     finished: HashSet<String>,
     interrupting: bool,
     interrupt_early: bool,
-    steers: Vec<Vec<Value>>,
+    steers: Vec<Steer>,
+    /// Codex 0.166 and later can name the messages they record.
+    names_messages: bool,
+    /// This Codex did name one, so a steer it does not name was not read.
+    proves_reads: bool,
+    /// Queued and running turns nobody typed, which no suggestion should follow.
+    no_suggestion: HashSet<TurnId>,
+    /// Steers of an ended turn that Codex had not answered, with that turn: a refusal can still
+    /// come.
+    unanswered: HashMap<ItemId, TurnId>,
     /// The status a completed turn waits to report while its goal may continue it.
     held: Option<TurnStatus>,
     items: HashMap<String, Slot>,
@@ -209,6 +234,10 @@ impl Translator {
             interrupting: false,
             interrupt_early: false,
             steers: Vec::new(),
+            names_messages: false,
+            proves_reads: false,
+            no_suggestion: HashSet::new(),
+            unanswered: HashMap::new(),
             held: None,
             items: HashMap::new(),
             texts: HashMap::new(),
@@ -359,6 +388,9 @@ impl Translator {
                 self.keeps_context = result["userAgent"]
                     .as_str()
                     .is_none_or(wire::compaction_keeps_context);
+                self.names_messages = result["userAgent"]
+                    .as_str()
+                    .is_some_and(wire::names_messages);
                 out.push(Action::Write(json!({ "method": "initialized" })));
                 out.push(self.call(
                     "config/read",
@@ -489,8 +521,12 @@ impl Translator {
                     self.interrupt_early = false;
                     out.extend(self.interrupt());
                 }
-                for input in std::mem::take(&mut self.steers) {
-                    out.extend(self.steer(input));
+                let (held, sent) = std::mem::take(&mut self.steers)
+                    .into_iter()
+                    .partition(|s| s.sent == Sent::Not);
+                self.steers = sent;
+                for steer in held {
+                    out.extend(self.steer(steer.item_id, steer.input));
                 }
             }
             Pending::Compact(turn_id) => {
@@ -500,7 +536,25 @@ impl Translator {
                     out.extend(self.finish(TurnStatus::Failed { message: e }));
                 }
             }
-            Pending::Steer | Pending::Interrupt | Pending::Ignore => {
+            Pending::Steer(item_id) => {
+                let late = self.unanswered.remove(&item_id);
+                if let Some(e) = error {
+                    tracing::debug!(error = %e, "Codex refused a steer");
+                    if let Some(turn_id) = late {
+                        out.push(Action::Out(SessionOutput::SteersUnread {
+                            turn_id,
+                            item_ids: vec![item_id],
+                            ended: None,
+                        }));
+                    } else if let Some(steer) =
+                        self.steers.iter_mut().find(|s| s.item_id == item_id)
+                    {
+                        // It goes out again once the turn is over.
+                        steer.sent = Sent::Refused;
+                    }
+                }
+            }
+            Pending::Interrupt | Pending::Ignore => {
                 if let Some(e) = error {
                     tracing::debug!(error = %e, "a Codex request failed");
                 }
@@ -799,7 +853,10 @@ impl Translator {
         context: Value,
         activate_goal: bool,
     ) -> Action {
-        let params = self.turn_params(input, context);
+        let mut params = self.turn_params(input, context);
+        if self.names_messages {
+            params["clientUserMessageId"] = json!(turn_id);
+        }
         self.call(
             "turn/start",
             params,
@@ -873,19 +930,59 @@ impl Translator {
     }
 
     /// A message for the running turn.
-    pub fn steer(&mut self, input: Vec<Value>) -> Vec<Action> {
-        let Some(native) = self.native_turn.clone() else {
-            if self.turn.is_some() {
-                self.steers.push(input);
-            }
+    pub fn steer(&mut self, item_id: ItemId, input: Vec<Value>) -> Vec<Action> {
+        if self.turn.is_none() {
+            return vec![];
+        }
+        let native = self.native_turn.clone();
+        // Before the request: Codex can record it ahead of its answer.
+        self.steers.push(Steer {
+            item_id: item_id.clone(),
+            input: input.clone(),
+            sent: if native.is_some() {
+                Sent::Yes
+            } else {
+                Sent::Not
+            },
+        });
+        let Some(native) = native else {
             return vec![];
         };
         let thread = self.native_thread.clone().unwrap_or_default();
-        vec![self.call(
-            "turn/steer",
-            json!({ "threadId": thread, "expectedTurnId": native, "input": input }),
-            Pending::Steer,
-        )]
+        let mut params = json!({ "threadId": thread, "expectedTurnId": native, "input": input });
+        if self.names_messages {
+            params["clientUserMessageId"] = json!(item_id);
+        }
+        vec![self.call("turn/steer", params, Pending::Steer(item_id))]
+    }
+
+    /// Leaves the turn without a suggested next prompt.
+    pub fn no_suggestion(&mut self, turn_id: TurnId) {
+        self.no_suggestion.insert(turn_id);
+    }
+
+    /// Codex recorded a user message under the name it was sent with.
+    fn recorded(&mut self, client_id: &str) {
+        self.proves_reads = true;
+        self.steers.retain(|s| s.item_id.as_str() != client_id);
+    }
+
+    /// The steers the turn that ends as `status` left unread (T3 #54670): Codex can take one and
+    /// drop it, so only its recorded message proves a read.
+    fn unread(&mut self, turn_id: &TurnId, status: &TurnStatus) -> Option<Action> {
+        let (unread, unsure): (Vec<Steer>, Vec<Steer>) = std::mem::take(&mut self.steers)
+            .into_iter()
+            .partition(|s| s.sent != Sent::Yes || self.proves_reads);
+        self.unanswered
+            .extend(unsure.into_iter().map(|s| (s.item_id, turn_id.clone())));
+        let item_ids: Vec<ItemId> = unread.into_iter().map(|s| s.item_id).collect();
+        (!item_ids.is_empty()).then(|| {
+            Action::Out(SessionOutput::SteersUnread {
+                turn_id: turn_id.clone(),
+                item_ids,
+                ended: Some(status.clone()),
+            })
+        })
     }
 
     /// Stops the running turn: Codex ends it as interrupted, and an active goal is paused so it
@@ -985,7 +1082,7 @@ impl Translator {
         self.held = None;
         self.interrupting = false;
         self.interrupt_early = false;
-        self.steers.clear();
+        out.extend(self.unread(&turn_id, &status));
         out.push(Action::Out(SessionOutput::TurnFinished { turn_id, status }));
         out
     }
@@ -1160,10 +1257,14 @@ impl Translator {
                 } else {
                     let turn_id = self.turn.clone();
                     let completed = status == TurnStatus::Completed;
+                    let quiet = turn_id
+                        .as_ref()
+                        .is_some_and(|id| self.no_suggestion.remove(id));
                     out.extend(self.finish(status));
                     if let Some(turn_id) = turn_id
                         && completed
                         && self.suggestions
+                        && !quiet
                         && !self.goal_active()
                     {
                         out.extend(self.sample(turn_id, id));
@@ -1440,6 +1541,11 @@ impl Translator {
     }
 
     fn on_item(&mut self, item: &Value, done: bool, now: Millis, out: &mut Vec<Action>) {
+        if item["type"] == "userMessage"
+            && let Some(client_id) = item["clientId"].as_str()
+        {
+            self.recorded(client_id);
+        }
         let Some(native) = item["id"].as_str() else {
             return;
         };
@@ -2283,12 +2389,16 @@ impl Session {
     fn fail_all(&mut self, message: String) {
         let current = self.tr.current_turn().cloned();
         let queued: Vec<TurnId> = self.queue.drain(..).map(|(t, _)| t).collect();
+        let status = TurnStatus::Failed { message };
+        if let Some(turn_id) = &current
+            && let Some(Action::Out(unread)) = self.tr.unread(turn_id, &status)
+        {
+            self.send(unread);
+        }
         for turn_id in current.into_iter().chain(queued) {
             self.send(SessionOutput::TurnFinished {
                 turn_id,
-                status: TurnStatus::Failed {
-                    message: message.clone(),
-                },
+                status: status.clone(),
             });
         }
         self.tr.reset_session();
@@ -2496,7 +2606,12 @@ async fn run(
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
                 Some(SessionInput::Tools(_)) => {}
-                Some(SessionInput::Turn { turn_id, text }) => s.queue.push_back((turn_id, text)),
+                Some(SessionInput::Turn { turn_id, text, suggest }) => {
+                    if !suggest {
+                        s.tr.no_suggestion(turn_id.clone());
+                    }
+                    s.queue.push_back((turn_id, text));
+                }
                 Some(SessionInput::Interrupt { turn_id }) => {
                     s.queue.retain(|(t, _)| t != &turn_id);
                     if s.tr.current_turn() == Some(&turn_id) {
@@ -2504,11 +2619,17 @@ async fn run(
                         s.apply(actions).await;
                     }
                 }
-                Some(SessionInput::Steer { turn_id, text }) => {
+                Some(SessionInput::Steer { turn_id, item_id, text }) => {
                     if s.tr.current_turn() == Some(&turn_id) {
                         let (input, _) = user_input(&s.config, &text);
-                        let actions = s.tr.steer(input);
+                        let actions = s.tr.steer(item_id, input);
                         s.apply(actions).await;
+                    } else {
+                        s.send(SessionOutput::SteersUnread {
+                            turn_id,
+                            item_ids: vec![item_id],
+                            ended: None,
+                        });
                     }
                 }
                 Some(SessionInput::Answer { native_id, decision }) => {
@@ -3002,8 +3123,11 @@ mod tests {
         );
         let id = writes(&actions)[0]["id"].clone();
         assert!(
-            tr.steer(vec![json!({ "type": "text", "text": "left" })])
-                .is_empty()
+            tr.steer(
+                ItemId::new(),
+                vec![json!({ "type": "text", "text": "left" })]
+            )
+            .is_empty()
         );
         assert!(tr.interrupt().is_empty());
         let after = writes(&tr.on_line(

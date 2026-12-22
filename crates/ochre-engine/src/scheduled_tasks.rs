@@ -810,13 +810,25 @@ impl Ochre {
                 })
                 .await?;
                 turn
+            } else if mode == ThreadMode::FreshSession {
+                let turn = TurnId::new();
+                self.dispatch(Command::QueueFreshRun {
+                    thread_id: thread.clone(),
+                    turn_id: turn.clone(),
+                    item_id: ochre_core::ItemId::new(),
+                    marker_id: ochre_core::ItemId::new(),
+                    text: prompt.to_owned(),
+                    scheduled_task_id: task.id.clone(),
+                })
+                .await?;
+                turn
             } else if task.effective_send_mode() == SendMode::Auto
                 && self.unattended_steer_ok(thread, Some(prompt))
             {
                 // "Steer or start": the agent is in one long turn that takes the prompt as it is.
-                let running = self.read(|s| s.open_turn(thread).map(|t| t.id.clone()));
-                match running {
-                    Some(turn) if self.steer(thread, prompt).await.is_ok() => turn,
+                let from = crate::steers::SteerFrom::Agent(None);
+                match self.steer_running(thread, prompt, from).await {
+                    Ok(Some(turn)) => turn,
                     _ => self.send_as(thread, prompt, marker).await?,
                 }
             } else {
@@ -900,7 +912,7 @@ impl Ochre {
     /// thread's running turn right now. It joins only a turn that takes it as it is: never one
     /// that waits on a request, compacts (or runs another slash command), would not accept a
     /// steer, or runs while the user holds the queue; and never a slash command itself.
-    fn unattended_steer_ok(&self, thread: &ThreadId, prompt: Option<&str>) -> bool {
+    pub(crate) fn unattended_steer_ok(&self, thread: &ThreadId, prompt: Option<&str>) -> bool {
         if prompt.is_some_and(|p| p.trim_start().starts_with('/')) {
             return false;
         }

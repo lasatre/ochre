@@ -8,6 +8,7 @@ pub mod handoff;
 pub mod marker;
 pub mod merge;
 mod model;
+pub mod queue;
 pub mod side_chat;
 mod state;
 mod thread_group;
