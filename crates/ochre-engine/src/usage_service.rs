@@ -382,6 +382,19 @@ impl Ochre {
     }
 }
 
+/// Whether a limit window is used up and has not reset.
+fn windows_used_up(l: &Limits, now: i64) -> bool {
+    // Claude's monthly spend cap covers extra usage when the account has plan windows.
+    let has_plan_windows = l
+        .windows
+        .iter()
+        .any(|w| matches!(w.id.as_str(), "five_hour" | "seven_day"));
+    l.windows
+        .iter()
+        .filter(|w| !(has_plan_windows && w.id == "monthly_spend"))
+        .any(|w| w.remaining() <= 0 && w.resets_at.is_none_or(|r| r > now))
+}
+
 impl Ochre {
     /// Whether `kind`'s agent is out of usage: one of its limit windows is used up and has not
     /// reset, or a thread of it stopped at a limit that still holds (T3's fallback model rule).
@@ -397,11 +410,9 @@ impl Ochre {
             _ => None,
         };
         let used_up = provider.is_some_and(|p| {
-            self.usage_limits().get(&p).is_some_and(|l| {
-                l.windows
-                    .iter()
-                    .any(|w| w.remaining() <= 0 && w.resets_at.is_none_or(|r| r > now))
-            })
+            self.usage_limits()
+                .get(&p)
+                .is_some_and(|l| windows_used_up(l, now))
         });
         used_up
             || self.read(|s| {
@@ -439,5 +450,40 @@ impl Ochre {
             settings.default_model,
             settings.default_effort,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::usage::limits::{LimitWindow, WindowKind};
+
+    fn limits(windows: &[(&str, f64)]) -> Limits {
+        Limits {
+            windows: windows
+                .iter()
+                .map(|(id, used)| LimitWindow {
+                    id: (*id).into(),
+                    kind: WindowKind::Other,
+                    label: String::new(),
+                    used_percent: *used,
+                    resets_at: None,
+                    window_duration_mins: None,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_used_up_spend_cap_counts_only_without_plan_windows() {
+        let seat = [("five_hour", 20.0), ("seven_day", 40.0)];
+        let capped = [seat.as_slice(), &[("monthly_spend", 100.0)]].concat();
+        assert!(!windows_used_up(&limits(&capped), 0));
+        assert!(windows_used_up(&limits(&[("monthly_spend", 100.0)]), 0));
+        assert!(windows_used_up(
+            &limits(&[("five_hour", 100.0), ("monthly_spend", 100.0)]),
+            0
+        ));
     }
 }
