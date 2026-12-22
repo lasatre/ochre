@@ -23,6 +23,11 @@ const SWEEP_PASSES: usize = 4;
 /// explicitly: `git clean` would treat checkpoint files the user's index doesn't track as removable,
 /// and staging them to protect them would touch the user's index. Ignored files are left alone, as
 /// a capture left them out.
+///
+/// It stays inside the workspace. Git for Windows walks through a junction as if it were a
+/// folder, and would write and delete files wherever it leads. A junction made since the
+/// checkpoint is removed first (the link, never what it leads to); an older one is left alone
+/// with all that is behind it.
 pub fn restore(workspace: &Path, checkpoint: &Checkpoint) -> Result<(), CheckpointError> {
     let info = RepoInfo::resolve(workspace)?;
     let commit = resolve_commit(workspace, &checkpoint.ref_name)?;
@@ -33,6 +38,7 @@ pub fn restore(workspace: &Path, checkpoint: &Checkpoint) -> Result<(), Checkpoi
     // Restoring away the last tracked file can remove the workspace directory.
     recreate_workspace(workspace)?;
 
+    let kept_links = settle_links(workspace, &commit, &checkpoint_paths, prefix)?;
     if !checkpoint_paths.is_empty() {
         let mut restore_args = os_args(&["restore", "--source", &commit, "--worktree"]);
         // Outside a sparse checkout every skip-worktree bit was set by hand and the capture
@@ -41,17 +47,27 @@ pub fn restore(workspace: &Path, checkpoint: &Checkpoint) -> Result<(), Checkpoi
             restore_args.push(OsString::from("--ignore-skip-worktree-bits"));
         }
         restore_args.extend(os_args(&["--", "."]));
+        restore_args.extend(
+            kept_links
+                .iter()
+                .map(|l| OsString::from(format!(":(top,exclude,literal){l}"))),
+        );
         git(workspace, &restore_args, &[], None, false)?;
         rewrite_case_renames(workspace, &commit, &checkpoint_paths, prefix, &info)?;
     }
 
-    let mut sweep = list_untracked(workspace, &checkpoint_paths, prefix)?;
+    let untracked = || -> Result<Vec<String>, CheckpointError> {
+        let mut found = list_untracked(workspace, &checkpoint_paths, prefix)?;
+        found.retain(|path| !kept_links.iter().any(|link| is_under(path, link)));
+        Ok(found)
+    };
+    let mut sweep = untracked()?;
     let mut pass = 0;
     while !sweep.is_empty() && pass < SWEEP_PASSES {
         for repo_relative in &sweep {
             delete_entry(workspace, prefix, repo_relative)?;
         }
-        sweep = list_untracked(workspace, &checkpoint_paths, prefix)?;
+        sweep = untracked()?;
         pass += 1;
     }
     if !sweep.is_empty() {
@@ -59,6 +75,113 @@ pub fn restore(workspace: &Path, checkpoint: &Checkpoint) -> Result<(), Checkpoi
     }
     remove_empty_dirs(workspace)?;
     Ok(())
+}
+
+fn is_under(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The junctions on the way to any file the restore could write or delete: those made since the
+/// checkpoint are removed, the others returned, repository-relative. A link was made since when
+/// the checkpoint has nothing behind it, or when it is younger than the checkpoint.
+#[cfg(windows)]
+fn settle_links(
+    workspace: &Path,
+    commit: &str,
+    checkpoint_paths: &HashSet<String>,
+    prefix: &str,
+) -> Result<Vec<String>, CheckpointError> {
+    let listed = git(
+        workspace,
+        &os_args(&[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--full-name",
+            "-z",
+            "--",
+            ".",
+        ]),
+        &[],
+        None,
+        false,
+    )?;
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    let mut links: std::collections::BTreeMap<String, std::fs::Metadata> = Default::default();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let paths = checkpoint_paths
+        .iter()
+        .map(String::as_str)
+        .chain(listed.split('\0'))
+        .filter(|path| path.starts_with(prefix));
+    for path in paths {
+        for (at, _) in path
+            .match_indices('/')
+            .filter(|(at, _)| *at >= prefix.len())
+        {
+            let folder = &path[..at];
+            if !seen.insert(folder) {
+                if links.contains_key(folder) {
+                    break;
+                }
+                continue;
+            }
+            if let Ok(meta) = workspace_path(workspace, prefix, folder).symlink_metadata()
+                && meta.is_symlink()
+            {
+                // Nothing behind a link is the workspace's.
+                links.insert(folder.to_owned(), meta);
+                break;
+            }
+        }
+    }
+    if links.is_empty() {
+        return Ok(Vec::new());
+    }
+    let taken = git(
+        workspace,
+        &os_args(&["show", "-s", "--format=%ct", commit]),
+        &[],
+        None,
+        false,
+    )?
+    .text()
+    .parse::<u64>()
+    .unwrap_or(u64::MAX);
+    let mut kept = Vec::new();
+    for (link, meta) in links {
+        let made = meta
+            .created()
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        let known = checkpoint_paths.iter().any(|path| is_under(path, &link));
+        if known && made <= taken {
+            kept.push(link);
+            continue;
+        }
+        // `remove_dir` takes a junction away without touching its target.
+        std::fs::remove_dir(workspace_path(workspace, prefix, &link)).map_err(|source| {
+            CheckpointError::Io {
+                operation: format!("remove the link {link}"),
+                source,
+            }
+        })?;
+    }
+    Ok(kept)
+}
+
+/// Elsewhere Git itself stops at links.
+#[cfg(not(windows))]
+fn settle_links(
+    _workspace: &Path,
+    _commit: &str,
+    _checkpoint_paths: &HashSet<String>,
+    _prefix: &str,
+) -> Result<Vec<String>, CheckpointError> {
+    Ok(Vec::new())
 }
 
 /// The checkpoint's files, repository-relative.

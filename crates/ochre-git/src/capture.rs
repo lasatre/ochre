@@ -60,7 +60,13 @@ pub fn capture(workspace: &Path, ref_name: &str) -> Result<Checkpoint, Checkpoin
     }
 
     seed_forced_additions(workspace, &index_env, &index_args)?;
-    stage_working_tree(workspace, &index_env, &index_args, workspace_ignored)?;
+    stage_working_tree(
+        workspace,
+        &index_env,
+        &index_args,
+        workspace_ignored,
+        info.sparse_checkout,
+    )?;
 
     let mut write_tree = index_args.clone();
     write_tree.push(OsString::from("write-tree"));
@@ -187,6 +193,7 @@ pub fn stage_working_tree(
     index_env: &[(&'static str, OsString)],
     index_args: &[OsString],
     workspace_ignored: bool,
+    sparse: bool,
 ) -> Result<(), CheckpointError> {
     let mode = if workspace_ignored { "-u" } else { "-A" };
     let mut add = index_args.to_vec();
@@ -194,7 +201,14 @@ pub fn stage_working_tree(
     add.push(OsString::from(mode));
     add.extend(os_args(&["--", "."]));
 
-    let staged = git(workspace, &add, index_env, None, false);
+    let mut staged = git(workspace, &add, index_env, None, false);
+    if sparse && staged.is_err() {
+        // A file outside the cone is refused otherwise (Git 2.34+). What sparse checkout leaves
+        // out is not on disk, and is not staged as deleted.
+        let at = add.len() - 3;
+        add.insert(at, OsString::from("--sparse"));
+        staged = git(workspace, &add, index_env, None, false);
+    }
     if staged.is_ok() {
         if workspace_ignored {
             ensure_tracked_entries(workspace, index_env, index_args)?;

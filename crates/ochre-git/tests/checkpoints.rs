@@ -557,3 +557,114 @@ fn restore_in_a_subfolder_keeps_untracked_files_of_the_checkpoint() {
     assert!(!ws.join("new.txt").exists());
     assert!(top.join("outside-new.txt").exists());
 }
+
+/// A folder outside the workspace, linked into it with a junction, which Git walks through.
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    let made = Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([link, target].map(|p| p.to_string_lossy().replace('/', "\\")))
+        .output()
+        .expect("cmd runs");
+    assert!(made.status.success(), "{made:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn reverting_never_deletes_through_a_junction() {
+    let (_dir, ws) = repo();
+    let outside = tempfile::TempDir::new().expect("temp dir");
+    let out = outside.path();
+    write_file(out, "keep.txt", "keep\n");
+    write_file(out, "sub/deep.txt", "deep\n");
+    write_file(&ws, "a.txt", "one\n");
+    commit_all(&ws);
+    let before = snap(&ws, "0");
+    for staged in [false, true] {
+        junction(&ws.join("link"), out);
+        write_file(&ws, "nested/new.txt", "new\n");
+        junction(&ws.join("nested/link"), out);
+        write_file(&ws, "a.txt", "two\n");
+        if staged {
+            run_git(&ws, &["add", "-A"]);
+        }
+        restore(&ws, &before).expect("restore");
+        assert_eq!(read_file(out, "keep.txt"), "keep\n");
+        assert_eq!(read_file(out, "sub/deep.txt"), "deep\n");
+        assert_eq!(read_file(&ws, "a.txt"), "one\n");
+        assert!(ws.join("link").symlink_metadata().is_err());
+        assert!(ws.join("nested").symlink_metadata().is_err());
+    }
+}
+
+/// What a link from before the turn leads to is not the thread's own.
+#[cfg(windows)]
+#[test]
+fn a_junction_from_before_the_turn_stays_with_what_is_behind_it() {
+    let (_dir, ws) = repo();
+    let outside = tempfile::TempDir::new().expect("temp dir");
+    let out = outside.path();
+    write_file(out, "keep.txt", "keep\n");
+    write_file(&ws, "a.txt", "one\n");
+    commit_all(&ws);
+    junction(&ws.join("link"), out);
+    let before = snap(&ws, "0");
+    write_file(out, "keep.txt", "changed elsewhere\n");
+    write_file(out, "added.txt", "added elsewhere\n");
+    write_file(&ws, "a.txt", "two\n");
+    write_file(&ws, "b.txt", "two\n");
+    run_git(&ws, &["add", "-A"]);
+    restore(&ws, &before).expect("restore");
+    assert_eq!(read_file(&ws, "a.txt"), "one\n");
+    assert!(!ws.join("b.txt").exists());
+    assert_eq!(read_file(out, "keep.txt"), "changed elsewhere\n");
+    assert_eq!(read_file(out, "added.txt"), "added elsewhere\n");
+}
+
+/// The agent moved a folder away and linked it back.
+#[cfg(windows)]
+#[test]
+fn a_folder_the_turn_replaced_with_a_junction_comes_back() {
+    let (_dir, ws) = repo();
+    let outside = tempfile::TempDir::new().expect("temp dir");
+    write_file(&ws, "data/x.txt", "one\n");
+    commit_all(&ws);
+    let before = snap(&ws, "0");
+    // A link's age is compared in whole seconds.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    let moved = outside.path().join("data");
+    fs::create_dir_all(&moved).expect("ok");
+    fs::copy(ws.join("data/x.txt"), moved.join("x.txt")).expect("ok");
+    fs::remove_dir_all(ws.join("data")).expect("ok");
+    fs::create_dir(ws.join("data")).expect("ok");
+    fs::remove_dir(ws.join("data")).expect("ok");
+    junction(&ws.join("linked"), &moved);
+    fs::rename(ws.join("linked"), ws.join("data")).expect("ok");
+    write_file(&moved, "x.txt", "two\n");
+    restore(&ws, &before).expect("restore");
+    assert_eq!(read_file(&ws, "data/x.txt"), "one\n");
+    assert!(!ws.join("data").is_symlink());
+    assert_eq!(read_file(&moved, "x.txt"), "two\n");
+}
+
+/// Git refuses to stage a file outside a sparse checkout's cone, which failed every checkpoint.
+#[test]
+fn a_file_outside_the_sparse_cone_is_captured_and_nothing_reads_as_deleted() {
+    let (_dir, ws) = repo();
+    write_file(&ws, "in/a.txt", "one\n");
+    write_file(&ws, "out/b.txt", "one\n");
+    commit_all(&ws);
+    run_git(&ws, &["sparse-checkout", "init", "--cone"]);
+    run_git(&ws, &["sparse-checkout", "set", "in"]);
+    write_file(&ws, "out/loose.txt", "loose\n");
+    let before = snap(&ws, "0");
+    write_file(&ws, "in/a.txt", "two\n");
+    write_file(&ws, "out/later.txt", "later\n");
+    let changed = diff(&ws, &before, None).expect("diff");
+    let seen: Vec<_> = changed.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(seen, ["in/a.txt", "out/later.txt"]);
+    restore(&ws, &before).expect("restore");
+    assert_eq!(read_file(&ws, "in/a.txt"), "one\n");
+    assert_eq!(read_file(&ws, "out/loose.txt"), "loose\n");
+    assert!(!ws.join("out/later.txt").exists());
+}

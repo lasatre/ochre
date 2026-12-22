@@ -291,7 +291,13 @@ pub(crate) fn working_tree_tree(
 
     let workspace_ignored = crate::process::workspace_is_ignored(workspace, info)?;
     seed_forced_additions(workspace, &index_env, &index_args)?;
-    stage_working_tree(workspace, &index_env, &index_args, workspace_ignored)?;
+    stage_working_tree(
+        workspace,
+        &index_env,
+        &index_args,
+        workspace_ignored,
+        info.sparse_checkout,
+    )?;
 
     let mut write_tree = index_args.clone();
     write_tree.push(OsString::from("write-tree"));
