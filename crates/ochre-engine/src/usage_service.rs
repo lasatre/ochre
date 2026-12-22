@@ -529,59 +529,6 @@ fn summary_report(report: UsageReport, summary: &Summary) -> serde_json::Value {
     out
 }
 
-#[cfg(test)]
-mod report_tests {
-    #![expect(clippy::unwrap_used, reason = "tests")]
-    use super::*;
-    use crate::usage::Bucket;
-
-    #[test]
-    fn days_are_checked_and_default_to_today() {
-        let now = 1_790_000_000_000;
-        let today = crate::usage::day_of(now);
-        let w = day_window(None, None, now).unwrap();
-        assert_eq!((&w.since_day, &w.until_day), (&today, &today));
-        assert!(w.since_ms <= now && now < w.until_ms);
-        let w = day_window(Some("2026-09-01"), Some("2026-09-26"), now).unwrap();
-        assert!(w.contains(0, "2026-09-26") && !w.contains(0, "2026-09-27"));
-        for (since, until) in [
-            ("2026-02-30", "2026-03-01"),
-            ("2026-9-1", "2026-09-26"),
-            ("2026-09-26", "2026-09-01"),
-        ] {
-            assert!(day_window(Some(since), Some(until), now).is_err());
-        }
-    }
-
-    #[test]
-    fn reasoning_tokens_are_counted_once_and_costs_are_summed() {
-        let bucket = |cost: f64, unpriced: u64| Bucket {
-            totals: Totals {
-                uncached_input: 10,
-                cached_input: 5,
-                cache_creation: 2,
-                output: 7,
-                reasoning: 3,
-            },
-            cost_usd: cost,
-            unpriced_records: unpriced,
-            ..Default::default()
-        };
-        let summary = Summary {
-            buckets: vec![bucket(1.5, 0), bucket(0.25, 2)],
-            ..Default::default()
-        };
-        let tokens = summary_report(UsageReport::Tokens, &summary);
-        assert_eq!(tokens["totalTokens"], 48);
-        assert_eq!(tokens["totals"]["reasoning"], 6);
-        assert_eq!(tokens["buckets"].as_array().unwrap().len(), 2);
-        let cost = summary_report(UsageReport::Cost, &summary);
-        assert_eq!(cost["costUsd"], 1.75);
-        assert_eq!(cost["unpricedRecords"], 2);
-        assert_eq!(cost["costKind"], "api-equivalent");
-    }
-}
-
 impl Ochre {
     /// Whether `kind`'s agent is out of usage: one of its limit windows is used up and has not
     /// reset, or a thread of it stopped at a limit that still holds (T3's fallback model rule).
@@ -637,6 +584,59 @@ impl Ochre {
             settings.default_model,
             settings.default_effort,
         )
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+    use crate::usage::Bucket;
+
+    #[test]
+    fn days_are_checked_and_default_to_today() {
+        let now = 1_790_000_000_000;
+        let today = crate::usage::day_of(now);
+        let w = day_window(None, None, now).unwrap();
+        assert_eq!((&w.since_day, &w.until_day), (&today, &today));
+        assert!(w.since_ms <= now && now < w.until_ms);
+        let w = day_window(Some("2026-09-01"), Some("2026-09-26"), now).unwrap();
+        assert!(w.contains(0, "2026-09-26") && !w.contains(0, "2026-09-27"));
+        for (since, until) in [
+            ("2026-02-30", "2026-03-01"),
+            ("2026-9-1", "2026-09-26"),
+            ("2026-09-26", "2026-09-01"),
+        ] {
+            assert!(day_window(Some(since), Some(until), now).is_err());
+        }
+    }
+
+    #[test]
+    fn reasoning_tokens_are_counted_once_and_costs_are_summed() {
+        let bucket = |cost: f64, unpriced: u64| Bucket {
+            totals: Totals {
+                uncached_input: 10,
+                cached_input: 5,
+                cache_creation: 2,
+                output: 7,
+                reasoning: 3,
+            },
+            cost_usd: cost,
+            unpriced_records: unpriced,
+            ..Default::default()
+        };
+        let summary = Summary {
+            buckets: vec![bucket(1.5, 0), bucket(0.25, 2)],
+            ..Default::default()
+        };
+        let tokens = summary_report(UsageReport::Tokens, &summary);
+        assert_eq!(tokens["totalTokens"], 48);
+        assert_eq!(tokens["totals"]["reasoning"], 6);
+        assert_eq!(tokens["buckets"].as_array().unwrap().len(), 2);
+        let cost = summary_report(UsageReport::Cost, &summary);
+        assert_eq!(cost["costUsd"], 1.75);
+        assert_eq!(cost["unpricedRecords"], 2);
+        assert_eq!(cost["costKind"], "api-equivalent");
     }
 }
 
