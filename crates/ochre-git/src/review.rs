@@ -42,7 +42,13 @@ pub fn review_diff(
                 Some(commit) => tree_of(cwd, &commit)?,
                 None => empty_tree(cwd)?,
             };
-            let to = working_tree_tree(cwd, &info, &from)?;
+            // Sparse checkout leaves files out of the folder: what the branch committed there
+            // comes from HEAD.
+            let seed = match &info.head {
+                Some(head) => tree_of(cwd, head)?,
+                None => from.clone(),
+            };
+            let to = working_tree_tree(cwd, &info, &seed)?;
             Ok(ReviewDiff {
                 files: diff_trees(cwd, &from, &to, ignore_whitespace)?,
                 base: base.map(|b| b.name),

@@ -49,6 +49,8 @@ pub(crate) fn diff_trees(
         "--no-ext-diff",
         "--no-textconv",
         "--submodule=short",
+        // `ignore=all` would hide an update that is part of the commit (T3 #61245).
+        "--ignore-submodules=none",
         "--find-renames",
     ]);
     if ignore_whitespace {
@@ -111,6 +113,11 @@ pub(crate) fn diff_trees(
 
     let mut files = Vec::with_capacity(records.len());
     for ((record, (additions, deletions)), patch) in records.iter().zip(counts).zip(sections) {
+        let (additions, deletions, patch) = if !record.links && is_binary_format(&record.path) {
+            (0, 0, collapse_patch(&patch))
+        } else {
+            (additions, deletions, patch)
+        };
         files.push(FileDiff {
             path: record.path.clone(),
             status: record.status,
@@ -124,7 +131,40 @@ pub(crate) fn diff_trees(
     Ok(files)
 }
 
+/// Extensions of formats that are not text, whatever Git thinks: it calls a file binary only for
+/// a NUL in the first 8 KB (T3's `isBinaryFormat`, #53190). SVG is the image format that is text.
+const BINARY_FORMATS: &[&str] = &[
+    "pdf", "apng", "avif", "bmp", "gif", "ico", "heic", "heif", "jfif", "jpeg", "jpg", "png",
+    "tif", "tiff", "webp", "avi", "m2t", "m2ts", "m4v", "mkv", "mov", "mp4", "ogv", "webm", "mp3",
+    "wav", "ogg", "oga", "flac", "aac", "m4a", "opus", "aiff", "weba", "ttf", "otf", "woff",
+    "woff2", "zip", "jar", "tar", "gz", "tgz", "dmg", "sqlite", "sqlite3", "db", "docx", "xlsx",
+    "pptx", "odt", "ods", "odp", "epub",
+];
+
+fn is_binary_format(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| BINARY_FORMATS.iter().any(|b| ext.eq_ignore_ascii_case(b)))
+}
+
+/// A file's patch with its text hunks replaced by the line Git prints for a binary file.
+fn collapse_patch(patch: &str) -> String {
+    let Some(at) = patch.find("\n--- ") else {
+        return patch.to_owned();
+    };
+    let mut names = patch[at + 1..].lines();
+    let mut name = |mark: &str| {
+        let line = names.next()?.strip_prefix(mark)?;
+        Some(line.strip_suffix('\t').unwrap_or(line))
+    };
+    let (Some(old), Some(new)) = (name("--- "), name("+++ ")) else {
+        return patch.to_owned();
+    };
+    format!("{}\nBinary files {old} and {new} differ\n", &patch[..at])
+}
+
 struct RawRecord {
+    /// A symbolic link or submodule on every side: its content is a path or a commit id.
+    links: bool,
     status: FileStatus,
     path: String,
     previous_path: Option<String>,
@@ -178,7 +218,11 @@ fn parse_raw_records(stdout: &[u8]) -> Result<Vec<RawRecord>, CheckpointError> {
         let path = parts
             .get(path_index)
             .ok_or_else(|| bad("raw record without a path".to_owned()))?;
+        let links = segments[..2]
+            .iter()
+            .all(|mode| matches!(*mode, "120000" | "160000" | "000000"));
         records.push(RawRecord {
+            links,
             status,
             path: (*path).to_owned(),
             previous_path,

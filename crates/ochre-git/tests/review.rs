@@ -164,3 +164,130 @@ fn a_root_commit_diffs_against_the_empty_tree_and_no_base_means_head() {
         "Could not find a common commit between 'nope' and HEAD."
     );
 }
+
+/// T3 #61245.
+#[test]
+fn submodule_updates_show_whatever_the_repository_ignores() {
+    let (_sub, sub) = repo();
+    let (_dir, ws) = repo();
+    let url = sub.to_string_lossy().replace('\\', "/");
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    run_git(&ws, &[&add[..], &[&url, "mod.pdf"]].concat());
+    run_git(
+        &ws,
+        &[
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.mod.pdf.ignore",
+            "all",
+        ],
+    );
+    commit(&ws, "Add the submodule");
+    let module = ws.join("mod.pdf");
+    run_git(&module, &["config", "user.email", "ochre@example.com"]);
+    run_git(&module, &["config", "user.name", "Ochre Test"]);
+    write(&module, "base.txt", "newer\n");
+    commit(&module, "newer");
+    run_git(&ws, &["add", "-f", "mod.pdf"]);
+    run_git(&ws, &["commit", "-q", "-m", "Update"]);
+    let sha = run_git(&ws, &["rev-parse", "HEAD"]);
+    let one = review_diff(&ws, &ReviewSource::Commit { sha }, false).expect("diff");
+    assert_eq!(paths(&one.files), ["mod.pdf"]);
+    // A commit id, not a document.
+    assert!(one.files[0].patch.contains("+Subproject commit"));
+    assert_eq!((one.files[0].additions, one.files[0].deletions), (1, 1));
+}
+
+/// T3 #53190: Git calls a file binary only for a NUL in its first 8 KB.
+#[test]
+fn a_document_that_looks_like_text_has_no_line_counts() {
+    let (_dir, ws) = repo();
+    write(&ws, "doc.PDF", "%PDF-1.4\none\n");
+    write(&ws, "old.png", "an old picture\n");
+    commit(&ws, "Add");
+    write(&ws, "doc.PDF", "%PDF-1.4\ntwo\nthree\n");
+    fs::remove_file(ws.join("old.png")).expect("ok");
+    write(&ws, "icon.svg", "<svg/>\n");
+    write(&ws, "new.zip", "files\n");
+    let diff = review_diff(&ws, &ReviewSource::Uncommitted, false).expect("diff");
+    let seen: Vec<_> = diff
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.additions, f.deletions))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("doc.PDF", 0, 0),
+            ("icon.svg", 1, 0),
+            ("new.zip", 0, 0),
+            ("old.png", 0, 0)
+        ]
+    );
+    assert!(
+        diff.files[0]
+            .patch
+            .ends_with("\nBinary files a/doc.PDF and b/doc.PDF differ\n"),
+        "{}",
+        diff.files[0].patch
+    );
+    assert!(
+        diff.files[2]
+            .patch
+            .contains("Binary files /dev/null and b/new.zip differ")
+    );
+}
+
+/// T3 #49131 is its cousin: the folder has no copy of what sparse checkout leaves out, so the
+/// index says what is there.
+#[test]
+fn changes_in_a_sparse_checkout_include_commits_outside_the_cone() {
+    let (_dir, ws) = repo();
+    fs::create_dir_all(ws.join("in")).expect("ok");
+    fs::create_dir_all(ws.join("out")).expect("ok");
+    write(&ws, "in/a.txt", "one\n");
+    write(&ws, "out/b.txt", "one\n");
+    commit(&ws, "Folders");
+    run_git(&ws, &["checkout", "-q", "-b", "feature"]);
+    write(&ws, "out/b.txt", "two\n");
+    commit(&ws, "Outside");
+    run_git(&ws, &["sparse-checkout", "init", "--cone"]);
+    run_git(&ws, &["sparse-checkout", "set", "in"]);
+    assert!(!ws.join("out").exists());
+    write(&ws, "in/a.txt", "two\n");
+    let changes = review_diff(&ws, &ReviewSource::Changes { base: None }, false).expect("diff");
+    assert_eq!(paths(&changes.files), ["in/a.txt", "out/b.txt"]);
+    // An untracked file outside the cone does not stop the diff.
+    fs::create_dir_all(ws.join("out")).expect("ok");
+    write(&ws, "out/loose.txt", "x\n");
+    let changes = review_diff(&ws, &ReviewSource::Changes { base: None }, false).expect("diff");
+    assert!(paths(&changes.files).contains(&"out/b.txt"));
+}
+
+/// T3 #48809.
+#[test]
+fn a_stray_core_worktree_is_not_no_repository() {
+    let (_dir, ws) = repo();
+    let elsewhere = tempfile::TempDir::new().expect("ok");
+    let to = elsewhere.path().to_string_lossy().replace('\\', "/");
+    run_git(&ws, &["config", "core.worktree", &to]);
+    for to in [to.clone(), format!("{to}/gone")] {
+        run_git(&ws, &["config", "core.worktree", &to]);
+        let error = review_diff(&ws, &ReviewSource::Uncommitted, false).expect_err("unusable");
+        assert!(error.to_string().contains("core.worktree"), "{error}");
+    }
+    // A bare repository and a plain folder have none.
+    let bare = elsewhere.path().join("bare");
+    fs::create_dir_all(&bare).expect("ok");
+    for init in [false, true] {
+        if init {
+            run_git(&bare, &["init", "-q", "--bare"]);
+        }
+        let error = review_diff(&bare, &ReviewSource::Uncommitted, false).expect_err("none");
+        assert!(matches!(
+            error,
+            ochre_git::CheckpointError::NotARepository(_)
+        ));
+    }
+}
