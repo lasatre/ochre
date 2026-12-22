@@ -51,7 +51,18 @@ struct Record {
     is_meta: Option<bool>,
     is_compact_summary: Option<bool>,
     message: Option<Message>,
+    attachment: Option<Attachment>,
     payload: Option<Payload>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Attachment {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    prompt: Option<Content>,
+    command_mode: Option<String>,
+    is_meta: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -82,7 +93,35 @@ struct Block {
 }
 
 fn is_hidden(r: &Record) -> bool {
-    r.is_sidechain == Some(true) || r.is_meta == Some(true) || r.is_compact_summary == Some(true)
+    r.is_sidechain == Some(true)
+        || r.is_meta == Some(true)
+        || r.is_compact_summary == Some(true)
+        // Claude flags a message another agent sent mid-turn on the attachment, not the record.
+        || r.attachment.as_ref().and_then(|a| a.is_meta) == Some(true)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    User,
+    Assistant,
+}
+
+/// Who a record's text is from. Claude Code saves a prompt sent during a turn as a queued
+/// command, not as a user turn.
+fn role(r: &Record) -> Option<Role> {
+    match r.kind.as_deref()? {
+        "user" => Some(Role::User),
+        "assistant" => Some(Role::Assistant),
+        "attachment" => r
+            .attachment
+            .as_ref()
+            .filter(|a| {
+                a.kind.as_deref() == Some("queued_command")
+                    && a.command_mode.as_deref() == Some("prompt")
+            })
+            .map(|_| Role::User),
+        _ => None,
+    }
 }
 
 fn trim_blank_lines(text: &str) -> String {
@@ -118,18 +157,25 @@ fn extract_text(content: Option<&Content>) -> String {
 fn leading_blocks_end(text: &str, tags: &[&str]) -> usize {
     let mut end = 0;
     loop {
-        let rest = &text[end..];
-        let Some(tag) = tags.iter().find(|t| rest.starts_with(&format!("<{t}>"))) else {
+        let block = leading_block_end(&text[end..], tags);
+        if block == 0 {
             return end;
-        };
-        let open = tag.len() + 2;
-        let close = format!("</{tag}>");
-        let Some(at) = rest[open..].find(&close) else {
-            return end;
-        };
-        let stop = end + open + at + close.len();
+        }
+        let stop = end + block;
         end = stop + (text[stop..].len() - text[stop..].trim_start().len());
     }
+}
+
+/// Where the one `<tag>…</tag>` block at the start of `text` ends; 0 when there is none.
+fn leading_block_end(text: &str, tags: &[&str]) -> usize {
+    let Some(tag) = tags.iter().find(|t| text.starts_with(&format!("<{t}>"))) else {
+        return 0;
+    };
+    let open = tag.len() + 2;
+    let close = format!("</{tag}>");
+    text[open..]
+        .find(&close)
+        .map_or(0, |at| open + at + close.len())
 }
 
 const UI_OUTPUT_TAGS: [&str; 5] = [
@@ -234,8 +280,11 @@ fn claude_user_text(text: &str) -> (String, String) {
 }
 
 fn visible(r: &Record) -> (String, String) {
-    let text = extract_text(r.message.as_ref().and_then(|m| m.content.as_ref()));
-    if r.kind.as_deref() == Some("user") {
+    let text = extract_text(match &r.attachment {
+        Some(a) if r.kind.as_deref() == Some("attachment") => a.prompt.as_ref(),
+        _ => r.message.as_ref().and_then(|m| m.content.as_ref()),
+    });
+    if role(r) == Some(Role::User) {
         claude_user_text(&text)
     } else {
         (text.clone(), text)
@@ -269,8 +318,36 @@ fn strip_wake(text: &str) -> String {
     }
 }
 
+/// Where the request starts after what Claude recorded ahead of it: injected reminders, the IDE's
+/// open file or selection, and Claude Desktop's project. Imported messages keep these, since a
+/// user can quote one too.
+fn title_preamble_end(text: &str) -> usize {
+    let mut end = 0;
+    loop {
+        let rest = text[end..].trim_start();
+        let start = text.len() - rest.len();
+        let tags = ["system-reminder", "ide_opened_file", "ide_selection"];
+        let block = leading_block_end(rest, &tags);
+        if block > 0 {
+            end = start + block;
+            continue;
+        }
+        let project = rest.strip_prefix("<project id=\"chan_").and_then(|r| {
+            let (id, body) = r.split_once("\" type=\"project\">")?;
+            (!id.is_empty() && !id.contains(|c: char| c == '"' || c.is_whitespace()))
+                .then_some(body)
+        });
+        let Some(body) = project else {
+            return end;
+        };
+        end = body.find("</project>").map_or(text.len(), |at| {
+            text.len() - body.len() + at + "</project>".len()
+        });
+    }
+}
+
 fn derive_title(text: &str) -> Option<String> {
-    let request = strip_wake(text);
+    let request = strip_wake(&text[title_preamble_end(text)..]);
     let line = request.trim().split('\n').next().unwrap_or("");
     let mut units = 0;
     let mut cut = line.len();
@@ -339,7 +416,7 @@ impl HistoryWindow {
     fn push(&mut self, record: Record, bytes: usize) -> usize {
         let seq = self.next;
         self.next += 1;
-        if self.first_user.is_none() && record.kind.as_deref() == Some("user") {
+        if self.first_user.is_none() && role(&record) == Some(Role::User) {
             self.first_user = Some((seq, record.clone()));
         }
         self.recent.push_back((seq, record, bytes));
@@ -423,9 +500,7 @@ fn read_transcript(t: &Transcript) -> Option<Snapshot> {
                 .map(str::to_owned);
         }
         fold(&mut fields, &record);
-        let kept = !is_hidden(&record)
-            && matches!(record.kind.as_deref(), Some("user" | "assistant"))
-            && !visible(&record).0.is_empty();
+        let kept = !is_hidden(&record) && role(&record).is_some() && !visible(&record).0.is_empty();
         if kept {
             history_bytes += line.len() as u64;
             history_bytes -= window.push(record, line.len()) as u64;
@@ -497,11 +572,10 @@ fn parse_session(snapshot: &Snapshot, fallback_session: &str, mtime_ms: Millis) 
         if is_hidden(record) {
             continue;
         }
-        let assistant = match record.kind.as_deref() {
-            Some("user") => false,
-            Some("assistant") => true,
-            _ => continue,
+        let Some(role) = role(record) else {
+            continue;
         };
+        let assistant = role == Role::Assistant;
         let (text, title_text) = visible(record);
         if text.is_empty() {
             continue;
@@ -1370,5 +1444,67 @@ mod tests {
         std::fs::write(&path, "{}\n").unwrap();
         stale.size += 1;
         assert!(read_transcript(&stale).is_none());
+    }
+
+    #[test]
+    fn messages_sent_while_claude_worked_are_imported() {
+        let (f, app) = setup();
+        let queued = |prompt: Value, mode: &str, meta: bool| {
+            json!({ "type": "attachment", "timestamp": "2026-01-01T00:00:01Z", "attachment": {
+                "type": "queued_command", "prompt": prompt, "commandMode": mode, "isMeta": meta } })
+        };
+        f.transcript(
+            "a",
+            SESSION,
+            &app,
+            1.0,
+            &[
+                queued(json!("Also add a test"), "prompt", false),
+                queued(
+                    json!([{ "type": "text", "text": "And docs" }]),
+                    "prompt",
+                    false,
+                ),
+                queued(json!("from another agent"), "prompt", true),
+                queued(json!("<task-notification>x"), "task-notification", false),
+                json!({ "type": "attachment", "attachment": { "type": "todo", "content": [1] } }),
+                assistant("Done", "2026-01-01T00:00:02Z"),
+            ],
+        );
+        let outcomes = recent_threads(&f.env, &path_string(&app), &never);
+        let threads = importable(&outcomes);
+        let texts: Vec<(bool, &str)> = threads[0]
+            .messages
+            .iter()
+            .map(|m| (m.assistant, m.text.as_str()))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                (false, "hello"),
+                (false, "Also add a test"),
+                (false, "And docs"),
+                (true, "Done")
+            ]
+        );
+    }
+
+    #[test]
+    fn injected_context_does_not_name_a_session() {
+        for text in [
+            "<system-reminder>Be brief</system-reminder>\nFix it",
+            "<ide_opened_file>The user opened a.rs</ide_opened_file><ide_selection>x\ny</ide_selection>\nFix it",
+            "<project id=\"chan_1\" type=\"project\">notes</project>\n\nFix it",
+        ] {
+            assert_eq!(derive_title(text).as_deref(), Some("Fix it"), "{text}");
+        }
+        assert_eq!(
+            derive_title("Why <system-reminder>x</system-reminder>").as_deref(),
+            Some("Why <system-reminder>x</system-reminder>")
+        );
+        assert_eq!(
+            derive_title("<project id=\"chan_1\" type=\"project\">notes"),
+            None
+        );
     }
 }
