@@ -198,7 +198,9 @@ fn read_table() -> Option<Table> {
 }
 
 /// The root a process descends from, nearest first. A provider's own listeners are not servers
-/// it started, so the CLI itself has no owner. A parent that started after its child is a reused
+/// it started, so the CLI itself has no owner. Agents run each command in a process group of its
+/// own, so a process left in the CLI's group, such as an MCP server it launched, is the CLI's too
+/// (Windows has no process groups, so there it still counts as started). A parent that started after its child is a reused
 /// pid, not a parent.
 pub fn owner_of(pid: u32, table: &Table, roots: &[Root]) -> Option<Owner> {
     let by_pid: HashMap<u32, &Owner> = roots.iter().map(|r| (r.pid, &r.owner)).collect();
@@ -209,6 +211,7 @@ pub fn owner_of(pid: u32, table: &Table, roots: &[Root]) -> Option<Owner> {
         };
     }
     let mut row = table.get(&pid)?;
+    let group = row.pgid;
     let mut seen = HashSet::from([pid]);
     while seen.len() < MAX_ANCESTRY_DEPTH {
         let parent = row.ppid;
@@ -222,6 +225,10 @@ pub fn owner_of(pid: u32, table: &Table, roots: &[Root]) -> Option<Owner> {
             return None;
         }
         if let Some(owner) = by_pid.get(&parent) {
+            let own_group = group != 0 && parent_row.is_some_and(|p| p.pgid == group);
+            if matches!(owner, Owner::Agent(_)) && own_group {
+                return None;
+            }
             return Some((*owner).clone());
         }
         row = parent_row?;
@@ -1251,6 +1258,24 @@ mod tests {
         // The agent CLI's own port is not a server it started; a terminal's shell's is.
         assert_eq!(owner_of(50, &t, &r), None);
         assert_eq!(owner_of(20, &t, &r), Some(terminal("t1", "term-1")));
+    }
+
+    #[test]
+    fn a_process_left_in_the_agents_group_is_the_agents_own() {
+        // An MCP server the CLI started stays in its group; the commands it runs get their own.
+        let mut t = table();
+        t.insert(55, row(50, 50, 300, "node", "node mcp-server.js"));
+        t.insert(56, row(55, 50, 310, "node", "node worker.js"));
+        t.insert(21, row(20, 20, 300, "node", "node vite"));
+        assert_eq!(owner_of(55, &t, &roots()), None);
+        assert_eq!(owner_of(56, &t, &roots()), None);
+        assert!(owner_of(70, &t, &roots()).is_some());
+        assert!(owner_of(21, &t, &roots()).is_some(), "a terminal's");
+        // Windows has no process groups.
+        for r in t.values_mut() {
+            r.pgid = 0;
+        }
+        assert!(owner_of(55, &t, &roots()).is_some());
     }
 
     #[test]
