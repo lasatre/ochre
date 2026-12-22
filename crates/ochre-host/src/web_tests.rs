@@ -47,7 +47,11 @@ async fn served(with_web: bool) -> (Served, std::path::PathBuf) {
     write(&web, "snippets/rune-1/x.js", b"// snippet");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let app = router_with_web(ochre.clone(), "owner-token".into(), with_web.then(|| web.clone()));
+    let app = router_with_web(
+        ochre.clone(),
+        "owner-token".into(),
+        with_web.then(|| web.clone()),
+    );
     tokio::spawn(async move {
         axum::serve(
             listener,
@@ -314,7 +318,12 @@ async fn a_browser_request_from_another_site_is_refused_and_one_from_this_host_i
     let now = crate::methods::now_ms();
     let access = s.ochre.access();
     let link = access
-        .create_grant(now, &crate::Scopes::owner(), None, &[ochre_wire::Scope::Read])
+        .create_grant(
+            now,
+            &crate::Scopes::owner(),
+            None,
+            &[ochre_wire::Scope::Read],
+        )
         .unwrap();
     let paired = access.exchange(now, &link.secret, None, None).unwrap();
     let bearer = format!("Bearer {}", paired.token);

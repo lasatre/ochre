@@ -112,6 +112,28 @@ pub fn is_repo(path: &Path) -> bool {
     .unwrap_or(false)
 }
 
+/// Whether the repository at `repo` holds the commit `sha` (checked to be hexadecimal). Only looks:
+/// git fetches a commit a partial clone lacks when asked about it, with whatever transport and
+/// `core.sshCommand` the repository's own configuration names, so no transport is allowed here.
+/// (`GIT_NO_LAZY_FETCH` says the same, but only to newer versions of git.)
+pub fn has_local_commit(repo: &Path, sha: &str) -> bool {
+    let hex = (4..=64).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit());
+    let env = [
+        ("GIT_NO_LAZY_FETCH", "1".into()),
+        ("GIT_ALLOW_PROTOCOL", "none".into()),
+        ("GIT_TERMINAL_PROMPT", "0".into()),
+    ];
+    hex && repo.is_dir()
+        && git(
+            repo,
+            &crate::process::os_args(&["cat-file", "-e", &format!("{sha}^{{commit}}")]),
+            &env,
+            None,
+            true,
+        )
+        .is_ok_and(|out| out.code == 0)
+}
+
 /// Why Git has no work tree in `dir` ([is_repo] says no): there is no repository, or there is one
 /// Git cannot use there, as with a stray `core.worktree` (T3 #48809).
 pub fn no_work_tree(dir: &Path) -> CheckpointError {

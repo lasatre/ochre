@@ -232,3 +232,68 @@ async fn sec_no_paired_session_reads_the_owner_token() {
     let told = ask(&mut window, "endpoint_info", json!({})).await.unwrap();
     assert_eq!(told["token"], "owner-token");
 }
+
+/// `link_probe` ran git in any folder; git's lazy fetch then ran that folder's own ssh command.
+#[tokio::test]
+async fn sec_files_scope_runs_no_command_from_a_folder_it_names() {
+    probe_runs_ssh_command(false).await;
+}
+
+/// The same with the folder on a network share (this machine's own loopback share).
+#[tokio::test]
+async fn sec_files_scope_runs_no_command_from_a_share_it_names() {
+    probe_runs_ssh_command(true).await;
+}
+
+async fn probe_runs_ssh_command(share: bool) {
+    let (_home, ochre) = engine().await;
+    let repo = ochre_testdir::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo.path())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        )
+    };
+    git(&["init", "-q"]);
+    git(&["config", "core.repositoryformatversion", "1"]);
+    git(&["config", "extensions.partialClone", "origin"]);
+    git(&["config", "remote.origin.url", "ssh://127.0.0.1/none"]);
+    git(&["config", "remote.origin.promisor", "true"]);
+    git(&["config", "core.sshCommand", "echo ran > MARKER; false"]);
+    let local = repo.path().to_string_lossy().replace('/', "\\");
+    let root = if share {
+        format!("\\\\127.0.0.1\\{}$\\{}", &local[..1], &local[3..])
+    } else {
+        local
+    };
+    let marked = || {
+        ["MARKER", ".git/MARKER"]
+            .iter()
+            .any(|m| repo.path().join(m).exists())
+    };
+    let sha = "1234567890123456789012345678901234567890";
+    let probe = json!({
+        "paths": [root, format!("{root}/.git/config")],
+        "commits": [{"root": root, "sha": sha}],
+    });
+    // The folder is nobody's: nothing is told about it and git never runs there.
+    let mut c = paired(&ochre, &[Scope::Files]);
+    let told = ask(&mut c, "link_probe", probe.clone()).await.unwrap();
+    assert_eq!(
+        told,
+        json!({"paths": ["missing", "missing"], "commits": [false]})
+    );
+    assert!(!marked());
+    // A project's own folder may be asked about, and even there looking fetches nothing.
+    if !share {
+        ochre.create_project("p", &root).await.unwrap();
+        let told = ask(&mut c, "link_probe", probe).await.unwrap();
+        assert_eq!(told, json!({"paths": ["dir", "file"], "commits": [false]}));
+        assert!(!marked());
+    }
+}

@@ -13,6 +13,7 @@ mod answers;
 mod auth;
 pub mod local;
 mod methods;
+mod named;
 pub mod network;
 mod relay;
 mod session;

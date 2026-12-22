@@ -2160,33 +2160,36 @@ mod handlers {
     }
 
     pub async fn link_probe(
-        _: &Ctx,
+        ctx: &Ctx,
         p: ochre_wire::host_files::LinkProbeParams,
     ) -> Result<ochre_wire::host_files::LinkProbed, WireError> {
         use ochre_wire::host_files::PathKind;
+        let known = crate::named::Known::to(ctx);
         tokio::task::spawn_blocking(move || {
             let paths = p
                 .paths
                 .iter()
-                .map(|path| match std::fs::metadata(path) {
-                    Ok(m) if m.is_dir() => PathKind::Dir,
-                    Ok(_) => PathKind::File,
-                    Err(_) => PathKind::Missing,
+                .map(|path| {
+                    // Asked first: only looking at a share already signs in to its server.
+                    if !known.holds(path) {
+                        return PathKind::Missing;
+                    }
+                    match std::fs::metadata(path) {
+                        Ok(m) if m.is_dir() => PathKind::Dir,
+                        Ok(_) => PathKind::File,
+                        Err(_) => PathKind::Missing,
+                    }
                 })
                 .collect();
             let commits = p
                 .commits
                 .iter()
                 .map(|probe| {
-                    let sha_ok = (4..=64).contains(&probe.sha.len())
-                        && probe.sha.bytes().all(|b| b.is_ascii_hexdigit());
-                    sha_ok
-                        && std::path::Path::new(&probe.root).is_dir()
-                        && std::process::Command::new("git")
-                            .args(["cat-file", "-e", &format!("{}^{{commit}}", probe.sha)])
-                            .current_dir(&probe.root)
-                            .output()
-                            .is_ok_and(|o| o.status.success())
+                    known.is_folder(&probe.root)
+                        && ochre_engine::git::has_local_commit(
+                            std::path::Path::new(&probe.root),
+                            &probe.sha,
+                        )
                 })
                 .collect();
             ochre_wire::host_files::LinkProbed { paths, commits }

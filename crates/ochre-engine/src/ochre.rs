@@ -5145,6 +5145,24 @@ impl Ochre {
         .map(std::path::PathBuf::from)
     }
 
+    /// The folders Ochre works in: each project's and those it tracks, each thread's worktree and
+    /// the repositories laid out beside it. Read from the state alone; nothing touches the disk.
+    pub fn known_folders(&self) -> Vec<String> {
+        self.read(|s| {
+            let projects = s.projects.values().flat_map(|p| {
+                std::iter::once(&p.root).chain(p.tracked_folders.iter().map(|f| &f.path))
+            });
+            let worktrees = s.threads.values().filter_map(|t| t.worktree.as_ref());
+            let threads = worktrees.flat_map(|w| {
+                let laid_out = w.task_folder.iter().flat_map(|f| {
+                    std::iter::once(&f.root).chain(f.repositories.iter().map(|r| &r.worktree_path))
+                });
+                std::iter::once(&w.path).chain(laid_out)
+            });
+            projects.chain(threads).cloned().collect()
+        })
+    }
+
     /// T3's `projects.searchEntries`: workspace files and folders matching `query`, best first.
     pub fn search_files(
         &self,
