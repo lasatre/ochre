@@ -151,3 +151,40 @@ impl Env {
         .await
     }
 }
+
+/// A resumed conversation waits for its MCP servers, whoever starts the process; the user's own
+/// value stays.
+#[tokio::test]
+async fn a_resumed_conversation_waits_for_its_mcp_servers() {
+    let e = env().await;
+    let log = e.log_to("OCHRE_FAKE_CLAUDE_ENV_LOG");
+    let args = e.log_args();
+    let thread = e.launch("hello").await;
+    // The session's own restart, then a new session.
+    e.send(&thread, "die").await;
+    e.send(&thread, "again").await;
+    e.ochre.disconnect_session(&thread).await.unwrap();
+    e.send(&thread, "again").await;
+    e.claude(|c| {
+        c.env
+            .insert("MCP_CONNECTION_NONBLOCKING".into(), "1".into());
+    });
+    e.ochre.disconnect_session(&thread).await.unwrap();
+    e.send(&thread, "again").await;
+    let resumed: Vec<bool> = logged(&args)
+        .iter()
+        .map(|a| value_of(a, "--resume").is_some())
+        .collect();
+    assert_eq!(resumed, [false, true, true, true]);
+    let waits: Vec<Option<String>> = lines(&log)
+        .iter()
+        .map(|env| {
+            env["MCP_CONNECTION_NONBLOCKING"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect();
+    // The first one's is what this process was started with, if anything.
+    let resumed: Vec<_> = waits[1..].iter().map(Option::as_deref).collect();
+    assert_eq!(resumed, [Some("0"), Some("0"), Some("1")]);
+}

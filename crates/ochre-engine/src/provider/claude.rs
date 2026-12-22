@@ -1873,6 +1873,10 @@ fn chrome_default(config: &SessionConfig) -> bool {
     )
 }
 
+fn has_env(config: &SessionConfig, name: &str) -> bool {
+    config.env.iter().any(|(k, _)| k == name) || std::env::var_os(name).is_some()
+}
+
 fn start(config: &SessionConfig) -> std::io::Result<Proc> {
     if let (Some(id), Some(dir)) = (&config.resume, claude_config_dir(config)) {
         match carry_transcript(&dir, &config.cwd, id) {
@@ -1892,6 +1896,11 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
         .kill_on_drop(true);
     if chrome_default(config) {
         cmd.env(super::claude_chrome::ENV_NAME, "1");
+    }
+    // As T3: the first request of a resumed session otherwise goes out before its MCP servers
+    // connect, and Claude Code tells the agent they disconnected.
+    if config.resume.is_some() && !has_env(config, "MCP_CONNECTION_NONBLOCKING") {
+        cmd.env("MCP_CONNECTION_NONBLOCKING", "0");
     }
     #[cfg(windows)]
     {

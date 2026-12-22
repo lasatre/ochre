@@ -1077,7 +1077,10 @@ fn main() {
         .iter()
         .filter_map(|name| Some(((*name).to_owned(), std::env::var(name).ok()?)))
         .collect();
-    log_line("OCHRE_FAKE_CLAUDE_ENV_LOG", &json!(env));
+    // Not the slash command probe's.
+    if std::env::args().any(|a| a == "--replay-user-messages") {
+        log_line("OCHRE_FAKE_CLAUDE_ENV_LOG", &json!(env));
+    }
     if let (Ok(how), Some(id)) = (std::env::var("OCHRE_FAKE_CLAUDE_LOST"), arg("--resume")) {
         let message = format!("No conversation found with session ID: {id}");
         if how == "result" {
