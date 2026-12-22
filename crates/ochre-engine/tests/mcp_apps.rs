@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const WAIT: Duration = Duration::from_secs(30);
+const WAIT: Duration = Duration::from_secs(60);
 
 struct Env {
     ochre: Ochre,
@@ -120,14 +120,19 @@ impl Env {
             })
             .await
             .unwrap();
-        self.ochre.wait(&thread, WAIT).await.unwrap();
+        self.idle(&thread).await;
         thread
     }
 
     async fn say(&self, thread: &ThreadId, prompt: &str) -> String {
         self.ochre.send(thread, prompt).await.unwrap();
-        self.ochre.wait(thread, WAIT).await.unwrap();
+        self.idle(thread).await;
         self.last_text(thread)
+    }
+
+    async fn idle(&self, thread: &ThreadId) {
+        let activity = self.ochre.wait(thread, WAIT).await.unwrap();
+        assert_ne!(activity, ThreadActivity::Running, "the turn never ended");
     }
 
     fn last_text(&self, thread: &ThreadId) -> String {
@@ -155,6 +160,21 @@ impl Env {
             .unwrap_or_else(|| panic!("no tool call {name}"))
     }
 
+    /// The thread's weather call once its app has joined the row, which may be after the turn.
+    async fn app(&self, thread: &ThreadId) -> Item {
+        let mut updates = self.ochre.subscribe();
+        let app = tokio::time::timeout(WAIT, async {
+            loop {
+                let item = self.tool(thread, "mcp__weather__get_weather");
+                if self.ochre.mcp_app_call(&item.id).is_some() {
+                    return item;
+                }
+                let _ = updates.recv().await;
+            }
+        });
+        app.await.expect("the call has an app")
+    }
+
     /// What the fake Claude was asked to read and call.
     fn calls(&self) -> Vec<Value> {
         let log = format!("{}.calls.jsonl", self.scenario.display());
@@ -170,7 +190,7 @@ impl Env {
 async fn a_tool_call_that_names_an_app_carries_its_stored_document() {
     let e = env(scenario(None, json!([]))).await;
     let thread = e.launch("mcp-app:weather/get_weather").await;
-    let item = e.tool(&thread, "mcp__weather__get_weather");
+    let item = e.app(&thread).await;
     let call = e.ochre.mcp_app_call(&item.id).expect("an app");
     assert_eq!(call.reference.server, "weather");
     assert_eq!(call.reference.tool, "get_weather");
@@ -211,7 +231,7 @@ async fn a_claude_code_without_the_capabilities_shows_a_plain_row() {
 async fn an_app_calls_its_servers_tools_through_the_running_session() {
     let e = env(scenario(None, json!([]))).await;
     let thread = e.launch("mcp-app:weather/get_weather").await;
-    let item = e.tool(&thread, "mcp__weather__get_weather").id;
+    let item = e.app(&thread).await.id;
 
     let info = e
         .ochre
@@ -272,7 +292,7 @@ async fn a_deny_rule_that_may_cover_mcp_tools_stops_an_apps_call() {
     let rules = json!([{"behavior": "deny", "rule": "mcp__weather__poll"}]);
     let e = env(scenario(None, rules)).await;
     let thread = e.launch("mcp-app:weather/get_weather").await;
-    let item = e.tool(&thread, "mcp__weather__get_weather").id;
+    let item = e.app(&thread).await.id;
     let refused = e
         .ochre
         .mcp_app_call_tool(&thread, &item, "poll", &serde_json::Map::new())
@@ -289,7 +309,7 @@ async fn a_deny_rule_that_may_cover_mcp_tools_stops_an_apps_call() {
 async fn what_an_app_tells_the_agent_rides_in_front_of_the_next_message_once() {
     let e = env(scenario(None, json!([]))).await;
     let thread = e.launch("mcp-app:weather/get_weather").await;
-    let item = e.tool(&thread, "mcp__weather__get_weather").id;
+    let item = e.app(&thread).await.id;
 
     let text = json!({"type": "text", "text": "Oslo is 3 degrees"});
     e.ochre
@@ -342,7 +362,7 @@ async fn what_an_app_tells_the_agent_rides_in_front_of_the_next_message_once() {
 async fn deleting_the_thread_removes_its_apps_documents_and_notes() {
     let e = env(scenario(None, json!([]))).await;
     let thread = e.launch("mcp-app:weather/get_weather").await;
-    let item = e.tool(&thread, "mcp__weather__get_weather").id;
+    let item = e.app(&thread).await.id;
     let call = e.ochre.mcp_app_call(&item).unwrap();
     let file = e.ochre.mcp_app_file(&call.reference.attachment_id).unwrap();
     e.ochre
@@ -381,6 +401,7 @@ use tokio::sync::broadcast;
 struct FakePage {
     events: broadcast::Sender<CdpEvent>,
     posted: Mutex<Vec<Value>>,
+    news: tokio::sync::Notify,
 }
 
 impl FakePage {
@@ -392,18 +413,23 @@ impl FakePage {
     }
 
     async fn posted_where(&self, matches: impl Fn(&Value) -> bool) -> Value {
-        for _ in 0..200 {
-            if let Some(found) = self
-                .posted
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|m| matches(m))
-                .cloned()
-            {
-                return found;
+        let found = tokio::time::timeout(WAIT, async {
+            loop {
+                let found = self
+                    .posted
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|m| matches(m))
+                    .cloned();
+                match found {
+                    Some(found) => return found,
+                    None => self.news.notified().await,
+                }
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+        });
+        if let Ok(found) = found.await {
+            return found;
         }
         panic!(
             "nothing matching was posted: {:?}",
@@ -427,6 +453,7 @@ impl PageLink for FakePage {
                 .lock()
                 .unwrap()
                 .push(serde_json::from_str(json).unwrap());
+            self.news.notify_one();
         }
         let answer = match method {
             "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "main"}}}),
@@ -514,12 +541,13 @@ fn rpc(id: &str, method: &str, params: Value) -> Value {
 async fn an_app_in_a_page_gets_its_host_and_its_calls_run_through_the_session() {
     let e = env(scenario(None, json!([]))).await;
     let thread = e.launch("mcp-app:weather/get_weather").await;
-    let item = e.tool(&thread, "mcp__weather__get_weather").id;
+    let item = e.app(&thread).await.id;
     let call = e.ochre.mcp_app_call(&item).unwrap();
 
     let page = Arc::new(FakePage {
         events: broadcast::channel(64).0,
         posted: Mutex::default(),
+        news: Default::default(),
     });
     let capturer = Arc::new(Capturer::open(page.clone()).await.unwrap());
     let messages = capturer.install_app_bridge().await.unwrap();
@@ -681,10 +709,7 @@ async fn an_app_in_a_page_gets_its_host_and_its_calls_run_through_the_session() 
         .posted_where(|m| m["method"] == "ui/resource-teardown")
         .await;
     page.app_posts(json!({"jsonrpc": "2.0", "id": teardown["id"], "result": {}}));
-    tokio::time::timeout(Duration::from_secs(5), driver)
-        .await
-        .unwrap()
-        .unwrap();
+    tokio::time::timeout(WAIT, driver).await.unwrap().unwrap();
 }
 
 // ---- the timeline's picture ---------------------------------------------------------------------
@@ -778,7 +803,7 @@ impl HtmlHost for Window {
 async fn a_picture_of_an_app_is_taken_after_it_has_its_result_and_its_height() {
     let e = env(scenario(None, json!([]))).await;
     let thread = e.launch("mcp-app:weather/get_weather").await;
-    let item = e.tool(&thread, "mcp__weather__get_weather").id;
+    let item = e.app(&thread).await.id;
     let window = Arc::new(Window {
         page: Arc::new(PlayingPage {
             events: broadcast::channel(64).0,

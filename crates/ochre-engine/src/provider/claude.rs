@@ -7,6 +7,7 @@ use ochre_core::*;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
@@ -2073,8 +2074,19 @@ async fn run(
     // The app notes the agent has seen, and the ones this turn sent (seen once it completes).
     let mut delivered: HashMap<String, u64> = HashMap::new();
     let mut offered: Option<HashMap<String, u64>> = None;
+    // Tool rows whose app is still being read. A turn does not end without them: they show what
+    // the tool said, and the app joins its row when it has come.
+    let capturing: Arc<Mutex<HashMap<ItemId, Item>>> = Arc::default();
+    let settle_rows = || {
+        // Sent under the lock, or an app that comes now would be followed by its plain row.
+        let mut rows = capturing.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, item) in rows.drain() {
+            send(SessionOutput::Item(item));
+        }
+    };
     let fail_all =
         |queue: &mut VecDeque<(TurnId, String)>, tr: &mut Translator, message: String| {
+            settle_rows();
             let current = tr.current_turn().cloned();
             let unread = tr.take_unread();
             if let Some(turn_id) = current.clone()
@@ -2309,6 +2321,8 @@ async fn run(
                             }
                             Action::CaptureApp { item, result } => {
                                 let (own, out, attachments) = (own.clone(), out.clone(), config.attachments.clone());
+                                let rows = capturing.clone();
+                                rows.lock().unwrap_or_else(|e| e.into_inner()).insert(item.id.clone(), item.clone());
                                 tokio::spawn(async move {
                                     let thread = item.thread_id.clone();
                                     let captured = match own.upgrade() {
@@ -2317,10 +2331,16 @@ async fn run(
                                         }
                                         None => None,
                                     };
-                                    let _ = out.send((thread, SessionOutput::Item(captured.unwrap_or(item))));
+                                    let mut rows = rows.lock().unwrap_or_else(|e| e.into_inner());
+                                    // The turn is over and its row is shown: only the app is news.
+                                    let waited = rows.remove(&item.id);
+                                    if let Some(row) = captured.or(waited) {
+                                        let _ = out.send((thread, SessionOutput::Item(row)));
+                                    }
                                 });
                             }
                             Action::Out(SessionOutput::TurnFinished { turn_id, status }) => {
+                                settle_rows();
                                 if matches!(status, TurnStatus::Completed) {
                                     if let Some(sent) = offered.take() {
                                         delivered = sent;
@@ -2331,12 +2351,11 @@ async fn run(
                                 // A fork that finds nothing to branch has a fallback of its own.
                                 if std::mem::take(&mut tr.missing) && !config.fork {
                                     let message = CONVERSATION_GONE.into();
+                                    send(SessionOutput::ResetSession);
                                     send(SessionOutput::TurnFinished {
                                         turn_id: turn_id.clone(),
                                         status: TurnStatus::Failed { message },
                                     });
-                                    // At once: a message sent now must find the new session.
-                                    send(SessionOutput::ResetSession);
                                     forget_conversation(&mut config);
                                     snapshot_after(&config, turn_id, &send).await;
                                 } else {
@@ -2427,6 +2446,7 @@ async fn run(
                         message.push('\n');
                         message.push_str(&tail);
                     }
+                    settle_rows();
                     if let Some(turn_id) = tr.current_turn().cloned() {
                         let missing = !config.fork && tail.contains(CONVERSATION_NOT_FOUND);
                         if missing {
@@ -2441,14 +2461,14 @@ async fn run(
                                 ended: Some(status.clone()),
                             });
                         }
-                        send(SessionOutput::TurnFinished {
-                            turn_id: turn_id.clone(),
-                            status,
-                        });
                         if missing {
                             forget_conversation(&mut config);
                             send(SessionOutput::ResetSession);
                         }
+                        send(SessionOutput::TurnFinished {
+                            turn_id: turn_id.clone(),
+                            status,
+                        });
                         snapshot_after(&config, turn_id, &send).await;
                     }
                     tr.process_gone();
