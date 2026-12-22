@@ -16,7 +16,9 @@ async function main() {
             return;
         }
     }
-    const session = await fetch('/api/auth/session', { credentials: 'same-origin' });
+    // The cookie counts only with the key /pair left for this origin's pages.
+    const key = localStorage.getItem('ochre-page') ?? '';
+    const session = await fetch('/api/auth/session', { credentials: 'same-origin', headers: { 'x-ochre-page': key } });
     if (session.status === 401) {
         say('Pair this browser: create a pairing link in Ochre (Settings > Authorized clients) and open it here.');
         return;

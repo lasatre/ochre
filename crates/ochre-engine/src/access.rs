@@ -55,6 +55,11 @@ struct GrantRecord {
 struct SessionRecord {
     id: String,
     token_hash: String,
+    /// The browser's pair: its cookie, and the key its page sends beside it.
+    #[serde(default)]
+    cookie_hash: Option<String>,
+    #[serde(default)]
+    page_key_hash: Option<String>,
     label: Option<String>,
     scopes: Vec<Scope>,
     created_at: Millis,
@@ -315,9 +320,12 @@ impl Access {
             ));
         }
         let token = random("ochs_", 32);
+        let (cookie, page_key) = (random("ochc_", 32), random("ochp_", 24));
         let session = SessionRecord {
             id: random("s_", 9),
             token_hash: hash(&token),
+            cookie_hash: Some(hash(&cookie)),
+            page_key_hash: Some(hash(&page_key)),
             label: clean_label(label).or_else(|| grant.label.clone()),
             scopes: scopes.iter().collect(),
             created_at: now,
@@ -330,6 +338,8 @@ impl Access {
         let paired = PairedSession {
             session: session_info(&session),
             token,
+            page_key,
+            cookie,
         };
         data.sessions.push(session);
         // A link whose use is not on record would work again after a restart.
@@ -349,8 +359,27 @@ impl Access {
     /// 30 days, is none.
     pub fn authenticate(&self, now: Millis, token: &str) -> Option<SessionInfo> {
         let wanted = hash(token);
+        self.found(now, |s| s.token_hash == wanted)
+    }
+
+    /// The same for a browser, by its cookie and the key its page holds. A browser sends a cookie
+    /// to every port of the host it came from, so another server there sees it; the key stays
+    /// with this origin's pages, and neither is any use alone.
+    pub fn authenticate_page(
+        &self,
+        now: Millis,
+        cookie: &str,
+        page_key: &str,
+    ) -> Option<SessionInfo> {
+        let (cookie, key) = (hash(cookie), hash(page_key));
+        self.found(now, |s| {
+            s.cookie_hash.as_deref() == Some(&cookie) && s.page_key_hash.as_deref() == Some(&key)
+        })
+    }
+
+    fn found(&self, now: Millis, is: impl Fn(&SessionRecord) -> bool) -> Option<SessionInfo> {
         let mut data = self.lock();
-        let session = data.sessions.iter_mut().find(|s| s.token_hash == wanted)?;
+        let session = data.sessions.iter_mut().find(|s| is(s))?;
         if session.revoked_at.is_some() || now - session.last_seen >= SESSION_IDLE_MS {
             return None;
         }
@@ -617,6 +646,31 @@ mod tests {
             Err(AccessError::NotFound)
         );
         assert!(a.list(12).sessions.is_empty());
+    }
+
+    #[test]
+    fn a_browser_needs_its_cookie_and_its_pages_key() {
+        let (_d, a) = access();
+        let pair = || {
+            let g = link(&a, 0, &[Scope::Read]);
+            a.exchange(1, &g.secret, None, None).unwrap()
+        };
+        let (one, two) = (pair(), pair());
+        assert!(a.authenticate_page(2, &one.cookie, &one.page_key).is_some());
+        for (cookie, key) in [
+            (&one.cookie, &two.page_key),
+            (&one.cookie, &String::new()),
+            (&one.token, &one.page_key),
+            (&one.page_key, &one.cookie),
+        ] {
+            assert!(a.authenticate_page(2, cookie, key).is_none());
+        }
+        assert!(
+            a.authenticate(2, &one.cookie).is_none(),
+            "no bearer token either"
+        );
+        a.revoke_session(3, &one.session.id).unwrap();
+        assert!(a.authenticate_page(4, &one.cookie, &one.page_key).is_none());
     }
 
     #[test]

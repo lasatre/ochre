@@ -131,7 +131,7 @@ async fn a_link_pairs_into_a_cookie_and_a_bearer_session_that_can_mint_tickets()
     assert_eq!(r.status, 200);
     let cookie = r.set_cookie.unwrap();
     assert!(
-        cookie.starts_with("ochre_session=ochs_")
+        cookie.starts_with("ochre_session=ochc_")
             && cookie.contains("HttpOnly")
             && cookie.contains("SameSite=Strict"),
         "{cookie}"
@@ -156,12 +156,27 @@ async fn a_link_pairs_into_a_cookie_and_a_bearer_session_that_can_mint_tickets()
     )
     .await;
     assert_eq!((me.status, me.body["owner"].clone()), (200, json!(false)));
-    let by_cookie = format!("ochre_session={}", token.as_str().unwrap());
+    let by_cookie = cookie.split(';').next().unwrap().to_owned();
+    assert!(
+        !r.body
+            .to_string()
+            .contains(&by_cookie["ochre_session=".len()..]),
+        "scripts never see the cookie"
+    );
+    let page = ("x-ochre-page", r.body["page_key"].as_str().unwrap());
+    // Another server on this host is sent the cookie too; it opens nothing by itself.
+    for wrong in [None, Some(("x-ochre-page", "ochp_guess"))] {
+        let headers: Vec<_> = [("cookie", &*by_cookie)].into_iter().chain(wrong).collect();
+        let me = http(s.port, "GET", "/api/auth/session", &headers, None).await;
+        assert_eq!(me.status, 401);
+        let t = http(s.port, "POST", "/api/ws-ticket", &headers, None).await;
+        assert_eq!(t.status, 401);
+    }
     let me = http(
         s.port,
         "GET",
         "/api/auth/session",
-        &[("cookie", &by_cookie)],
+        &[("cookie", &by_cookie), page],
         None,
     )
     .await;
@@ -170,7 +185,7 @@ async fn a_link_pairs_into_a_cookie_and_a_bearer_session_that_can_mint_tickets()
         s.port,
         "POST",
         "/api/ws-ticket",
-        &[("cookie", &by_cookie)],
+        &[("cookie", &by_cookie), page],
         None,
     )
     .await;

@@ -25,6 +25,8 @@
     const r = await fetch("/api/auth/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ secret }) });
     const body = await r.json();
     if (!r.ok) { out.textContent = body.message || "Pairing failed."; return; }
+    // Beside the cookie, which every port of this host is sent, the app shows this key.
+    localStorage.setItem("ochre-page", body.page_key);
     // With the browser client served, go straight to it; otherwise say what happened.
     const client = await fetch("/app/loader.js", { method: "HEAD" }).then((c) => c.ok, () => false);
     if (client) { location.replace("/"); return; }

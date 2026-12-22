@@ -20,6 +20,15 @@ pub(crate) struct Principal {
     pub session_id: Option<String>,
 }
 
+impl Principal {
+    fn of(session: ochre_wire::SessionInfo) -> Self {
+        Self {
+            scopes: Scopes::only(session.scopes).without_owner(),
+            session_id: Some(session.id),
+        }
+    }
+}
+
 /// Equal strings, in time that does not depend on where they differ.
 fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
@@ -51,20 +60,21 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
 
 impl Host {
     /// The owner's token (only on the owner's own port, straight from this machine), a paired
-    /// session's bearer token, or its cookie.
+    /// session's bearer token, or a browser's cookie with its page's key.
     pub(crate) fn principal(&self, headers: &HeaderMap) -> Option<Principal> {
-        let token = bearer(headers).or_else(|| cookie(headers))?;
+        let access = self.ochre.access();
+        let Some(token) = bearer(headers) else {
+            let key = headers.get(ochre_wire::PAGE_KEY_HEADER)?.to_str().ok()?;
+            let session = access.authenticate_page(now_ms(), cookie(headers)?, key)?;
+            return Some(Principal::of(session));
+        };
         if self.owner_token.as_deref().is_some_and(|t| same(token, t)) && direct(headers) {
             return Some(Principal {
                 scopes: Scopes::owner(),
                 session_id: None,
             });
         }
-        let session = self.ochre.access().authenticate(now_ms(), token)?;
-        Some(Principal {
-            scopes: Scopes::only(session.scopes).without_owner(),
-            session_id: Some(session.id),
-        })
+        Some(Principal::of(access.authenticate(now_ms(), token)?))
     }
 }
 
@@ -192,7 +202,7 @@ async fn pair(
     let secure = forwarded.is_some_and(|p| p.eq_ignore_ascii_case("https"));
     let cookie = format!(
         "{COOKIE}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
-        paired.token,
+        paired.cookie,
         SESSION_IDLE_MS / 1000,
         if secure { "; Secure" } else { "" }
     );

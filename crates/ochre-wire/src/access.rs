@@ -51,9 +51,20 @@ pub struct AccessList {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedSession {
     pub session: SessionInfo,
-    /// The bearer token; browsers also get it as an HttpOnly cookie.
+    /// The bearer token, for a client that is not a browser.
     pub token: String,
+    /// What a browser's page keeps (`localStorage`, so for its own origin alone) and sends as
+    /// [`PAGE_KEY_HEADER`] beside the cookie; the cookie alone opens nothing.
+    #[serde(default)]
+    pub page_key: String,
+    /// The browser's HttpOnly cookie: only ever in `Set-Cookie`, never in the answer's body.
+    #[serde(skip)]
+    pub cookie: String,
 }
+
+pub const PAGE_KEY_HEADER: &str = "x-ochre-page";
+/// The `localStorage` entry `pair.js` writes, and `loader.js` and the app read.
+pub const PAGE_KEY_ENTRY: &str = "ochre-page";
 
 /// Where a pairing link points: the secret rides in the fragment, which browsers never send to a
 /// server and proxies and access logs never see.
