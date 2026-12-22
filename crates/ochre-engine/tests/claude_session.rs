@@ -210,3 +210,36 @@ async fn a_steer_claude_never_read_does_not_outlive_its_process() {
     e.send(&thread, "after").await;
     assert_eq!(e.last_text(&thread), "echo: after [resume-at=none]");
 }
+
+#[tokio::test]
+async fn a_thread_whose_conversation_is_gone_goes_on_with_its_history() {
+    for how in ["result", "stderr"] {
+        let e = env().await;
+        let thread = e.launch("fix the parser").await;
+        let session = e.thread(&thread).provider_session_id;
+        assert!(session.is_some());
+        e.claude(|c| {
+            c.env.insert("OCHRE_FAKE_CLAUDE_LOST".into(), how.into());
+        });
+        // A new process has to resume the conversation.
+        e.ochre
+            .set_thread_settings(&thread, None, Default::default(), PermissionMode::Plan)
+            .await
+            .unwrap();
+        e.send(&thread, "again").await;
+        let failed = e.turns(&thread).pop().unwrap().status;
+        assert!(
+            matches!(&failed, TurnStatus::Failed { message }
+                if message.starts_with("Claude Code no longer has this conversation.")),
+            "{how}: {failed:?}"
+        );
+        e.send(&thread, "again").await;
+        let said = e.last_text(&thread);
+        assert!(said.contains("fix the parser"), "{how}: {said}");
+        assert!(said.contains("User message:\nagain"), "{how}: {said}");
+        assert_ne!(e.thread(&thread).provider_session_id, session);
+        // The new conversation is resumed as usual.
+        e.send(&thread, "once more").await;
+        assert_eq!(e.last_text(&thread), "echo: once more [resume-at=none]");
+    }
+}

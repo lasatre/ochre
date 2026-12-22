@@ -184,6 +184,8 @@ pub struct Translator {
     held_result: Option<String>,
     /// Subagents' own open tool calls: call id to (item, parent tool use id, name, input, time).
     subagent_tools: HashMap<String, (ItemId, String, String, Value, Millis)>,
+    /// Claude Code said the conversation to resume is gone.
+    missing: bool,
     /// What the session's `init` said Claude Code can do (`capabilities`).
     capabilities: std::collections::HashSet<String>,
     /// Whether the turn running is a restart or limit continuation, whose prediction would refer
@@ -201,6 +203,11 @@ pub struct Translator {
 // T3 reads `/goal` from the transcript: the CLI answers it with replies of its own, and its Stop
 // hook reports an unmet check back to the model.
 const GOAL_SET_PREFIX: &str = "Goal set: ";
+
+/// Claude Code's answer to a `--resume` whose conversation is gone, as a `result` error and on
+/// stderr.
+const CONVERSATION_NOT_FOUND: &str = "No conversation found with session ID";
+const CONVERSATION_GONE: &str = "Claude Code no longer has this conversation. Send your message again to continue in a new session with this thread's history.";
 
 /// The text of a message's content, blocks joined.
 fn message_text(content: &Value) -> String {
@@ -401,6 +408,7 @@ impl Translator {
             awaited: Default::default(),
             held_result: None,
             subagent_tools: HashMap::new(),
+            missing: false,
             capabilities: Default::default(),
             continuation: false,
             settled: None,
@@ -657,6 +665,19 @@ impl Translator {
                 }
             }
             _ => {}
+        }
+        if v["type"] == "result"
+            && v["errors"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|e| e.starts_with(CONVERSATION_NOT_FOUND))
+        {
+            self.missing = true;
+            // Nothing read them, and nothing will.
+            self.steers.clear();
+            self.awaited.clear();
         }
         self.track_goal(&v, &mut out);
         let Some(turn_id) = self.turn.clone() else {
@@ -1637,6 +1658,13 @@ fn hang_up(p: &mut Proc) {
     let _ = p.child.start_kill();
 }
 
+/// The next process starts a new conversation. The engine hands it the thread's history.
+fn forget_conversation(config: &mut SessionConfig) {
+    config.resume = None;
+    config.resume_at = None;
+    config.fork = false;
+}
+
 /// Skills for `$skill` rewriting: the session's own once known, else the engine's catalog.
 fn skills_now(tr: &Translator, config: &SessionConfig) -> Vec<String> {
     if tr.skills.is_empty() {
@@ -1661,11 +1689,19 @@ async fn end_turn(
     status: TurnStatus,
     send: &(dyn Fn(SessionOutput) + Sync),
 ) {
-    let thread_id = &config.thread_id;
     send(SessionOutput::TurnFinished {
         turn_id: turn_id.clone(),
         status,
     });
+    snapshot_after(config, turn_id, send).await;
+}
+
+async fn snapshot_after(
+    config: &SessionConfig,
+    turn_id: TurnId,
+    send: &(dyn Fn(SessionOutput) + Sync),
+) {
+    let thread_id = &config.thread_id;
     if let Some(checkpoint) = config
         .checkpoint(thread_id, &turn_id, CheckpointPhase::After)
         .await
@@ -1800,15 +1836,13 @@ async fn run(
                 )
                 .await
                 {
-                    fail_all(
-                        &mut queue,
-                        &mut tr,
-                        format!("Claude Code closed its input: {e}"),
-                    );
-                    proc = None;
-                    continue;
+                    // It ended before it read the message. What it said last tells why, and
+                    // fails the turn once its output ends.
+                    tracing::debug!(error = %e, "claude closed its input");
+                    hang_up(p);
+                } else {
+                    send(SessionOutput::TurnStarted(turn_id));
                 }
-                send(SessionOutput::TurnStarted(turn_id));
             }
         }
 
@@ -1928,7 +1962,20 @@ async fn run(
                                 } else {
                                     offered = None;
                                 }
-                                end_turn(&config, turn_id, status, &send).await;
+                                // A fork that finds nothing to branch has a fallback of its own.
+                                if std::mem::take(&mut tr.missing) && !config.fork {
+                                    let message = CONVERSATION_GONE.into();
+                                    send(SessionOutput::TurnFinished {
+                                        turn_id: turn_id.clone(),
+                                        status: TurnStatus::Failed { message },
+                                    });
+                                    // At once: a message sent now must find the new session.
+                                    send(SessionOutput::ResetSession);
+                                    forget_conversation(&mut config);
+                                    snapshot_after(&config, turn_id, &send).await;
+                                } else {
+                                    end_turn(&config, turn_id, status, &send).await;
+                                }
                             }
                             Action::Out(SessionOutput::SessionId(id)) => {
                                 // A process started later in this session goes on with this
@@ -1965,7 +2012,15 @@ async fn run(
                         message.push_str(&tail);
                     }
                     if let Some(turn_id) = tr.current_turn().cloned() {
+                        let missing = !config.fork && tail.contains(CONVERSATION_NOT_FOUND);
+                        if missing {
+                            message = CONVERSATION_GONE.into();
+                        }
                         send(SessionOutput::TurnFinished { turn_id, status: TurnStatus::Failed { message } });
+                        if missing {
+                            forget_conversation(&mut config);
+                            send(SessionOutput::ResetSession);
+                        }
                     }
                     tr.process_gone();
                 }
