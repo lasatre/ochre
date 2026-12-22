@@ -71,6 +71,8 @@ pub fn parse(text: &str) -> ProjectFile {
 
 /// Drops `//` and `/* */` comments and commas before `}` or `]`, outside strings.
 pub(crate) fn strip_lenient(text: &str) -> String {
+    // Windows editors put a byte order mark first.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -202,5 +204,12 @@ mod tests {
             ProjectFile::Invalid
         );
         assert!(parse("{}").layout().is_none());
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_skipped() {
+        let marked = "\u{feff}{ \"scripts\": [] }";
+        assert_eq!(parse(marked), parse(&marked[3..]));
+        assert!(matches!(parse(marked), ProjectFile::Valid { .. }));
     }
 }

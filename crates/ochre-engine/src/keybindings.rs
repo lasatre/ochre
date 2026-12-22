@@ -93,14 +93,25 @@ fn raw(home: &std::path::Path) -> Result<Option<Vec<serde_json::Value>>, String>
     }
 }
 
+/// A rule's entry with T3's field order (key, command, when) and then any other field it has.
+struct RuleFields<'a>(&'a serde_json::Map<String, serde_json::Value>);
+
+impl serde::Serialize for RuleFields<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        const FIRST: [&str; 3] = ["key", "command", "when"];
+        let first = FIRST.iter().filter_map(|k| self.0.get_key_value(*k));
+        let rest = self.0.iter().filter(|(k, _)| !FIRST.contains(&k.as_str()));
+        serializer.collect_map(first.chain(rest))
+    }
+}
+
 fn write_raw(home: &std::path::Path, items: &[serde_json::Value]) -> Result<(), String> {
     let at = path(home);
-    // Rules keep T3's field order (key, command, when); other entries are kept as they are.
     let entries: Vec<String> = items
         .iter()
-        .map(|v| match as_rule(v) {
-            Some(r) => serde_json::to_string_pretty(&r),
-            None => serde_json::to_string_pretty(v),
+        .map(|v| match (as_rule(v), v.as_object()) {
+            (Some(_), Some(fields)) => serde_json::to_string_pretty(&RuleFields(fields)),
+            _ => serde_json::to_string_pretty(v),
         })
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
@@ -480,5 +491,40 @@ mod tests {
             "terminal.new"
         );
         assert!(defaults().iter().all(|r| check(r).is_ok()));
+    }
+
+    #[test]
+    fn saving_keeps_the_fields_other_entries_carry() {
+        let dir = tempfile::tempdir().expect("dir");
+        let home = dir.path();
+        std::fs::write(
+            path(home),
+            r#"[{"note": "mine", "command": "chat.new", "key": "mod+9", "when": "!terminalFocus"}, {"odd": 1}]"#,
+        )
+        .expect("write");
+        let rule = Rule {
+            key: "mod+8".into(),
+            command: "commandPalette.toggle".into(),
+            when: None,
+        };
+        upsert(home, &rule, None).expect("saved");
+        let text = std::fs::read_to_string(path(home)).expect("read");
+        assert!(text.contains("\"note\": \"mine\""), "{text}");
+        let at = |s: &str| text.find(s).expect("written");
+        assert!(at("mod+9") < at("\"chat.new\"") && at("\"chat.new\"") < at("mine"));
+        assert!(text.contains("\"odd\": 1"));
+    }
+
+    #[test]
+    fn a_file_saved_with_a_byte_order_mark_is_read() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(
+            path(dir.path()),
+            "\u{feff}[{\"key\": \"mod+9\", \"command\": \"chat.new\"}]",
+        )
+        .expect("write");
+        let (rules, issues) = load(dir.path());
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(rules.len(), 1);
     }
 }

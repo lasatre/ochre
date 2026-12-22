@@ -10,6 +10,8 @@ type Rgba = [f64; 4];
 
 /// VS Code theme files are JSONC: comments and trailing commas are allowed.
 pub fn parse_jsonc(source: &str) -> Option<Value> {
+    // Windows editors put a byte order mark first.
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut out = String::with_capacity(source.len());
     let chars: Vec<char> = source.chars().collect();
     let mut i = 0;
