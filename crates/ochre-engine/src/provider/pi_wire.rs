@@ -600,13 +600,14 @@ pub async fn node_version(env: &[(String, String)]) -> Option<(u64, u64)> {
 
 // ---- native sessions ----
 
-/// Where Pi keeps session files for an environment (T3's `resolvePiSessionsDir`).
+/// Where Pi keeps session files for an environment (T3's `resolvePiSessionsDir`). Pi takes the
+/// folders as written, spaces included.
 pub fn sessions_dir(env: &[(String, String)], launch_dir: Option<&str>) -> PathBuf {
     let get = |k: &str| {
         env.iter()
             .find(|(n, _)| n == k)
-            .map(|(_, v)| v.trim().to_owned())
-            .or_else(|| std::env::var(k).ok().map(|v| v.trim().to_owned()))
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var(k).ok())
             .filter(|v| !v.is_empty())
     };
     let home = || {
@@ -1475,6 +1476,9 @@ mod tests {
         );
         let env = vec![("PI_CODING_AGENT_SESSION_DIR".to_owned(), "/s".to_owned())];
         assert_eq!(sessions_dir(&env, None), PathBuf::from("/s"));
+        // Pi takes the folder as written, spaces included.
+        let spaced = [("PI_CODING_AGENT_SESSION_DIR".to_owned(), " /s ".to_owned())];
+        assert_eq!(sessions_dir(&spaced, None), PathBuf::from(" /s "));
         assert_eq!(sessions_dir(&env, Some("/other")), PathBuf::from("/other"));
     }
 

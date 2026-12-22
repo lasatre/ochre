@@ -131,6 +131,8 @@ pub struct Translator {
     applied_model: Option<String>,
     applied_thinking: Option<String>,
     tier_may_be_set: bool,
+    /// The last turn to end in this process; what an extension says next belongs to it.
+    settled: Option<TurnId>,
 }
 
 impl Translator {
@@ -154,6 +156,7 @@ impl Translator {
             applied_model: None,
             applied_thinking: None,
             tier_may_be_set: false,
+            settled: None,
         }
     }
 
@@ -194,6 +197,7 @@ impl Translator {
         self.applied_model = None;
         self.applied_thinking = None;
         self.baseline = None;
+        self.settled = None;
     }
 
     /// The session continues from `file` (a branch the session just wrote).
@@ -225,18 +229,22 @@ impl Translator {
         }))
     }
 
+    /// A notice in the running turn, else in the last one this process ran: extensions may speak
+    /// once it is over.
     fn notice(&mut self, title: &str, message: &str, now: Millis) -> Vec<Action> {
-        if self.turn.is_none() {
+        let Some(turn_id) = self.current_turn().or(self.settled.as_ref()).cloned() else {
             return Vec::new();
-        }
-        vec![self.item(
-            ItemKind::Notice {
+        };
+        vec![Action::Out(SessionOutput::Item(Item {
+            id: ItemId::new(),
+            thread_id: self.thread_id.clone(),
+            turn_id,
+            kind: ItemKind::Notice {
                 title: title.into(),
                 message: message.into(),
             },
-            ItemId::new(),
-            now,
-        )]
+            created_at: now,
+        }))]
     }
 
     // ---- turns ----
@@ -593,6 +601,7 @@ impl Translator {
                     }));
                 }
                 self.turn = None;
+                self.settled = Some(turn_id.clone());
                 out.push(Action::Out(SessionOutput::TurnFinished { turn_id, status }));
                 out
             }
@@ -899,7 +908,15 @@ impl Translator {
             .collect()
     }
 
-    fn on_message_end(&mut self, v: &Value, _now: Millis) -> Vec<Action> {
+    fn on_message_end(&mut self, v: &Value, now: Millis) -> Vec<Action> {
+        // What an extension shows in Pi's own window (`pi.sendMessage` with `display`).
+        if v["message"]["role"] == "custom" {
+            let text = Self::content_text(&v["message"]["content"]);
+            if v["message"]["display"] != true || text.is_empty() {
+                return Vec::new();
+            }
+            return self.notice("Pi", &text, now);
+        }
         if self.turn.is_none() || v["message"]["role"] != "assistant" {
             return Vec::new();
         }
@@ -945,8 +962,17 @@ impl Translator {
     /// Pi's tools as Ochre's tool-call names and inputs.
     fn tool_view(name: &str, args: &Value) -> (String, Value) {
         let path = args["path"].as_str().or_else(|| args["file_path"].as_str());
+        // Pi drops one leading `@` before it opens the file.
+        let path = path.map(|p| {
+            p.strip_prefix('@')
+                .filter(|p| matches!(name, "edit" | "write" | "read") && !p.trim().is_empty())
+                .unwrap_or(p)
+        });
         let mut input = args.clone();
         if let (Some(path), Some(obj)) = (path, input.as_object_mut()) {
+            if obj.contains_key("path") {
+                obj.insert("path".into(), json!(path));
+            }
             obj.insert("file_path".into(), json!(path));
         }
         let name = match name {

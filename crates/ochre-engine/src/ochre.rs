@@ -3608,6 +3608,17 @@ impl Ochre {
                                     "Pi default".to_owned(),
                                 ),
                             );
+                            // It runs the model Pi has active, with that model's options.
+                            if let Some(options) = catalog
+                                .current_model
+                                .as_ref()
+                                .and_then(|active| catalog.per_model.get(active))
+                                .cloned()
+                            {
+                                catalog
+                                    .per_model
+                                    .insert(provider::pi_wire::INHERIT_MODEL.to_owned(), options);
+                            }
                             catalog.current_model =
                                 Some(provider::pi_wire::INHERIT_MODEL.to_owned());
                             catalog

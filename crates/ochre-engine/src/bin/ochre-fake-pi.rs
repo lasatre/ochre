@@ -11,6 +11,7 @@
 //! - `select`, `confirm`, `input`, `editor`: an extension dialog (`editor` prefills `draft`; `expire`
 //!   is an input with a 300 ms timeout); the reply echoes the answer.
 //! - `notify`: an extension notification, then a reply. `reason`: a thinking block first.
+//! - `late`: a reply, then a notification and two extension messages (one hidden) after the turn.
 //! - `env`: replies with what the extension's environment held (mode, MCP URL and token, path).
 //! - `fail`: the assistant message ends with an error. `reject`: Pi refuses the prompt.
 //! - `hang`: waits for `abort` (ends aborted) or a steering message (echoes it, then ends).
@@ -459,7 +460,8 @@ impl Fake {
             "write" => {
                 let (file, body) = rest.split_once('=').unwrap_or((rest, ""));
                 let (file, body) = (file.to_owned(), body.to_owned());
-                let path = self.cwd.join(&file);
+                // Pi drops one leading `@` before it opens the file.
+                let path = self.cwd.join(file.strip_prefix('@').unwrap_or(&file));
                 self.tool(
                     "t1",
                     "write",
@@ -544,6 +546,22 @@ impl Fake {
                         "message": "heads up", "notifyType": "warning" }),
                     );
                     self.assistant("notified", None, None);
+                }
+                "late" => {
+                    self.assistant("done", None, None);
+                    std::thread::spawn(|| {
+                        std::thread::sleep(Duration::from_millis(700));
+                        emit(
+                            &json!({ "type": "extension_ui_request", "id": "n2", "method": "notify",
+                            "message": "late notice", "notifyType": "warning" }),
+                        );
+                        for display in [true, false] {
+                            emit(
+                                &json!({ "type": "message_end", "message": { "role": "custom", "display": display,
+                                "content": [{ "type": "text", "text": format!("summary {display}") }] } }),
+                            );
+                        }
+                    });
                 }
                 "reason" => self.assistant("thought about it", Some("hmm, let me think"), None),
                 "env" => {

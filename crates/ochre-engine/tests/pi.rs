@@ -943,3 +943,78 @@ async fn a_copy_of_the_session_predicts_the_next_message_when_the_setting_is_on(
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(e.starts().len(), before);
 }
+
+#[tokio::test]
+async fn what_an_extension_says_after_the_turn_still_shows() {
+    let e = env().await;
+    let (thread, _) = e.launch("late").await;
+    let turn = e.last_turn(&thread).id;
+    e.until("the late notices", |e| e.notices(&thread).len() >= 2)
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        e.notices(&thread),
+        [
+            ("Pi warning".to_owned(), "late notice".to_owned()),
+            ("Pi".to_owned(), "summary true".to_owned())
+        ]
+    );
+    let on: Vec<TurnId> = e.ochre.read(|s| {
+        s.items_of(&thread)
+            .filter(|i| matches!(i.kind, ItemKind::Notice { .. }))
+            .map(|i| i.turn_id.clone())
+            .collect()
+    });
+    assert_eq!(on, [turn.clone(), turn]);
+}
+
+#[tokio::test]
+async fn a_path_written_with_an_at_sign_shows_the_file_pi_changed() {
+    let e = env().await;
+    let (thread, _) = e
+        .launch_in(PermissionMode::FullAccess, "write:@notes.txt=hi")
+        .await;
+    assert_eq!(
+        std::fs::read_to_string(e.repo.join("notes.txt")).unwrap(),
+        "hi"
+    );
+    let input = e.ochre.read(|s| {
+        s.items_of(&thread)
+            .find_map(|i| match &i.kind {
+                ItemKind::ToolCall { name, input, .. } if name == "Write" => Some(input.clone()),
+                _ => None,
+            })
+            .unwrap()
+    });
+    assert_eq!(input["file_path"], "notes.txt");
+    assert_eq!(input["path"], "notes.txt");
+}
+
+#[tokio::test]
+async fn pis_default_offers_the_options_of_the_model_it_runs() {
+    let e = env().await;
+    let _ = e.ochre.models(ProviderKind::Pi);
+    e.until("Pi's models", |e| {
+        !e.ochre.models(ProviderKind::Pi).is_empty()
+    })
+    .await;
+    let models = e.ochre.models(ProviderKind::Pi);
+    let ids = |slug: &str| -> Vec<String> {
+        models
+            .iter()
+            .find(|m| m.slug == slug)
+            .unwrap()
+            .options
+            .iter()
+            .map(|o| o.id.clone())
+            .collect()
+    };
+    let default = ids("default");
+    assert!(!default.is_empty(), "{models:?}");
+    // Pi's own state names the model it starts with.
+    assert!(
+        models
+            .iter()
+            .any(|m| m.slug != "default" && ids(&m.slug) == default)
+    );
+}

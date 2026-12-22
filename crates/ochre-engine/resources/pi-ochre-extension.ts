@@ -219,12 +219,12 @@ export default async function ochreExtension(pi: ExtensionAPI) {
   // Keep skill chips in the request. Pi expands only one leading /skill: command, so use its own
   // frontmatter loader for every selected chip here.
   pi.on("input", async (event, ctx) => {
-    if (!event.text.includes("$")) return;
+    if (!/\p{Sc}/u.test(event.text)) return;
     const commands = pi.getCommands().filter((command) => command.source === "skill");
     const nativeSkill = /^\/skill:([^ ]+)(?: |$)/.exec(event.text)?.[1];
     const seen = new Set<string>(nativeSkill === undefined ? [] : [nativeSkill]);
     const blocks: string[] = [];
-    for (const match of event.text.matchAll(/(^|\s)\$([^\s]+)(?=\s|$)/g)) {
+    for (const match of event.text.matchAll(/(^|\s)\p{Sc}([^\s]+)(?=\s|$)/gu)) {
       const name = match[2];
       if (name === undefined || seen.has(name)) continue;
       const command = commands.find((candidate) => candidate.name === "skill:" + name);

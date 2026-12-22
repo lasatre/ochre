@@ -846,7 +846,19 @@ pub fn tool_view(item: &Value, failed: bool) -> (String, Value, String, bool) {
         let url = arg(&["url"])
             .map(|u| u.trim().to_owned())
             .filter(|u| !u.is_empty());
-        let query = arg(&["query", "url", "pattern"]).unwrap_or_default();
+        // A fetch of several pages names them; what follows the path may hold a token.
+        let pages: Vec<String> = args
+            .as_ref()
+            .and_then(|a| a["urls"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|u| url::Url::parse(u.as_str()?.trim()).ok())
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .map(|u| format!("{}{}", u.origin().ascii_serialization(), u.path()))
+            .collect();
+        let query = arg(&["query", "url", "pattern"])
+            .filter(|q| !q.trim().is_empty())
+            .unwrap_or_else(|| pages.join(", "));
         return if lower.contains("fetch") || (url.is_some() && !lower.contains("search")) {
             (
                 "WebFetch".into(),
@@ -1685,5 +1697,16 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert_eq!(args, ["--profile", "work", "serve", "--trust-workspace"]);
+    }
+
+    #[test]
+    fn a_fetch_of_several_pages_names_them() {
+        let item = json!({ "kind": "toolCall", "tool": "web_fetch", "status": "completed",
+            "args": json!({ "urls": ["https://a.dev/x?token=s3cret", "http://b.dev/y", "file:///etc/passwd", 4] }).to_string() });
+        let (name, input, ..) = tool_view(&item, false);
+        assert_eq!(name, "WebFetch");
+        assert_eq!(input["url"], "https://a.dev/x, http://b.dev/y");
+        let one = json!({ "kind": "toolCall", "tool": "web_fetch", "status": "completed", "args": json!({ "url": "https://a.dev/x?q=1" }).to_string() });
+        assert_eq!(tool_view(&one, false).1["url"], "https://a.dev/x?q=1");
     }
 }
