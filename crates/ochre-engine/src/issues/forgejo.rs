@@ -36,6 +36,17 @@ const REACTIONS: [&str; 8] = [
     "+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes",
 ];
 
+/// When a comment was made, and its id: a comments cursor is this key of the oldest one shown.
+type CommentKey = (i64, u64);
+
+fn comment_key(c: &Value) -> CommentKey {
+    let at = c["created_at"]
+        .as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map_or(0, |t| t.timestamp_millis());
+    (at, c["id"].as_u64().unwrap_or(0))
+}
+
 pub struct ForgejoTracker {
     pub api: Api,
 }
@@ -354,20 +365,38 @@ impl ForgejoTracker {
             .collect()
     }
 
+    /// The newest comments, or the ones before the comment a cursor names.
     fn comments_page(
         &self,
         t: &Target,
-        page: usize,
+        before: Option<CommentKey>,
         viewer: &str,
         op: &'static str,
     ) -> TResult<CommentsPage> {
         let path = issue_path(t, op)?;
-        // `/comments` takes no page and answers with every comment, so the pages are cut here.
+        // `/comments` takes no page and answers with every comment, oldest first, so the pages
+        // are cut here.
         let all = self.get(&t.host, &format!("{path}/comments"), op)?;
         let all = all.as_array().cloned().unwrap_or_default();
-        let end = page * PAGE_SIZE;
+        let earlier: Vec<&Value> = match before {
+            None => all.iter().collect(),
+            // The server orders by stored seconds and then id, which `created_at` can misorder,
+            // so times are compared only once the comment the cursor names is gone.
+            Some(key) => match all.iter().position(|c| comment_key(c).1 == key.1) {
+                Some(at) => all[..at].iter().collect(),
+                None => all.iter().filter(|c| comment_key(c) < key).collect(),
+            },
+        };
+        let shown = &earlier[earlier.len().saturating_sub(PAGE_SIZE)..];
+        let next_cursor = shown
+            .first()
+            .filter(|_| earlier.len() > shown.len())
+            .map(|c| {
+                let (at, id) = comment_key(c);
+                format!("{at}.{id}")
+            });
         let mut comments = vec![];
-        for c in all.iter().skip(end - PAGE_SIZE).take(PAGE_SIZE) {
+        for c in shown {
             let Some(mut out) = comment(c) else {
                 continue;
             };
@@ -389,7 +418,7 @@ impl ForgejoTracker {
         }
         Ok(CommentsPage {
             comments,
-            next_cursor: (all.len() > end).then(|| (page + 1).to_string()),
+            next_cursor,
         })
     }
 }
@@ -494,7 +523,7 @@ impl Tracker for ForgejoTracker {
             .ok()
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
-        let page = self.comments_page(t, 1, &me, "getIssue")?;
+        let page = self.comments_page(t, None, &me, "getIssue")?;
         // What the account may do: push access on the repository; the author may edit and close
         // their own; an archived repository takes everything away, and a locked issue takes
         // commenting from anyone without push.
@@ -528,12 +557,12 @@ impl Tracker for ForgejoTracker {
     }
 
     fn comments(&self, t: &Target, cursor: &str) -> TResult<CommentsPage> {
-        let page: usize =
-            cursor.parse().ok().filter(|p| *p >= 1).ok_or_else(|| {
-                invalid("getComments", "The cursor was not one Forgejo handed out.")
-            })?;
+        let before = cursor
+            .split_once('.')
+            .and_then(|(at, id)| Some((at.parse().ok()?, id.parse().ok()?)))
+            .ok_or_else(|| invalid("getComments", "The cursor was not one Forgejo handed out."))?;
         let viewer = self.viewer(&t.host).unwrap_or_default();
-        self.comments_page(t, page, &viewer, "getComments")
+        self.comments_page(t, Some(before), &viewer, "getComments")
     }
 
     fn create(&self, c: &Create) -> TResult<Created> {

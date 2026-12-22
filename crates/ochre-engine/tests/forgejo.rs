@@ -523,3 +523,112 @@ mod tracker {
         assert!(t.set_state(&target("3"), "wontfix").is_err());
     }
 }
+
+fn org_label_routes(attached: Value) -> Value {
+    let mut r = routes();
+    let list = r.as_array_mut().unwrap();
+    for l in list.iter_mut() {
+        if l["path"] == format!("{P}/pulls/7").as_str() && l["method"].is_null() {
+            l["body"]["labels"] = attached.clone();
+        }
+    }
+    list.extend([
+        json!({ "path": format!("{P}/labels*"), "body": [{ "id": 4, "name": "bug" }] }),
+        json!({ "path": "/api/v1/orgs/o/labels*", "body": [{ "id": 90, "name": "team/web" }] }),
+        json!({ "method": "POST", "path": format!("{P}/issues/7/labels"), "body": [] }),
+        json!({ "method": "PUT", "path": format!("{P}/issues/7/labels"), "body": [] }),
+        json!({ "method": "DELETE", "path": format!("{P}/issues/7/labels/4"), "status": 204 }),
+        // Forgejo refuses deleting an organization's label by id.
+        json!({ "method": "DELETE", "path": format!("{P}/issues/7/labels/90"), "status": 422, "body": { "message": "no" } }),
+    ]);
+    r
+}
+
+#[test]
+fn organization_labels_are_applied_and_removed() {
+    let (h, r) = ("codeberg.org", "o/r");
+    let bug = json!({ "id": 4, "name": "bug" });
+    let team = json!({ "id": 90, "name": "team/web" });
+    let g = Gt::new(org_label_routes(json!([bug])));
+    g.forge
+        .set_labels(h, r, 7, &["team/web".into()], true)
+        .unwrap();
+    assert_eq!(
+        log_body(&g, "POST", "/issues/7/labels"),
+        json!({ "labels": [90] })
+    );
+    assert!(g.forge.set_labels(h, r, 7, &["nope".into()], true).is_err());
+
+    let g = Gt::new(org_label_routes(json!([bug, team])));
+    g.forge
+        .set_labels(h, r, 7, &["team/web".into()], false)
+        .unwrap();
+    assert_eq!(
+        log_body(&g, "PUT", "/issues/7/labels"),
+        json!({ "labels": [4] })
+    );
+    g.forge.set_labels(h, r, 7, &["bug".into()], false).unwrap();
+    assert!(
+        g.log().iter().any(
+            |l| l["method"] == "DELETE" && l["target"].as_str().unwrap().ends_with("/labels/4")
+        )
+    );
+    // Taking off a label that is not there asks for nothing.
+    let writes = g.log().len();
+    g.forge
+        .set_labels(h, r, 7, &["gone".into()], false)
+        .unwrap();
+    assert!(g.log()[writes..].iter().all(|l| l["method"] == "GET"));
+}
+
+#[test]
+fn an_issue_opens_on_its_newest_comments_and_pages_back() {
+    use ochre_engine::issues::{Target, Tracker, forgejo::ForgejoTracker};
+    let comments: Vec<Value> = (1..=120)
+        .map(|n| {
+            json!({ "id": n, "body": format!("c{n}"), "user": user("alice"),
+                "created_at": format!("2026-12-02T{:02}:{:02}:00Z", n / 60, n % 60),
+                "updated_at": "2026-12-02T23:00:00Z" })
+        })
+        .collect();
+    let mut r = routes();
+    r.as_array_mut().unwrap().extend([
+        json!({ "path": format!("{P}/issues/9"), "body": {
+            "number": 9, "title": "Long", "body": "", "state": "open", "user": user("alice"),
+            "html_url": "https://codeberg.org/o/r/issues/9", "comments": 120, "labels": [], "assignees": [],
+            "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z" } }),
+        json!({ "path": format!("{P}/issues/9/timeline*"), "body": [] }),
+        json!({ "path": format!("{P}/issues/9/comments"), "body": comments }),
+    ]);
+    let g = Gt::new(r);
+    let tracker = ForgejoTracker {
+        api: Api {
+            gt: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gt"))),
+            cwd: g.dir.path().to_path_buf(),
+            ..Default::default()
+        },
+    };
+    let t = Target {
+        host: "codeberg.org".into(),
+        scope: "o/r".into(),
+        key: "9".into(),
+    };
+    let bodies = |l: &[ochre_engine::issues::Comment]| {
+        (
+            l.len(),
+            l.first().unwrap().body.clone(),
+            l.last().unwrap().body.clone(),
+        )
+    };
+    let d = tracker.issue(&t).unwrap();
+    assert_eq!(bodies(&d.comments), (50, "c71".into(), "c120".into()));
+    let next = tracker.comments(&t, &d.comments_cursor.unwrap()).unwrap();
+    assert_eq!(bodies(&next.comments), (50, "c21".into(), "c70".into()));
+    let last = tracker.comments(&t, &next.next_cursor.unwrap()).unwrap();
+    assert_eq!(bodies(&last.comments), (20, "c1".into(), "c20".into()));
+    assert_eq!(last.next_cursor, None);
+    assert!(tracker.comments(&t, "2").is_err());
+    // The comment a cursor names may be gone by then: its time and id still say where it was.
+    let gone = tracker.comments(&t, "1796173860000.1000").unwrap();
+    assert_eq!(bodies(&gone.comments), (50, "c22".into(), "c71".into()));
+}

@@ -186,31 +186,156 @@ fn absolute(target: &str, base: &str) -> String {
         .map_or_else(|_| target.to_owned(), |u| u.to_string())
 }
 
-/// Forgejo compiles each context with a glob without separators: `*` and `**` match any run of
-/// characters, `/` included, and `?` one. Classes, alternation and escapes are not handled.
-fn matches_context(glob: &str, name: &str) -> bool {
-    let (p, t): (Vec<char>, Vec<char>) = (glob.chars().collect(), name.chars().collect());
-    let (mut pi, mut ti, mut star, mut resume) = (0, 0, None::<usize>, 0);
-    while ti < t.len() {
-        if p.get(pi) == Some(&'*') {
-            star = Some(pi);
-            pi += 1;
-            resume = ti;
-        } else if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if let Some(s) = star {
-            pi = s + 1;
-            resume += 1;
-            ti = resume;
-        } else {
-            return false;
+/// A piece of a required check's pattern.
+#[derive(Clone, Debug)]
+enum Glob {
+    Any,
+    Star,
+    /// One character of these ranges, or one outside them.
+    Class(bool, Vec<(char, char)>),
+    Alternatives(Vec<Vec<Glob>>),
+}
+
+/// Why a pattern matches nothing: Forgejo skips one that does not compile, and Ochre does not
+/// guess at the ones its library is known to mismatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BadGlob {
+    Invalid,
+    Unsupported,
+}
+
+/// Forgejo compiles each context with gobwas/glob v0.2.3 and no separator: `*` and `**` match any
+/// run of characters, `/` included, `?` one, `[abc]` or `[a-z]` one of the class (`[!...]` one
+/// outside it), `{a,b}` either, and `\\` escapes the next character (T3's `parseGlob`).
+fn parse_glob(pattern: &str) -> Result<Vec<Glob>, BadGlob> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let (mut at, mut supported) = (0, true);
+    let glob = glob_sequence(&chars, &mut at, false, &mut supported)?;
+    if supported {
+        Ok(glob)
+    } else {
+        Err(BadGlob::Unsupported)
+    }
+}
+
+fn glob_sequence(
+    chars: &[char],
+    at: &mut usize,
+    in_braces: bool,
+    supported: &mut bool,
+) -> Result<Vec<Glob>, BadGlob> {
+    let one = |c: char| Glob::Class(false, vec![(c, c)]);
+    let mut out = vec![];
+    while let Some(&c) = chars.get(*at) {
+        if in_braces && matches!(c, ',' | '}') {
+            break;
+        }
+        *at += 1;
+        match c {
+            '*' => out.push(Glob::Star),
+            '?' => out.push(Glob::Any),
+            '[' => out.push(glob_class(chars, at).ok_or(BadGlob::Invalid)?),
+            '{' if in_braces => return Err(BadGlob::Unsupported),
+            '{' => {
+                let mut options = vec![];
+                loop {
+                    let option = glob_sequence(chars, at, true, supported)?;
+                    // The library mismatches these: `{Lint*,Build}` only matches names of
+                    // Build's width.
+                    if option.is_empty() || option.iter().any(|g| matches!(g, Glob::Star)) {
+                        *supported = false;
+                    }
+                    options.push(option);
+                    // It closes braces still open at the end of the pattern.
+                    *at += 1;
+                    if chars.get(*at - 1) != Some(&',') {
+                        break;
+                    }
+                }
+                out.push(Glob::Alternatives(options));
+            }
+            '\\' => {
+                if let Some(&escaped) = chars.get(*at) {
+                    out.push(one(escaped));
+                }
+                *at += 1;
+            }
+            c => out.push(one(c)),
         }
     }
-    while p.get(pi) == Some(&'*') {
-        pi += 1;
+    Ok(out)
+}
+
+fn glob_class(chars: &[char], at: &mut usize) -> Option<Glob> {
+    let negated = chars.get(*at) == Some(&'!');
+    *at += usize::from(negated);
+    if chars.get(*at + 1) == Some(&'-') {
+        let (low, high) = (*chars.get(*at)?, *chars.get(*at + 2)?);
+        if chars.get(*at + 3) != Some(&']') || high < low {
+            return None;
+        }
+        *at += 4;
+        return Some(Glob::Class(negated, vec![(low, high)]));
     }
-    pi == p.len()
+    let mut members = vec![];
+    loop {
+        let mut c = *chars.get(*at)?;
+        *at += 1;
+        if c == ']' {
+            break;
+        }
+        if c == '\\' {
+            c = *chars.get(*at)?;
+            *at += 1;
+        }
+        members.push((c, c));
+    }
+    (!members.is_empty()).then_some(Glob::Class(negated, members))
+}
+
+/// Where in `text` a match of `glob` from each of `starts` can end. Sets of places rather than a
+/// search with backtracking, so a pattern full of `*` stays cheap.
+fn glob_ends(glob: &[Glob], text: &[char], starts: Vec<bool>) -> Vec<bool> {
+    glob.iter().fold(starts, |from, piece| {
+        let step = |test: &dyn Fn(char) -> bool| {
+            let mut to = vec![false; from.len()];
+            for (i, c) in text.iter().enumerate() {
+                to[i + 1] = from[i] && test(*c);
+            }
+            to
+        };
+        match piece {
+            Glob::Any => step(&|_| true),
+            Glob::Class(negated, ranges) => {
+                step(&|c| ranges.iter().any(|(low, high)| (*low..=*high).contains(&c)) != *negated)
+            }
+            Glob::Star => {
+                let mut open = false;
+                from.iter()
+                    .map(|here| {
+                        open |= here;
+                        open
+                    })
+                    .collect()
+            }
+            Glob::Alternatives(options) => {
+                let mut to = vec![false; from.len()];
+                for option in options {
+                    for (i, end) in glob_ends(option, text, from.clone()).iter().enumerate() {
+                        to[i] |= end;
+                    }
+                }
+                to
+            }
+        }
+    })
+}
+
+fn matches_context(glob: &[Glob], name: &str) -> bool {
+    let text: Vec<char> = name.chars().collect();
+    let mut starts = vec![false; text.len() + 1];
+    starts[0] = true;
+    glob_ends(glob, &text, starts).last() == Some(&true)
 }
 
 /// Marks the checks branch protection requires; a required pattern nothing matched is a
@@ -226,9 +351,16 @@ pub(super) fn mark_required(mut checks: Vec<WatchCheck>, contexts: &[String]) ->
         required,
         description: description.map(str::to_owned),
     };
-    let unsupported: Vec<&String> = contexts
+    let mut patterns: Vec<(&String, Result<Vec<Glob>, BadGlob>)> = vec![];
+    for name in contexts {
+        if !patterns.iter().any(|(seen, _)| *seen == name) {
+            patterns.push((name, parse_glob(name)));
+        }
+    }
+    let unsupported: Vec<&String> = patterns
         .iter()
-        .filter(|c| c.contains(['[', ']', '{', '}', '\\']))
+        .filter(|(_, glob)| matches!(glob, Err(BadGlob::Unsupported)))
+        .map(|(name, _)| *name)
         .collect();
     if !unsupported.is_empty() {
         for name in unsupported {
@@ -240,16 +372,18 @@ pub(super) fn mark_required(mut checks: Vec<WatchCheck>, contexts: &[String]) ->
         }
         return checks;
     }
-    for c in &mut checks {
-        c.required = contexts.iter().any(|p| matches_context(p, &c.name));
+    let globs: Vec<(&String, Vec<Glob>)> = patterns
+        .into_iter()
+        .filter_map(|(name, glob)| Some((name, glob.ok()?)))
+        .collect();
+    if globs.is_empty() {
+        return checks;
     }
-    let mut seen: Vec<&String> = vec![];
-    for name in contexts {
-        if seen.contains(&name) {
-            continue;
-        }
-        seen.push(name);
-        if !name.trim().is_empty() && !checks.iter().any(|c| matches_context(name, &c.name)) {
+    for c in &mut checks {
+        c.required = globs.iter().any(|(_, g)| matches_context(g, &c.name));
+    }
+    for (name, glob) in globs {
+        if !name.trim().is_empty() && !checks.iter().any(|c| matches_context(&glob, &c.name)) {
             checks.push(pending(name, None, true));
         }
     }
@@ -489,11 +623,46 @@ mod tests {
             (missing.name.as_str(), missing.status, missing.required),
             ("deploy", CheckStatus::Pending, true)
         );
-        let odd = mark_required(checks, &["ci/[ab]".to_owned()]);
+        let odd = mark_required(checks, &["ci/{a*,b}".to_owned()]);
         assert_eq!(
             odd.last().unwrap().description.as_deref(),
             Some("Required check pattern cannot be evaluated.")
         );
+    }
+
+    #[test]
+    fn required_patterns_with_braces_and_classes_are_evaluated() {
+        let check = |name: &str| WatchCheck {
+            name: name.into(),
+            status: CheckStatus::Success,
+            url: None,
+            required: false,
+            description: None,
+        };
+        // Each pattern against one check's name: whether it requires that check, or waits for
+        // another one.
+        for (pattern, name, required) in [
+            ("ci/{build,lint}", "ci/lint", true),
+            ("ci/{build,lint}", "ci/deploy", false),
+            ("ci/[ab]", "ci/b", true),
+            ("ci/[a-c]*", "ci/b/linux", true),
+            ("ci/[!a-c]", "ci/b", false),
+            ("ci/[!a-c]", "ci/x", true),
+            ("{a,b}, {c,d}}", "a, d}", true),
+            (r"\*\[x\]", "*[x]", true),
+            ("*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false),
+        ] {
+            let out = mark_required(vec![check(name)], &[pattern.to_owned()]);
+            assert_eq!(out[0].required, required, "{pattern} on {name}");
+            assert_eq!(out.len(), if required { 1 } else { 2 }, "{pattern}");
+            assert!(out.iter().all(|c| c.description.is_none()), "{pattern}");
+        }
+        // Forgejo skips a pattern that does not compile, and Ochre does not guess at the ones
+        // its library mismatches.
+        for (pattern, evaluated) in [("[]", true), ("ci/[b-a]", true), ("ci/{a,{b,c}}", false)] {
+            let out = mark_required(vec![check("ci/x")], &[pattern.to_owned()]);
+            assert_eq!(out.len(), if evaluated { 1 } else { 2 }, "{pattern}");
+        }
     }
 
     #[test]
@@ -515,6 +684,8 @@ mod tests {
 
     #[test]
     fn globs_match_without_separators() {
+        let matches_context =
+            |glob: &str, name: &str| super::matches_context(&parse_glob(glob).unwrap(), name);
         assert!(matches_context("ci/*", "ci/build/x"));
         assert!(matches_context("a?c", "abc"));
         assert!(!matches_context("a?c", "ac"));

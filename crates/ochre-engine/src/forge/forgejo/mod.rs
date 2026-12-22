@@ -94,6 +94,22 @@ impl ForgejoHost {
         Ok((all, true))
     }
 
+    /// The repository's labels, and its organization's.
+    fn labels(&self, host: &str, repo: &str) -> Result<(Vec<Value>, Vec<Value>), ForgeError> {
+        let (own, _) = self.pages(host, &format!("{}/labels", path(repo)), 500)?;
+        // A personal owner answers 404 and a token without the organization scope 403.
+        let org = repo
+            .rsplit('/')
+            .nth(1)
+            .and_then(|owner| {
+                self.pages(host, &format!("orgs/{}/labels", enc(owner)), 500)
+                    .ok()
+            })
+            .map(|(rows, _)| rows)
+            .unwrap_or_default();
+        Ok((own, org))
+    }
+
     fn repo(&self, host: &str, repo: &str) -> Result<Value, ForgeError> {
         self.get(host, &path(repo))
     }
@@ -419,34 +435,49 @@ impl Host for ForgejoHost {
         labels: &[String],
         applied: bool,
     ) -> Result<(), String> {
-        let (all, _) = self.pages(host, &format!("{}/labels", path(repo)), 500)?;
-        let ids: Vec<(u64, &str)> = labels
-            .iter()
-            .filter_map(|name| {
-                all.iter()
-                    .find(|l| l["name"].as_str() == Some(name.as_str()))
-                    .and_then(|l| Some((l["id"].as_u64()?, name.as_str())))
-            })
-            .collect();
-        if ids.len() != labels.len() {
-            return Err("One or more requested labels could not be found.".into());
-        }
+        let (own, org) = self.labels(host, repo)?;
+        let at = format!("{}/labels", issue(repo, number));
         if applied {
-            self.send(
-                host,
-                "POST",
-                &format!("{}/labels", issue(repo, number)),
-                &json!({ "labels": ids.iter().map(|(i, _)| *i).collect::<Vec<_>>() }),
-            )?;
-        } else {
-            for (id, _) in ids {
-                self.api.call(
-                    host,
-                    "DELETE",
-                    &format!("{}/labels/{id}", issue(repo, number)),
-                    None,
-                )?;
+            let ids: Vec<u64> = labels
+                .iter()
+                .filter_map(|name| {
+                    own.iter()
+                        .chain(&org)
+                        .find(|l| l["name"].as_str() == Some(name.as_str()))
+                        .and_then(|l| l["id"].as_u64())
+                })
+                .collect();
+            if ids.len() != labels.len() {
+                return Err("One or more requested labels could not be found.".into());
             }
+            self.send(host, "POST", &at, &json!({ "labels": ids }))?;
+            return Ok(());
+        }
+        let attached = || -> Result<Vec<(u64, String)>, ForgeError> {
+            Ok(self.get(host, &pull(repo, number))?["labels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|l| Some((l["id"].as_u64()?, l["name"].as_str()?.to_owned())))
+                .collect())
+        };
+        let (from_org, from_repo): (Vec<u64>, Vec<u64>) = attached()?
+            .into_iter()
+            .filter(|(_, name)| labels.contains(name))
+            .map(|(id, _)| id)
+            .partition(|id| org.iter().any(|l| l["id"].as_u64() == Some(*id)));
+        for id in from_repo {
+            self.api.call(host, "DELETE", &format!("{at}/{id}"), None)?;
+        }
+        if !from_org.is_empty() {
+            // Forgejo 17 answers 422 to deleting an organization label by id, so only those
+            // replace the set, read again right before to keep another edit's window small.
+            let kept: Vec<u64> = attached()?
+                .into_iter()
+                .map(|(id, _)| id)
+                .filter(|id| !from_org.contains(id))
+                .collect();
+            self.send(host, "PUT", &at, &json!({ "labels": kept }))?;
         }
         Ok(())
     }
@@ -484,13 +515,8 @@ impl Host for ForgejoHost {
     }
 
     fn repo_labels(&self, host: &str, repo: &str) -> Result<Vec<(String, Option<String>)>, String> {
-        let (mut all, _) = self.pages(host, &format!("{}/labels", path(repo)), 500)?;
-        // A personal owner answers 404 and a token without the organization scope 403.
-        if let Some(owner) = repo.rsplit('/').nth(1)
-            && let Ok((org, _)) = self.pages(host, &format!("orgs/{}/labels", enc(owner)), 500)
-        {
-            all.extend(org);
-        }
+        let (mut all, org) = self.labels(host, repo)?;
+        all.extend(org);
         let mut seen: Vec<String> = vec![];
         Ok(all
             .iter()
