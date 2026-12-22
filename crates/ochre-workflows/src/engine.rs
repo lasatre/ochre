@@ -15,7 +15,7 @@ use crate::js::{self, DefMeta, DriveInput, Host};
 use crate::platform::{AgentStart, AgentStatus, Platform, StartError};
 use crate::schedule;
 pub use ochre_wire::workflows::{
-    DefinitionFile, DefinitionInfo, Question, RunFilter, RunView, StepView,
+    DefinitionFile, DefinitionInfo, Progress, Question, RunFilter, RunView, StepView,
 };
 
 /// T3's `Workflows.off` message, with Ochre's names.
@@ -451,6 +451,15 @@ impl Engine {
 
     pub fn questions(&self, kind: Option<&str>) -> Result<Vec<Question>, String> {
         self.core.questions(kind)
+    }
+
+    /// How far each run that has started a step is, by run.
+    pub fn progress(&self) -> Result<std::collections::BTreeMap<String, Progress>, String> {
+        let rows = self.core.db.progress().map_err(s)?;
+        Ok(rows
+            .into_iter()
+            .map(|(run, done, step, since)| (run, Progress { done, step, since }))
+            .collect())
     }
 
     /// Answers an open question (or sends a value to a `wait`).

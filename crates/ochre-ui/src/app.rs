@@ -5685,7 +5685,12 @@ impl AppState {
             PaletteAction::OpenUsage => self.open_usage(),
             PaletteAction::OpenPullRequests => self.open_pull_requests(),
             PaletteAction::OpenIssues => self.open_issues(),
-            PaletteAction::OpenWorkflows => self.open_workflows(),
+            PaletteAction::OpenWorkflows => {
+                self.open_workflows();
+                // The list is where the page's keys work; the closing palette would leave the
+                // focus in a field.
+                tx.focus_when_shown("workflows-list", false);
+            }
             PaletteAction::ToggleThemeEditor => self.toggle_theme_editor(),
             PaletteAction::ArchiveCurrent => {
                 if let Some(thread_id) = self.selected.clone() {
@@ -5809,7 +5814,9 @@ impl AppState {
         }
         if !self.palette_open
             && !self.cs().picker.open
-            && (self.pr_key(event, typing) || self.issues_key(event, typing))
+            && (self.pr_key(event, typing)
+                || self.issues_key(event, typing)
+                || self.workflows_key(event, typing, tx))
         {
             return true;
         }

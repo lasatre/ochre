@@ -2682,17 +2682,30 @@ mod handlers {
         let Some(engine) = ctx.ochre.workflows() else {
             return Ok(WorkflowsView::default());
         };
+        // The newest runs, and any older one that still asks something.
+        let mut runs = engine
+            .list(&RunFilter {
+                include_skipped: p.show_skipped,
+                limit: Some(500),
+                ..Default::default()
+            })
+            .unwrap_or_default();
+        let questions = engine.questions(None).unwrap_or_default();
+        for q in &questions {
+            if !runs.iter().any(|r| r.id == q.run_id)
+                && let Ok(view) = engine.run(&q.run_id)
+            {
+                runs.push(view.run);
+            }
+        }
+        let mut progress = engine.progress().unwrap_or_default();
+        progress.retain(|id, _| runs.iter().any(|r| &r.id == id));
         Ok(WorkflowsView {
             available: true,
             enabled: engine.enabled(),
-            runs: engine
-                .list(&RunFilter {
-                    top_level_only: true,
-                    include_skipped: p.show_skipped,
-                    ..Default::default()
-                })
-                .unwrap_or_default(),
-            questions: engine.questions(None).unwrap_or_default(),
+            runs,
+            questions,
+            progress,
             view: p.selected.as_deref().and_then(|id| engine.run(id).ok()),
         })
     }

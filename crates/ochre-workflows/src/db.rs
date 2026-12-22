@@ -262,6 +262,27 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Every run's progress in one query: its finished steps, and the step it is on. With steps
+    /// in parallel, one still running is the current one, not the last started.
+    pub fn progress(&self) -> Result<Vec<(String, u32, String, Millis)>> {
+        const STEPS: &str = "kind NOT IN ('queue', 'title', 'tags', 'subject')";
+        let c = self.c();
+        let mut stmt = c.prepare(&format!(
+            "SELECT run_id, SUM(status = 'done') OVER (PARTITION BY run_id), name, created_at
+             FROM (SELECT *, rowid AS at FROM journal WHERE {STEPS})
+             ORDER BY run_id, status = 'running' DESC, created_at DESC, at DESC"
+        ))?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let mut out: Vec<(String, u32, String, Millis)> = Vec::new();
+        for row in rows {
+            let row: (String, u32, String, Millis) = row?;
+            if out.last().is_none_or(|last| last.0 != row.0) {
+                out.push(row);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn all_runs(&self) -> Result<Vec<Run>> {
         self.runs_where("1 = 1", &[])
     }

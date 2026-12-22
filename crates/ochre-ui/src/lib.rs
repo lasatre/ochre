@@ -198,6 +198,7 @@ mod welcome;
 mod welcome_projects;
 mod welcome_terminal;
 mod work_log;
+mod workflow_inbox;
 mod workflows_ui;
 mod workspace_sync;
 mod workspace_ui;
