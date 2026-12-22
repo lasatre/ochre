@@ -96,6 +96,8 @@ stop_owner() {
 # An interrupted run must not leave an owner behind.
 trap 'for home in "$run"/home*; do stop_owner "$home"; done' EXIT
 trap 'exit 130' INT TERM
+# The turn's checkpoint, which its changed-files row needs, comes a moment after the turn.
+sleep 3
 stop_owner "$run/home"
 # Starts the owner a ws-linked window attaches to, and waits until it answers.
 serve_start() {
