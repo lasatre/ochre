@@ -14,6 +14,7 @@ use rune_kit::Kit;
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 /// T3's large-paste threshold (`PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES`).
@@ -446,7 +447,7 @@ pub(crate) fn lightbox(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let nav = |icon: &'static rune::Icon, label: String, step: isize| {
         el().role("button")
             .label(label)
-            .size(40.0, 40.0)
+            .size(tap(40.0), tap(40.0))
             .center()
             .radius(20.0)
             .fill(Color::BLACK.alpha(0.5))
@@ -487,7 +488,7 @@ pub(crate) fn lightbox(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     el().role("button")
                         .label(t!("Close image preview"))
                         .key("lightbox-close")
-                        .size(32.0, 32.0)
+                        .size(tap(32.0), tap(32.0))
                         .center()
                         .radius(16.0)
                         .fill(Color::BLACK.alpha(0.65))

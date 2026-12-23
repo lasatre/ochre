@@ -367,8 +367,25 @@ impl AppState {
             self.settings.diffs.layout = layout;
             self.save_settings();
         }
+        self.apply_diff_layout();
+    }
+
+    /// Side by side needs a wide window; a compact one stacks, whatever the setting.
+    pub(crate) fn diff_mode(&self) -> DiffMode {
+        if self.compact() {
+            DiffMode::Unified
+        } else {
+            mode(self.settings.diffs.layout)
+        }
+    }
+
+    pub(crate) fn apply_diff_layout(&mut self) {
+        let mode = self.diff_mode();
         if let Some(panel) = &mut self.diff_panel {
-            panel.view.set_mode(mode(layout));
+            panel.view.set_mode(mode);
+        }
+        for view in self.pr.details.values_mut() {
+            view.code.view.set_mode(mode);
         }
     }
 
@@ -398,6 +415,7 @@ impl AppState {
     }
 
     pub(crate) fn select_diff_file(&mut self, file: usize, tx: &mut Tx) {
+        self.phone.diff_tree = false;
         if let Some(panel) = &mut self.diff_panel {
             panel.selected_file = Some(file);
         }
@@ -447,7 +465,19 @@ impl AppState {
         self.rebuild_panel_diff(tx);
     }
 
+    pub(crate) fn diff_tree_open(&self) -> bool {
+        if self.compact() {
+            self.phone.diff_tree
+        } else {
+            self.settings.diffs.file_tree
+        }
+    }
+
     pub(crate) fn toggle_diff_tree(&mut self) {
+        if self.compact() {
+            self.phone.diff_tree = !self.phone.diff_tree;
+            return;
+        }
         self.settings.diffs.file_tree = !self.settings.diffs.file_tree;
         self.save_settings();
     }
@@ -523,10 +553,10 @@ impl AppState {
                     .collect::<Vec<_>>()
                     .join("\n")
             });
-        let (layout, wrap) = (self.settings.diffs.layout, self.diff_wrap);
+        let (mode, wrap) = (self.diff_mode(), self.diff_wrap);
         if let Some(panel) = &mut self.diff_panel {
             panel.view = fresh_diff_state(diff::parse(patches.as_deref().unwrap_or("")));
-            panel.view.set_mode(mode(layout));
+            panel.view.set_mode(mode);
             panel.view.set_wrap(wrap);
             if let Some(file) = panel.selected_file {
                 let at = shown.and_then(|shown| shown.iter().position(|&i| i == file));

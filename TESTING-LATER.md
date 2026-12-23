@@ -651,6 +651,20 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - A message sent while a laptop switches from Wi-Fi to a phone's hotspot: expect it to appear once.
 - Plan and theme downloads and "Save file" from a page: Chrome asks where, Firefox and Safari download.
 
+## The phone layout on a real phone (W13-W15, branch `feat/phone-layout`)
+Set up once: on the PC build the page (`dev/web-build.sh`), run `ochre serve --web-dir <that folder>`, turn on Tailscale Serve in Settings > Network (HTTPS), make a link in Settings > Authorized clients and open it on the phone. Try iOS Safari and Android Chrome.
+- **Size and safe areas:** the title is below the notch, the tab bar above the home bar, in portrait and on its side; text is readable without zooming; the status bar has the page's colour, light and dark.
+- **Reading a running reply:** open a thread, send "list the files here", scroll up while it streams. Expect: it stays where you scrolled, "Scroll to end" brings you back, no stutter.
+- **The soft keyboard (never tried on a real one):** tap the message field. Expect: the field stands right above the keyboard, the last messages stay in view, nothing jumps twice, and all goes back when the keyboard hides. Then a question with several options and the keyboard up: the options scroll, the field stays. iOS also moves the page itself: if a gap or a double shift shows, note the phone and `visualViewport` height.
+- **Typing:** autocorrect, a suggestion, an emoji, dictation of the keyboard and an East Asian keyboard put the right text in the message field and in the terminal's line.
+- **Back:** thread > panel > file, then swipe back (iOS edge, Android gesture) step by step to the list; open a dialog and swipe back: only the dialog closes. Reload in a thread: the same thread opens. From the home screen icon too, where iOS has no Back button.
+- **Swipes:** scroll the list fast up and down with a slightly slanted finger: nothing settles. Swipe a row left a little (buttons), tap it (closes), swipe it all the way (settles), Undo within 5 seconds. A long press opens the row's menu (also Android with a long touch-and-hold setting).
+- **One thumb:** approve, deny, answer, send and stop, held in one hand.
+- **Terminal:** a line with Enter, an empty Enter, arrows in the history, Ctrl then c, ^C on a running command, tab, paste; a finger scrolls the output; a long press copies.
+- **Install:** "Add to Home Screen" (iOS) and "Install app" (Android): the crab icon, no browser bars, the start screen, Back inside the app; then with the PC asleep the app still opens on the kept lists.
+- **A new build:** leave the page open, install a new build on the PC, open Settings: the page reloads once and works.
+- **A touch laptop** with a window under 720 points: the compact layout with small targets while a mouse is in use and big ones after a touch. Drag the window across 720 points with a thread, a panel and Settings open: nothing is lost.
+
 ## Phase 7.4 browser client (W5-W9)
 - Real GPU rendering: `dev/web-build.sh`, `ochre serve --web-dir <folder>`, open the pairing link in desktop Chrome or Edge over `localhost`. Expect the same UI as the smoke screenshots, drawn by WebGPU after the first CPU frames, no flicker at the hand-over, smooth scrolling in a long thread and a smooth sidebar resize. The headless run never leaves rune's CPU canvas (SwiftShader is rejected), so the GPU path and the hand-over are untested.
 - WebGL2 fallback: in Chrome open `chrome://flags`, disable "Unsafe WebGPU", reload the page over `http://localhost`. Expect the app to draw (rune's `webgl` feature) and the same screens as with WebGPU. Then the same from another machine over plain HTTP after `ochre auth insecure on` (degraded: no clipboard, no notifications).

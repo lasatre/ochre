@@ -474,6 +474,28 @@ impl AppState {
 // ---- The page ----
 
 pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
+    if state.compact() {
+        dialogs(state, kit, overlays);
+        let bar = crate::compact::bar(state, kit, &t!("Issues"), None);
+        let page = col()
+            .key("issues-page")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(bar);
+        return page.child(match &state.issues.selected {
+            Some(key) => col()
+                .key("issue-detail-panel")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .child(crate::issue_detail::detail_body(
+                    state, key, false, kit, overlays,
+                )),
+            None => list_column(state, kit, overlays),
+        });
+    }
     let list = list_column(state, kit, overlays);
     let mut body = row()
         .key("issues-page-body")
@@ -613,7 +635,14 @@ fn toolbar(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 .font(kit.ty.small)
                 .color(kit.c.text_faint)
         }));
-    let mut bar = row()
+    let search = if state.compact() {
+        row()
+            .w_full()
+            .child(search.h(44.0).border(0.0, rune::Color::TRANSPARENT).px(0.0))
+    } else {
+        search
+    };
+    let mut bar = crate::layout::flow(row())
         .key("issues-toolbar")
         .w_full()
         .gap(8.0)

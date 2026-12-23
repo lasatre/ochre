@@ -388,7 +388,9 @@ impl AppState {
             {
                 self.close_tab(at);
             }
-            tx.focus("composer", false);
+            if !self.touch() {
+                tx.focus("composer", false);
+            }
             return;
         }
         if self.terminal_open {
@@ -407,7 +409,9 @@ impl AppState {
 
     pub(crate) fn hide_terminal(&mut self, tx: &mut Tx) {
         self.terminal_open = false;
-        tx.focus("composer", false);
+        if !self.touch() {
+            tx.focus("composer", false);
+        }
     }
 
     /// "New Terminal" (Ctrl+N in a terminal).

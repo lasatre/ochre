@@ -21,6 +21,7 @@ use rune_kit::{
 use crate::app::{AppState, Incoming};
 use crate::icons;
 use crate::issue_page::{Reply, key_of_ref, state_glyph, tracker_name};
+use crate::layout::tap;
 use crate::pr_tabs::{
     actor_name, avatar, card, comment_head, markdown_pub, meta_row, rel, section,
 };
@@ -793,7 +794,7 @@ fn chip_button(key: String, icon: &'static rune::Icon, label: String, kit: &Kit)
         .label(label.clone())
         .help(label)
         .focusable(true)
-        .size(22.0, 22.0)
+        .size(tap(22.0), tap(22.0))
         .center()
         .radius(kit.radius.sm)
         .hover(kit.c.hover)
@@ -863,7 +864,7 @@ pub(crate) fn detail_body(
         .role("button")
         .label(t!("Issue state, {state}", state = s.state.name.as_str()))
         .focusable(true)
-        .h(28.0)
+        .h(tap(28.0))
         .px(10.0)
         .gap(6.0)
         .center_y()
@@ -1948,7 +1949,7 @@ fn composer(
                 t!("Internal note")
             })
             .focusable(true)
-            .h(26.0)
+            .h(tap(26.0))
             .px(8.0)
             .gap(4.0)
             .center_y()
@@ -2242,7 +2243,7 @@ pub(crate) fn linked_rows_in(scope: &str, all: bool, state: &AppState, kit: &Kit
                 })
                 .focusable(true)
                 .w_full()
-                .h(24.0)
+                .h(tap(24.0))
                 .px(10.0)
                 .center_y()
                 .hover(kit.c.text_base.alpha(0.08))

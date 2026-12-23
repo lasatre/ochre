@@ -10,6 +10,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::settings_view::{plain_row, section};
 
 pub(crate) struct Draft {
@@ -107,7 +108,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                 .label(label.clone())
                 .help(label)
                 .focusable(true)
-                .size(28.0, 28.0)
+                .size(tap(28.0), tap(28.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)

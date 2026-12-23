@@ -12,6 +12,7 @@ use crate::app::AppState;
 use crate::composer::{Pane, act, owned, owned_key};
 use crate::icons;
 use crate::labels::{permission_label, supported_modes};
+use crate::layout::tap;
 
 const EFFORT: &str = "effort";
 const FAST: &str = "fastMode";
@@ -353,7 +354,7 @@ pub(crate) fn trigger(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         .role("button")
         .label(t!("Model, reasoning and permissions"))
         .focusable(true)
-        .h(28.0)
+        .h(tap(28.0))
         .px(8.0)
         .gap(6.0)
         .center_y()
@@ -413,7 +414,7 @@ fn multi_trigger(
         .label(crate::fanout::all_names(&full))
         .help(crate::fanout::all_names(&full))
         .focusable(true)
-        .h(28.0)
+        .h(tap(28.0))
         .px(8.0)
         .gap(6.0)
         .center_y()
@@ -458,7 +459,7 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .key("model-picker")
         .role("dialog")
         .label(t!("Model picker"))
-        .w(540.0)
+        .w(crate::layout::fit(540.0))
         .on_key(owned_key(|state: &mut AppState, event| {
             if matches!(event.key, Key::Escape) {
                 state.close_picker();
@@ -466,14 +467,34 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             }
             false
         }))
-        .child(
-            row()
+        .children(if state.compact() {
+            // The levels stand under the models: beside them neither has room for a name.
+            let layout = state.phone.layout.get();
+            // Over the composer it belongs to, and clear of the keyboard.
+            let room = layout.height - layout.insets[0] - layout.insets[2] - 180.0;
+            let models = row()
                 .w_full()
-                .h(300.0)
-                .child(rail(state, kit))
-                .child(model_column(state, kit))
-                .children(reasoning_column(state, kit)),
-        )
+                .h((room * 0.5).clamp(90.0, 300.0))
+                .child(rail(state, kit).scroll(rune::ScrollSpec::default()))
+                .child(model_column(state, kit));
+            let levels = reasoning_column(state, kit).map(|column| {
+                column
+                    .w_full()
+                    .h((room * 0.4).clamp(60.0, 250.0))
+                    .scroll(rune::ScrollSpec::default())
+                    .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
+            });
+            vec![models].into_iter().chain(levels).collect()
+        } else {
+            vec![
+                row()
+                    .w_full()
+                    .h(300.0)
+                    .child(rail(state, kit))
+                    .child(model_column(state, kit))
+                    .children(reasoning_column(state, kit)),
+            ]
+        })
         .child(footer(state, kit));
     overlays.push(popover::anchored(
         kit,
@@ -956,7 +977,7 @@ fn model_row(
         .role("option")
         .label(m.name.clone())
         .w_full()
-        .h(34.0)
+        .h(tap(34.0))
         .px(10.0)
         .gap(10.0)
         .center_y()
@@ -989,7 +1010,7 @@ fn model_row(
         .role("button")
         .label(star_label.clone())
         .help(star_label)
-        .size(22.0, 22.0)
+        .size(tap(22.0), tap(22.0))
         .center()
         .radius(kit.radius.sm)
         .focusable(true)
@@ -1004,7 +1025,7 @@ fn model_row(
         });
     // T3 shows the star on hover, and a favorite's star stays (on hover only in the Favorites tab).
     if !favorite || from_favorites {
-        star = star.group_opacity(0.0, 1.0);
+        star = star.group_opacity(crate::layout::at_rest(), 1.0);
     }
     item.child(rune::icon(icon, 15.0).color(tint))
         .child(
@@ -1027,7 +1048,7 @@ fn model_row(
         .child(star)
         .children(
             number
-                .filter(|n| *n <= 9)
+                .filter(|n| *n <= 9 && !crate::layout::narrow())
                 .map(|n| kbd(kit, &format!("Ctrl+{n}"))),
         )
 }
@@ -1057,7 +1078,7 @@ fn choice_row(
         .label(label.clone())
         .focusable(true)
         .w_full()
-        .h(34.0)
+        .h(tap(34.0))
         .px(8.0)
         .center_y()
         .radius(kit.radius.md)
@@ -1223,7 +1244,7 @@ fn footer(state: &AppState, kit: &Kit) -> El {
                     .role("radio")
                     .label(label.clone())
                     .focusable(true)
-                    .h(24.0)
+                    .h(tap(24.0))
                     .px(8.0)
                     .gap(4.0)
                     .center_y()
@@ -1325,7 +1346,7 @@ fn footer(state: &AppState, kit: &Kit) -> El {
             .role("button")
             .label(t!("Permissions"))
             .focusable(true)
-            .h(28.0)
+            .h(tap(28.0))
             .px(8.0)
             .gap(6.0)
             .center_y()
@@ -1364,7 +1385,7 @@ fn permissions_card(state: &AppState, kit: &Kit) -> El {
                 .help(permission_label(m))
                 .focusable(true)
                 .grow(1.0)
-                .h(28.0)
+                .h(tap(28.0))
                 .center()
                 .radius(kit.radius.sm)
                 .fill(if on {

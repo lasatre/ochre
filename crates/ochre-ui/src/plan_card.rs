@@ -7,6 +7,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 /// The plan's first Markdown heading, else "Proposed plan".
@@ -145,7 +146,7 @@ pub(crate) fn card(
                 .label(t!("Plan actions"))
                 .help(t!("Plan actions"))
                 .focusable(true)
-                .size(24.0, 24.0)
+                .size(tap(24.0), tap(24.0))
                 .center()
                 .radius(kit.radius.md)
                 .border(1.0, kit.c.border_base)

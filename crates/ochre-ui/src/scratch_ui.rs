@@ -249,10 +249,11 @@ pub(crate) fn draft_hero(state: &AppState, kit: &Kit, project: Option<&Project>)
             const SLOT: &str = "\u{1}";
             let sentence = t!("What should we build in {project}?", project = SLOT);
             let (before, after) = sentence.split_once(SLOT).unwrap_or((sentence.as_str(), ""));
-            row()
+            crate::layout::flow(row())
                 .key("draft-heading")
                 .gap(2.0)
                 .center_y()
+                .justify_center()
                 .child(plain(before.trim().to_owned()))
                 .child(selector(kit, &p.name, heading(500.0)))
                 .child(plain(after.trim_end().to_owned()))

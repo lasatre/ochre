@@ -11,6 +11,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, TextArea
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::pr_detail::{DetailView, Slot};
 use crate::pr_page::{Dropdown, Reply};
 use crate::view::glyph;
@@ -40,7 +41,7 @@ pub(crate) fn pencil(key: String, label: String, kit: &Kit) -> El {
         .label(label.clone())
         .help(label)
         .focusable(true)
-        .size(22.0, 22.0)
+        .size(tap(22.0), tap(22.0))
         .center()
         .shrink()
         .radius(kit.radius.md)
@@ -325,13 +326,19 @@ pub(crate) fn title_view(view: &DetailView, detail: &Detail, key: &str, kit: &Ki
             .gap(4.0)
             .center_y()
             .child(
-                text(format!("#{} {}", detail.number, detail.title))
-                    .key("pr-detail-title")
-                    .font(kit.ty.ui_medium)
-                    .color(kit.c.text_base)
-                    .truncate()
-                    .shrink()
-                    .min_w(0.0),
+                {
+                    let title = text(format!("#{} {}", detail.number, detail.title))
+                        .key("pr-detail-title")
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_base);
+                    if crate::layout::narrow() {
+                        title.wrap().max_lines(3)
+                    } else {
+                        title.truncate()
+                    }
+                }
+                .shrink()
+                .min_w(0.0),
             );
         if can_edit(detail) {
             let k = key.to_owned();
@@ -520,7 +527,7 @@ pub(crate) fn picker(
                 .label(label.clone())
                 .help(label)
                 .focusable(true)
-                .size(22.0, 22.0)
+                .size(tap(22.0), tap(22.0))
                 .center()
                 .shrink()
                 .radius(kit.radius.md)

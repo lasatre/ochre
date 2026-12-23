@@ -11,6 +11,7 @@ use rune_kit::Kit;
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 use crate::voice_ui::{BARS, Target, error_label, localized};
 
@@ -83,7 +84,7 @@ fn round(kit: &Kit, key: String, label: String, icon: &'static rune::Icon, accen
         .label(label.clone())
         .help(label)
         .focusable(true)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(14.0)
         .fill(if accent {
@@ -149,7 +150,7 @@ pub(crate) fn mic_button(state: &AppState, kit: &Kit, target: &Target) -> Option
             .label(label.clone())
             .help(shortcut_help(state, &label))
             .focusable(true)
-            .size(32.0, 32.0)
+            .size(tap(32.0), tap(32.0))
             .center()
             .radius(16.0)
             .hover(kit.c.hover)
@@ -235,7 +236,7 @@ pub(crate) fn pill(state: &AppState, kit: &Kit, target: &Target) -> Option<El> {
                             context = "verb, skips cleaning up the transcript"
                         ))
                         .focusable(true)
-                        .h(28.0)
+                        .h(tap(28.0))
                         .px(10.0)
                         .center()
                         .radius(14.0)
@@ -325,7 +326,7 @@ fn error_pill(state: &AppState, kit: &Kit, target: &Target, shown: &State) -> El
                 .role("button")
                 .label(action_label)
                 .focusable(true)
-                .h(28.0)
+                .h(tap(28.0))
                 .px(12.0)
                 .center()
                 .radius(14.0)

@@ -78,7 +78,8 @@ rune_dir=$("$cargo" metadata --format-version 1 --filter-platform wasm32-unknown
 for face in Inter-Regular.ttf Inter-Medium.ttf Inter-SemiBold.ttf; do
     cp "$(dirname "$rune_dir")/assets/web/$face" "$stage/"
 done
-cp "$here"/web/{index.html,loader.js,store.js,sw.js} "$stage/"
+cp "$here"/web/{index.html,loader.js,store.js,sw.js,manifest.webmanifest} "$stage/"
+cp -r "$here/web/icons" "$stage/"
 # The notices' sounds, the desktop's own files.
 mkdir -p "$stage/cues"
 for cue in completion input; do

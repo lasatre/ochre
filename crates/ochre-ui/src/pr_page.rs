@@ -18,6 +18,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _, TextInpu
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 /// The most rows one list holds (T3's `MAX_PAGE_SIZE`).
@@ -580,6 +581,18 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
 
 fn page_scoped(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let has_detail = state.active_pr().is_some();
+    if state.compact() {
+        crate::pr_filters::dialogs(state, kit, overlays);
+        let bar = crate::compact::bar(state, kit, &t!("Pull requests"), None);
+        let page = col().key("pr-page").w_full().h_full().min_h(0.0).child(bar);
+        return if has_detail {
+            page.child(crate::pr_detail::panel(state, kit, overlays))
+        } else {
+            let filters = crate::pr_filters::header_tabs(state, kit, overlays);
+            page.child(row().w_full().px(16.0).pt(8.0).gap(8.0).children(filters))
+                .child(list_column(state, kit, overlays))
+        };
+    }
     let list = list_column(state, kit, overlays);
     let mut body = row()
         .key("pr-page-body")
@@ -641,7 +654,7 @@ pub(crate) fn icon_button(
         .label(label)
         .help(label)
         .focusable(true)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(kit.radius.md)
         .hover(kit.c.hover)
@@ -718,7 +731,14 @@ fn toolbar(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 .font(kit.ty.small)
                 .color(kit.c.text_faint)
         }));
-    let mut bar = row()
+    let search = if state.compact() {
+        row()
+            .w_full()
+            .child(search.h(44.0).border(0.0, Color::TRANSPARENT).px(0.0))
+    } else {
+        search
+    };
+    let mut bar = crate::layout::flow(row())
         .key("pr-toolbar")
         .w_full()
         .gap(8.0)

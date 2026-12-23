@@ -12,6 +12,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 /// T3's typing debounce.
@@ -301,7 +302,7 @@ fn card(state: &AppState, search: &ThemeSearch, e: &Extension, kit: &Kit) -> El 
             .label(t!("View source for {name}", name = name.as_str()))
             .help(url.clone())
             .focusable(true)
-            .size(24.0, 24.0)
+            .size(tap(24.0), tap(24.0))
             .center()
             .radius(kit.radius.md)
             .hover(kit.c.hover)

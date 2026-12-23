@@ -19,6 +19,7 @@ use rune_kit::{
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::platform::Platform;
 use crate::view::glyph;
 
@@ -940,7 +941,7 @@ pub(crate) fn strip_control(state: &AppState, kit: &Kit) -> Option<El> {
                 selection = selection.label
             ))
             .focusable(true)
-            .h(24.0)
+            .h(tap(24.0))
             .px(7.0)
             .gap(6.0)
             .min_w(0.0)
@@ -991,7 +992,7 @@ fn menu_action(
         .label(label.clone())
         .focusable(enabled)
         .w_full()
-        .h(28.0)
+        .h(tap(28.0))
         .px(8.0)
         .center_y()
         .radius(kit.radius.sm)
@@ -1278,7 +1279,7 @@ fn section_row(state: &AppState, kit: &Kit, section: &Section, index: usize) -> 
         .label(t!("Repository {name}", name = section.name))
         .focusable(true)
         .w_full()
-        .h(32.0)
+        .h(tap(32.0))
         .px(10.0)
         .gap(8.0)
         .center_y()
@@ -1357,7 +1358,7 @@ fn section_row(state: &AppState, kit: &Kit, section: &Section, index: usize) -> 
                     .label(jsx!("Remove from this thread"))
                     .focusable(true)
                     .w_full()
-                    .h(32.0)
+                    .h(tap(32.0))
                     .px(10.0)
                     .gap(10.0)
                     .center_y()
@@ -1423,7 +1424,7 @@ fn add_menu(state: &AppState, kit: &Kit) -> El {
                 .label(name.clone())
                 .focusable(true)
                 .w_full()
-                .h(28.0)
+                .h(tap(28.0))
                 .px(8.0)
                 .gap(8.0)
                 .center_y()
@@ -1498,7 +1499,7 @@ pub(crate) fn details_sections(state: &AppState, kit: &Kit) -> Option<El> {
                 .label(label.clone())
                 .focusable(true)
                 .w_full()
-                .h(32.0)
+                .h(tap(32.0))
                 .px(10.0)
                 .pl(36.0)
                 .center_y()
@@ -1516,7 +1517,7 @@ pub(crate) fn details_sections(state: &AppState, kit: &Kit) -> Option<El> {
             .label(t!("Other repositories..."))
             .focusable(busy.is_none())
             .w_full()
-            .h(32.0)
+            .h(tap(32.0))
             .px(10.0)
             .gap(10.0)
             .center_y()
@@ -1918,7 +1919,7 @@ fn folder_row(kit: &Kit, key: String, label: String, next: String) -> El {
         .label(label.clone())
         .focusable(true)
         .w_full()
-        .h(28.0)
+        .h(tap(28.0))
         .px(8.0)
         .gap(8.0)
         .center_y()

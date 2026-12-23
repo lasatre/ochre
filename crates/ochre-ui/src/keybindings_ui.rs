@@ -12,6 +12,7 @@ use ochre_wire::source_control::Cta;
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 
 /// The page's state: the search, a row being edited, and a new binding being added.
 #[derive(Default)]
@@ -593,7 +594,7 @@ fn pill(
         })
         .focusable(true)
         .min_w(120.0)
-        .h(28.0)
+        .h(tap(28.0))
         .px(10.0)
         .center()
         .radius(kit.radius.md)
@@ -743,7 +744,7 @@ fn binding_row(state: &AppState, all: &[RowData], r: &RowData, index: usize, kit
         .label(t!("Edit when clause for {title}", title = title))
         .focusable(!project)
         .px(6.0)
-        .h(22.0)
+        .h(tap(22.0))
         .center_y()
         .radius(kit.radius.sm)
         .hover(kit.c.hover)
@@ -841,7 +842,7 @@ fn binding_row(state: &AppState, all: &[RowData], r: &RowData, index: usize, kit
                 })
                 .build(kit)
                 .key(anchor)
-                .group_opacity(0.0, 1.0),
+                .group_opacity(crate::layout::at_rest(), 1.0),
         );
         right = right.child(pill(
             editing,
@@ -949,7 +950,7 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
                     .label(command_label(&c))
                     .focusable(true)
                     .w_full()
-                    .h(28.0)
+                    .h(tap(28.0))
                     .px(8.0)
                     .gap(8.0)
                     .center_y()

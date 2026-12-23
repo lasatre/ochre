@@ -14,6 +14,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use crate::app::{AppState, seeded_edit};
 use crate::icons;
+use crate::layout::tap;
 use crate::settings_view::{owned_select, plain_row};
 
 /// A few accents to pick from, then any `#rrggbb` typed.
@@ -369,7 +370,7 @@ pub(crate) fn variables(state: &AppState, kit: &Kit, kind: ProviderKind) -> El {
                 t!("Plain text")
             })
             .focusable(true)
-            .size(24.0, 24.0)
+            .size(tap(24.0), tap(24.0))
             .center()
             .radius(kit.radius.sm)
             .hover(kit.c.hover)
@@ -399,7 +400,7 @@ pub(crate) fn variables(state: &AppState, kit: &Kit, kind: ProviderKind) -> El {
                 name = var.name.text.as_str()
             ))
             .focusable(true)
-            .size(24.0, 24.0)
+            .size(tap(24.0), tap(24.0))
             .center()
             .radius(kit.radius.sm)
             .hover(kit.c.hover)

@@ -16,6 +16,7 @@ use rune_kit::{
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::pr_detail::{DetailTab, DetailView};
 use crate::pr_page::Reply;
 use crate::view::glyph;
@@ -82,13 +83,6 @@ pub(crate) struct Composer {
     pub(crate) pending: bool,
 }
 
-fn layout_mode(state: &AppState) -> DiffMode {
-    match state.settings.diffs.layout {
-        ochre_wire::settings::DiffLayout::Stacked => DiffMode::Unified,
-        ochre_wire::settings::DiffLayout::Split => DiffMode::Split,
-    }
-}
-
 pub(crate) fn line_number(range: &LineRange) -> (u32, Option<u32>, Side) {
     let (a, b) = (range.start, range.end);
     let side = b.side;
@@ -118,7 +112,7 @@ impl AppState {
 
     /// The diff finished loading: parse it, keep the drafts, and mark them on their lines.
     pub(crate) fn pr_load_diff_state(&mut self, key: &str) {
-        let mode = layout_mode(self);
+        let mode = self.diff_mode();
         let wrap = self.diff_wrap;
         let Some(view) = self.pr_view_mut(key) else {
             return;
@@ -424,10 +418,6 @@ pub(crate) fn tab_bar_extras(
         } else {
             ochre_wire::settings::DiffLayout::Split
         });
-        let mode = layout_mode(state);
-        for v in state.pr.details.values_mut() {
-            v.code.view.set_mode(mode);
-        }
     })
     .build(kit)
     .key("pr-diff-layout");
@@ -450,6 +440,9 @@ pub(crate) fn tab_bar_extras(
         .build(kit)
         .key("pr-review-open");
     let review = composer_popover(state, view, detail, key, kit, overlays, review);
+    if state.compact() {
+        return bar.child(review);
+    }
     bar.child(el().grow(1.0)).child(layout).child(review)
 }
 
@@ -561,7 +554,7 @@ pub(crate) fn code_tab(
                 .help(path.clone())
                 .focusable(true)
                 .w_full()
-                .h(40.0)
+                .h(tap(40.0))
                 .px(10.0)
                 .gap(8.0)
                 .center_y()
@@ -660,7 +653,8 @@ pub(crate) fn code_tab(
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .child(list)
+        // The diff names each file itself; a compact window has no room to list them beside it.
+        .children((!state.compact()).then_some(list))
         .child(
             col()
                 .grow(1.0)
@@ -784,7 +778,7 @@ fn annotation_card(state: &AppState, key: &str, id: &str, kit: &Kit) -> El {
                 .role("button")
                 .label(t!("Delete comment"))
                 .focusable(true)
-                .size(24.0, 24.0)
+                .size(tap(24.0), tap(24.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
@@ -1123,7 +1117,7 @@ fn review_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str, 
                 .label(t!("Discard pending line comments"))
                 .help(t!("Discard pending line comments"))
                 .focusable(true)
-                .size(24.0, 24.0)
+                .size(tap(24.0), tap(24.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)

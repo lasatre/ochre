@@ -9,6 +9,7 @@ use rune_kit::{Kit, TextInput};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 #[derive(Default)]
@@ -275,7 +276,7 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                             .label(format!("{}:{}", m.path, m.line_number))
                             .focusable(true)
                             .w_full()
-                            .h(28.0)
+                            .h(tap(28.0))
                             .px(12.0)
                             .gap(8.0)
                             .center_y()
@@ -325,7 +326,7 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .key("project-search")
         .role("dialog")
         .label(t!("Project search"))
-        .w(576.0)
+        .w(crate::layout::fit(576.0))
         .h(420.0)
         .radius(16.0)
         .fill(kit.c.surface_float)
@@ -376,7 +377,7 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .key("project-search-layer")
             .absolute(0.0, 0.0)
             .w_full()
-            .pt(72.0)
+            .pt(crate::layout::hang(72.0))
             .items_center()
             .child(kit.elevate(panel, &kit.elevation.overlay)),
     );

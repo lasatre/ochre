@@ -223,6 +223,13 @@ impl AppState {
             return true;
         }
         match command {
+            // A compact window's sidebar is its home screen.
+            "sidebar.toggle" if self.compact() => {
+                self.open_page(None, tx);
+                if self.chat_open() {
+                    self.show_list(tx);
+                }
+            }
             "sidebar.toggle" => self.sidebar_hidden = !self.sidebar_hidden,
             "composer.dictation" => return self.voice_shortcut(tx),
             "workspace.focusNext" => self.cycle_focus(false, tx),

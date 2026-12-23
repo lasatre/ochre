@@ -16,6 +16,7 @@ use ochre_wire::source_control::Cta;
 use crate::app::AppState;
 use crate::client_calls::theme_calls;
 use crate::icons;
+use crate::layout::tap;
 use crate::theme;
 use crate::view::glyph;
 
@@ -831,7 +832,7 @@ fn field(d: &ThemeDraft, kit: &Kit, label: &str, role: &'static str) -> El {
         .label(format!("{label}: {}", hex_of(&value)))
         .focusable(true)
         .w_full()
-        .h(32.0)
+        .h(tap(32.0))
         .px(8.0)
         .gap(8.0)
         .center_y()
@@ -1002,15 +1003,19 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .key("theme-editor")
         .role("dialog")
         .label(title)
-        .w(d.panel_size().0)
+        .w(crate::layout::fit(d.panel_size().0))
         .radius(kit.radius.xl)
         .fill(kit.c.layer_01)
         .border(1.0, kit.c.border_base)
         .shadow(4.0, 16.0, rune::Color::BLACK.alpha(0.18))
         .pin(
             None,
-            Some(16.0 - d.offset.0 - d.drag.0),
-            Some(16.0 - d.offset.1 - d.drag.1),
+            Some(crate::layout::hang(16.0 - d.offset.0 - d.drag.0)),
+            Some(if crate::layout::narrow() {
+                8.0
+            } else {
+                16.0 - d.offset.1 - d.drag.1
+            }),
             None,
         )
         .on_key(|state: &mut AppState, event, _| {

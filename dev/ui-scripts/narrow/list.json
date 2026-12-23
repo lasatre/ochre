@@ -1,0 +1,9 @@
+{"events":[{"t":1.0,"type":"mark","name":"list"},
+{"t":1.2,"type":"tap","key":"open-palette","wait_s":10},
+{"t":2.2,"type":"mark","name":"palette"},
+{"t":2.4,"type":"key","name":"Escape"},
+{"t":2.8,"type":"tap","key":"project-scope"},
+{"t":3.8,"type":"mark","name":"scope"},
+{"t":4.0,"type":"key","name":"Escape"},
+{"t":4.4,"type":"tap","key":"new-thread"},
+{"t":5.4,"type":"mark","name":"draft","key":"branch-trigger","wait_s":30}]}

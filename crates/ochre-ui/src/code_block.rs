@@ -7,6 +7,7 @@ use rune_kit::{CodeFrame, Kit};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 /// The fences T3 offers "Run in terminal" for.
@@ -36,7 +37,7 @@ fn tool(key: String, icon: &'static Icon, label: String, selected: bool, kit: &K
         .role("button")
         .label(label.clone())
         .help(label)
-        .size(24.0, 24.0)
+        .size(tap(24.0), tap(24.0))
         .center()
         .radius(kit.radius.sm)
         .focusable(true)
@@ -101,7 +102,7 @@ pub(crate) fn frame(
         .role("button")
         .label(label.clone())
         .help(label)
-        .size(24.0, 24.0)
+        .size(tap(24.0), tap(24.0))
         .center()
         .radius(kit.radius.sm)
         .focusable(true)

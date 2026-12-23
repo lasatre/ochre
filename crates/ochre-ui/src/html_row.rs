@@ -20,6 +20,7 @@ use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::mcp_app_ui::AppRow;
 use crate::view::glyph;
 
@@ -354,13 +355,13 @@ pub(crate) fn render(
                         .help(open_label)
                         .help_side(rune::Side::Left)
                         .focusable(true)
-                        .size(24.0, 24.0)
+                        .size(tap(24.0), tap(24.0))
                         .center()
                         .radius(kit.radius.md)
                         .fill(kit.c.surface_float)
                         .border(1.0, kit.c.border_base)
                         .hover(kit.c.hover)
-                        .group_opacity(0.0, 1.0)
+                        .group_opacity(crate::layout::at_rest(), 1.0)
                         .on_press_tx(move |state: &mut AppState, tx: &mut Tx| match &opened_app {
                             Some(app) => state.open_mcp_app_dialog(app.clone(), Some(tx)),
                             None => state.open_html_dialog(opened.clone(), Some(tx)),

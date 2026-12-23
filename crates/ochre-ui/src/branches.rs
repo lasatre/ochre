@@ -11,6 +11,7 @@ use rune_kit::{Kit, Placement, Switch, TextInput, popover};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 /// T3's `VCS_REF_LIST_LIMIT`: refs shown per page.
@@ -590,7 +591,7 @@ fn strip_control(kit: &Kit, key: &'static str, label: String, icon: &'static run
         .key(key)
         .role("button")
         .focusable(true)
-        .h(24.0)
+        .h(tap(24.0))
         .px(7.0)
         .gap(6.0)
         .min_w(0.0)
@@ -889,7 +890,7 @@ fn workspace_menu(state: &AppState, kit: &Kit) -> El {
             .label(label)
             .focusable(true)
             .w_full()
-            .h(28.0)
+            .h(tap(28.0))
             .px(8.0)
             .gap(8.0)
             .center_y()
@@ -1152,7 +1153,7 @@ fn picker_row(kit: &Kit, index: usize, active: bool, blocked: bool, item: Item) 
         .role("option")
         .label(label)
         .w_full()
-        .h(28.0)
+        .h(tap(28.0))
         .px(8.0)
         .gap(8.0)
         .center_y()

@@ -88,7 +88,14 @@ pub(crate) fn controls(
         },
     };
     let chosen = current.clone();
-    let mut controls = row().gap(6.0).center_y().wrap().justify_end();
+    let mut controls = crate::layout::flow(row())
+        .gap(6.0)
+        .center_y()
+        .wrap()
+        .justify_end();
+    if crate::layout::narrow() {
+        controls = controls.justify_start();
+    }
     controls = controls.child(owned_select(
         kit,
         provider_key,

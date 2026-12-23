@@ -17,6 +17,7 @@ use rune_kit::{
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::pr_page::{Dropdown, Reply, state_glyph};
 use crate::view::glyph;
 
@@ -860,7 +861,7 @@ pub(crate) fn xs_button(
         .role("button")
         .label(label.clone())
         .focusable(true)
-        .h(24.0)
+        .h(tap(24.0))
         .px(8.0)
         .gap(5.0)
         .center_y()
@@ -923,7 +924,7 @@ pub(crate) fn panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         .min_w(0.0)
         .h_full()
         .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted)
-        .child(strip)
+        .children((!state.compact() || state.pr.tabs.len() > 1).then_some(strip))
         .child(body)
 }
 
@@ -955,7 +956,7 @@ fn tab_strip(state: &AppState, kit: &Kit) -> El {
                 .label(title.clone())
                 .checked(active)
                 .focusable(true)
-                .h(26.0)
+                .h(tap(26.0))
                 .max_w(220.0)
                 .pl(8.0)
                 .pr(4.0)
@@ -1164,7 +1165,18 @@ fn tab_bar(
         })
         .build(kit)
         .key("pr-detail-tabs");
-    let mut bar = row()
+    let seg = if state.compact() {
+        // Long words in some languages: the tabs scroll sideways.
+        row()
+            .key("pr-tabs-scroll")
+            .shrink()
+            .min_w(0.0)
+            .scroll_x()
+            .child(seg)
+    } else {
+        seg
+    };
+    let mut bar = crate::layout::flow(row())
         .key("pr-tab-bar")
         .w_full()
         .px(16.0)
@@ -1259,7 +1271,7 @@ fn tab_bar(
                                 t!("Show oldest activity first")
                             })
                             .focusable(true)
-                            .h(24.0)
+                            .h(tap(24.0))
                             .px(6.0)
                             .gap(4.0)
                             .center_y()
@@ -1504,8 +1516,16 @@ fn header(
             detail.mergeability,
             16.0,
         ))
-        .child(crate::pr_edit::title_view(view, detail, key, kit))
-        .child(actions);
+        .child(crate::pr_edit::title_view(view, detail, key, kit));
+    // A compact window keeps the title readable and puts its buttons under it.
+    let (title_row, actions) = if state.compact() {
+        (
+            title_row,
+            Some(actions.px(16.0).pt(4.0).pb(8.0).flex_wrap()),
+        )
+    } else {
+        (title_row.child(actions), None)
+    };
 
     // -- Meta: author and update time, then the branches and the size.
     let meta = row()
@@ -1551,7 +1571,7 @@ fn header(
             row()
                 .grow(1.0)
                 .shrink()
-                .min_w(0.0)
+                .min_w(if state.compact() { 240.0 } else { 0.0 })
                 .gap(6.0)
                 .center_y()
                 .child(freshness)
@@ -1594,7 +1614,8 @@ fn header(
         .w_full()
         .child(title_row)
         .child(meta)
-        .child(branches)
+        .child(crate::layout::flow(branches))
+        .children(actions)
 }
 
 fn auto_merge_badge(detail: &Detail, kit: &Kit) -> El {
@@ -1800,7 +1821,7 @@ fn actions_menu(
                 .role("button")
                 .label(t!("Pull request actions"))
                 .focusable(true)
-                .size(24.0, 24.0)
+                .size(tap(24.0), tap(24.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)

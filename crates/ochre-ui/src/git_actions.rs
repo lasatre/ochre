@@ -19,6 +19,7 @@ use rune_kit::{
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::view::glyph;
 
 /// How long a success stays in place of the quick action (T3's `GIT_ACTION_SUCCESS_VISIBLE_MS`).
@@ -1669,7 +1670,7 @@ fn control(state: &AppState, st: &VcsStatus, kit: &Kit) -> El {
             .grow(1.0)
             .shrink()
             .min_w(0.0)
-            .h(32.0)
+            .h(tap(32.0))
             .px(10.0)
             .gap(10.0)
             .center_y()
@@ -1711,7 +1712,7 @@ fn control(state: &AppState, st: &VcsStatus, kit: &Kit) -> El {
                 .label(t!("Git action options"))
                 .help(t!("Git action options"))
                 .focusable(usable)
-                .size(32.0, 32.0)
+                .size(tap(32.0), tap(32.0))
                 .center()
                 .radius(8.0)
                 .fill(if open { hover } else { Color::TRANSPARENT })
@@ -1758,7 +1759,7 @@ fn menu_scoped(state: &AppState, kit: &Kit) -> El {
                 .label(&item.label)
                 .help(reason.unwrap_or_default())
                 .w_full()
-                .h(32.0)
+                .h(tap(32.0))
                 .px(8.0)
                 .gap(8.0)
                 .center_y()
@@ -1803,7 +1804,7 @@ fn menu_scoped(state: &AppState, kit: &Kit) -> El {
                 .role("menuitem")
                 .label(jsx!("Publish repository..."))
                 .w_full()
-                .h(32.0)
+                .h(tap(32.0))
                 .px(8.0)
                 .gap(8.0)
                 .center_y()
@@ -2752,7 +2753,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                         .checked(on)
                         .focusable(true)
                         .px(10.0)
-                        .h(28.0)
+                        .h(tap(28.0))
                         .center_y()
                         .radius(kit.radius.sm)
                         .fill(if on {

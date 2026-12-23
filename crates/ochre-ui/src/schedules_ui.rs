@@ -15,6 +15,7 @@ use rune_kit::{
 };
 
 use crate::client_calls::engine_text;
+use crate::layout::tap;
 use ochre_wire::scheduled::EnableParams;
 use ochre_wire::{IdParams, method};
 
@@ -824,7 +825,7 @@ fn thread_picker(state: &AppState, kit: &Kit, e: &ScheduleEditor, current: Optio
         .label(t!("Destination thread"))
         .focusable(true)
         .w_full()
-        .h(30.0)
+        .h(tap(30.0))
         .px(10.0)
         .gap(6.0)
         .center_y()
@@ -882,7 +883,7 @@ fn thread_picker(state: &AppState, kit: &Kit, e: &ScheduleEditor, current: Optio
                 .label(title.clone())
                 .focusable(true)
                 .w_full()
-                .min_h(30.0)
+                .min_h(tap(30.0))
                 .px(8.0)
                 .gap(8.0)
                 .center_y()
@@ -929,7 +930,7 @@ fn thread_picker(state: &AppState, kit: &Kit, e: &ScheduleEditor, current: Optio
                 .label(t!("Start a thread on the first run"))
                 .focusable(true)
                 .w_full()
-                .min_h(30.0)
+                .min_h(tap(30.0))
                 .px(8.0)
                 .center_y()
                 .radius(kit.radius.md)
@@ -1013,7 +1014,7 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .role("button")
         .label(t!("Project"))
         .focusable(true)
-        .h(30.0)
+        .h(tap(30.0))
         .px(10.0)
         .gap(6.0)
         .center_y()
@@ -1054,7 +1055,7 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .role("button")
         .label(t!("Model"))
         .focusable(true)
-        .h(30.0)
+        .h(tap(30.0))
         .px(10.0)
         .gap(6.0)
         .center_y()

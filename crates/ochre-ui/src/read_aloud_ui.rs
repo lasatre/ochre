@@ -35,6 +35,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Highlight, Kit, TextI
 
 use crate::app::{AppState, Incoming, wake_every};
 use crate::icons;
+use crate::layout::tap;
 use crate::platform::AudioPlay;
 use crate::read_aloud_text::{self as speak, ADDED, Span, Spoken};
 use crate::settings_view::{owned_select, plain_row, settings_row, switch_row};
@@ -630,7 +631,7 @@ pub(crate) fn button(state: &AppState, item_id: &str, source: &str, kit: &Kit) -
             .role("button")
             .label(label.clone())
             .help(label)
-            .size(28.0, 28.0)
+            .size(tap(28.0), tap(28.0))
             .center()
             .radius(kit.radius.md)
             .focusable(true)
@@ -666,7 +667,7 @@ pub(crate) fn bar(state: &AppState, kit: &Kit) -> Option<El> {
             .role("button")
             .label(label.clone())
             .help(label)
-            .size(24.0, 24.0)
+            .size(tap(24.0), tap(24.0))
             .center()
             .radius(kit.radius.sm)
             .focusable(true)
@@ -793,7 +794,7 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
                 .role("button")
                 .label(t!("Manage read-aloud key"))
                 .help(t!("Manage key"))
-                .size(24.0, 24.0)
+                .size(tap(24.0), tap(24.0))
                 .center()
                 .radius(kit.radius.sm)
                 .focusable(true)

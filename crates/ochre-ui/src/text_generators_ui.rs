@@ -9,6 +9,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Switch, TextInpu
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::settings_view::{owned_select, plain_row, section};
 
 /// The dialog that adds or edits a generator.
@@ -267,7 +268,7 @@ pub(crate) fn section_of(state: &AppState, kit: &Kit) -> El {
                 .label(label.clone())
                 .help(label)
                 .focusable(true)
-                .size(28.0, 28.0)
+                .size(tap(28.0), tap(28.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)

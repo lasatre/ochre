@@ -15,6 +15,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 use crate::pr_detail::{DetailTab, DetailView};
 use crate::pr_page::Reply;
 use crate::view::glyph;
@@ -1017,7 +1018,7 @@ fn excerpt_view(
             .label(t!("Open {path} in Code", path = excerpt.path.clone()))
             .help(t!("Open {path} in Code", path = excerpt.path.clone()))
             .focusable(true)
-            .size(22.0, 22.0)
+            .size(tap(22.0), tap(22.0))
             .center()
             .radius(kit.radius.md)
             .hover(kit.c.hover)

@@ -292,6 +292,117 @@ pub(crate) fn listen_for_drops(sender: Sender<Incoming>, wake: rune::Waker) {
     on_drag.forget();
 }
 
+/// The key of this page's entries in the browser's history: their place in the stack of screens.
+const PLACE: &str = "ochrePlace";
+
+fn place_of(state: &JsValue) -> Option<usize> {
+    let place = js_sys::Reflect::get(state, &PLACE.into()).ok()?.as_f64()?;
+    Some(place as usize)
+}
+
+fn address() -> String {
+    web_sys::window()
+        .and_then(|w| w.location().hash().ok())
+        .unwrap_or_default()
+}
+
+/// What the soft keyboard covers of the window's bottom. Browsers keep the page's size and
+/// shrink only the part of it that shows; zooming shrinks it too, and is not a keyboard.
+fn keyboard_height() -> f32 {
+    let Some(window) = web_sys::window() else {
+        return 0.0;
+    };
+    let height = window.inner_height().ok().and_then(|h| h.as_f64());
+    match (height, window.visual_viewport()) {
+        (Some(height), Some(shown)) if shown.scale() < 1.01 => {
+            let covered = height - shown.height() - shown.offset_top();
+            // A browser's own bars coming and going are not a keyboard.
+            if covered > 80.0 { covered as f32 } else { 0.0 }
+        }
+        _ => 0.0,
+    }
+}
+
+impl AppState {
+    /// Follows the browser's Back and Forward and the soft keyboard, and opens the link the page
+    /// was loaded with.
+    pub(crate) fn listen_for_moves(&mut self) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let place = window
+            .history()
+            .ok()
+            .and_then(|h| h.state().ok())
+            .and_then(|state| place_of(&state));
+        self.phone.history = crate::layout::History::start(place.unwrap_or(0));
+        self.phone.link = crate::layout::Link::parse(&address());
+        self.phone.keyboard = keyboard_height();
+        let (sender, wake) = (self.sender.clone(), self.wake.clone());
+        let tell = move |change: crate::app::WithTx| {
+            if sender.send(Incoming::WithTx(change)).is_ok() {
+                wake();
+            }
+        };
+        let told = tell.clone();
+        let on_move = Closure::<dyn FnMut(web_sys::PopStateEvent)>::new(
+            move |event: web_sys::PopStateEvent| {
+                let (place, hash) = (place_of(&event.state()), address());
+                told(Box::new(move |state, tx| {
+                    state.history_moved(place, &hash, tx)
+                }));
+            },
+        );
+        let _ =
+            window.add_event_listener_with_callback("popstate", on_move.as_ref().unchecked_ref());
+        on_move.forget();
+        let last = std::cell::Cell::new(self.phone.keyboard);
+        let on_keyboard = Closure::<dyn FnMut()>::new(move || {
+            let height = keyboard_height();
+            if last.replace(height) != height {
+                tell(Box::new(move |state, _| state.phone.keyboard = height));
+            }
+        });
+        if let Some(shown) = window.visual_viewport() {
+            for kind in ["resize", "scroll"] {
+                let _ = shown
+                    .add_event_listener_with_callback(kind, on_keyboard.as_ref().unchecked_ref());
+            }
+        }
+        // The page lives as long as the app does.
+        on_keyboard.forget();
+    }
+
+    /// Makes the browser's history the stack of screens, so its Back closes the top one.
+    pub(crate) fn write_history(&mut self) {
+        // A link that has not opened yet keeps its address.
+        if self.phone.link.is_some() {
+            return;
+        }
+        let links = self.links();
+        let steps = self.phone.history.sync(links);
+        let Some(history) = web_sys::window().and_then(|w| w.history().ok()) else {
+            return;
+        };
+        for step in steps {
+            let entry = |place: usize| {
+                let state = js_sys::Object::new();
+                let _ = js_sys::Reflect::set(&state, &PLACE.into(), &(place as f64).into());
+                JsValue::from(state)
+            };
+            let _ = match step {
+                crate::layout::Step::Push(place, link) => {
+                    history.push_state_with_url(&entry(place), "", Some(&link))
+                }
+                crate::layout::Step::Replace(place, link) => {
+                    history.replace_state_with_url(&entry(place), "", Some(&link))
+                }
+                crate::layout::Step::Go(by) => history.go_with_delta(by),
+            };
+        }
+    }
+}
+
 /// Decodes a picture with the browser's own codecs, off the app's thread, at most `edge` pixels
 /// on its longer side: width, height and RGBA. `None` when the browser cannot read it.
 pub(crate) async fn decode_image(bytes: &[u8], edge: u32) -> Option<(u32, u32, Vec<u8>)> {

@@ -16,6 +16,7 @@ use rune_kit::{
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::layout::tap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Metric {
@@ -225,7 +226,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(rune::ScrollSpec::default())
-                .px(24.0)
+                .px(if state.compact() { 16.0 } else { 24.0 })
                 .pt(20.0)
                 .pb(32.0)
                 .child(body.w_full().max_w(1200.0)),
@@ -270,7 +271,7 @@ fn header(state: &AppState, kit: &Kit) -> El {
         .role("button")
         .label(t!("Providers"))
         .focusable(true)
-        .h(28.0)
+        .h(tap(28.0))
         .px(8.0)
         .gap(6.0)
         .center_y()
@@ -296,12 +297,12 @@ fn header(state: &AppState, kit: &Kit) -> El {
     let mut left = row()
         .gap(6.0)
         .center_y()
-        .child(
+        .children((!state.compact()).then(|| {
             text(jsx!("Usage"))
                 .font(kit.ty.ui_medium)
-                .color(kit.c.text_base),
-        )
-        .child(text("/").font(kit.ty.ui).color(kit.c.text_faint))
+                .color(kit.c.text_base)
+        }))
+        .children((!state.compact()).then(|| text("/").font(kit.ty.ui).color(kit.c.text_faint)))
         .child(filter);
     if metric != Metric::Limits
         && let Some(w) = state
@@ -386,13 +387,29 @@ fn header(state: &AppState, kit: &Kit) -> El {
                 state.open_usage_prices()
             })
             .key("usage-prices"),
-        )
-        .child(
-            icon_button(&icons::CLOSE, &t!("Close usage"), kit, |state| {
-                state.close_usage()
-            })
-            .key("usage-close"),
         );
+    if state.compact() {
+        return col()
+            .w_full()
+            .child(crate::compact::bar(state, kit, &jsx!("Usage"), None))
+            .child(
+                row()
+                    .w_full()
+                    .px(16.0)
+                    .pt(8.0)
+                    .gap(8.0)
+                    .center_y()
+                    .flex_wrap()
+                    .child(left.flex_wrap())
+                    .child(right.flex_wrap()),
+            );
+    }
+    let right = right.child(
+        icon_button(&icons::CLOSE, &t!("Close usage"), kit, |state| {
+            state.close_usage()
+        })
+        .key("usage-close"),
+    );
     row()
         .w_full()
         .h(48.0)
@@ -427,7 +444,7 @@ fn icon_button(
         .label(label.to_owned())
         .help(label.to_owned())
         .focusable(true)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(kit.radius.md)
         .hover(kit.c.hover)
@@ -1713,7 +1730,7 @@ fn access_question(state: &AppState, kit: &Kit) -> El {
     }
     col().w_full().py(48.0).center().child(
         col()
-            .w(384.0)
+            .w(crate::layout::fit(384.0))
             .gap(16.0)
             .child(
                 text(jsx!("Show agent usage?"))

@@ -16,6 +16,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Spinner, TextInp
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::projects::{IconPicker, custom_icon, icon_color, icon_fields, lucide_icon};
 use crate::status_icon::StatusIcon;
 use crate::theme::Look;
@@ -594,7 +595,7 @@ pub(crate) fn heading_row(state: &AppState, heading: &Heading, lit: bool, look: 
         .expanded(!heading.collapsed)
         .focusable(true)
         .w_full()
-        .h(HEADING_HEIGHT - 4.0)
+        .h(crate::layout::tap(HEADING_HEIGHT) - 4.0)
         .pl(6.0)
         .pr(10.0)
         .gap(8.0)
@@ -859,7 +860,7 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     .role("button")
                     .label(label.clone())
                     .w_full()
-                    .h(36.0)
+                    .h(tap(36.0))
                     .px(8.0)
                     .gap(8.0)
                     .center_y()

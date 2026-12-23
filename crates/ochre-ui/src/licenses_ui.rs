@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::settings_view::section_card;
 
 #[derive(Deserialize)]
@@ -124,7 +125,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
             .label(t!("Search open-source licenses"))
             .help(t!("Search licenses"))
             .focusable(true)
-            .size(24.0, 24.0)
+            .size(tap(24.0), tap(24.0))
             .center()
             .radius(kit.radius.sm)
             .hover(kit.c.hover)
@@ -187,7 +188,7 @@ fn notice_row(open: bool, index: usize, kit: &Kit) -> El {
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .min_h(36.0)
+                .min_h(tap(36.0))
                 .gap(8.0)
                 .center_y()
                 .hover(kit.c.hover)
@@ -242,7 +243,7 @@ fn notice_row(open: bool, index: usize, kit: &Kit) -> El {
                 ))
                 .help(t!("Project source"))
                 .focusable(true)
-                .size(24.0, 24.0)
+                .size(tap(24.0), tap(24.0))
                 .center()
                 .radius(kit.radius.sm)
                 .hover(kit.c.hover)

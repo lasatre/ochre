@@ -12,6 +12,7 @@ use rune_kit::{
 
 use crate::app::AppState;
 use crate::labels::{permission_label, supported_modes};
+use crate::layout::tap;
 use crate::{icons, theme};
 use ochre_i18n::{jsx, t};
 use ochre_wire::settings::IdleCompactionMode;
@@ -74,12 +75,12 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .label(page_label(name))
                 .focusable(true)
                 .w_full()
-                .min_h(30.0)
+                .min_h(crate::layout::tap(30.0))
                 .py(4.0)
                 .px(10.0)
                 .center_y()
                 .radius(kit.radius.md)
-                .fill(if selected {
+                .fill(if selected && !state.compact() {
                     kit.c.layer_03
                 } else {
                     Color::TRANSPARENT
@@ -102,17 +103,28 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         );
     }
     let searching = !state.extra.settings_search.edit.text.trim().is_empty();
-    let sidebar = col()
-        .w(180.0)
-        .gap(8.0)
-        .pt(12.0)
-        .px(10.0)
-        .child(crate::settings_search::input(state, kit))
-        .child(if searching {
-            crate::settings_search::results(state, kit)
-        } else {
-            nav
-        });
+    let compact = state.compact();
+    let sidebar = if compact {
+        col()
+            .key("settings-list")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .pb(16.0)
+    } else {
+        col().w(180.0)
+    }
+    .gap(8.0)
+    .pt(12.0)
+    .px(10.0)
+    .child(crate::settings_search::input(state, kit))
+    .child(if searching {
+        crate::settings_search::results(state, kit)
+    } else {
+        nav
+    });
     let body = col()
         .key("settings-body")
         .grow(1.0)
@@ -120,8 +132,8 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .min_w(0.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .px(24.0)
-        .pt(20.0)
+        .px(if compact { 16.0 } else { 24.0 })
+        .pt(if compact { 12.0 } else { 20.0 })
         .pb(32.0)
         .gap(16.0)
         .children(
@@ -144,6 +156,26 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .key("settings-page"),
         );
 
+    if compact {
+        let list = state.phone.settings_list == Some(true);
+        let title = if list {
+            t!("Settings")
+        } else if diagnostics_shown {
+            t!("Diagnostics")
+        } else if licenses_shown {
+            t!("Open source licenses")
+        } else {
+            page_label(page)
+        };
+        return col()
+            .key("settings-screen")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(crate::compact::bar(state, kit, &title, None))
+            .children(crate::connection_ui::strip(state, kit))
+            .child(if list { sidebar } else { body.w_full() });
+    }
     col()
         .w_full()
         .h_full()
@@ -168,6 +200,9 @@ impl AppState {
     /// microphones).
     pub(crate) fn select_settings_page(&mut self, index: usize) {
         self.settings_page = index;
+        if self.phone.settings_list == Some(true) {
+            self.phone.settings_list = Some(false);
+        }
         self.close_diagnostics();
         self.close_licenses();
         if PAGES.get(index) == Some(&"Source control") && self.extra.scm.list.is_none() {
@@ -566,14 +601,16 @@ pub(crate) fn scoped_row(
                 .label(label)
                 .help(t!("Reset to inherited value"))
                 .focusable(true)
-                .size(28.0, 28.0)
+                .size(tap(28.0), tap(28.0))
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
                 .on_press(move |state: &mut AppState| state.reset_override(key))
                 .child(rune::icon(&icons::UNDO, 14.0).color(kit.c.icon_faint))
         });
-    let mut words = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
+    let narrow = crate::layout::narrow();
+    let least = if narrow { 200.0 } else { 0.0 };
+    let mut words = col().grow(1.0).shrink().min_w(least).gap(2.0).child(
         text(title)
             .font(kit.ty.ui_medium)
             .color(kit.c.text_base)
@@ -591,15 +628,19 @@ pub(crate) fn scoped_row(
                 .child(text(s).font(kit.ty.small).color(kit.c.text_faint)),
         );
     }
-    row()
+    crate::layout::flow(row())
         .w_full()
         .px(16.0)
         .py(12.0)
-        .gap(24.0)
+        .gap(if narrow { 10.0 } else { 24.0 })
         .center_y()
         .child(words)
         .children(reset)
-        .child(control)
+        .child(if narrow {
+            control.shrink().min_w(0.0)
+        } else {
+            control
+        })
 }
 
 /// A project-overridable row with a body under it (a dictionary): [`scoped_row`]'s status and
@@ -634,18 +675,21 @@ pub(crate) fn settings_row(kit: &Kit, title: &str, description: Option<&str>, co
 /// A settings row that stays usable in project scope (a project's own rules).
 pub(crate) fn plain_row(kit: &Kit, title: &str, description: Option<&str>, control: El) -> El {
     crate::settings_search::record(title, description);
-    row()
+    let narrow = crate::layout::narrow();
+
+    crate::layout::flow(row())
         .key(crate::settings_search::row_key(title))
         .w_full()
         .px(16.0)
         .py(12.0)
-        .gap(24.0)
+        .gap(if narrow { 10.0 } else { 24.0 })
         .center_y()
         .child(
             col()
                 .grow(1.0)
                 .shrink()
-                .min_w(0.0)
+                // A switch fits beside this much text; a wider control goes to a line of its own.
+                .min_w(if narrow { 200.0 } else { 0.0 })
                 .gap(2.0)
                 .child(
                     text(title)
@@ -658,7 +702,11 @@ pub(crate) fn plain_row(kit: &Kit, title: &str, description: Option<&str>, contr
                         .map(|line| text(line).font(kit.ty.small).color(kit.c.text_muted).wrap()),
                 ),
         )
-        .child(control)
+        .child(if narrow {
+            control.shrink().min_w(0.0)
+        } else {
+            control
+        })
 }
 
 fn icon_action(
@@ -670,7 +718,7 @@ fn icon_action(
     el().role("button")
         .label(label)
         .help(label)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(kit.radius.md)
         .focusable(true)
@@ -688,7 +736,7 @@ fn icon_action_tx(
     el().role("button")
         .label(label)
         .help(label)
-        .size(24.0, 24.0)
+        .size(tap(24.0), tap(24.0))
         .center()
         .radius(kit.radius.sm)
         .focusable(true)
@@ -1807,7 +1855,7 @@ pub(crate) fn owned_select(
         .label(label)
         .focusable(true)
         .w(width)
-        .h(28.0)
+        .h(tap(28.0))
         .px(10.0)
         .gap(6.0)
         .center_y()
@@ -1909,7 +1957,7 @@ pub(crate) fn reset_button(
         .label(label)
         .help(t!("Reset to default"))
         .focusable(true)
-        .size(24.0, 24.0)
+        .size(tap(24.0), tap(24.0))
         .center()
         .radius(kit.radius.md)
         .hover(kit.c.hover)
@@ -2708,7 +2756,7 @@ fn maintenance_section(state: &AppState, kit: &Kit) -> El {
             .label(t!("Reset keep awake while agents work to default"))
             .help(t!("Reset to default"))
             .focusable(true)
-            .size(24.0, 24.0)
+            .size(tap(24.0), tap(24.0))
             .center()
             .radius(kit.radius.md)
             .hover(kit.c.hover)
@@ -3104,7 +3152,7 @@ pub(crate) fn step_button(
         .label(label.clone())
         .help(label)
         .focusable(true)
-        .size(28.0, 28.0)
+        .size(tap(28.0), tap(28.0))
         .center()
         .radius(kit.radius.md)
         .hover(kit.c.hover)
@@ -3795,12 +3843,13 @@ fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El
             None => cards.push(theme_card(state, kit, t)),
         }
     }
-    for chunk in cards.chunks(3) {
+    let columns = if state.compact() { 2 } else { 3 };
+    for chunk in cards.chunks(columns) {
         let mut line = row().w_full().gap(8.0);
         for card in chunk {
             line = line.child(card.clone());
         }
-        for _ in chunk.len()..3 {
+        for _ in chunk.len()..columns {
             line = line.child(el().grow(1.0).w(0.0));
         }
         grid = grid.child(line);
@@ -3852,7 +3901,7 @@ fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El
         .label(t!("Chat width"))
         .focusable(true)
         .w(160.0)
-        .h(28.0)
+        .h(tap(28.0))
         .px(10.0)
         .gap(6.0)
         .center_y()
@@ -3892,16 +3941,21 @@ fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El
                 .w_full()
                 .gap(10.0)
                 .child(
-                    row()
+                    crate::layout::flow(row())
                         .w_full()
                         .center_y()
-                        .child(
-                            text(t!("Themes"))
+                        .child({
+                            let title = text(t!("Themes"))
                                 .font(TextStyle::new(16.0, 600.0).lh(24.0))
                                 .color(kit.c.text_base)
                                 .px(4.0)
-                                .grow(1.0),
-                        )
+                                .grow(1.0);
+                            if state.compact() {
+                                title.min_w(80.0)
+                            } else {
+                                title
+                            }
+                        })
                         .child(crate::theme_editor::section_actions(kit)),
                 )
                 .child(grid),

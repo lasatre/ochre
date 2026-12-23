@@ -12,6 +12,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 
 /// T3's `MAX_CUSTOM_MODEL_LENGTH`.
 const MAX_SLUG: usize = 256;
@@ -351,7 +352,7 @@ fn model_row(
             .label(label.clone())
             .help(label)
             .focusable(true)
-            .size(24.0, 24.0)
+            .size(tap(24.0), tap(24.0))
             .center()
             .radius(kit.radius.sm)
             .hover(kit.c.hover)

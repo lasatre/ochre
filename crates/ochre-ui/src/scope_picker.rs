@@ -9,6 +9,7 @@ use rune_kit::{Kit, Placement, TextInput, popover};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::theme::Side;
 use crate::view::{glyph, project_chip};
 
@@ -307,7 +308,7 @@ fn entry_row(
         .checked(selected)
         .focusable(true)
         .w_full()
-        .h(32.0)
+        .h(tap(32.0))
         .px(8.0)
         .gap(8.0)
         .center_y()

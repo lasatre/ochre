@@ -16,6 +16,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Placement, TextI
 use crate::app::AppState;
 use crate::composer::{Pane, act};
 use crate::icons;
+use crate::layout::tap;
 use crate::pasted_secret::{NameProblem, Secret, detect, detect_lines, name_problem};
 use crate::view::{glyph, icon_action_tx};
 
@@ -621,7 +622,7 @@ pub(crate) fn chips(state: &AppState, kit: &Kit, pane: &Pane) -> Option<El> {
                 .role("button")
                 .label(key.secret.name.clone())
                 .focusable(true)
-                .h(24.0)
+                .h(tap(24.0))
                 .px(8.0)
                 .gap(5.0)
                 .center_y()

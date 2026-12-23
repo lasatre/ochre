@@ -395,6 +395,35 @@ pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
     }
 }
 
+/// A phone's sizes: text two steps bigger (T3's mobile body is 16 where its desktop one is 14) and
+/// controls a finger can hit.
+pub(crate) fn for_touch(kit: &mut Kit, appearance: &Appearance) {
+    let mut t = appearance.typography.clone();
+    t.interface_size = (t.interface_size + 2).min(20);
+    typography(kit, &t);
+    let mut buttons = kit
+        .metrics
+        .button
+        .unwrap_or_else(|| rune_kit::ButtonMetrics::kit(kit));
+    for size in [&mut buttons.small, &mut buttons.regular] {
+        size.height = size.height.max(40.0);
+        size.padding_x = size.padding_x.max(14.0);
+    }
+    kit.metrics.button = Some(buttons);
+    kit.metrics.field = Some(rune_kit::FieldMetrics {
+        height: 44.0,
+        ..rune_kit::FieldMetrics::kit(kit)
+    });
+    kit.metrics.segmented = Some(rune_kit::SegmentedMetrics {
+        height: 36.0,
+        ..rune_kit::SegmentedMetrics::kit(kit)
+    });
+    kit.metrics.popup_row = Some(rune_kit::PopupRowMetrics {
+        height: 44.0,
+        ..rune_kit::PopupRowMetrics::kit(kit)
+    });
+}
+
 /// A glass surface's fill: its colour at the glass opacity (T3's `surface-glass`).
 pub(crate) fn glass_fill(base: Color, appearance: &Appearance) -> Color {
     base.alpha(f32::from(appearance.glass_opacity.clamp(40, 100)) / 100.0)

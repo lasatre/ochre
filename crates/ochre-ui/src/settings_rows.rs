@@ -9,6 +9,7 @@ use rune::{El, row};
 use rune_kit::Kit;
 
 use crate::app::AppState;
+use crate::layout::tap;
 use crate::settings_view::{
     Scoped, menu_select, reset_button, scoped_row, section, settings_row, switch_row,
 };
@@ -185,7 +186,7 @@ fn navigation_row(state: &AppState, kit: &Kit) -> El {
         ))
         .focusable(true)
         .w(160.0)
-        .h(28.0)
+        .h(tap(28.0))
         .px(10.0)
         .gap(6.0)
         .center_y()

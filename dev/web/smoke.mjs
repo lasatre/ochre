@@ -9,10 +9,11 @@
 // and input is synthesised inside the page (Playwright dispatches it to the renderer; the real
 // cursor never moves). Exit status 0 when every check passed.
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
+import { phone } from './phone.mjs';
 
 const env = (name, fallback) => process.env[name] ?? fallback;
 const need = (name) => {
@@ -64,6 +65,14 @@ const ownerEnv = {
     XDG_STATE_HOME: join(iso, 'xdg/state'),
     PATH: [bin, 'C:/Windows/system32', 'C:/Windows', 'C:/Program Files/Git/cmd', 'C:/Program Files/Git/usr/bin'].join(';'),
 };
+
+const chromiumArgs = [
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    '--enable-unsafe-swiftshader',
+    '--ignore-gpu-blocklist',
+    '--no-first-run',
+    '--disable-background-networking',
+];
 
 const results = [];
 const check = (name, ok, detail = '') => {
@@ -196,17 +205,27 @@ async function main() {
     check('ochre pair made a link for the loopback origin', pairLine?.startsWith(`${origin}/pair#`), pairLine);
 
     const playwright = await import(pathToFileURL(need('PLAYWRIGHT_MODULE')).href);
+    // A phone of its own (phone.mjs). OCHRE_SMOKE_ONLY=phone runs nothing else.
+    const shellLog = () => {
+        const logs = join(home, 'logs', 'terminals');
+        if (!existsSync(logs)) return '';
+        const files = readdirSync(logs, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+        return files.map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8')).join('\n');
+    };
+    const onPhone = () => {
+        const launch = (...more) => field(cli('thread', 'launch', '--project', project, ...more, '--wait', 'hello'), 'thread_id');
+        return phone({
+            playwright, executablePath: chromium_path, args: chromiumArgs, profile: `${profile}-phone`, out, origin,
+            link: pairLink(origin, 'phone'), shellLog, stopOwner, startOwner, check, until, sleep,
+            threads: { plain: launch(), supervised: launch('--permission-mode', 'supervised'), busy: launch() },
+        });
+    };
+    if (env('OCHRE_SMOKE_ONLY', '') === 'phone') return onPhone();
     context = await playwright.chromium.launchPersistentContext(profile, {
         executablePath: chromium_path,
         headless: true,
         viewport: { width: 1280, height: 800 },
-        args: [
-            '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-            '--enable-unsafe-swiftshader',
-            '--ignore-gpu-blocklist',
-            '--no-first-run',
-            '--disable-background-networking',
-        ],
+        args: chromiumArgs,
     });
     page = context.pages()[0] ?? (await context.newPage());
     page.on('console', (m) => {
@@ -512,6 +531,8 @@ async function main() {
     const { sessions } = await api('GET', '/api/auth/access');
     check('signing out ends the session and deletes the copy', !(await page.evaluate(() => localStorage.getItem('ochre-page'))) && left.count === 0 && left.mark === null && !sessions.some((s) => s.label === 'leaver'), JSON.stringify(left).slice(0, 200));
 
+    await onPhone();
+
     // Nothing else went wrong on the way: the only expected noise is the deliberate unpaired
     // visit (a 401), the pair page navigating away from the loader, and the owner's absence.
     const expected = [/status of 401/, /401 http/, /sw\.js/, /\/api\/auth\/session( net::ERR_ABORTED)?$/, /\/app\/loader\.js net::ERR_ABORTED/, /ERR_CONNECTION_REFUSED/, /ERR_CONNECTION_RESET/, /ERR_EMPTY_RESPONSE/, /\/api\/ws-ticket net::/, /\/rpc\?ticket=/];
@@ -539,6 +560,6 @@ try {
     await stopOwner();
     exitCode = results.every((r) => r.ok) ? 0 : 1;
     console.log(`${results.filter((r) => r.ok).length}/${results.length} checks passed`);
-    if (!keep) rmSync(profile, { recursive: true, force: true });
+    if (!keep) for (const dir of [profile, `${profile}-phone`]) rmSync(dir, { recursive: true, force: true });
 }
 process.exit(exitCode);

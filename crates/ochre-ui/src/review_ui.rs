@@ -442,7 +442,7 @@ pub(crate) fn card(state: &AppState, id: &str, kit: &Kit) -> El {
                 .min_w(0.0),
         )
         .child(
-            row().group_opacity(0.0, 1.0).child(
+            row().group_opacity(crate::layout::at_rest(), 1.0).child(
                 IconButton::new(&icons::TRASH)
                     .label(t!("Delete comment"))
                     .control_size(ControlSize::Small)

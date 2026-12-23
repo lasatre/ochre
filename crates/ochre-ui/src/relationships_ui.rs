@@ -11,6 +11,7 @@ use rune_kit::Kit;
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::side_chat_ui::{OpenIntent, intent_of, lineage_heading, side_chats_heading};
 use crate::view::glyph;
 
@@ -566,7 +567,7 @@ fn lineage_actions(state: &AppState, thread: &Thread, subagents: bool, kit: &Kit
             .help(label)
             .expanded(open)
             .focusable(true)
-            .size(24.0, 24.0)
+            .size(tap(24.0), tap(24.0))
             .center()
             .radius(kit.radius.md)
             .hover(kit.c.hover)
@@ -596,7 +597,7 @@ fn disconnect_menu(id: ThreadId, kit: &Kit) -> El {
         .label(t!("More thread actions"))
         .help(t!("More thread actions"))
         .focusable(true)
-        .size(24.0, 24.0)
+        .size(tap(24.0), tap(24.0))
         .center()
         .radius(kit.radius.md)
         .hover(kit.c.hover)
@@ -624,7 +625,7 @@ fn show_more(hidden: usize, key: String, kit: &Kit) -> El {
         .label(t!("Show {count} more", count = hidden.min(12)))
         .focusable(true)
         .w_full()
-        .h(32.0)
+        .h(tap(32.0))
         .px(10.0)
         .gap(8.0)
         .center_y()
@@ -660,7 +661,7 @@ fn previous_agents(
             .expanded(open)
             .focusable(true)
             .w_full()
-            .h(32.0)
+            .h(tap(32.0))
             .px(10.0)
             .gap(8.0)
             .center_y()
@@ -756,7 +757,7 @@ fn relation_row(r: &Related, now: Millis, kit: &Kit) -> El {
         .focusable(true)
         .hover_group()
         .w_full()
-        .h(32.0)
+        .h(tap(32.0))
         .px(10.0)
         .gap(8.0)
         .center_y()
@@ -774,7 +775,7 @@ fn relation_row(r: &Related, now: Millis, kit: &Kit) -> El {
         )
         .child(
             glyph(&icons::ARROW_RIGHT, 12.0, kit.c.text_muted)
-                .group_opacity(0.0, 1.0)
+                .group_opacity(crate::layout::at_rest(), 1.0)
                 .a11y_hidden(),
         )
         .child(trailing)
@@ -890,7 +891,7 @@ fn merge_button(r: &Related, enabled: bool, kit: &Kit) -> El {
         .label(label)
         .help(help)
         .focusable(true)
-        .size(24.0, 24.0)
+        .size(tap(24.0), tap(24.0))
         .center()
         .radius(kit.radius.md)
         .opacity(if enabled { 1.0 } else { 0.45 })
@@ -917,7 +918,7 @@ fn stop_button(r: &Related, kit: &Kit) -> El {
         .label(label)
         .help(jsx!("Stop subagent"))
         .focusable(true)
-        .size(24.0, 24.0)
+        .size(tap(24.0), tap(24.0))
         .center()
         .radius(kit.radius.md)
         .hover(kit.c.hover)

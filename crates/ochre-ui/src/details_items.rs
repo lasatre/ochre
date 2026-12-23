@@ -9,6 +9,7 @@ use rune_kit::Kit;
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::{MouseDrag as _, tap};
 
 /// (item id, label, shown by default), in T3's menu order: the items Ochre's card has.
 pub(crate) const ITEMS: [(&str, Msg, bool); 14] = [
@@ -216,7 +217,7 @@ pub(crate) fn settings_control(state: &AppState, kit: &Kit) -> El {
                 ))
                 .focusable(true)
                 .w(160.0)
-                .h(28.0)
+                .h(tap(28.0))
                 .px(10.0)
                 .gap(6.0)
                 .center_y()
@@ -292,10 +293,10 @@ fn with_grip(block: &'static str, body: El, kit: &Kit, ids: Vec<&'static str>) -
         .help(t!("Move {label}", label = label.as_str()))
         .absolute(-6.0, 0.0)
         .w(10.0)
-        .h(32.0)
+        .h(tap(32.0))
         .center()
         .group_opacity(0.0, 1.0)
-        .on_drag(
+        .on_mouse_drag(
             move |state: &mut AppState, d: &mut rune::Drag, _tx: &mut Tx| match d.phase {
                 Phase::Down => state.details_drag = Some((block.to_owned(), 0.0)),
                 Phase::Move => {
