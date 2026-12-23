@@ -364,6 +364,8 @@ text = re.sub(r"-?[0-9]+\.[0-9]+", "N", re.sub(r"[0-9.]+ ?[MKG]?B(/s)?\b|\b[0-9.
 if os.environ.get("SUITE"):
     text = re.sub(r"\bjust AMOUNT\b|\bvor (?:[0-9]+|N) (?:Sek|Min|Std)\.|\bgerade eben\b", "AMOUNT ago", text)
     text = re.sub(r"\b[0-9]+ (?:Sek|Min|Std)\.|\bjetzt\b", "AMOUNT", text)
+    text = re.sub(r"\bvor [0-9]+ T\.", "AMOUNT ago", text)
+    text = re.sub(r"\b[0-9]{1,2}\. \w+ 20[0-9]{2}\b", "DATE", text)
 # The newest Claude Code version comes from the network and moves on its own.
 sys.stdout.buffer.write(re.sub(r"install N\.[0-9]+\.", "install VERSION.", text).encode("utf-8"))
 ' > "$run/out/$tag.norm.json"
