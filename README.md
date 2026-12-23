@@ -17,8 +17,8 @@ Early. Expect rough edges.
 - **Mostly tested against stand-ins.** Much of Ochre has only run against scripted fakes of the
   agents and code hosts, not real accounts. [TESTING-LATER.md](TESTING-LATER.md) lists what is
   still to be tried.
-- **Largely written by AI coding agents.** This is the author's vibe-coding account. Read the code
-  before you trust it with something that matters.
+- **Largely written by AI coding agents.** Read the code before you trust it with something that
+  matters.
 
 The pictures on this page come from a throwaway data folder with made-up projects and a scripted
 agent.
