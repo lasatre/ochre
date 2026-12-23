@@ -49,6 +49,12 @@ pub(crate) struct Entry {
     pub(crate) icon: Option<&'static rune::Icon>,
 }
 
+/// T3's `SCRIPT_PUNCTUATION`: the marks a mention can follow without a space, as in `请看，@src`.
+fn full_width_mark(c: char) -> bool {
+    matches!(c, '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ffef}' | '،' | '؛' | '؟' | '۔')
+        && !c.is_alphanumeric()
+}
+
 /// The word being typed when it opens the menu: its byte range and text.
 pub(crate) fn trigger(text: &str, caret: usize) -> Option<(std::ops::Range<usize>, String)> {
     let caret = caret.min(text.len());
@@ -56,34 +62,64 @@ pub(crate) fn trigger(text: &str, caret: usize) -> Option<(std::ops::Range<usize
         i + text[i..].chars().next().map_or(1, char::len_utf8)
     });
     let word = &text[start..caret];
-    let mut chars = word.chars();
-    match chars.next()? {
-        // A path such as `/src/main.rs` is not a command.
-        '/' if !word[1..].contains('/') => Some((start..caret, word.to_owned())),
-        // T3's path trigger: workspace files and folders.
-        '@' => Some((start..caret, word.to_owned())),
-        // T3's pull request trigger: `#` and then a number or words, as in `#123` or `(#fix-ui`.
-        '#' if word[1..]
+    let first = word.chars().next()?;
+    // A path such as `/src/main.rs` is not a command.
+    if first == '/' {
+        return (!word[1..].contains('/')).then(|| (start..caret, word.to_owned()));
+    }
+    let found = |at: usize| Some((start + at..caret, word[at..].to_owned()));
+    let before = |at: usize| word[..at].chars().next_back();
+    let after_mark = |at: usize| before(at).is_none_or(full_width_mark);
+
+    // T3's pull request trigger: `#` and then a number or words, as in `#123` or `(#fix-ui`.
+    let number = |query: &str| {
+        query
             .chars()
             .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-            && word[1..].chars().next().is_none_or(|c| c.is_alphanumeric()) =>
-        {
-            Some((start..caret, word.to_owned()))
+            && query.chars().next().is_none_or(char::is_alphanumeric)
+    };
+    if !matches!(first, '@' | '$')
+        && let Some(at) = word.rfind('#')
+        && before(at).is_none_or(|c| "([{".contains(c) || full_width_mark(c))
+        && number(&word[at + 1..])
+    {
+        return found(at);
+    }
+    // `$` for a skill, or T3's text expander `:` alone or before a letter, digit, `_` or `-`,
+    // so `12:30` and `:)` are no skills.
+    let skill = word
+        .char_indices()
+        .rev()
+        .find(|&(at, c)| matches!(c, '$' | ':') && after_mark(at));
+    if let Some((at, sign)) = skill {
+        let query = &word[at + 1..];
+        let next = query.chars().next();
+        let marked = query.chars().any(full_width_mark);
+        if sign == ':' && !marked && next.is_none_or(|c| c.is_alphanumeric() || "_-".contains(c)) {
+            return found(at);
         }
         // `$5` is an amount, not a skill.
-        '$' if !chars.next().is_some_and(|c| c.is_ascii_digit()) => {
-            Some((start..caret, word.to_owned()))
+        if sign == '$' && !marked {
+            return (!next.is_some_and(|c| c.is_ascii_digit()))
+                .then_some(())
+                .and_then(|()| found(at));
         }
-        // T3's text expander: `:` alone or before a letter, digit, `_` or `-`, so `12:30` and
-        // `:)` are no skills.
-        ':' if chars
-            .next()
-            .is_none_or(|c| c.is_alphanumeric() || matches!(c, '_' | '-')) =>
-        {
-            Some((start..caret, word.to_owned()))
-        }
-        _ => None,
     }
+    // T3's path trigger: workspace files and folders. A full-width mark before a later `@`
+    // begins the next mention, while one inside a file name stays in it.
+    let at = word
+        .match_indices('@')
+        .rev()
+        .map(|(at, _)| at)
+        .find(|&at| before(at).is_some_and(full_width_mark))
+        .or_else(|| (first == '@').then_some(0))
+        .or_else(|| word.starts_with("(@").then_some(1))?;
+    // The `)` that closes `(@src/a.ts)` ends the mention; `(@app/(home)/a.ts` keeps its own pair.
+    let query = &word[at + 1..];
+    if before(at) == Some('(') && query.matches(')').count() > query.matches('(').count() {
+        return None;
+    }
+    found(at)
 }
 
 /// T3's ranking: exact, prefix, word boundary, contains, then in-order letters.
@@ -752,6 +788,30 @@ Terminal 1 line 2 now"
         assert_eq!(trigger("see /src/main.rs", 16), None);
         assert_eq!(trigger("costs $5", 8), None);
         assert_eq!(trigger("a/b", 3), None);
+    }
+
+    #[test]
+    fn a_mention_starts_after_an_opening_parenthesis_and_full_width_punctuation() {
+        let found = |text: &str| trigger(text, text.len()).map(|(r, t)| (r.start, t));
+        assert_eq!(found("see (@src"), Some((5, "@src".into())));
+        assert_eq!(
+            found("(@app/(home)/a.ts"),
+            Some((1, "@app/(home)/a.ts".into()))
+        );
+        assert_eq!(found("(@src/app.ts)"), None);
+        assert_eq!(found("foo(@bar"), None);
+        assert_eq!(found("\u{770b}\u{ff0c}@src"), Some((6, "@src".into())));
+        assert_eq!(
+            found("@a\u{ff0c}b"),
+            Some((0, "@a\u{ff0c}b".into())),
+            "a mark inside a name stays"
+        );
+        assert_eq!(
+            found("\u{8bf7}\u{7528}\u{ff0c}$review"),
+            Some((9, "$review".into()))
+        );
+        assert_eq!(found("\u{770b}\u{ff0c}#123"), Some((6, "#123".into())));
+        assert_eq!(found("(#fix-ui"), Some((1, "#fix-ui".into())));
     }
 
     #[test]
