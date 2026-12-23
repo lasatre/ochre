@@ -817,3 +817,11 @@ Also worth a look: change to Plan and back while a background command runs (`run
 - Publish a new repository to a real GitLab group; with no Bitbucket token, Bitbucket's pull requests name what is missing.
 - Approve a pull request from the header with a real GitHub account, and open the Artifacts tab of one with a CI report.
 - From a second PC attached over the network, attach a file of 20 to 50 MB.
+
+## Chat, composer and search (V5)
+- Steer a real Claude or Codex turn and press Stop before it reads the message: the message says "Steer · Cancelled". Send to a thread whose agent cannot start: "Not sent".
+- A real reasoning model: while it thinks, the newest heading of the thought shows above the live row and changes as it goes on.
+- A real Codex reply that ends in a `:::question_for_user` block: no `:::` lines, the question reads as normal text.
+- With a Russian or Greek keyboard layout in a real window: J and K move on the Workflows page, and B, T, D, F, A, S open surfaces from the empty panel.
+- A real GitHub, GitLab or Forgejo pull request with `:rocket:` in its text shows the emoji; ticking a checkbox in such a description still ticks the right box.
+

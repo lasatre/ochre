@@ -406,7 +406,7 @@ and terminal; the terminal passes bound keys on except Ctrl+B for tmux), `run_co
 command; `keybindings_ui.rs` is the Settings page; F2 / double-click rename in `sidebar.rs`.
 Palette shortcuts read the live bindings. The binaries link with an 8 MB main stack (debug view
 code overflowed 1 MB). Not ported: the `when` clause's visual condition tree editor (the
-expression is edited as text, with T3's validation and unknown-condition warning), macOS glyph labels, physical-key matching for other keyboard layouts and Option
+expression is edited as text, with T3's validation and unknown-condition warning), macOS glyph labels and Option
 glyphs, the web-only browser-shortcut notice, and `composer.host` / `composer.cycleHost` (Ochre has one
 host), which can be bound but do nothing. `composerRequiresModifier`, increase/decrease effort,
 the maximized right panel, `editor.openFavorite`'s menu label and editing a project action's
@@ -1855,7 +1855,7 @@ Skipped, with reasons:
 - Item 13, richer lightbox (zoom, Draw on image, media paging): not started (a feature of its own); left for a follow-up.
 - Item 15, details and task lists: not checked in rune; left.
 - Item 17, Stopping state and Force stop: Ochre's Stop ends the turn in its record at once (the decider's `Interrupt`) and interrupts the provider in the background, so there is no "provider has not confirmed" state to show. A hung provider is released by `Ochre::disconnect_session` (T3's Disconnect agent session), which only the subagent controls use; a "Restart agent session" action in the thread menu and palette belongs to batch 6.
-- Item 7 "waiting to be read" and "Originally queued, then promoted": Ochre does not record when an agent reads a steer or how it got there; only "Steer" and "Steered the active turn" show.
+- Item 7 "waiting to be read" and "Originally queued, then promoted": Ochre does not record when an agent reads a steer or how it got there; only "Steer" and "Steered the active turn" show. (Since V5 a steer the turn ended on unread says "Cancelled".)
 - Item 19, the "known to be broken" / "unsupported" version advisories: Ochre has no compatibility advisory data.
 - Items 21 and 23: approval details are shown whole (nothing is clipped) and a command's output is kept whole, so T3's "Scroll to read all of it" and "Earlier output not shown" have no counterpart.
 - Item 28, code blocks in the composer: needs a rune capability (rich blocks in the editor).
@@ -2635,3 +2635,26 @@ From a review of what Ochre makes the agents spend. Tests: `ochre-engine/tests/c
 - `mcp-import@found`, `@add`, `@added`: Turn off.
 - `repositories-details@card`, `@open`, `actions@card`, `@menu`, `@imported`, `@ran`, `@editor`: the folder's path has no separator at its end.
 - `html-rows@rows`, `@dialog`, `mcp-app@row`, `@dialog`: only the path of the checkout they ran in.
+
+## T3 delta V5: chat, composer and search (branch `t3delta3/v5`, T3 82b9c81219c)
+
+Built: attached code keeps `<Context.Provider>`; "Steer · Cancelled" (the turn records `cancelled_steers`) and "Not sent"; the live row
+names the running command; a live thought previews its latest heading; "Searched X in Y"; command labels from `commandArguments.ts`; a
+code block's header names its fence's file; `@`, `#`, `$` and `:` start after full-width punctuation (`@` and `#` after `(` too); Codex
+`:::question_for_user` lines are hidden; one name folding (`ochre_wire::search_fold`) behind the list filters; GitHub emoji shortcodes
+(table `ochre-ui/assets/github-emoji.txt`, from `dev/emoji/generate.mjs`); the VS Code import's Send hover; letter shortcuts on
+non-Latin layouts (`keys::surface_letter`, by rune's `Tx::physical_key`); catalogs at T3 82b9c81219c.
+
+Catalogs: generate with `--t3-ref 82b9c81219c`. T3 `origin/main` has moved on, so a bare `--check` reports them out of date.
+
+Not ported, or different:
+- Code block header without a file name: T3 shows a language icon; Ochre the language. The file row has one generic icon (no per-type
+  icons). Files shown in the file viewer (`files.rs`) have no file name in their code block headers.
+- Thought preview: plain text, so T3's kept asterisks in globs and its Markdown styling are not reproduced.
+- Emoji: T3 expands pull requests only; Ochre also issues of GitHub, GitLab and Forgejo. Comment excerpts and titles keep the text.
+- Non-Latin layouts: Ochre has no image annotation overlay (T3 #63171's subject); the browser page's annotation letters (v, r, d, e in
+  `annotate/overlay.js`) still compare the typed letter, as T3's preview does. T3 keeps a user's own binding on the typed character;
+  Ochre's bindings are matched before these letters. The review guide has no J and K in Ochre at all.
+- Accents: the file tree filter is left as it was (T3 searches files on the server). Palette and thread search keep their own folding.
+- `$` skills still need a dollar sign (T3 takes any currency sign), and `@file:12` still searches.
+
