@@ -182,12 +182,15 @@ pub(crate) fn label(item: &Item) -> String {
     if let Some(label) = crate::tool_sentences::row_label(item) {
         return label;
     }
+    if kind(item) == Some(Kind::CodeSearch)
+        && let Some(label) = search_label(input)
+    {
+        return label;
+    }
     let detail = match kind(item) {
         Some(Kind::Command) => input_str(input, "command").map(command_text),
         Some(Kind::Read | Kind::Edit) => file_of(item).map(|f| file_name(&f).to_owned()),
-        Some(Kind::CodeSearch) => input_str(input, "pattern")
-            .or_else(|| input_str(input, "path"))
-            .map(str::to_owned),
+        Some(Kind::CodeSearch) => input_str(input, "path").map(str::to_owned),
         Some(Kind::WebSearch) => input_str(input, "query")
             .or_else(|| input_str(input, "url"))
             .map(str::to_owned),
@@ -218,6 +221,56 @@ pub(crate) fn live_item(items: &[Item]) -> Option<&Item> {
         .find(|i| !lookup(i))
         .or_else(|| items.iter().rev().find(running))
         .or_else(|| items.last())
+}
+
+/// T3's `formatSearchToolLabel`: the term, and where it was looked for (a path's last part, else
+/// the glob it was filtered by).
+fn search_label(input: &Value) -> Option<String> {
+    let field = |key: &str| {
+        input
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let first = |keys: &[&str]| keys.iter().find_map(|k| field(k));
+    let query = first(&["pattern", "query", "searchTerm", "regex", "grep", "needle"]);
+    let glob = first(&[
+        "glob",
+        "globPattern",
+        "glob_pattern",
+        "include",
+        "filePattern",
+        "file_pattern",
+    ]);
+    let target = first(&[
+        "path",
+        "target_directory",
+        "targetDirectory",
+        "directory",
+        "cwd",
+        "root",
+    ])
+    .and_then(|p| {
+        p.rsplit(['/', '\\'])
+            .find(|part| !part.is_empty() && *part != ".")
+    });
+    Some(match (query, glob, target) {
+        (Some(query), _, _) if target.or(glob).is_some() => t!(
+            "Searched {query} in {target}",
+            query = query,
+            target = target.or(glob).unwrap_or_default()
+        ),
+        (None, Some(glob), Some(target)) => t!(
+            "Searched files {glob} in {target}",
+            glob = glob,
+            target = target
+        ),
+        (None, Some(glob), None) => t!("Searched files {glob}", glob = glob),
+        (Some(query), _, _) => t!("Searched {detail}", detail = query),
+        (None, None, Some(target)) => t!("Searched in {target}", target = target),
+        (None, None, None) => return None,
+    })
 }
 
 /// T3's live label for the newest call of a running group.
@@ -655,6 +708,21 @@ mod tests {
         ] {
             assert_eq!(thought_line(thought), line, "{thought:?}");
         }
+    }
+
+    #[test]
+    fn a_search_says_what_was_searched_and_where() {
+        let grep = |input: Value| label(&tool("Grep", input, Some(""), false));
+        assert_eq!(
+            grep(json!({"pattern": "fn a", "path": "C:\\src\\ui"})),
+            "Searched fn a in ui"
+        );
+        assert_eq!(
+            grep(json!({"pattern": "fn a", "glob": "*.rs"})),
+            "Searched fn a in *.rs"
+        );
+        assert_eq!(grep(json!({"pattern": "fn a"})), "Searched fn a");
+        assert_eq!(grep(json!({"path": "src/"})), "Searched in src");
     }
 
     #[test]
