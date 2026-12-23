@@ -52,6 +52,31 @@ pub fn names_messages(user_agent: &str) -> bool {
     version(user_agent).is_some_and(|(major, minor)| major > 0 || minor >= 166)
 }
 
+/// Whether `features.async_compaction` can be a table in this Codex: from 0.163, whose first
+/// prereleases take only a boolean.
+pub fn takes_compaction_threshold(user_agent: &str) -> bool {
+    let prerelease = user_agent
+        .split('/')
+        .nth(1)
+        .and_then(|v| v.split_whitespace().next())
+        .is_some_and(|v| v.contains('-'));
+    version(user_agent)
+        .is_some_and(|(major, minor)| major > 0 || minor > 163 || minor == 163 && !prerelease)
+}
+
+/// Lets Codex compact beside the turn and swap the result in at a step boundary (T3's Labs
+/// "Background compaction"). It starts at 65% of the context window and has to stop the turn for
+/// it at 90%; starting at 85% (`late`) compacts about as rarely as the limit and still finishes
+/// beside the turn. The feature is under development, so Codex would warn on every thread.
+pub fn compact_in_background(config: &mut Value, late: bool) {
+    config["features.async_compaction"] = if late {
+        json!({ "enabled": true, "model_async_compact_threshold_percent": 85 })
+    } else {
+        json!(true)
+    };
+    config["suppress_unstable_features_warning"] = json!(true);
+}
+
 fn version(user_agent: &str) -> Option<(u64, u64)> {
     let mut parts = user_agent
         .split('/')
@@ -1101,5 +1126,19 @@ mod tests {
             "read a\nwrite b\nwrite temporary directory\nnetwork"
         );
         assert_eq!(permissions_prompt(&json!({})), None);
+    }
+
+    #[test]
+    fn background_compaction_takes_a_threshold_from_codex_0_163() {
+        for (agent, takes) in [
+            ("ochre/0.163.0 (Windows)", true),
+            ("ochre/0.163.0-alpha.2 (Windows)", false),
+            ("ochre/0.162.9 (Windows)", false),
+            ("ochre/0.170.0-alpha.1 (Windows)", true),
+            ("ochre/1.0.0", true),
+            ("nothing", false),
+        ] {
+            assert_eq!(takes_compaction_threshold(agent), takes, "{agent}");
+        }
     }
 }

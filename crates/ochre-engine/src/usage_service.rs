@@ -226,6 +226,7 @@ impl Ochre {
             overrides: settings.usage_price_overrides.clone(),
             aliases: settings.usage_model_aliases.clone(),
             filter: settings.usage_model_filter.clone(),
+            codex_tiers: self.read(codex_tiers),
         };
         let roots = self.usage_roots(false);
         let home = self.inner.config.home.clone();
@@ -397,6 +398,38 @@ impl Ochre {
             }
         });
     }
+}
+
+/// What each Codex turn Ochre ran was asked for (T3's `CodexUsageHistory`). A turn two threads
+/// remember differently is left out.
+fn codex_tiers(
+    s: &ochre_core::State,
+) -> std::collections::HashMap<String, (Option<String>, crate::usage::Speed)> {
+    use crate::usage::Speed;
+    let mut known = std::collections::HashMap::new();
+    let mut unsure = std::collections::HashSet::new();
+    for turn in s.turns.values() {
+        let (Some(native), Some(asked)) = (&turn.provider_cursor, &turn.selection) else {
+            continue;
+        };
+        if asked.provider != ProviderKind::Codex {
+            continue;
+        }
+        let speed = match asked.model_options.get("serviceTier").map(String::as_str) {
+            Some("fast" | "priority") => Speed::Fast,
+            Some("ultrafast") => Speed::Ultrafast,
+            None | Some("" | "default" | "standard") => Speed::Standard,
+            Some(_) => continue,
+        };
+        let asked = (asked.model.clone(), speed);
+        if let Some(before) = known.insert(native.clone(), asked.clone())
+            && before != asked
+        {
+            unsure.insert(native.clone());
+        }
+    }
+    known.retain(|turn, _| !unsure.contains(turn));
+    known
 }
 
 /// Whether a limit window is used up and has not reset.
@@ -699,5 +732,38 @@ mod tests {
             &limits(&[("five_hour", 100.0), ("monthly_spend", 100.0)]),
             0
         ));
+    }
+
+    #[test]
+    fn a_codex_turns_tier_is_what_ochre_asked_for() {
+        use crate::usage::Speed;
+        let turn = |id: &str, native: &str, tier: Option<&str>| -> ochre_core::Turn {
+            let mut options = serde_json::Map::new();
+            if let Some(tier) = tier {
+                options.insert("serviceTier".into(), tier.into());
+            }
+            serde_json::from_value(serde_json::json!({
+                "id": id, "thread_id": "t", "status": { "state": "completed" }, "created_at": 1,
+                "started_at": 1, "ended_at": 2, "checkpoint_before": null, "checkpoint_after": null,
+                "provider_cursor": native,
+                "selection": { "provider": "codex", "model": "gpt-x", "model_options": options },
+            }))
+            .expect("a turn")
+        };
+        let mut state = ochre_core::State::default();
+        for t in [
+            turn("1", "a", Some("priority")),
+            turn("2", "b", None),
+            turn("3", "c", Some("flex")),
+            // A fork keeps its source's turns; one that disagrees says nothing.
+            turn("4", "d", Some("fast")),
+            turn("5", "d", None),
+        ] {
+            state.turns.insert(t.id.clone(), t);
+        }
+        let tiers = codex_tiers(&state);
+        assert_eq!(tiers["a"], (Some("gpt-x".to_owned()), Speed::Fast));
+        assert_eq!(tiers["b"].1, Speed::Standard);
+        assert_eq!(tiers.len(), 2);
     }
 }

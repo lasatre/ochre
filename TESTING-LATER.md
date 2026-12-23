@@ -794,3 +794,16 @@ Needs a real Claude Code. Keep the gaps under five minutes, or the cache expires
 9. **Hooks.** Add a `Stop` hook to `~/.claude/settings.json` that appends a line to a file, start a thread with "hi", count the lines: one, for the turn, none for its title. Remove the hook. For the review's finding 7, compare the console's request count before and after such a thread: turn plus title is two; a third request is Claude Code naming the session itself.
 10. **Muse**, if signed in: four short messages. The context meter grows by the message and answer only from the second one on (it used to grow by about 1,300 tokens more each time).
 Also worth a look: change to Plan and back while a background command runs (`run_in_background` "sleep 300"): the command must survive. The refusal of Full access in a running session, and the note Claude Code prints after a model change, were only ever seen from the fake.
+
+## Codex gaps (branch `feat/codex-gaps`)
+- A real Codex in Supervised: "spawn one subagent that runs `echo hi > x.txt`". Expect the approval on the thread itself, naming the subagent, and the file only after Allow.
+- "Spawn a subagent that sleeps two minutes, do not wait for it, and end your turn." Expect the subagent's row to stay running, and a turn with "Subagent ... finished" when it is done, once. If Codex now also starts a turn by itself, the thread is told twice: then drop `subagent_news`.
+- The same, then Stop on the idle thread: the subagent ends, and nothing wakes the thread.
+- Restart Ochre after a subagent finished and ask Codex to send that subagent more work: its thread gets a second turn.
+- A real Codex model that asks without waiting (a question card appears while it goes on): answer it while it works, and after the turn ended. Each time Codex gets the answer once, as a message.
+- A real OAuth MCP server in Codex's `config.toml` that is not signed in (`codex mcp logout <name>`): the row appears, Sign in opens the page, and after approving the row says "Signed in" and the agent has the tools.
+- Codex import on a copy of a real `~/.codex` (point the Codex provider's `CODEX_HOME` at the copy): Settings or Welcome > Find my projects. Expect the folders with both agents' icons, renamed sessions under their names, a rewound session once, no subagents and no archived sessions; then send a message in an imported thread and Codex remembers the conversation.
+- "Start the dev server in the background and end your turn" with a real Codex: the row keeps running, output streams in the opened row, the banner over the composer has Stop, and Stop ends the server. Then a short background command: the thread wakes once when it ends. If a finished command stays "Running in the background.", look at what `thread/backgroundTerminals/list` answers.
+- Labs > Background compaction with a real Codex 0.163 or later and a long thread: no warning about unstable features, and the turn does not stop for a compaction.
+- Usage on Codex logs from before `thread_settings_applied` with a thread run in Ochre on the Fast tier: its cost counts as fast.
+- (UI) Codex's goal banner on a real `/goal`, and the MCP sign-in row's button: neither was clicked in a window, only rendered.

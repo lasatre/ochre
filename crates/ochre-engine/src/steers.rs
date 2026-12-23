@@ -62,6 +62,10 @@ impl Ochre {
         };
         let item_id = ItemId::new();
         let by_user = matches!(from, SteerFrom::User);
+        let notification = match &from {
+            SteerFrom::Notice(n) => Some(n.clone()),
+            _ => None,
+        };
         if !by_user {
             self.steer_book()
                 .steers
@@ -73,6 +77,7 @@ impl Ochre {
                 item_id: item_id.clone(),
                 text: text.into(),
                 by_user,
+                notification,
             })
             .await;
         match sent {

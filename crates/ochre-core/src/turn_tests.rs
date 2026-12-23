@@ -545,6 +545,7 @@ fn steer(s: &mut State, t: &ThreadId, text: &str) -> ItemId {
             item_id: id.clone(),
             text: text.into(),
             by_user: true,
+            notification: None,
         },
     );
     id
@@ -751,6 +752,7 @@ fn an_agents_steer_does_not_reach_past_a_question() {
             item_id: ItemId::new(),
             text: "Red".into(),
             by_user: false,
+            notification: None,
         },
         1,
     )

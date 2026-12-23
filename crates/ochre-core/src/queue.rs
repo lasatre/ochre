@@ -25,7 +25,8 @@ pub fn question_blocks_send(thread: &ThreadId, requests: &[&RequestId]) -> Strin
 pub fn open_questions<'s>(state: &'s State, turn: &Turn) -> Vec<&'s RequestId> {
     state
         .pending_requests(Some(&turn.thread_id))
-        .filter(|r| r.turn_id == turn.id && matches!(r.kind, RequestKind::Questions { .. }))
+        .filter(|r| r.turn_id == turn.id && !r.by_message())
+        .filter(|r| matches!(r.kind, RequestKind::Questions { .. }))
         .map(|r| &r.id)
         .collect()
 }
@@ -44,7 +45,7 @@ pub(crate) fn requeue_steer(
         .items
         .get(item_id)
         .ok_or_else(|| CommandError::NotFound(format!("item {item_id}")))?;
-    let ItemKind::UserMessage { text } = &item.kind else {
+    let (ItemKind::UserMessage { text } | ItemKind::NoticeMessage { text, .. }) = &item.kind else {
         return Err(CommandError::Invalid(format!(
             "item {item_id} is no message"
         )));

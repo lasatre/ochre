@@ -402,7 +402,10 @@ impl Ochre {
                 let turns: Vec<_> = s.turns_of(task).collect();
                 let result = result_turn(s, task);
                 let open = result.filter(|t| t.status.is_open());
-                let pending: Vec<_> = s.pending_requests(Some(task)).collect();
+                let pending: Vec<_> = s
+                    .pending_requests(Some(task))
+                    .filter(|r| !r.by_message())
+                    .collect();
                 let has_pending_question = pending
                     .iter()
                     .any(|r| matches!(r.kind, RequestKind::Questions { .. }));
@@ -712,17 +715,56 @@ impl Ochre {
 }
 
 impl Ochre {
-    fn provider_child(&self, parent: &ThreadId, tool_use_id: &str) -> Option<ThreadId> {
+    /// The subagent thread of `session`'s, at any depth, that the call runs.
+    fn provider_child(&self, session: &ThreadId, tool_use_id: &str) -> Option<ThreadId> {
         self.read(|s| {
             s.threads
                 .values()
                 .find(|t| {
-                    t.provider_subagent.as_ref().is_some_and(|p| {
-                        &p.parent_thread_id == parent && p.tool_use_id == tool_use_id
-                    })
+                    t.provider_subagent
+                        .as_ref()
+                        .is_some_and(|p| p.tool_use_id == tool_use_id)
+                        && &session_owner(s, &t.id) == session
                 })
                 .map(|t| t.id.clone())
         })
+    }
+
+    /// The subagents of `thread` a new session of its provider can take up again.
+    pub(crate) fn known_subagents(
+        &self,
+        thread: &ThreadId,
+    ) -> Vec<crate::provider::codex::KnownSubagent> {
+        self.read(|s| {
+            s.threads
+                .values()
+                .filter_map(|t| {
+                    let p = t.provider_subagent.as_ref()?;
+                    let native_id = p.native_id.clone()?;
+                    (&session_owner(s, &t.id) == thread).then(|| {
+                        crate::provider::codex::KnownSubagent {
+                            native_id,
+                            tool_use_id: p.tool_use_id.clone(),
+                            title: t.title.clone(),
+                        }
+                    })
+                })
+                .collect()
+        })
+    }
+
+    /// A provider no longer waits for an answer to a request it sent.
+    pub(crate) async fn close_request(&self, session: &ThreadId, native_id: &str) {
+        let request = self.read(|s| {
+            s.pending_requests(None)
+                .find(|r| r.native_id == native_id && &session_owner(s, &r.thread_id) == session)
+                .map(|r| r.id.clone())
+        });
+        if let Some(request_id) = request
+            && let Err(e) = self.dispatch(Command::WithdrawRequest { request_id }).await
+        {
+            tracing::debug!(error = %e, "could not close a request");
+        }
     }
 
     /// A provider's own subagent, from its parent's session (T3's provider-native subagent
@@ -741,10 +783,15 @@ impl Ochre {
                 title,
                 prompt,
                 prompt_item,
+                native_id,
+                parent: under,
             } => Command::StartProviderSubagent {
-                parent_thread_id: parent.clone(),
+                parent_thread_id: under
+                    .and_then(|call| self.provider_child(parent, &call))
+                    .unwrap_or_else(|| parent.clone()),
                 child_thread_id: child.unwrap_or_default(),
                 tool_use_id: tool_use_id.to_owned(),
+                native_id,
                 title: child_title(Some(&title), &prompt),
                 turn_id: ochre_core::TurnId::new(),
                 item_id: prompt_item,
@@ -764,6 +811,26 @@ impl Ochre {
                         thread_id: child,
                         turn_id: turn,
                         kind,
+                        created_at,
+                    },
+                }
+            }
+            SubagentEvent::Request {
+                native_id,
+                kind,
+                created_at,
+            } => {
+                let Some((child, turn)) = child.and_then(|c| open(&c).map(|t| (c, t))) else {
+                    return;
+                };
+                Command::OpenRequest {
+                    request: ochre_core::Request {
+                        id: ochre_core::RequestId::new(),
+                        thread_id: child,
+                        turn_id: turn,
+                        native_id,
+                        kind,
+                        decision: None,
                         created_at,
                     },
                 }
@@ -810,17 +877,26 @@ impl Ochre {
         }
     }
 
+    /// The Codex subagents under `thread` that still work: they can outlive the turn that started
+    /// them, so a stop has to reach each.
+    pub(crate) fn working_subagents(&self, thread: &ThreadId) -> Vec<ThreadId> {
+        self.read(|s| {
+            s.threads
+                .values()
+                .filter(|t| t.provider == ProviderKind::Codex && s.open_turn(&t.id).is_some())
+                .filter(|t| is_subagent_under(s, &t.id, thread))
+                .map(|t| t.id.clone())
+                .collect()
+        })
+    }
+
     /// The parent's turn ended: its subagents still open end too, stopped with an interrupted
     /// parent, else failed.
     pub(crate) async fn close_provider_subagents(&self, parent: &ThreadId, status: &TurnStatus) {
         let open: Vec<ochre_core::TurnId> = self.read(|s| {
             s.threads
                 .values()
-                .filter(|t| {
-                    t.provider_subagent
-                        .as_ref()
-                        .is_some_and(|p| &p.parent_thread_id == parent)
-                })
+                .filter(|t| t.provider_subagent.is_some() && &session_owner(s, &t.id) == parent)
                 .filter_map(|t| s.open_turn(&t.id).map(|turn| turn.id.clone()))
                 .collect()
         });
@@ -834,6 +910,30 @@ impl Ochre {
             let _ = self.dispatch(Command::FinishTurn { turn_id, status }).await;
         }
     }
+}
+
+/// The thread whose provider session `thread` works in: a provider's own subagent, at any depth,
+/// runs in the session of the thread that started it.
+pub(crate) fn session_owner(s: &State, thread: &ThreadId) -> ThreadId {
+    let mut at = thread;
+    for _ in 0..64 {
+        match s.threads.get(at).and_then(|t| t.provider_subagent.as_ref()) {
+            Some(p) => at = &p.parent_thread_id,
+            None => break,
+        }
+    }
+    at.clone()
+}
+
+/// Whether `thread` is a provider's own subagent of `root`, at any depth.
+fn is_subagent_under(s: &State, thread: &ThreadId, root: &ThreadId) -> bool {
+    let up = |t: &ThreadId| {
+        let subagent = s.threads.get(t)?.provider_subagent.as_ref()?;
+        Some(subagent.parent_thread_id.clone())
+    };
+    std::iter::successors(up(thread), up)
+        .take(64)
+        .any(|t| &t == root)
 }
 
 /// Wakes parents as their tasks settle or ask. A task a `wait` call left behind before Ochre
@@ -884,6 +984,7 @@ pub(crate) async fn run(ochre: Ochre) {
                 }
                 Event::RequestUpserted { request }
                     if request.decision.is_none()
+                        && !request.by_message()
                         && matches!(request.kind, RequestKind::Questions { .. }) =>
                 {
                     ochre

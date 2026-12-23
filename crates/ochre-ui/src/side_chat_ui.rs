@@ -1178,6 +1178,7 @@ pub(crate) mod tests {
         inner.provider_subagent = Some(ochre_core::ProviderSubagent {
             parent_thread_id: "task".into(),
             tool_use_id: "t".into(),
+            native_id: None,
         });
         let mut side = fixture("side");
         side.side_chat = Some(side_of("parent"));

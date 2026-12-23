@@ -3340,6 +3340,24 @@ fn labs_page(state: &AppState, kit: &Kit) -> El {
             .build(kit)
             .key("settings-prompt-suggestions"),
         ),
+        settings_row(
+            kit,
+            &t!("Background compaction"),
+            // T3's text for the one agent Ochre has it for.
+            Some(&t!(
+                "Prepare context while Codex works, so a turn does not stop for it. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2. Changes apply when the agent session restarts."
+            )),
+            switch_row(
+                &t!("Background compaction"),
+                state.settings.background_compaction,
+                |state: &mut AppState| {
+                    state.settings.background_compaction = !state.settings.background_compaction;
+                    state.save_settings();
+                },
+            )
+            .build(kit)
+            .key("settings-background-compaction"),
+        ),
     ];
     rows.extend(crate::workflows_ui::labs_rows(state, kit));
     section(kit, &t!("Beta"), "", rows)

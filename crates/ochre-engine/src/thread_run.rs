@@ -21,9 +21,7 @@ pub const MAX_THREAD_WAIT_MS: u64 = 45_000;
 pub fn turn_status(s: &State, turn: &Turn) -> &'static str {
     match &turn.status {
         TurnStatus::Queued => "queued",
-        TurnStatus::Running if s.pending_requests(Some(&turn.thread_id)).next().is_some() => {
-            "waiting"
-        }
+        TurnStatus::Running if s.waits_on_request(&turn.thread_id) => "waiting",
         TurnStatus::Running => "running",
         TurnStatus::Completed => "completed",
         TurnStatus::Failed { .. } => "failed",
@@ -245,8 +243,9 @@ impl Ochre {
 
     /// The Stop button, as T3's `thread.stop` plus `stopDelegatedTasks`: `stop` interrupts the
     /// running turn and holds the queue; the thread's pull request watches end, and every task
-    /// it delegated is stopped the same way, and theirs in turn. No stopped task reports to its
-    /// parent, except `thread_id` itself. Returns the turn it interrupted, if any.
+    /// it delegated is stopped the same way, and theirs in turn, with the subagents and commands
+    /// Codex left running. No stopped task reports to its parent, except `thread_id` itself.
+    /// Returns the turn it interrupted, if any.
     pub(crate) async fn stop_with_tasks(
         &self,
         thread_id: &ThreadId,
@@ -264,12 +263,15 @@ impl Ochre {
                     .find(|t| t.status.is_open() && !t.waiting)
                     .map(|t| t.id.clone())
             });
+            let subagents = self.working_subagents(&thread);
             if thread == *thread_id {
                 self.dispatch(stop(thread.clone())).await?;
                 stopped = running;
             } else if let Err(e) = self.stop_quietly(&thread, stop(thread.clone())).await {
                 tracing::warn!(error = %e, %thread, "could not stop a delegated task");
             }
+            self.stop_background(&thread);
+            pending.extend(subagents);
             // Its watches end; the links stay.
             if let Err(e) = self.stop_pull_request_watches(&thread).await {
                 tracing::warn!(error = %e, "could not end the pull request watches on stop");

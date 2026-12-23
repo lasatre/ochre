@@ -207,6 +207,10 @@ pub struct Settings {
     /// T3's `promptSuggestionsEnabled` (Labs, off by default): Claude Code predicts the next
     /// message after each turn, offered in the empty composer.
     pub prompt_suggestions: bool,
+    /// T3's `backgroundCompactionEnabled` (Labs, off by default): the agent compacts beside its
+    /// turn instead of stopping for it. Codex only; its next session follows a change.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub background_compaction: bool,
     /// T3's `backgroundActivity`: the profile that sets how often Git and provider checks run
     /// and when they pause.
     pub background_activity: crate::background::BackgroundActivity,
@@ -1388,6 +1392,7 @@ impl Default for Settings {
             confirm_thread_delete: true,
             keep_awake_while_agents_work: true,
             prompt_suggestions: false,
+            background_compaction: false,
             background_activity: Default::default(),
             provider_update_checks: true,
             auto_update_providers: false,

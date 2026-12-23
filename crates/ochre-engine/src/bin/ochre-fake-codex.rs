@@ -20,6 +20,19 @@
 //!   `mcpServerStatus/list`, `mcpServer/resource/read` and `mcpServer/tool/call` from it.
 //! - `spawn`: a `collabAgentToolCall` that spawns a subagent thread (`thr-child`), which runs one
 //!   turn of its own (a command and a message) on the same connection, then the call's states.
+//! - `subagent:<prompt>`: a subagent by the second multi-agent protocol (`subAgentActivity`, as in
+//!   T3's recorded `subagent_v2*` transcripts), which runs `<prompt>` on a thread of its own:
+//!   `cmd:<command>`, `ask`, `subagent:<prompt>` (one of its own), `wait` (until interrupted, or
+//!   until a turn's prompt is `release`), or anything else, which it echoes. The reply is what it
+//!   said.
+//! - `background:<prompt>`: the same, but the turn ends first and the subagent goes on.
+//! - `poke:<prompt>`: gives the subagent started last more to do (`interacted`), also in a later
+//!   process.
+//! - `aside`: asks a question it does not wait on (an `agentMessage` with `delivery: "async"`,
+//!   T3's `asynchronous Codex question` test), then goes on. `aside-hang`: and waits for a steer.
+//! - `bg:<command>`: a command that keeps running after the turn (`thread/backgroundTerminals/list`
+//!   names it, `/terminate` ends it) until a turn's prompt is `release`, which ends it once that
+//!   turn is over. `bg-gone:<command>`: one whose shell is gone, which Codex never reports.
 //! - `wake`: the turn completes, then Codex starts a turn of its own with a message (as after a
 //!   subagent finished). `imagegen`: an `imageGeneration` item that saves `generated.png`.
 //! - `tail`: a command that has printed a line and keeps running until interrupted.
@@ -31,6 +44,9 @@
 //! `OCHRE_FAKE_CODEX_STATE=<file>` keeps the threads and counters between processes, so a thread
 //! resumes with the turns it had. A thread whose goal is active gets one more turn of its own after a turn completes (as Codex
 //! does), which completes the goal. `OCHRE_FAKE_CODEX_LOG=<file>` appends every frame it reads.
+//! `OCHRE_FAKE_CODEX_MCP_AUTH=<server>`: the MCP server needs a sign-in: it fails to start in the
+//! first turn, `mcpServer/oauth/login` gives a page, and a file `<state>.approved` next to
+//! `OCHRE_FAKE_CODEX_STATE` (its text `no` refuses) stands for the answer Codex's own listener gets.
 //! `OCHRE_FAKE_CODEX_NO_RESUME=1` refuses `thread/resume`. `OCHRE_FAKE_CODEX_AUTH=out` makes `account/read` report no account. `--version` answers for
 //! provider checks.
 
@@ -145,11 +161,25 @@ struct Fake {
     steered: Vec<String>,
     /// A turn of Codex's own follows this one (`wake`).
     wake: bool,
+    /// The subagent that starts once the turn is over: its prompt.
+    later: Option<(String, (String, String))>,
+    /// The subagent started last: its thread and path.
+    agent: Option<(String, String)>,
+    /// A subagent that waits may end.
+    released: bool,
+    /// Commands that outlive their turn: thread, turn, process and item.
+    terminals: Vec<(String, String, String, Value)>,
+    /// The user signed in to the MCP server that wanted it.
+    signed_in: bool,
 }
 
 enum Waited {
     Answer(Value),
     Interrupted,
+}
+
+fn mcp_auth() -> Option<String> {
+    std::env::var("OCHRE_FAKE_CODEX_MCP_AUTH").ok()
 }
 
 fn scenario() -> Option<Value> {
@@ -184,7 +214,7 @@ impl Fake {
             })
             .collect();
         let state = json!({ "threads": threads, "thread": self.next_thread, "turn": self.next_turn,
-                            "item": self.next_item });
+                            "item": self.next_item, "agent": self.agent });
         let _ = std::fs::write(file, state.to_string());
     }
 
@@ -200,6 +230,7 @@ impl Fake {
         self.next_thread = state["thread"].as_u64().unwrap_or(0) as u32;
         self.next_turn = state["turn"].as_u64().unwrap_or(0) as u32;
         self.next_item = state["item"].as_u64().unwrap_or(0) as u32;
+        self.agent = serde_json::from_value(state["agent"].clone()).unwrap_or_default();
         for (id, t) in state["threads"].as_object().into_iter().flatten() {
             self.threads.insert(
                 id.clone(),
@@ -485,9 +516,72 @@ impl Fake {
                 );
                 self.end_turn(&tid, &turn, "completed", None);
             }
+            "thread/backgroundTerminals/list" => {
+                // A page at a time, as Codex may.
+                let at = p["cursor"]
+                    .as_str()
+                    .and_then(|c| c.parse().ok())
+                    .unwrap_or(0_usize);
+                let mine: Vec<&String> = self
+                    .terminals
+                    .iter()
+                    .filter(|t| json!(t.0) == p["threadId"])
+                    .map(|t| &t.2)
+                    .collect();
+                let page: Vec<Value> = mine
+                    .iter()
+                    .skip(at)
+                    .take(1)
+                    .map(|process| json!({ "processId": process }))
+                    .collect();
+                let next = (at + 1 < mine.len()).then(|| (at + 1).to_string());
+                respond(&id, json!({ "data": page, "nextCursor": next }));
+            }
+            "thread/backgroundTerminals/terminate" => {
+                let found = self
+                    .terminals
+                    .iter()
+                    .position(|t| json!(t.2) == p["processId"]);
+                respond(&id, json!({ "terminated": found.is_some() }));
+                if let Some(found) = found {
+                    self.end_terminal(found, None, "cut off\n");
+                }
+            }
             "turn/start" => self.turn(&id, p),
             "turn/steer" => respond(&id, json!({ "turnId": p["expectedTurnId"] })),
             "turn/interrupt" => respond(&id, json!({})),
+            "mcpServerStatus/list" if p["serverName"] == json!(mcp_auth()) => respond(
+                &id,
+                json!({ "data": [{ "name": p["serverName"], "tools": {}, "resources": [],
+                    "resourceTemplates": [], "authStatus": "oAuth", "runtimeStatus":
+                    if self.signed_in { "connected" } else { "authenticationRequired" } }] }),
+            ),
+            "mcpServer/oauth/login" => {
+                let name = p["name"].clone();
+                respond(
+                    &id,
+                    json!({ "authorizationUrl": format!("https://{}.example/authorize?state=s1",
+                        name.as_str().unwrap_or_default()) }),
+                );
+                let answer = self
+                    .state
+                    .as_ref()
+                    .map(|f| f.with_extension("approved"))
+                    .and_then(|f| {
+                        (0..400).find_map(|_| {
+                            std::thread::sleep(std::time::Duration::from_millis(25));
+                            std::fs::read_to_string(&f)
+                                .ok()
+                                .inspect(|_| std::fs::remove_file(&f).unwrap_or_default())
+                        })
+                    });
+                self.signed_in = answer.is_some_and(|a| a != "no");
+                notify(
+                    "mcpServer/oauthLogin/completed",
+                    json!({ "name": name, "threadId": p["threadId"], "success": self.signed_in,
+                            "error": null }),
+                );
+            }
             "mcpServerStatus/list" => {
                 let scenario = scenario().unwrap_or(json!({}));
                 let data: Vec<Value> = scenario["servers"].as_array().cloned().unwrap_or_default().iter().map(|s| {
@@ -544,6 +638,21 @@ impl Fake {
                 }
             }
         }
+    }
+
+    fn end_terminal(&mut self, at: usize, exit: Option<i64>, output: &str) {
+        let (tid, turn, _, mut item) = self.terminals.remove(at);
+        item["status"] = json!(if exit == Some(0) {
+            "completed"
+        } else {
+            "failed"
+        });
+        item["exitCode"] = json!(exit);
+        item["aggregatedOutput"] = json!(output);
+        notify(
+            "item/completed",
+            json!({ "threadId": tid, "turnId": turn, "completedAtMs": now_secs() * 1000, "item": item }),
+        );
     }
 
     fn begin_turn(&mut self, tid: &str) -> String {
@@ -619,12 +728,13 @@ impl Fake {
                         ran = "ran for the session\n";
                     }
                 }
-                Waited::Answer(_) => {
+                Waited::Answer(a) => {
                     notify(
                         "item/completed",
                         json!({ "threadId": tid, "turnId": turn, "completedAtMs": at,
                         "item": base("declined", None, None) }),
                     );
+                    self.interrupted |= a["decision"] == "cancel";
                     return false;
                 }
                 Waited::Interrupted => return false,
@@ -640,6 +750,109 @@ impl Fake {
             "item": base("completed", Some(ran), Some(0)) }),
         );
         true
+    }
+
+    /// What a subagent of `tid`'s running turn says once it ended; `None` when it was stopped.
+    fn subagent(&mut self, tid: &str, turn: &str, prompt: &str, cwd: &str) -> Option<String> {
+        let agent = self.spawn_agent(tid, turn);
+        self.agent_turn(tid, turn, prompt, cwd, &agent)
+    }
+
+    fn spawn_agent(&mut self, tid: &str, turn: &str) -> (String, String) {
+        self.next_item += 1;
+        let parent = match &self.agent {
+            Some((thread, path)) if thread == tid => path.clone(),
+            _ => "/root".to_owned(),
+        };
+        let agent = (
+            format!("agent-{}", self.next_item),
+            format!("{parent}/helper"),
+        );
+        self.agent = Some(agent.clone());
+        self.save();
+        self.activity(tid, turn, "started", &agent);
+        agent
+    }
+
+    fn activity(&mut self, tid: &str, turn: &str, kind: &str, agent: &(String, String)) {
+        let id = self.item_id();
+        for method in ["item/started", "item/completed"] {
+            notify(
+                method,
+                json!({ "threadId": tid, "turnId": turn, "startedAtMs": now_secs() * 1000,
+                "item": { "type": "subAgentActivity", "id": id, "kind": kind,
+                          "agentThreadId": agent.0, "agentPath": agent.1 } }),
+            );
+        }
+    }
+
+    fn agent_turn(
+        &mut self,
+        tid: &str,
+        turn: &str,
+        prompt: &str,
+        cwd: &str,
+        agent: &(String, String),
+    ) -> Option<String> {
+        let mine = self.begin_turn(&agent.0);
+        let user = self.item_id();
+        notify(
+            "item/completed",
+            json!({ "threadId": agent.0, "turnId": mine, "completedAtMs": now_secs() * 1000,
+            "item": { "type": "userMessage", "id": user, "clientId": null,
+                      "content": [{ "type": "text", "text": prompt }] } }),
+        );
+        let said = if let Some(command) = prompt.strip_prefix("cmd:") {
+            match self.command(&agent.0, &mine, command, cwd) {
+                true => Some("Written.".to_owned()),
+                false if self.interrupted => None,
+                false => Some("It was declined.".to_owned()),
+            }
+        } else if let Some(inner) = prompt.strip_prefix("subagent:") {
+            self.subagent(&agent.0, &mine, inner, cwd)
+        } else if prompt == "ask" {
+            let answer = self.ask(
+                "item/tool/requestUserInput",
+                json!({ "threadId": agent.0, "turnId": mine, "itemId": "agent-ask", "isBlocking": true,
+                "questions": [{ "id": "branch", "header": "Branch", "question": "Which branch?",
+                    "options": [{ "label": "main", "description": "" }, { "label": "dev", "description": "" }] }] }),
+            );
+            match answer {
+                Waited::Answer(a) => {
+                    let branch = &a["answers"]["branch"]["answers"][0];
+                    Some(format!("branch={}", branch.as_str().unwrap_or("none")))
+                }
+                Waited::Interrupted => None,
+            }
+        } else if prompt == "wait" {
+            self.released = false;
+            loop {
+                if self.released {
+                    break Some("Waited.".to_owned());
+                }
+                let v = self.input.next()?;
+                if v["method"] == "turn/interrupt" && v["params"]["turnId"] == json!(mine) {
+                    respond(&v["id"], json!({}));
+                    break None;
+                }
+                self.handle(v);
+            }
+        } else {
+            Some(format!("agent echo: {prompt}"))
+        };
+        if let Some(said) = &said {
+            self.message(&agent.0, &mine, said);
+            self.activity(tid, turn, "completed", agent);
+        } else {
+            self.interrupted = true;
+        }
+        let status = if said.is_some() {
+            "completed"
+        } else {
+            "interrupted"
+        };
+        self.end_turn(&agent.0, &mine, status, None);
+        said
     }
 
     fn turn(&mut self, id: &Value, p: &Value) {
@@ -688,6 +901,13 @@ impl Fake {
             json!({ "threadId": tid, "turnId": turn, "completedAtMs": at,
             "item": { "type": "userMessage", "id": user, "clientId": p["clientUserMessageId"], "content": content } }),
         );
+        if let Some(server) = mcp_auth().filter(|_| !self.signed_in) {
+            notify(
+                "mcpServer/startupStatus/updated",
+                json!({ "threadId": tid, "name": server, "status": "failed", "failureReason": null,
+                    "error": format!("The {server} MCP server is not logged in. Run `codex mcp login {server}`.") }),
+            );
+        }
         let mut status = "completed";
         let mut error = None;
         let mut limited = false;
@@ -932,6 +1152,74 @@ impl Fake {
                     json!({ "thr-child": { "status": "completed", "message": "the docs are fine" } })) }),
             );
             self.message(&tid, &turn, "spawned");
+        } else if let Some(inner) = prompt
+            .strip_prefix("subagent:")
+            .or_else(|| prompt.strip_prefix("poke:"))
+        {
+            let said = match self.agent.clone().filter(|_| prompt.starts_with("poke:")) {
+                Some(agent) => {
+                    self.activity(&tid, &turn, "interacted", &agent);
+                    self.agent_turn(&tid, &turn, inner, &cwd, &agent)
+                }
+                None => self.subagent(&tid, &turn, inner, &cwd),
+            };
+            match said {
+                Some(said) => self.message(&tid, &turn, &format!("the subagent said: {said}")),
+                None => status = "interrupted",
+            }
+        } else if let Some(inner) = prompt.strip_prefix("background:") {
+            let agent = self.spawn_agent(&tid, &turn);
+            self.message(&tid, &turn, "started it");
+            self.later = Some((inner.to_owned(), agent));
+        } else if let Some(command) = prompt
+            .strip_prefix("bg:")
+            .or_else(|| prompt.strip_prefix("bg-gone:"))
+        {
+            let id = self.item_id();
+            let process = format!("{}", 40_000 + self.next_item);
+            let item = json!({ "type": "commandExecution", "id": id, "command": command, "cwd": cwd,
+                "commandActions": [], "status": "inProgress", "source": "unifiedExecStartup",
+                "processId": process, "aggregatedOutput": null, "exitCode": null, "durationMs": null });
+            notify(
+                "item/started",
+                json!({ "threadId": tid, "turnId": turn, "startedAtMs": at, "item": item }),
+            );
+            notify(
+                "item/commandExecution/outputDelta",
+                json!({ "threadId": tid, "turnId": turn, "itemId": id, "delta": "listening\n" }),
+            );
+            if prompt.starts_with("bg:") {
+                self.terminals
+                    .push((tid.clone(), turn.clone(), process, item));
+            }
+            self.message(&tid, &turn, "it runs on");
+        } else if prompt == "release" {
+            self.message(&tid, &turn, "released");
+            self.released = true;
+        } else if matches!(prompt, "aside" | "aside-hang") {
+            let item = self.item_id();
+            let aside = json!({ "type": "agentMessage", "id": item, "text": "Which branch?",
+                "delivery": "async",
+                "questions": [{ "title": "Which branch?", "options": ["main", "dev"] }] });
+            for method in ["item/started", "item/completed"] {
+                notify(
+                    method,
+                    json!({ "threadId": tid, "turnId": turn, "startedAtMs": at, "item": aside }),
+                );
+            }
+            self.message(&tid, &turn, "going on meanwhile");
+            while let Some(v) = (prompt == "aside-hang")
+                .then(|| self.input.next())
+                .flatten()
+            {
+                if v["method"] == "turn/steer" {
+                    respond(&v["id"], json!({ "turnId": turn }));
+                    let said = steer_text(&v["params"]);
+                    self.message(&tid, &turn, &format!("steered: {said}"));
+                    break;
+                }
+                self.handle(v);
+            }
         } else if prompt == "wake" {
             self.message(&tid, &turn, "waiting for the subagent");
             self.wake = true;
@@ -1065,6 +1353,16 @@ impl Fake {
             );
         }
         self.end_turn(&tid, &turn, status, error);
+        if let Some((inner, agent)) = self.later.take() {
+            let _ = self.agent_turn(&tid, &turn, &inner, &cwd, &agent);
+            self.interrupted = false;
+            return;
+        }
+        if prompt == "release" {
+            while !self.terminals.is_empty() {
+                self.end_terminal(0, Some(0), "listening\nserved 3 requests\n");
+            }
+        }
         // The client's next requests (a goal's activation) are answered before the turn goes on.
         self.serve_for(100);
         if std::mem::take(&mut self.wake) {
@@ -1173,6 +1471,11 @@ fn main() {
         interrupted: false,
         steered: vec![],
         wake: false,
+        later: None,
+        agent: None,
+        released: false,
+        terminals: vec![],
+        signed_in: false,
     };
     let _ = &fake.steered;
     fake.load();

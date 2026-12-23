@@ -111,7 +111,7 @@ enum Cmd {
     /// Read usage and subscription limits as JSON.
     #[command(subcommand)]
     Usage(UsageCmd),
-    /// Claude Code's saved sessions: find the folders you worked in, and bring their threads in.
+    /// Claude Code's and Codex's saved sessions: find the folders you worked in, and bring their threads in.
     #[command(subcommand)]
     Sessions(SessionsCmd),
     #[command(subcommand)]
@@ -813,14 +813,14 @@ struct UsageDays {
 
 #[derive(Subcommand)]
 enum SessionsCmd {
-    /// The folders you worked in with Claude Code, newest first.
+    /// The folders you worked in with Claude Code or Codex, newest first.
     Scan {
         /// Print the JSON result instead of a list.
         #[arg(long)]
         json: bool,
     },
-    /// Import a project's Claude Code sessions of the last 30 days as threads that continue
-    /// those sessions. Repeating adds nothing new.
+    /// Import a project's Claude Code and Codex sessions of the last 30 days as threads that
+    /// continue those sessions. Repeating adds nothing new.
     Import {
         project: String,
         /// The folder the scan listed for the project; fails if the project has moved.
@@ -2830,7 +2830,7 @@ fn print_scan(scan: &Value) {
         );
     }
     if candidates.is_empty() {
-        println!("No Claude Code sessions found.");
+        println!("No Claude Code or Codex sessions found.");
     }
     if scan["truncated"].as_bool().unwrap_or(false) {
         println!("(Stopped early: there are more sessions than a scan reads.)");

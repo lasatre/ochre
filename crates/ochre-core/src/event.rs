@@ -84,6 +84,9 @@ pub enum Command {
         /// A person steers: it closes the secret card the agent waits on. An agent or a
         /// schedule leaves the card open, and is refused while the turn waits on a question.
         by_user: bool,
+        /// Ochre's own news, shown as such.
+        #[serde(default)]
+        notification: Option<Notification>,
     },
     /// Sends a steer the agent never read as a message of its own, ahead of the queue. `held`
     /// leaves it for the user to resume.
@@ -207,6 +210,7 @@ pub enum Command {
         parent_thread_id: ThreadId,
         child_thread_id: ThreadId,
         tool_use_id: String,
+        native_id: Option<String>,
         title: String,
         turn_id: TurnId,
         item_id: ItemId,
@@ -378,6 +382,10 @@ pub enum Command {
     /// After a restart: hand a queued turn that never started to the provider again.
     RequeueTurn {
         turn_id: TurnId,
+    },
+    /// The provider no longer waits for an answer to a request.
+    WithdrawRequest {
+        request_id: RequestId,
     },
     RespondRequest {
         request_id: RequestId,

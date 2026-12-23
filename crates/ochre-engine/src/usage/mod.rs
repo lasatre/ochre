@@ -60,6 +60,9 @@ pub struct Record {
     pub model_calls: u32,
     /// Copies of one request share this; `None` counts every time.
     pub dedupe: Option<String>,
+    /// The Codex turn it was part of when its log does not say the service tier: Ochre knows
+    /// what it asked for, for the turns it ran.
+    pub tier_turn: Option<String>,
 }
 
 /// Two copies of one request: each count the larger (Grok's copies: the smaller).
@@ -125,6 +128,11 @@ fn env_dir(env: &BTreeMap<String, String>, key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Codex's home under `env`, the variables its processes get.
+pub(crate) fn codex_home(env: &BTreeMap<String, String>) -> PathBuf {
+    env_dir(env, "CODEX_HOME").unwrap_or_else(|| user_home().unwrap_or_default().join(".codex"))
+}
+
 /// Codex's sessions in its home. It moves the ones the user archives.
 fn codex_roots(home: &Path) -> Vec<Root> {
     vec![Root {
@@ -138,7 +146,7 @@ fn codex_roots(home: &Path) -> Vec<Root> {
 pub fn roots(claude_env: &BTreeMap<String, String>) -> Vec<Root> {
     let home = user_home().unwrap_or_default();
     let none = BTreeMap::new();
-    let mut out = codex_roots(&env_dir(&none, "CODEX_HOME").unwrap_or_else(|| home.join(".codex")));
+    let mut out = codex_roots(&codex_home(&none));
     out.extend([
         Root::new(
             Provider::Claude,
@@ -184,6 +192,8 @@ pub struct Options {
     pub overrides: BTreeMap<String, PriceOverride>,
     pub aliases: BTreeMap<String, String>,
     pub filter: Option<ModelFilter>,
+    /// The model and speed Ochre ran each Codex turn with.
+    pub codex_tiers: HashMap<String, (Option<String>, Speed)>,
 }
 
 /// A model's mapping to its last target; a cycle maps nothing.
@@ -203,8 +213,9 @@ fn resolve_alias(aliases: &BTreeMap<String, String>, model: &str) -> Option<Stri
 // ---- The scan cache ----
 
 /// 2: Claude thinking tokens and Grok costs below zero (T3 #55115, #57725). 3: Pi's one-hour
-/// cache writes and OpenCode's free models and token-less spend (T3 #62225, #60083, #60980).
-const CACHE_VERSION: u32 = 3;
+/// cache writes and OpenCode's free models and token-less spend (T3 #62225, #60083, #60980). 4: the
+/// turn of a Codex request whose log says no service tier.
+const CACHE_VERSION: u32 = 4;
 /// Files older than the window start (less this slack) are not read.
 const MTIME_SLACK_MS: i64 = 36 * 3_600_000;
 
@@ -246,6 +257,7 @@ struct Stored(
     Option<u32>,
     u64,
     u32,
+    #[serde(default)] Option<String>,
 );
 
 #[derive(Serialize, Deserialize)]
@@ -304,11 +316,13 @@ impl ScanCache {
             rate_model: r.7.map(get),
             cache_1h: r.8,
             model_calls: r.9.max(1),
+            tier_turn: r.10.clone(),
         };
         // An older cache keeps its history, but the files whose reading changed are read again.
         let reread = |f: &StoredFile| {
             (stored.version < 2 && matches!(f.p, Provider::Claude | Provider::Grok))
                 || (stored.version < 3 && matches!(f.p, Provider::Pi | Provider::Opencode))
+                || (stored.version < 4 && f.p == Provider::Codex)
         };
         ScanCache {
             files: stored
@@ -375,6 +389,7 @@ impl ScanCache {
                 r.rate_model.as_deref().map(&mut intern),
                 r.cache_1h,
                 r.model_calls,
+                r.tier_turn.clone(),
             )
         };
         let mut files = BTreeMap::new();
@@ -856,6 +871,14 @@ pub fn summarize(
                     continue;
                 }
                 let mut r = raw.clone();
+                if let Some((model, speed)) = r
+                    .tier_turn
+                    .as_ref()
+                    .and_then(|turn| options.codex_tiers.get(turn))
+                    && model.as_ref().is_none_or(|m| *m == r.model)
+                {
+                    r.speed = *speed;
+                }
                 if let Some(target) = resolve_alias(&options.aliases, &r.model) {
                     r.model = target;
                     r.rate_model = None;
@@ -1081,6 +1104,64 @@ mod tests {
                 .models
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_codex_log_without_a_tier_is_priced_by_what_ochre_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let now = chrono::Local::now();
+        let at = now.to_rfc3339();
+        let log = |tier: Option<&str>| {
+            let mut lines = vec![
+                serde_json::json!({ "timestamp": at, "type": "session_meta",
+                    "payload": { "id": "s1", "model_provider": "openai" } }),
+                serde_json::json!({ "timestamp": at, "type": "turn_context",
+                    "payload": { "model": "gpt-x", "turn_id": "turn-1" } }),
+            ];
+            if let Some(tier) = tier {
+                lines.push(serde_json::json!({ "timestamp": at, "type": "event_msg", "payload":
+                    { "type": "thread_settings_applied", "thread_settings": { "service_tier": tier } } }));
+            }
+            let used = serde_json::json!({ "input_tokens": 100, "cached_input_tokens": 0, "output_tokens": 10 });
+            lines.push(serde_json::json!({ "timestamp": at, "type": "event_msg", "payload": { "type": "token_count",
+                "info": { "last_token_usage": used, "total_token_usage": used } } }));
+            lines.iter().map(|l| format!("{l}\n")).collect::<String>()
+        };
+        let table = RateTable::parse(&serde_json::json!({ "gpt-x": {
+            "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6,
+            "input_cost_per_token_priority": 2e-6, "output_cost_per_token_priority": 4e-6 } }));
+        let options = |model: &str| Options {
+            codex_tiers: HashMap::from([(
+                "turn-1".to_owned(),
+                (Some(model.to_owned()), Speed::Fast),
+            )]),
+            ..Default::default()
+        };
+        let fast = |cache: &mut ScanCache, options: &Options| {
+            let roots = [Root::new(Provider::Codex, sessions.clone())];
+            let now = now.timestamp_millis();
+            let window = Window::days(7, now, &LocalZone);
+            let (buckets, _) = summarize(cache, &roots, &window, None, &table, options, now);
+            assert_eq!(buckets.len(), 1);
+            buckets[0].fast_cost_usd
+        };
+        let file = sessions.join("one.jsonl");
+        let mut cache = ScanCache::default();
+        std::fs::write(&file, log(None)).unwrap();
+        assert_eq!(fast(&mut cache, &Options::default()), 0.0);
+        let priority = 100.0 * 2e-6 + 10.0 * 4e-6;
+        assert!((fast(&mut cache, &options("gpt-x")) - priority).abs() < 1e-12);
+        // Another model answered: what was asked for says nothing.
+        assert_eq!(fast(&mut cache, &options("gpt-y")), 0.0);
+        // The turn is kept with the saved scan.
+        cache.save(dir.path());
+        let mut loaded = ScanCache::load(dir.path());
+        assert!((fast(&mut loaded, &options("gpt-x")) - priority).abs() < 1e-12);
+        // A log that says its tier is believed.
+        std::fs::write(&file, log(Some("default"))).unwrap();
+        assert_eq!(fast(&mut ScanCache::default(), &options("gpt-x")), 0.0);
     }
 
     #[test]

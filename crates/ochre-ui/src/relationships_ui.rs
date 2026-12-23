@@ -1096,6 +1096,7 @@ pub(crate) mod tests {
         done.provider_subagent = Some(ochre_core::ProviderSubagent {
             parent_thread_id: parent.id.clone(),
             tool_use_id: "t".into(),
+            native_id: None,
         });
         let all = [
             summary(parent.clone(), ThreadActivity::Idle),

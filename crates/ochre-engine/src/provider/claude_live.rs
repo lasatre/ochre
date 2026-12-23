@@ -349,6 +349,8 @@ mod tests {
             checkpoints: true,
             app_context: Default::default(),
             prompt_suggestions: false,
+            subagents: Default::default(),
+            background_compaction: false,
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),

@@ -530,6 +530,8 @@ impl Translator {
             title: pick(title, "description"),
             prompt: pick(prompt, "prompt"),
             prompt_item: ItemId::new(),
+            native_id: None,
+            parent: None,
         };
         out.push(self.subagent(tool_use_id, event));
     }
@@ -2279,6 +2281,7 @@ async fn run(
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
                 Some(SessionInput::Settings { settings, reply }) => live.want(*settings, reply),
+                Some(SessionInput::InterruptSubagent { .. } | SessionInput::StopBackground) => {}
                 Some(SessionInput::Tools(tools)) => wanted_tools = Some(*tools),
                 Some(SessionInput::Turn { turn_id, text, suggest }) => {
                     if !suggest {
@@ -3439,6 +3442,8 @@ mod tests {
             checkpoints: true,
             app_context: Default::default(),
             prompt_suggestions: false,
+            subagents: Default::default(),
+            background_compaction: false,
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),
@@ -3489,6 +3494,8 @@ mod tests {
             checkpoints: true,
             app_context: Default::default(),
             prompt_suggestions: false,
+            subagents: Default::default(),
+            background_compaction: false,
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),
@@ -3580,6 +3587,8 @@ mod tests {
             checkpoints: true,
             app_context: Default::default(),
             prompt_suggestions: false,
+            subagents: Default::default(),
+            background_compaction: false,
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),

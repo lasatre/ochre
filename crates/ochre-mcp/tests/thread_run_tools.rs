@@ -834,7 +834,9 @@ async fn a_launched_thread_wakes_its_caller_when_it_ends() {
     for _ in 0..200 {
         text = e.ochre.read(|s| {
             s.items_of(&me).find_map(|i| match &i.kind {
-                ItemKind::UserMessage { text } if text.starts_with("The thread you launched") => {
+                ItemKind::UserMessage { text } | ItemKind::NoticeMessage { text, .. }
+                    if text.starts_with("The thread you launched") =>
+                {
                     Some(text.clone())
                 }
                 _ => None,

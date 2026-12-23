@@ -1677,7 +1677,10 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                 TimelineEntry::Item(
                     item @ Item {
                         kind:
-                            ItemKind::NewSession | ItemKind::Notice { .. } | ItemKind::Handoff { .. },
+                            ItemKind::NewSession
+                            | ItemKind::Notice { .. }
+                            | ItemKind::McpSignIn { .. }
+                            | ItemKind::Handoff { .. },
                         ..
                     },
                 ) => rows.push(TimelineRow::Item(item)),
@@ -1798,7 +1801,9 @@ fn kept_replies(body: &[TimelineEntry], open: bool, zen: bool) -> Vec<usize> {
             let entry = match &item.kind {
                 ItemKind::AssistantText { text } if text.trim().is_empty() => Entry::Notice,
                 ItemKind::AssistantText { text } => Entry::Reply(text),
-                ItemKind::UserMessage { .. } if worked => Entry::Steer,
+                ItemKind::UserMessage { .. } | ItemKind::NoticeMessage { .. } if worked => {
+                    Entry::Steer
+                }
                 ItemKind::UserMessage { .. } => return Entry::Notice,
                 ItemKind::Reasoning { .. } => Entry::Reasoning,
                 ItemKind::SecretRequest { .. } => Entry::Pause,
@@ -1878,7 +1883,7 @@ impl TurnRows<'_> {
                 }
             };
             match &item.kind {
-                ItemKind::UserMessage { text } => {
+                ItemKind::UserMessage { text } | ItemKind::NoticeMessage { text, .. } => {
                     // T3 shows the compaction row in place of a bare "/compact".
                     if compacted && text.trim() == "/compact" {
                         continue;
@@ -2072,6 +2077,10 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
+        // The same news, written into the running turn.
+        ItemKind::NoticeMessage { text, notification } => {
+            crate::pr_watch_ui::notification_row(item.id.as_str(), text, notification, state, kit)
+        }
         // T3's "Automation" row: the message a scheduled run sent, folded under its task.
         // T3's monitor row: a pull request watch's wake, its message folded under it.
         ItemKind::UserMessage { text: source }
@@ -2404,6 +2413,9 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                     .color(kit.c.text_muted)
                     .wrap(),
             ),
+        ItemKind::McpSignIn { server, status } => {
+            crate::mcp_sign_in_ui::notice_row(item, server, status, kit)
+        }
         // Ochre shows how a turn ended by its own row; the record is for handoffs.
         ItemKind::Interrupt { .. } => el().key(item.id.to_string()).h(0.0),
         ItemKind::ProposedPlan { markdown } => crate::plan_card::card(
@@ -3603,6 +3615,13 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, offline: bool, 
         .radius(12.0)
         .fill(kit.c.layer_01)
         .border(1.0, kit.c.border_base)
+        // One of the agent's own subagents asks; its thread is out of sight.
+        .children(input["subagent"].as_str().map(|title| {
+            text(t!("Approval needed from {title}", title = title))
+                .font(kit.ty.small_medium)
+                .color(kit.c.text_muted)
+                .truncate()
+        }))
         .child(
             row()
                 .w_full()
@@ -3844,6 +3863,9 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     }
     if let Some(goal) = crate::goal_ui::banner(state, kit) {
         panel = panel.child(goal);
+    }
+    if !embedded && let Some(work) = crate::background_work_ui::banner(state, kit) {
+        panel = panel.child(work);
     }
     if !embedded && let Some(banner) = crate::branch_banner::banner(state, kit) {
         panel = panel.child(banner);

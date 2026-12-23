@@ -899,6 +899,7 @@ fn queued_messages_steer_start_or_cancel() {
             item_id: ItemId::new(),
             text: "also".into(),
             by_user: true,
+            notification: None,
         },
     );
     assert!(matches!(&d.effects[..], [Effect::SteerTurn { .. }]));
@@ -917,6 +918,7 @@ fn queued_messages_steer_start_or_cancel() {
                 item_id: ItemId::new(),
                 text: "late".into(),
                 by_user: true,
+                notification: None,
             },
             0
         )
@@ -1395,6 +1397,7 @@ fn a_side_chat_cannot_start_another_and_a_subagent_cannot_start_one() {
     s.threads.get_mut(&t).unwrap().provider_subagent = Some(ProviderSubagent {
         parent_thread_id: ThreadId::new(),
         tool_use_id: "tu".into(),
+        native_id: None,
     });
     let child = decide(
         &s,

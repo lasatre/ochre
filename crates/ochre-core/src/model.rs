@@ -627,6 +627,10 @@ pub struct ProviderSubagent {
     pub parent_thread_id: ThreadId,
     /// The parent's `Agent` tool call.
     pub tool_use_id: String,
+    /// The provider's id for the subagent's conversation (Codex), by which a later session knows
+    /// it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_id: Option<String>,
 }
 
 /// An issue linked to a thread (T3's `ThreadIssueLink`): tracker-level identity with the host
@@ -1053,6 +1057,17 @@ pub enum ItemKind {
         title: String,
         message: String,
     },
+    /// Ochre's own news for the agent, written into its running turn. What starts a turn is a
+    /// `UserMessage` whose turn carries the notification.
+    NoticeMessage {
+        text: String,
+        notification: Notification,
+    },
+    /// An MCP server the agent could not use without a sign-in (T3's `mcpSignIn` notice).
+    McpSignIn {
+        server: String,
+        status: McpSignInStatus,
+    },
     /// Why a turn was interrupted (T3's `run_interrupt_result`); part of the history a handoff
     /// carries, not a row of its own.
     Interrupt {
@@ -1203,6 +1218,35 @@ pub struct Request {
     pub kind: RequestKind,
     pub decision: Option<RequestDecision>,
     pub created_at: Millis,
+}
+
+impl ItemKind {
+    /// The output of a command's row while it goes on after its turn (Codex).
+    pub const RUNS_IN_BACKGROUND: &'static str = "Running in the background.";
+
+    pub fn runs_in_background(&self) -> bool {
+        matches!(self, ItemKind::ToolCall { output: Some(text), input, .. }
+            if text == Self::RUNS_IN_BACKGROUND && input["run_in_background"] == true)
+    }
+}
+
+impl Request {
+    /// The start of the `native_id` of a question the agent does not wait on: it goes on, and
+    /// the answer is a message to it (T3's `responseMode: "message"`).
+    pub const BY_MESSAGE: &'static str = "async:";
+
+    pub fn by_message(&self) -> bool {
+        self.native_id.starts_with(Self::BY_MESSAGE)
+    }
+}
+
+/// How a sign-in to an MCP server stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum McpSignInStatus {
+    Needed,
+    SignedIn,
+    Failed { message: String },
 }
 
 /// What a thread is doing right now, derived from its turns and requests.

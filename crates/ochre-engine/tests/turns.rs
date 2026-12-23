@@ -106,7 +106,9 @@ impl Env {
         self.ochre.read(|s| {
             s.items_of(thread)
                 .filter_map(|i| match &i.kind {
-                    ItemKind::UserMessage { text } => Some(text.clone()),
+                    ItemKind::UserMessage { text } | ItemKind::NoticeMessage { text, .. } => {
+                        Some(text.clone())
+                    }
                     _ => None,
                 })
                 .collect()
@@ -494,7 +496,8 @@ async fn a_launch_notice_reaches_a_caller_that_is_still_in_its_turn() {
     e.answer(&launched).await;
     e.until("the notice", |s| {
         s.items_of(&caller)
-            .any(|i| matches!(&i.kind, ItemKind::UserMessage { text } if text.starts_with("The thread you launched")))
+            .any(|i| matches!(&i.kind, ItemKind::NoticeMessage { text, notification }
+                if text.starts_with("The thread you launched") && notification.outcome == "completed"))
             .then_some(())
     })
     .await;

@@ -69,6 +69,10 @@ pub struct SessionConfig {
     pub prompt_suggestions: bool,
     /// The goal the thread was pursuing when this session starts (T3's `/goal`).
     pub goal: Option<ochre_core::ProviderGoal>,
+    /// The subagents earlier sessions of the thread started (Codex).
+    pub subagents: Vec<codex::KnownSubagent>,
+    /// Compact beside the turn instead of stopping it (Codex; T3's Labs setting).
+    pub background_compaction: bool,
 }
 
 /// The settings of a thread that a session can take over while it lives.
@@ -180,6 +184,12 @@ pub enum SessionInput {
         native_id: String,
         decision: RequestDecision,
     },
+    /// Stops the commands that went on after the thread's turns (Codex).
+    StopBackground,
+    /// Stops one of the provider's own subagents, by the call that runs it (Codex).
+    InterruptSubagent {
+        tool_use_id: String,
+    },
     /// A message for the running turn.
     Steer {
         turn_id: TurnId,
@@ -257,6 +267,10 @@ pub enum SessionOutput {
     WakeTurn(TurnId),
     Item(Item),
     Request(Request),
+    /// The provider no longer waits for an answer to a request it sent.
+    RequestClosed {
+        native_id: String,
+    },
     TurnFinished {
         turn_id: TurnId,
         status: TurnStatus,
@@ -288,6 +302,11 @@ pub enum SessionOutput {
         tool_use_id: String,
         event: SubagentEvent,
     },
+    /// Work that went on after the thread's turn ended: the agent is told as a message of Ochre's.
+    BackgroundResult {
+        text: String,
+        notification: ochre_core::Notification,
+    },
     /// The predicted next message (Claude Code, Codex), which arrives after the turn's result.
     PromptSuggestion {
         turn_id: TurnId,
@@ -302,11 +321,21 @@ pub enum SubagentEvent {
         title: String,
         prompt: String,
         prompt_item: ItemId,
+        /// The provider's id for the subagent's conversation, when it can be taken up again.
+        native_id: Option<String>,
+        /// The call that runs the subagent which started this one; `None` for the thread's own.
+        parent: Option<String>,
     },
     /// One of its items, recorded again as it changes (a tool call gets its result).
     Item {
         id: ItemId,
         kind: ochre_core::ItemKind,
+        created_at: ochre_core::Millis,
+    },
+    /// It asks the user while its parent has no turn to ask on.
+    Request {
+        native_id: String,
+        kind: ochre_core::RequestKind,
         created_at: ochre_core::Millis,
     },
     Finished {
@@ -609,6 +638,8 @@ mod checkpoint_tests {
             binary: "claude".into(),
             attachments: std::env::temp_dir(),
             skills: Vec::new(),
+            subagents: Default::default(),
+            background_compaction: false,
             tools: Default::default(),
             checkpoints,
             app_context: Default::default(),

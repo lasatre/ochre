@@ -761,6 +761,7 @@ fn a_side_chat_switches_provider_like_any_thread_but_a_subagent_keeps_its_own() 
     s.threads.get_mut(&side).unwrap().provider_subagent = Some(ProviderSubagent {
         parent_thread_id: thread_id(),
         tool_use_id: "tu".into(),
+        native_id: None,
     });
     let e = refused(
         &s,

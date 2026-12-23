@@ -157,6 +157,7 @@
   "42aa5307ad96ccc4": "Uruchom zainstalowany plik wykonywalny ACP na tym komputerze.",
   "431ae3a62308466c": "Zmień motyw: {theme}",
   "43f2a397f398f1b2": "Inne urządzenia wymagają HTTPS: włącz Tailscale HTTPS lub tunel Cloudflare. W zaufanej sieci {command} zezwala na nieszyfrowany HTTP.",
+  "5912eff7b0f9cb45": "Przygotowuje kontekst, gdy Codex pracuje, aby tura nie musiała się na to zatrzymywać. W testach Codex przerwy spadły z 7–8 sekund do około 20 ms. Codex wymaga zdalnej kompaktacji v2. Zmiany działają po ponownym uruchomieniu sesji agenta.",
   "44e7419b381420f1": "17:30 lub 2026-12-01 09:00",
   "44f0a0878591a819": "Poproś o recenzję",
   "45084b8b9b80efb7": "{binary} login",
