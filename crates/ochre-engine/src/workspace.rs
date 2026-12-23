@@ -7,7 +7,7 @@
 //! for the same set (`git ls-files --cached --others --exclude-standard`) and walks the folder
 //! when it is not a repository.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -42,6 +42,10 @@ pub enum ReadError {
     Failed,
     #[error("The file is too large.")]
     TooLarge,
+    #[error(
+        "{0} changed on disk while you were editing. Open it again to choose which version to keep."
+    )]
+    Changed(String),
 }
 
 struct Index {
@@ -306,43 +310,97 @@ pub fn create_file(root: &Path, relative: &str, contents: &str) -> Result<String
     if relative.is_empty() || relative.ends_with(['/', '\\']) {
         return Err(ReadError::NotAFile);
     }
+    write_file(root, relative, contents, None)?;
+    Ok(relative.trim_start_matches("./").replace('\\', "/"))
+}
+
+/// A file that opened below the read limit can grow past it while somebody types.
+const COMPARE_MAX_BYTES: u64 = 8 * MAX_READ_BYTES as u64;
+
+/// The saves under way, by file. Two saves made from the same text must not both replace it, so
+/// a save holds its file's lock from the check to the replacement.
+static SAVES: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+fn save_lock(target: &Path) -> Arc<Mutex<()>> {
+    let mut saves = SAVES.lock().unwrap_or_else(|e| e.into_inner());
+    saves.retain(|_, lock| Arc::strong_count(lock) > 1);
+    saves
+        .entry(target.to_string_lossy().to_lowercase())
+        .or_default()
+        .clone()
+}
+
+/// T3's `projects.writeFile`: writes a workspace file through a temporary one, so a failed write
+/// leaves the old text. With `replaces` (see [`ochre_wire::workspace::revision`]) only a file
+/// that holds one of those texts, or `contents` already, is written; any other, or none, is
+/// [`ReadError::Changed`]. Without, whatever is there goes, and missing folders are made.
+pub fn write_file(
+    root: &Path,
+    relative: &str,
+    contents: &str,
+    replaces: Option<&[String]>,
+) -> Result<(), ReadError> {
     let path = inside(root, relative)?;
     if path.is_dir() {
         return Err(ReadError::NotAFile);
     }
-    if let Some(parent) = path.parent() {
+    let changed = || ReadError::Changed(relative.to_owned());
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(ReadError::NotAFile);
+    };
+    if replaces.is_none() {
         std::fs::create_dir_all(parent).map_err(|_| ReadError::Failed)?;
-        // A link made the folder resolve elsewhere.
-        if let (Ok(real), Ok(real_root)) = (parent.canonicalize(), root.canonicalize())
-            && !real.starts_with(&real_root)
-        {
-            return Err(ReadError::ResolvesOutsideRoot);
-        }
     }
-    std::fs::write(&path, contents).map_err(|_| ReadError::Failed)?;
-    Ok(relative.trim_start_matches("./").replace('\\', "/"))
+    let parent = parent.canonicalize().map_err(|_| match replaces {
+        Some(_) => changed(),
+        None => ReadError::Failed,
+    })?;
+    // A link made the folder resolve elsewhere.
+    if !root
+        .canonicalize()
+        .is_ok_and(|real_root| parent.starts_with(real_root))
+    {
+        return Err(ReadError::ResolvesOutsideRoot);
+    }
+    // The file a link stands for, so the link stays one.
+    let target = path.canonicalize().unwrap_or_else(|_| parent.join(name));
+    let lock = save_lock(&target);
+    let _saving = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = target.with_extension(format!(
+        "{}.ochre-save",
+        target.extension().and_then(|e| e.to_str()).unwrap_or("")
+    ));
+    // The check comes after the new text is written out: only a rename follows it.
+    let saved = std::fs::write(&tmp, contents)
+        .map_err(|_| ReadError::Failed)
+        .and_then(|()| match replaces {
+            Some(texts) if !holds_one_of(&target, contents, texts)? => Err(changed()),
+            _ => std::fs::rename(&tmp, &target).map_err(|_| ReadError::Failed),
+        });
+    if saved.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    saved
 }
 
-/// T3's `projects.writeFile` for an open file: replaces an existing workspace file's text
-/// (through a temporary file, so a failed write leaves the old one).
-pub fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), ReadError> {
-    let path = inside(root, relative)?;
-    let meta = std::fs::metadata(&path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => ReadError::Missing(relative.to_owned()),
-        _ => ReadError::Failed,
-    })?;
-    if !meta.is_file() {
-        return Err(ReadError::NotAFile);
+/// Whether the file's text is `contents` (another client, or a save whose answer got lost, wrote
+/// it) or one of `texts`. A deleted file holds none, which is not the same as an empty one.
+fn holds_one_of(path: &Path, contents: &str, texts: &[String]) -> Result<bool, ReadError> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    match std::fs::File::open(path)
+        .and_then(|f| f.take(COMPARE_MAX_BYTES + 1).read_to_end(&mut bytes))
+    {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(ReadError::Failed),
     }
-    let tmp = path.with_extension(format!(
-        "{}.ochre-save",
-        path.extension().and_then(|e| e.to_str()).unwrap_or("")
-    ));
-    std::fs::write(&tmp, contents).map_err(|_| ReadError::Failed)?;
-    std::fs::rename(&tmp, &path).map_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-        ReadError::Failed
-    })
+    if bytes == contents.as_bytes() {
+        return Ok(true);
+    }
+    Ok(bytes.len() as u64 <= COMPARE_MAX_BYTES
+        && std::str::from_utf8(&bytes)
+            .is_ok_and(|disk| texts.contains(&ochre_wire::workspace::revision(disk))))
 }
 
 /// What git ignores in the workspace, for the tree to show dimmed: files, and folders whole
@@ -880,18 +938,93 @@ let Main = main;
     }
 
     #[test]
+    fn a_save_replaces_only_the_text_it_was_made_from() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        let file = root.join("notes.md");
+        let disk = || std::fs::read_to_string(&file).expect("read");
+        let save = |contents: &str, made_from: &str| {
+            let texts = [ochre_wire::workspace::revision(made_from)];
+            write_file(root, "notes.md", contents, Some(&texts))
+        };
+        let refused = Err(ReadError::Changed("notes.md".into()));
+
+        // Line ends and a byte order mark are part of the text, exactly as `read_file` gave them.
+        std::fs::write(&file, "\u{feff}one\r\n").expect("write");
+        let read = read_file(root, "notes.md").expect("read").contents;
+        assert_eq!(save("\u{feff}two\r\n", &read), Ok(()));
+        assert_eq!(disk(), "\u{feff}two\r\n");
+
+        std::fs::write(&file, "from an agent\n").expect("write");
+        assert_eq!(save("three\n", "two\n"), refused);
+        assert_eq!(disk(), "from an agent\n");
+        // Somebody else, or a save whose answer got lost, already wrote this text.
+        assert_eq!(save("from an agent\n", "two\n"), Ok(()));
+
+        // Bytes that are no text any more are a change too.
+        std::fs::write(&file, [0xff, 0xfe]).expect("write");
+        assert_eq!(save("three\n", "from an agent\n"), refused);
+
+        // The editor opens smaller files, but one can grow over that while somebody types.
+        let large = "x".repeat(MAX_READ_BYTES + 1);
+        std::fs::write(&file, &large).expect("write");
+        assert_eq!(save("small\n", &large), Ok(()));
+
+        // A deleted file is not an empty one, and only the person's decision brings it back.
+        std::fs::remove_file(&file).expect("remove");
+        assert_eq!(save("three\n", ""), refused);
+        assert_eq!(save("three\n", "small\n"), refused);
+        assert!(!file.exists());
+        write_file(root, "notes.md", "mine\n", None).expect("decided");
+        assert_eq!(disk(), "mine\n");
+        // Created meanwhile where nothing was: the same question.
+        assert_eq!(save("other\n", ""), refused);
+
+        let left: Vec<_> = std::fs::read_dir(root).expect("dir").collect();
+        assert_eq!(left.len(), 1, "no temporary file stays: {left:?}");
+    }
+
+    #[test]
+    fn of_saves_made_from_the_same_text_at_once_one_lands() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        for round in 0..20 {
+            std::fs::write(root.join("a.txt"), "base").expect("write");
+            let texts = [ochre_wire::workspace::revision("base")];
+            let landed: Vec<String> = std::thread::scope(|scope| {
+                let saves: Vec<_> = (0..8)
+                    .map(|n| {
+                        let texts = &texts;
+                        scope.spawn(move || {
+                            let mine = format!("{round}:{n}");
+                            // Two spellings of one file share its lock.
+                            let name = if n % 2 == 0 { "a.txt" } else { "./a.txt" };
+                            write_file(root, name, &mine, Some(texts)).map(|()| mine)
+                        })
+                    })
+                    .collect();
+                saves
+                    .into_iter()
+                    .filter_map(|save| save.join().expect("join").ok())
+                    .collect()
+            });
+            assert_eq!(landed.len(), 1, "{landed:?}");
+            let disk = std::fs::read_to_string(root.join("a.txt")).expect("read");
+            assert_eq!(disk, landed[0]);
+        }
+    }
+
+    #[test]
     fn reads_stay_inside_and_refuse_binaries() {
         let dir = tempfile::tempdir().expect("dir");
         let root = dir.path();
         std::fs::create_dir_all(root.join("src")).expect("mkdir");
         std::fs::write(root.join("src/a.txt"), "hello").expect("write");
         std::fs::write(root.join("bin.dat"), [1u8, 0, 2]).expect("write");
-        write_file(root, "src/a.txt", "hi there").expect("write");
         assert_eq!(
-            write_file(root, "../out.txt", "x").expect_err("outside"),
+            write_file(root, "../out.txt", "x", None).expect_err("outside"),
             ReadError::OutsideRoot
         );
-        assert!(write_file(root, "src/new.txt", "x").is_err());
         std::fs::write(root.join("src/a.txt"), "hello").expect("write");
         let read = read_file(root, "src/a.txt").expect("read");
         assert_eq!(read.contents, "hello");

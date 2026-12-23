@@ -295,12 +295,16 @@ pub(crate) enum Incoming {
         close: bool,
     },
     FileRead {
+        root: ochre_wire::workspace::Root,
         path: String,
         result: Result<ochre_wire::ReadFile, String>,
     },
     /// An open file read again after the workspace may have changed.
     FileReloaded {
+        root: ochre_wire::workspace::Root,
         path: String,
+        /// The file's [`crate::files::FileView::saves`] when the read began.
+        saves: u64,
         result: Result<ochre_wire::ReadFile, String>,
     },
     /// The camera button's screenshot or recording finished.
@@ -333,15 +337,14 @@ pub(crate) enum Incoming {
         cwd: PathBuf,
         pr: Option<ochre_wire::github::PullRequest>,
     },
-    /// An open file's autosave delay passed after edit number `edits`.
+    /// An open file's autosave delay passed after this edit.
     SaveDue {
-        path: String,
-        edits: u64,
+        edit: u64,
     },
+    /// The save of a file draft was answered.
     FileSaved {
-        path: String,
-        contents: String,
-        result: Result<(), String>,
+        id: u64,
+        result: Result<(), crate::file_drafts::SaveFailure>,
     },
     TreeLoaded {
         files: Vec<(String, crate::files::Ignored)>,
@@ -533,6 +536,7 @@ pub(crate) struct AppState {
     pub(crate) fanout: Box<crate::fanout::Fanout>,
     /// The right panel's tabs: Diff, Files and open files (T3's right panel).
     pub(crate) files: crate::files::Files,
+    pub(crate) file_drafts: crate::file_drafts::FileDrafts,
     /// The side chats open as tabs of the right panel.
     pub(crate) side_chats: Box<crate::side_chat_ui::SideChats>,
     /// Quick open's latest results: the query and the paths found.
@@ -1044,6 +1048,7 @@ impl AppState {
             launch_in_background: false,
             fanout: Box::default(),
             files: crate::files::Files::default(),
+            file_drafts: Default::default(),
             side_chats: Box::default(),
             file_search: None,
             project_search: None,
@@ -2109,8 +2114,10 @@ impl AppState {
                         }
                         Ok(thread_id) => {
                             self.recent.record(&thread_id);
+                            let files_root = self.files_root();
                             self.selected = Some(thread_id);
                             self.draft_project = None;
+                            self.move_file_drafts(&files_root);
                             self.error = None;
                             refresh = true;
                         }
@@ -2164,7 +2171,10 @@ impl AppState {
                     changed = true;
                     self.commits_loaded(thread_id, result);
                 }
-                Incoming::FileRead { path, result } => {
+                // A read of another workspace's file of the same name shows nothing here.
+                Incoming::FileRead { root, .. } | Incoming::FileReloaded { root, .. }
+                    if root != self.files_root() => {}
+                Incoming::FileRead { path, result, .. } => {
                     changed = true;
                     let reveal = self.files.views.get(&path).and_then(|v| v.reveal);
                     self.file_read(path.clone(), result);
@@ -2173,9 +2183,23 @@ impl AppState {
                         tx.scroll_into_view(format!("{path}:{line}"));
                     }
                 }
-                Incoming::FileReloaded { path, result } => {
+                Incoming::FileReloaded {
+                    path,
+                    saves,
+                    result,
+                    ..
+                } => {
                     changed = true;
-                    self.file_reloaded(path, result);
+                    if self
+                        .files
+                        .views
+                        .get(&path)
+                        .is_some_and(|v| v.saves != saves)
+                    {
+                        self.spawn_read(path, true);
+                    } else {
+                        self.file_reloaded(path, result);
+                    }
                 }
                 Incoming::ContentFound { key, result } => {
                     changed = true;
@@ -2221,7 +2245,7 @@ impl AppState {
                     changed = true;
                     self.file_search = Some((query, entries));
                 }
-                Incoming::SaveDue { path, edits } => self.save_due(path, edits),
+                Incoming::SaveDue { edit } => self.save_due(edit),
                 Incoming::BrowserCapture(done) => {
                     changed = true;
                     self.capture_done(done);
@@ -2294,13 +2318,9 @@ impl AppState {
                     changed = true;
                     self.publish_namespaces_loaded(list);
                 }
-                Incoming::FileSaved {
-                    path,
-                    contents,
-                    result,
-                } => {
+                Incoming::FileSaved { id, result } => {
                     changed = true;
-                    self.file_saved(path, contents, result);
+                    self.file_saved(id, result);
                 }
                 Incoming::TreeLoaded { files } => {
                     changed = true;

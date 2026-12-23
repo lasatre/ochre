@@ -498,12 +498,22 @@ tooltips "Refresh files" / "Refreshing…". Engine: the file index for a thread'
 dropped when its turn finishes (T3's passive refresh). The fake Claude takes
 `write:<file>=<text>`; the approval buttons have the key `request-allow`.
 
-Dirty buffers: unsaved text stays and is not touched by a reread (autosave usually lands within
-0.5 s, as in T3). A clean buffer takes the new text; the caret stays at its byte offset, clamped
-to the new length; scroll is rune's own. Missing files show "'path' does not exist."; other
-failures the engine's text, or "Workspace query failed." for a task failure.
+Dirty buffers (`file_drafts.rs`, T3 #62524): unsaved text is an `AppState.file_drafts` entry by
+workspace and path, not part of the open tab, so closing the tab or switching threads still saves
+it. `workspace_write` carries `replaces`, the revisions of the texts the save may replace; the
+engine (`workspace::write_file`) holds a per-file lock over the check and the rename and answers
+`changed-on-disk` when the file holds anything else or is gone. The editor then keeps the typed text,
+stops autosaving and asks: Save (writes once without `replaces`, also a deleted file) or "Load the
+file and drop my changes". A file out of sight says it in a toast and asks when opened again. One
+save per file is in flight; each lands as the next one's base; one without an answer adds its own
+text to `replaces` and is sent again when the link returns. A clean buffer takes the new text; the
+caret stays at its byte offset, clamped to the new length; scroll is rune's own. Missing files show
+"'path' does not exist."; other failures the engine's text, or "Workspace query failed." for a task
+failure.
 
 **Not ported / caveats**
+- Text typed less than 0.5 s before the app quits, and a draft that waits for the person's choice, are lost when the app quits (as in T3's desktop app; T3's browser asks before a reload, Ochre's web client does not).
+- The lock covers Ochre's own saves. Another program, or a checkpoint restore, can still write in the moment between the check and the rename.
 - The Files tab's refresh also rereads every open file (T3 rereads only the selected one).
 - The file explorer beside an open file has no refresh button of its own.
 - A tool call that changes files outside the thread folder still counts as a mutation; a

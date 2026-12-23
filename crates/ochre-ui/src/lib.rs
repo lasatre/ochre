@@ -51,6 +51,7 @@ mod diff_view;
 mod empty_page;
 mod fanout;
 mod file_comments;
+mod file_drafts;
 mod file_menus;
 mod files;
 mod find;
