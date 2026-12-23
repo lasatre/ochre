@@ -48,6 +48,7 @@ mod details_layout;
 mod diagnostics_ui;
 mod diff_sources;
 mod diff_view;
+mod emoji_aliases;
 mod empty_page;
 mod fanout;
 mod file_comments;

@@ -20,9 +20,7 @@ use crate::app::{AppState, Incoming};
 use crate::icons;
 use crate::issue_page::{Reply, key_of_ref, state_glyph, tracker_name};
 use crate::layout::tap;
-use crate::pr_tabs::{
-    actor_name, avatar, card, comment_head, markdown_pub, meta_row, rel, section,
-};
+use crate::pr_tabs::{actor_name, avatar, card, comment_head, meta_row, rel, section};
 use crate::view::glyph;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -739,6 +737,11 @@ pub(crate) struct Access {
     pub(crate) states: Vec<ochre_wire::issues::State>,
 }
 
+/// Whether the tracker's text holds GitHub's `:alias:` emoji: the source-control hosts'.
+fn emoji_issues(d: &Detail) -> bool {
+    matches!(d.summary.tracker.as_str(), "github" | "gitlab" | "forgejo")
+}
+
 pub(crate) fn write_access(d: &Detail) -> Access {
     let blocked = (!d.writable)
         .then(|| t!("This issue is outside every project's own scope, so it is read-only here."));
@@ -1175,12 +1178,13 @@ pub(crate) fn detail_body(
         None => col()
             .w_full()
             .gap(8.0)
-            .child(markdown_pub(
+            .child(crate::pr_tabs::markdown(
                 &if detail.body.trim().is_empty() {
                     t!("_No description provided._")
                 } else {
                     detail.body.clone()
                 },
+                emoji_issues(detail),
                 kit,
             ))
             .children(reaction_bar(
@@ -1798,6 +1802,7 @@ fn reaction_bar(
 }
 
 fn activity(key: &str, view: &DetailView, d: &Detail, kit: &Kit, overlays: &mut Vec<El>) -> El {
+    let emoji = emoji_issues(d);
     let mut items: Vec<(i64, Item)> = view
         .older
         .iter()
@@ -1845,7 +1850,7 @@ fn activity(key: &str, view: &DetailView, d: &Detail, kit: &Kit, overlays: &mut 
                 });
                 let mut inner = vec![comment_head(&login, rel(&c.created_at), badge, kit)];
                 if !c.body.trim().is_empty() {
-                    inner.push(markdown_pub(&c.body, kit));
+                    inner.push(crate::pr_tabs::markdown(&c.body, emoji, kit));
                 }
                 inner.extend(reaction_bar(
                     key,

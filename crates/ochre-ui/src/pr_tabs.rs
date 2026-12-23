@@ -3,6 +3,7 @@
 
 use crate::broadcast::TextInput;
 use ochre_i18n::{jsx, t};
+use ochre_wire::forge::ForgeKind;
 use ochre_wire::github::CheckStatus;
 use ochre_wire::github::PrState;
 use ochre_wire::github::Remark;
@@ -195,10 +196,25 @@ fn labels_row(detail: &Detail, plus: Option<El>, kit: &Kit) -> Option<El> {
 }
 
 pub(crate) fn markdown_pub(source: &str, kit: &Kit) -> El {
-    markdown(source, kit)
+    markdown(source, false, kit)
 }
 
-fn markdown(source: &str, kit: &Kit) -> El {
+/// The hosts whose text holds GitHub's `:alias:` emoji (T3's `githubEmoji`).
+pub(crate) fn emoji_host(forge: ForgeKind) -> bool {
+    matches!(
+        forge,
+        ForgeKind::GitHub | ForgeKind::GitLab | ForgeKind::Forgejo
+    )
+}
+
+/// Text a host holds; `emoji` when its aliases draw as emoji.
+pub(crate) fn markdown(source: &str, emoji: bool, kit: &Kit) -> El {
+    let shown = if emoji {
+        crate::emoji_aliases::expand(source).0
+    } else {
+        source.into()
+    };
+    let source = shown.as_ref();
     Markdown::new(source)
         .highlights(crate::broadcast::marks(source, Vec::new()))
         .selectable(true)
@@ -425,6 +441,7 @@ fn remark_card(
     key: &str,
     remark: &Remark,
     overlays: &mut Vec<El>,
+    emoji: bool,
     kit: &Kit,
 ) -> El {
     let login = actor_name(remark.author.as_deref());
@@ -438,7 +455,7 @@ fn remark_card(
         kit,
     )];
     if let Some(body) = visible_body(&remark.body) {
-        inner.push(markdown(&body, kit));
+        inner.push(markdown(&body, emoji, kit));
     }
     if visible_body(&remark.body).is_some() {
         let (kc, idc) = (key.to_owned(), remark.id.clone());
@@ -472,6 +489,7 @@ fn thread_card(
     key: &str,
     view: &DetailView,
     overlays: &mut Vec<El>,
+    emoji: bool,
     kit: &Kit,
 ) -> El {
     let mut inner: Vec<El> = vec![];
@@ -513,7 +531,7 @@ fn thread_card(
         }
         piece = piece.child(comment_head(&login, at, None, kit));
         if let Some(body) = visible_body(&c.body) {
-            piece = piece.child(markdown(&body, kit));
+            piece = piece.child(markdown(&body, emoji, kit));
         }
         if let Some(id) = c.id {
             piece = piece.children(crate::pr_reactions::bar(
@@ -841,8 +859,12 @@ fn comments_section(
             }
             for item in all {
                 body = body.child(match item {
-                    Item::Comment(r) => remark_card(state, view, key, r, overlays, kit),
-                    Item::Thread(t) => thread_card(state, t, key, view, overlays, kit),
+                    Item::Comment(r) => {
+                        remark_card(state, view, key, r, overlays, emoji_host(detail.forge), kit)
+                    }
+                    Item::Thread(t) => {
+                        thread_card(state, t, key, view, overlays, emoji_host(detail.forge), kit)
+                    }
                 });
             }
             if activity.threads_truncated {
@@ -891,17 +913,23 @@ pub(crate) fn summary(
     }
     let description = visible_body(&detail.body).unwrap_or_default();
     let desc = if description.trim().is_empty() {
-        markdown(&jsx!("_No description provided._"), kit)
+        markdown(&jsx!("_No description provided._"), false, kit)
     } else {
         let k = key.to_owned();
         let editable = crate::pr_edit::can_edit(detail);
-        let md = Markdown::new(&description)
-            .highlights(crate::broadcast::marks(&description, Vec::new()))
+        let (shown, changes) = if emoji_host(detail.forge) {
+            crate::emoji_aliases::expand(&description)
+        } else {
+            (description.as_str().into(), Vec::new())
+        };
+        let md = Markdown::new(shown.as_ref())
+            .highlights(crate::broadcast::marks(&shown, Vec::new()))
             .selectable(true)
             .wrap_anywhere(true);
         // T3 lets the checkboxes of the description toggle for someone who can edit it.
         if editable {
             md.on_task(move |state: &mut AppState, _, offset, checked| {
+                let offset = crate::emoji_aliases::source_offset(&changes, offset);
                 state.toggle_description_task(&k, offset, checked)
             })
         } else {
@@ -1012,6 +1040,7 @@ pub(crate) fn timeline(
     key: &str,
     kit: &Kit,
 ) -> El {
+    let emoji = emoji_host(detail.forge);
     let _ = (state, key);
     let Some(activity) = view.activity.data.as_deref() else {
         return col().key("pr-timeline").w_full().grow(1.0).center().child(
@@ -1102,7 +1131,7 @@ pub(crate) fn timeline(
                     r.author.as_deref(),
                     title,
                     at,
-                    visible_body(&r.body).map(|b| markdown(&b, kit)),
+                    visible_body(&r.body).map(|b| markdown(&b, emoji, kit)),
                     kit,
                 )
             }
@@ -1120,7 +1149,7 @@ pub(crate) fn timeline(
                 if let Some(c) = first
                     && let Some(b) = visible_body(&c.body)
                 {
-                    body = body.child(markdown(&b, kit));
+                    body = body.child(markdown(&b, emoji, kit));
                 }
                 if t.comments.len() > 1 {
                     body = body.child(
