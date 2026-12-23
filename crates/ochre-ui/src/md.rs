@@ -194,6 +194,76 @@ pub(crate) fn prepare(src: &str, math: bool) -> Prepared<'_> {
     }
 }
 
+/// T3's `blankCodexQuestionFences`: Codex ends a reply with `:::question_for_user{…}`, the
+/// question and a closing `:::`. Those two lines become spaces, so every offset stays valid.
+pub(crate) fn blank_question_fences(markdown: &str) -> Cow<'_, str> {
+    const OPENER: &str = ":::question_for_user";
+    let kept = Cow::Borrowed(markdown);
+    let end = markdown
+        .trim_end_matches(|c: char| matches!(c, ' ' | '\t'..='\r'))
+        .len();
+    let Some(closer) = end
+        .checked_sub(4)
+        .filter(|&c| markdown[c..].starts_with("\n:::"))
+    else {
+        return kept;
+    };
+    let Some(opener) = markdown[..closer]
+        .rfind(OPENER)
+        .filter(|&at| at == 0 || markdown.as_bytes()[at - 1] == b'\n')
+    else {
+        return kept;
+    };
+    let Some(opener_end) = markdown[opener..].find('\n').map(|i| opener + i) else {
+        return kept;
+    };
+    // What may follow the name: `{recommend=1}`.
+    let rest = markdown[opener + OPENER.len()..opener_end].trim_end_matches([' ', '\t', '\r']);
+    let attributes = rest.is_empty()
+        || rest
+            .strip_prefix('{')
+            .and_then(|r| r.strip_suffix('}'))
+            .is_some_and(|inner| !inner.contains(['{', '}']));
+    // Another container's line in between means the last `:::` does not close this block.
+    if markdown[opener_end..].find("\n:::") != Some(closer - opener_end)
+        || !attributes
+        || inside_code_fence(&markdown[..opener])
+    {
+        return kept;
+    }
+    let mut out = String::with_capacity(markdown.len());
+    out.push_str(&markdown[..opener]);
+    out.extend(std::iter::repeat_n(' ', opener_end - opener));
+    out.push_str(&markdown[opener_end..=closer]);
+    out.push_str("   ");
+    out.push_str(&markdown[end..]);
+    Cow::Owned(out)
+}
+
+fn inside_code_fence(markdown: &str) -> bool {
+    let mut open: Option<(char, usize)> = None;
+    for line in markdown.lines() {
+        let body = line.trim_start_matches(' ');
+        if line.len() - body.len() > 3 {
+            continue;
+        }
+        let Some(marker) = body.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+            continue;
+        };
+        let run = body.chars().take_while(|c| *c == marker).count();
+        if run < 3 {
+            continue;
+        }
+        let info = &body[run..];
+        match open {
+            None if marker == '~' || !info.contains('`') => open = Some((marker, run)),
+            Some((m, len)) if m == marker && run >= len && info.trim().is_empty() => open = None,
+            _ => {}
+        }
+    }
+    open.is_some()
+}
+
 /// T3's controls on a diagram: "Show code" / "Show diagram" and "Expand diagram". `scope`
 /// names the document (a message), so each diagram's toggle is its own.
 pub(crate) fn with_diagrams(
@@ -434,6 +504,40 @@ pub(crate) fn expanded_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_codex_question_block_loses_its_delimiters_only() {
+        use super::blank_question_fences as blank;
+        let opener = ":::question_for_user{recommend=1}";
+        let question = "### How often?\n\n1. **Weekly**";
+        let spaces = " ".repeat(opener.len());
+        assert_eq!(
+            blank(&format!("{opener}\n\n{question}\n\n:::")),
+            format!("{spaces}\n\n{question}\n\n   ")
+        );
+        assert_eq!(
+            blank(&format!("Weekly.\n{opener}\r\n{question}\n:::\n\n")),
+            format!(
+                "Weekly.\n{}\n{question}\n   \n\n",
+                " ".repeat(opener.len() + 1)
+            )
+        );
+        for kept in [
+            format!("{opener}\n\n{question}"),
+            format!("{opener}\n\n{question}\n\n:::\n\nLet me know."),
+            format!("{question}\n\n:::"),
+            format!("Write {opener}\n\n{question}\n\n:::"),
+            format!("{opener} now\n\n{question}\n\n:::"),
+            format!(":::question_for_users\n\n{question}\n\n:::"),
+            format!("{opener}\n\n{question}\n\n:::\n\n:::note\n\nMore.\n\n:::"),
+            format!("```md\n{opener}\n\n{question}\n\n:::"),
+            format!("{opener}\n\n{question}\n\n::::"),
+            ":::".to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(blank(&kept), kept);
+        }
+    }
+
     use super::*;
 
     #[test]

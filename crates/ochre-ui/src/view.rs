@@ -1233,7 +1233,10 @@ impl TimelineRow {
             Self::Streaming {
                 item_id,
                 text: source,
-            } => assistant_markdown(state, item_id, source, true, Vec::new(), None, kit),
+            } => {
+                let shown = crate::md::blank_question_fences(source);
+                assistant_markdown(state, item_id, &shown, true, Vec::new(), None, kit)
+            }
             Self::Fold {
                 key,
                 label,
@@ -2182,7 +2185,9 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             } else {
                 source
             };
-            let titled = crate::message_actions::with_thread_titles(state, source);
+            // Only an agent's reply holds a Codex question block; plans stay as written.
+            let shown = crate::md::blank_question_fences(source);
+            let titled = crate::message_actions::with_thread_titles(state, &shown);
             let source: &str = &titled;
             let mut marks = crate::find::markdown_highlights(state, &item.id, source, kit);
             marks.extend(crate::read_aloud_ui::highlights(
