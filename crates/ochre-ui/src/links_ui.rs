@@ -76,6 +76,7 @@ impl AppState {
 
     /// A link in the chat or a terminal. `force_system` is the Ctrl or ⌘ click.
     pub(crate) fn open_link(&mut self, url: &str, force_system: bool, tx: &mut Tx) {
+        let url = &*ochre_wire::forge_links::without_reference_format(url);
         if !force_system && self.settings.pull_request_links_open_in_app && !self.pr.projects_known
         {
             // The pull request check needs the repositories the host knows: ask once.

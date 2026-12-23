@@ -2345,6 +2345,7 @@ impl Ochre {
 
     /// T3's "Git URL": clones `url` into `parent/<repository name>` and adds it as a project.
     pub async fn clone_project(&self, url: &str, parent: &str) -> Result<ProjectId, OchreError> {
+        let url = &*ochre_wire::forge_links::clone_url(url);
         // T3's `ghqCloneLayout`: `<host>/<owner>/<repo>` under the folder.
         if self.settings().ghq_clone_layout
             && let Some(layout) = crate::clone_layout::repository_path(url)
@@ -2372,7 +2373,7 @@ impl Ochre {
         destination: &str,
     ) -> Result<ProjectId, OchreError> {
         let target = crate::paths::expand_home(destination.trim());
-        let (url, dir) = (url.to_owned(), target.clone());
+        let (url, dir) = (ochre_wire::forge_links::clone_url(url), target.clone());
         tokio::task::spawn_blocking(move || ochre_git::clone_into(&url, &dir))
             .await
             .map_err(|e| CommandError::Invalid(e.to_string()))?

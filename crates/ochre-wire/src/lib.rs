@@ -19,6 +19,7 @@ pub mod cleanup;
 mod dto;
 pub mod editors;
 pub mod forge;
+pub mod forge_links;
 pub mod git;
 pub mod github;
 pub mod github_page;

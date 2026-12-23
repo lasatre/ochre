@@ -1013,6 +1013,7 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
             push(&mut groups, msg!("Files"), rows);
         }
         Some(View::GitUrl) => {
+            let query = ochre_wire::forge_links::clone_url(&query);
             if let Some(name) = ochre_wire::git::repo_name_from_url(&query) {
                 push(
                     &mut groups,
