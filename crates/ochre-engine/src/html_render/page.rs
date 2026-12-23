@@ -766,6 +766,14 @@ fn local_image_candidates(html: &str) -> Vec<LocalImage> {
     out
 }
 
+/// Elements of SVG and MathML whose children browsers parse as HTML again.
+fn is_html_integration_point(root: &str, name: &str) -> bool {
+    match root {
+        "svg" => matches!(name, "foreignobject" | "desc"),
+        _ => matches!(name, "mi" | "mo" | "mn" | "ms" | "mtext"),
+    }
+}
+
 /// The local images a page names: in a tag's attributes, a script or a style. Text, comments
 /// and attributes like `title` are visible text, never an image. T3's `findLocalImages`.
 fn find_local_images(html: &str) -> Vec<LocalImage> {
@@ -789,7 +797,9 @@ fn find_local_images(html: &str) -> Vec<LocalImage> {
     };
     // Inside SVG and MathML `<x/>` closes itself. Script and style still end only at their own
     // end tag, since an SVG script may quote markup in CDATA.
-    let mut foreign = 0_usize;
+    // One entry per open `<svg>`/`<math>`: what it is, and the element open in it whose
+    // children are parsed as HTML again.
+    let mut roots: Vec<(String, Option<String>)> = Vec::new();
     let mut at = 0;
     while let Some(offset) = html[at..].find('<') {
         at += offset;
@@ -819,24 +829,43 @@ fn find_local_images(html: &str) -> Vec<LocalImage> {
         let start = std::mem::replace(&mut at, end);
         if closing {
             if drawing {
-                foreign = foreign.saturating_sub(1);
+                roots.pop();
+            } else if let Some((_, html_in)) = roots.last_mut()
+                && html_in.as_deref() == Some(name.as_str())
+            {
+                *html_in = None;
             }
             continue;
         }
         let (tag, self_closing) = read_tag(&html[start..end]);
         scan(start, &tag, true);
+        let foreign = matches!(roots.last(), Some((_, None)));
         if drawing {
-            foreign += usize::from(!self_closing);
+            // An `<svg>` directly inside `<math>` stays MathML, and the reverse.
+            if !self_closing {
+                let root = match roots.last() {
+                    Some((root, None)) => root.clone(),
+                    _ => name,
+                };
+                roots.push((root, None));
+            }
             continue;
         }
-        if foreign == 0 && name == "plaintext" {
+        if !self_closing
+            && let Some((root, html_in @ None)) = roots.last_mut()
+            && is_html_integration_point(root, &name)
+        {
+            *html_in = Some(name);
+            continue;
+        }
+        if !foreign && name == "plaintext" {
             break;
         }
         let code = matches!(name.as_str(), "script" | "style");
-        if (!code && !TEXT_ELEMENTS.contains(&name.as_str())) || (foreign > 0 && self_closing) {
+        if (!code && !TEXT_ELEMENTS.contains(&name.as_str())) || (foreign && self_closing) {
             continue;
         }
-        let names: &[&str] = if foreign > 0 && !code {
+        let names: &[&str] = if foreign && !code {
             &[&name, "svg", "math"]
         } else {
             &[&name]
@@ -1481,6 +1510,36 @@ mod tests {
             "<svg><title>\"/tmp/a.png\"</svg><img src=\"/tmp/b.png\">",
             "<title/>\"/tmp/a.png\"</title><img src=\"/tmp/b.png\">",
             "<img alt=\"/tmp/a.png\" title='/tmp/a.png' src=\"/tmp/b.png\">",
+        ] {
+            assert_eq!(paths(html), ["/tmp/b.png"], "{html}");
+        }
+    }
+
+    /// Inside these elements of a drawing the parser reads HTML again (T3 #62624).
+    #[test]
+    fn html_inside_a_drawing_is_read_as_html() {
+        let paths = |html: &str| -> Vec<String> {
+            find_local_images(html)
+                .into_iter()
+                .map(|i| i.path)
+                .collect()
+        };
+        for html in [
+            "<svg><foreignObject><textarea/>Example: <img src=\"/tmp/a.png\"></textarea></foreignObject></svg>",
+            "<svg><desc><textarea/>\"/tmp/a.png\"</textarea></desc></svg>",
+            "<math><mtext><textarea />\"/tmp/a.png\"</textarea></mtext></math>",
+        ] {
+            assert!(paths(html).is_empty(), "{html}");
+        }
+        for html in [
+            // Back in the drawing once the integration point ends.
+            "<svg><foreignObject></foreignObject><title/><image href=\"/tmp/b.png\"/></svg>",
+            // A drawing inside that HTML is a drawing again.
+            "<svg><foreignObject><svg><title/></svg></foreignObject></svg><img src=\"/tmp/b.png\">",
+            "<svg><mi><title/></mi></svg><img src=\"/tmp/b.png\">",
+            // An `<svg>` straight inside `<math>` stays MathML, so its `desc` holds no HTML.
+            "<math><svg><desc><title/><img src=\"/tmp/b.png\"></desc></svg></math>",
+            "<math><annotation-xml encoding=\"application/xml\" title='Example encoding=\"text/html\"'><title/></annotation-xml></math><img src=\"/tmp/b.png\">",
         ] {
             assert_eq!(paths(html), ["/tmp/b.png"], "{html}");
         }
