@@ -817,3 +817,10 @@ Also worth a look: change to Plan and back while a background command runs (`run
 - Publish a new repository to a real GitLab group; with no Bitbucket token, Bitbucket's pull requests name what is missing.
 - Approve a pull request from the header with a real GitHub account, and open the Artifacts tab of one with a CI report.
 - From a second PC attached over the network, attach a file of 20 to 50 MB.
+
+## Files, git and pull requests (branch `t3delta3/v3`)
+- Open a file in the panel, ask a real agent to change that file, and type in it at the same moment. Expect the question over the editor and both texts kept: Save writes yours, "Load the file and drop my changes" shows the agent's. The same from the web client on a phone, once with its connection cut while you type.
+- Azure DevOps, a branch whose policy limits merge types: only the allowed ones are offered. Merge one with Rebase, and arm auto-complete with Rebase: the pull request on the site shows "Rebase" (or "Semi-linear" when only that is allowed) and keeps "delete source branch" if it was set.
+- Watch a pull request that Codex reviews: no turn for "Review running", one when it finishes or finds something.
+- Generate a guide for a pull request that was merged with a merge commit: it lists the changed files.
+- Add an ACP registry agent that needs `uv` on a PC without it: it is in the list, and adding it says that uv is missing.

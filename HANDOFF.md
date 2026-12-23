@@ -2083,7 +2083,7 @@ GitLab checkout and review-guide checkout, which asked for GitHub's ref.
   else `gt api --include --host`; statuses as checks with branch-protection required marks (T3's glob), auto-merge from the timeline, merge styles incl. fast-forward-only,
   update by merge/rebase, inline review comments, reactions, labels (org labels too); no reply/resolve/draft. Issues: list, detail with timeline events and linked PRs, comments with reactions, create/update/state, candidates.
 - Azure DevOps (`forge/azure/`, `issues/azure.rs`, `ochre-fake-az`): `az repos pr` + `az devops invoke` with `--detect`, text through `--option=@tempfile`, the Windows launcher's interpreter run directly,
-  policies as checks, merge/squash/auto-complete/draft/abandon/reviewers; the diff is built by git from the two branches (T3 assembles it from blobs). Work items by WIQL with a keyset cursor, states by category, Bug Repro Steps, type fallback on create.
+  policies as checks and as the merge types on offer, merge/squash/rebase (`az` cannot rebase, so that goes through the REST API)/auto-complete/draft/abandon/reviewers; the diff is built by git from the two branches (T3 assembles it from blobs). Work items by WIQL with a keyset cursor, states by category, Bug Repro Steps, type fallback on create.
 - Bitbucket Cloud (`forge/bitbucket/`): access token (Bearer) or email+API token (Basic), 4 in flight, 30 s, 3 redirects, `OCHRE_BITBUCKET_API_BASE_URL`.
 - GitCafe, Cursor Origin, TanStack Source (`forge/niche/`, `ochre-fake-origin` for `origin auth token`).
 - Settings > Source control > "Source control hosts": Bitbucket access token, Atlassian email, API token, GitCafe token (and TanStack's with the flag), T3's strings; tokens in the secret store (`forge_ops::SourceSecret`). The project host picker lists every host.
@@ -2645,3 +2645,12 @@ From a review of what Ochre makes the agents spend. Tests: `ochre-engine/tests/c
 - `mcp-import@found`, `@add`, `@added`: Turn off.
 - `repositories-details@card`, `@open`, `actions@card`, `@menu`, `@imported`, `@ran`, `@editor`: the folder's path has no separator at its end.
 - `html-rows@rows`, `@dialog`, `mcp-app@row`, `@dialog`: only the path of the checkout they ran in.
+
+## Files, git and pull requests from T3's 335 commits (branch `t3delta3/v3`, 2026-12-23)
+The save that no longer overwrites an agent's change is under 5.8.
+- **Pull request files** come in T3's review order (source, tests, generated; folders whole), by path only: `ochre-ui/src/changed_file_kind.rs` holds T3's `changedFileKind.ts` and `diffFileOrder.ts`. Only the pull request's Files tab is ordered, as in T3; a thread's own diff keeps git's order. Names compare in an order close to `localeCompare`, without the accents' own rules.
+- **Pasted addresses** (`ochre-wire/src/forge_links.rs`): a page of a repository clones the repository, also through `project_clone` and the CLI, because the engine reads the address too (T3 does it in the client). The rules cover every host T3 has rules for. A bare `owner/name` is still not a clone address here. A GitLab link's `+` or `+s` is dropped when any link opens, not only one in a pull request's text.
+- **Codex's "review running" comment** wakes no watching thread. Findings, and the comment once it is edited to the result, do.
+- **`pull_request_list` with a query** on a host without search: T3 returns every row and says so. Ochre matches the rows itself, so it never returned unrelated ones; what it says now is that a page is not the whole list.
+- **An ACP registry agent** without npm or uv stays listed, and adding it names the runner. Where an agent comes both ways, the one that runs here is taken first (T3 takes npm and fails).
+- **Azure DevOps** offers what the branch policy allows. T3's Rebase stands for both of Azure's (with and without a merge commit).
