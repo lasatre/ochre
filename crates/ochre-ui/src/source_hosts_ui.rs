@@ -5,9 +5,10 @@
 
 use std::collections::BTreeSet;
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{jsx, t};
 use rune::{El, TextEdit, row};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::icons;

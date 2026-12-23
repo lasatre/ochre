@@ -15,6 +15,8 @@ mod terminals;
 mod threads;
 pub mod trace;
 mod update;
+#[cfg(not(target_arch = "wasm32"))]
+mod upload;
 #[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
 pub mod ws;
 

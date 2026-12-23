@@ -107,7 +107,8 @@ impl AppState {
         page.visible.set(true);
         // The window's title is fixed for its life; T3's is the page's title when there is one.
         let title: &'static str = Box::leak(
-            match title {
+            match title.filter(|_| !self.settings.broadcast_mode) {
+                None if self.settings.broadcast_mode => crate::broadcast::APP.to_owned(),
                 Some(title) => t!("Preview \u{b7} {title}", title = title),
                 None => t!("Browser preview"),
             }
@@ -161,6 +162,16 @@ impl AppState {
             *popout.window.borrow_mut() = Some(handle);
         }
         self.browser.tools.popouts.insert(tab.to_owned(), popout);
+    }
+
+    /// Broadcast mode changed what the windows may be called: a title is fixed for a window's
+    /// life, so each is opened again.
+    pub(crate) fn browser_popout_titles(&mut self) {
+        let tabs: Vec<String> = self.browser.tools.popouts.keys().cloned().collect();
+        for tab in tabs {
+            self.browser_popout_close(&tab);
+            self.browser_popout_open(&tab);
+        }
     }
 
     /// Brings the page back and closes its window.
@@ -298,6 +309,42 @@ mod tests {
         assert!(!state.browser.popped(&tab));
         // The page goes back where it was in the main window.
         assert_eq!(view.bounds.get().width, 300.0);
+    }
+
+    #[test]
+    fn a_page_nobody_sees_is_quiet() {
+        let mut state = crate::browser_ui::tests::state();
+        let tab = open_tab(&mut state);
+        let fake = state.browser.fake.clone().expect("fake");
+        let view = fake.view(0).expect("view");
+        let sound = || -> Vec<String> {
+            let calls = view.calls();
+            calls
+                .into_iter()
+                .filter(|c| c.starts_with("muted"))
+                .collect()
+        };
+        assert_eq!(sound(), ["muted true"], "quiet until it shows");
+        let show = |state: &crate::app::AppState| {
+            state.browser.shown.borrow_mut().push(tab.clone());
+            state.browser_sync_visibility();
+        };
+        show(&state);
+        show(&state);
+        assert_eq!(sound(), ["muted true", "muted false"]);
+        state.browser_sync_visibility();
+        assert_eq!(sound().last().map(String::as_str), Some("muted true"));
+        // A tab muted by hand stays quiet when it shows again.
+        state.toggle_tab_muted(&tab);
+        show(&state);
+        assert_eq!(sound().len(), 3);
+        state.toggle_tab_muted(&tab);
+        show(&state);
+        assert_eq!(sound().last().map(String::as_str), Some("muted false"));
+        // In a window of its own it is seen.
+        state.browser_popout_toggle(&tab);
+        state.browser_sync_visibility();
+        assert_eq!(sound().len(), 4);
     }
 
     #[test]

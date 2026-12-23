@@ -1579,7 +1579,7 @@ The harness (`dev/ui-scripts/README.md`) is isolated: every home and config dir 
   **Whose copy it is.** `localStorage["ochre-cache"]` names the home and the session; nothing is read or written unless record, mark and page agree. Removing the mark is synchronous and ends the copy in every tab at once; the records are then deleted. It goes when: the loader's `GET /api/auth/session` or a ticket is refused (revoked, expired, also while the page was closed), the person signs out (Settings > Sharing & access > This browser, `POST /api/auth/sign-out`), the host answers with another home or session, `/pair` runs (before and after the exchange), or the mark is 30 days old (the session's idle limit). While the host is away the last accepted session may see its own copy; a revoke cannot reach a browser that cannot reach the host. A refused live page also empties its replica and shows only "This browser was signed out".
 - **W12 offline and reconnect.** `outage.rs`. **Sending:** T3 waits 15 s for the next session and refuses a send while it knows the machine is away; here a send waits when the link has been down for less than 15 s, for at most 15 s, then leaves once; later than that the text stays in the composer with "Not connected: message not sent". A message cut off on its way is asked again under its request key (ADR-033). When the owner restarted and has no memory of the key, the page asks the thread whether the message is there: it is never sent twice, and comes back to the composer if it is not. A page closed while a message waits finds it in its draft. New threads wait the same way; several models, `/side` and a message that also answers an approval do not wait. The band says since when the content is old, with Retry now, or Reload after an update; it stays away for breaks under 0.6 s.
   **Settle, snooze and pin are refused offline, not queued.** Request keys do not make T3's queue cheap: it needs a stored outbox that outlives the page and the 5 minutes a key lives, an overlay so the row moves at once, and rules for a thread that changed meanwhile. Approvals and answers are refused too. Other changes still fail with the call's own error.
-- **Known gaps (Block C).** The loader's texts are English only (they run before the catalogs). Two tabs of one session share the drafts file, the last writer wins. A drop always goes to the main composer, not a side chat. An attachment over about 6 MB from a *desktop* window attached over the WebSocket still exceeds the 8 MiB message limit, and since `attachment_put` is keyed the client asks again on each new socket for 5 minutes: found here, not changed.
+- **Known gaps (Block C).** The loader's texts are English only (they run before the catalogs). Two tabs of one session share the drafts file, the last writer wins. A drop always goes to the main composer, not a side chat.
 - **Size (release):** `app_bg.wasm` 34,074,946 B raw, **11,429,968 B gzip** (budget 12 MB; 10.56 MB at W5, and everything merged since then counts too). The folder with fonts and sounds is 11.97 MB gzip. About 0.6 MB is left for Block D: `wasm-opt -Oz` and Brotli are the next levers.
 **Block D: the phone layout (2026-12-22, branch `feat/phone-layout`).** Below 720 points a window shows one screen at a time, in a page and in a desktop window alike; from 720 on nothing changed.
 - **W13 the layout and the stack** (`layout.rs`). The width is measured once per frame (`measure`); views ask `compact()`, `touch()`, or the helpers without state (`narrow`, `tap`, `touch_or`, `fit`, `flow`, `hang`), never the width. **There is no stored route:** `screens()` reads the stack (list, chat, panel, file, terminal, page, detail, dialog) off what is open, so every existing way into a thread or page works narrow without knowing about it, and `go_up` closes the top. Do not add a second record of "where we are".
@@ -2467,7 +2467,7 @@ Tests: `ochre-git/tests/worktrees.rs` and `cleanup.rs`, `ochre-engine/tests/work
 - **Never call `git worktree remove` on a folder that still exists**: it forgets a worktree it could only half delete, and before Git 2.54 it deletes what a junction leads to (on an older Git, the test lost the linked file before the fix). `ochre-git/src/removal.rs` makes Git's checks, renames the folder aside, or moves its files one by one when something in it is open (T3's way), undoes that when a file is held, deletes the copy, and then lets Git drop its record. A crash in between leaves a `<worktree>.removing-*` folder, which the cleanup report lists as unused.
 - `checkout_guard.rs`: branch switches, "commit on new branch" and "check out here" wait for every thread in the checkout. `git pull` is not guarded, as in T3.
 - Held settle actions are in memory: a restart drops them (T3 stores them).
-- The "Delete the worktree too?" answer for a multi-repository thread still removes only its project checkout, since the task folder's record went with the thread. T3 removes the whole folder. Not in the survey; not fixed.
+- "Delete the worktree too?" for a multi-repository thread removes the whole task folder since `feat/leftovers` (see there).
 - Folders an older build left half deleted are not repaired: `restore_worktree` still leaves a folder that exists alone.
 - A squash-merged fork checkout is recognized by its branch name `pr-<n>-<branch>` and the head commit; T3 records the pull request in the branch's Git config.
 - Harness after this branch: trees that name the default model or list models read 5.6 instead of 5.5 and need a new baseline (`model-picker`, `new-thread-picker`, `muse`, `settings-scroll` and others with the composer). `provider-switch.json` names a model by its id. On a busy machine the seeds can stop the owner before the first turn's closing checkpoint, which drops the `diff-<turn>` row from the first home's trees.
@@ -2499,8 +2499,7 @@ A press blurs the search field before the row's own press arrives, so the recent
 reference to an environment variable; every other header and environment value is left out and named in the dialog as "to fill in". Secrets in arguments and URLs are left out too, which T3 shows as they are: Ochre's
 list is logged and drawn in more places. The host method `agent_mcp_servers` needs Admin.
 
-**Not done from U3, too large or not worth it here:** item 20 (pull request artifacts, a note with an approval, preflight text), item 30 (workflows page), item 31 (preview hygiene), registering an OAuth client by hand, turning off a server that
-lives in an agent's own config, the GitLab host in Publish, and T3's text for missing Bitbucket credentials (the link "Create an API token" is there). The prompt suggestion text leaves out T3's "Space on mobile".
+**Not done from U3 then, built in `feat/leftovers`** (see there): items 20, 30 and 31, an OAuth client registered by hand, turning off an agent's own server, and T3's text for missing Bitbucket credentials. The prompt suggestion text leaves out T3's "Space on mobile".
 
 Harness: an eleventh home (`run-all.sh`) has a group across two projects and a project whose folder is gone; `mcp-import` runs with a made-up profile (`seed/agent-*.json`).
 
@@ -2523,7 +2522,7 @@ shows its chip in the composer below rather than in the question; a sent key is 
 **Pull requests.** `pr_linked_elsewhere` hides a shared checkout's pull request on the threads that did not link it. `Permissions::approval_advisory` is for the header's Approve button too (U3 item 20): use the same note.
 Quick actions show and act only while Shift is held; they used to show on hover and merge on one click.
 **A pairing link for this machine only** keeps the link (it works in another app here) but shows no QR code; T3 drops both.
-Not done: masking sensitive details while screen sharing (N2 item 9, Labs).
+Masking sensitive details while screen sharing (N2 item 9, Labs) is in `feat/leftovers`.
 **Harness trees this changes on purpose** (101 of 169; baselines not re-recorded here): every tree with a composer (the attach button says "Attach" now that it also adds a secret, as T3's); a plan shows where it
 was proposed instead of after the text that followed it (`save-plan`, `plan-ready@end`, `sidebar-drag@mid`/`@end`, `thread-switch@second`/`@history`, `recent-threads@list`/`@next`/`@cancelled`, `project-add@sources`/`@browse`/`@typed`);
 `fork@forked` shows the fork, which opens; `pr-page-edit@hover` has no quick actions without Shift. On a busy machine a seeded thread's checkpoint or branch name can come too late for its tree
@@ -2603,3 +2602,36 @@ From a review of what Ochre makes the agents spend. Tests: `ochre-engine/tests/c
 - Not looked into: whether Claude Code names a session itself (the review's finding 7); it needs a real session.
 - The real-session measurements are one script in TESTING-LATER ("Token use").
 - Harness (`run-all.sh --check` against the baselines recorded for 96a1d9c): 211 trees the same. `muse`, `settings-scroll` and the three `auth-terminal@*` need a new baseline for the "Auto-compact after" row. The row also pushed the sign-in terminal out of the 800-point window, so `auth-terminal.json` now scrolls before it types. With `OCHRE_ONLY` the sidebar lacks "1 terminal process running", which an earlier script leaves behind: record these from a full run.
+
+## Leftovers of the recent batches (branch `feat/leftovers`, 2026-12-22)
+**Broadcast mode** (Labs, T3 #57681; `ochre-ui/src/broadcast.rs`). T3's six patterns: emails, IP addresses, known key prefixes, `Bearer`/`token=` values, amounts of money. It changes only what is painted: sent and copied text, and the accessibility tree, keep the words.
+- **Covered:** every text of the window and its overlays, timeline, sidebar, file viewer, terminals (a key that wraps over two rows too), text fields; in diffs and code the text is only transparent, without a grey box. Window, popout and Windows notification titles say "Ochre". Pairing link and QR code, labels and details of paired devices are gone while it is on, as in T3. Help on hover is off, since a tip can hold a full path or address.
+- **Not covered:** web pages (preview browser, HTML pages, MCP apps), pictures, diagrams, native right-click menus, a name or host name that is no address, and what a screen reader says.
+- **To keep it whole:** make text fields with `broadcast::TextInput`/`TextArea`, not rune-kit's; give a new `Markdown` its `.highlights(broadcast::marks(..))` (the kit keeps its drawing, so the cover from above does not reach it); call `broadcast::hide` in the row builder of a new virtual list.
+
+**"Delete the worktree too?"** With yes, a thread with several repositories loses its whole task folder, as in T3 (before, the removal failed or took one checkout). The engine keeps the record and the agent's session of a deleted thread in memory (`left_worktrees`), waits for the agent to leave the folder, and refuses while a thread or project is anywhere inside.
+- **Stricter than T3, on purpose:** T3 forces the removal without a word about unsaved work. Here the question names each folder with uncommitted changes, commits on no branch, or files outside every checkout, and the answer sends those names back (`RemoveWorktree::unsaved`). With such work anywhere the user was not told of, nothing at all is removed. Branches stay, so commits on them are no reason to ask. Ignored files are not named (T3 does not either).
+- Everything goes through `ochre-git/src/removal.rs`. A folder name that ended in a separator made it move the folder into itself until the stack ran out; fixed there.
+
+**MCP servers of an agent's own** can be turned off for Ochre's sessions. **Ochre keeps its own list (`disabled_agent_mcp_servers`) and never edits an agent's config, like T3** (accepted decision). The list becomes `deniedMcpServers` for Claude Code and `mcp_servers.<name>.enabled=false` for Codex when a session starts; the agents outside Ochre are not affected. Agents over ACP (Kiro, Grok and others) cannot be told, so they have no button.
+- A server can have an OAuth client registered by hand: id and secret, the secret in the secret store. No issuer or token address, which only T3's own gateway uses.
+
+**Pull requests.** Artifacts tab (also MCP `artifacts`, `artifact`), Approve in the header, sorting of a thread's linked pull requests, a pasted link in the search. The HTML artifact's preview opens over the window, T3's inside the tab. Sorting by ready or blocked reads the open pull requests of those repositories when picked.
+
+**Workflows** is one workspace: list, question and run beside each other, keys as in T3, and runs read past 500 a page at a time. Linked items open where links open, not beside the list. The list is not virtual.
+
+**Publish** says "Setup Required" for a host that is not ready. GitLab publishing was there since `feat/forges2`. T3 also publishes to Bitbucket, Azure DevOps and Forgejo; Ochre does not.
+
+**Preview.** A page nobody sees is muted. "Leave site?" is WebView2's own dialog; that, and drawing and full screen of a hidden page, come from its documentation and were not seen in a real window.
+
+**Large files from a desktop window on a socket** go over HTTP (`ochre-client/src/upload.rs`), so the 8 MiB message limit no longer closes the connection.
+
+**Model picker.** The provider column scrolls instead of drawing over the composer, in T3's sizes, with Add provider at its end.
+
+**Harness.** New scripts: `model-picker-rail`, `publish`, `pr-artifacts`, `mcp-switch`, `broadcast` (12 trees). Against the baselines of `integrate/dec-22`, 29 of 221 trees differ, all on purpose, and need recording:
+- `model-picker`, `new-thread-picker`: the provider column is a scrolling list.
+- `workflows@needs-you`, `@run`: the new workspace (the script waits longer too).
+- `pr-page@summary`, `@timeline`, `@files`, `@review`, `pr-page-edit@stack`, `@stack-menu`, `@people`, `@labels`, `@title`, `pr-line-voice@done`, `pr-line-voice-clean@done`: Approve and the Artifacts tab. The tab row wraps in a narrow panel, as in T3; before, the Review button was cut off.
+- `mcp-import@found`, `@add`, `@added`: Turn off.
+- `repositories-details@card`, `@open`, `actions@card`, `@menu`, `@imported`, `@ran`, `@editor`: the folder's path has no separator at its end.
+- `html-rows@rows`, `@dialog`, `mcp-app@row`, `@dialog`: only the path of the checkout they ran in.

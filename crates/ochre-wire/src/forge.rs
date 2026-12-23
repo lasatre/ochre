@@ -10,7 +10,9 @@ pub const FORGEJO_NOT_AUTHENTICATED: &str = "Authenticate your Forgejo or Gitea 
 /// T3's `UNAVAILABLE_REQUIREMENT` for Azure DevOps.
 pub const AZURE_MISSING_TOOL: &str = "Azure CLI (`az`) with the Azure DevOps extension is required. Install `az`, then run `az extension add --name azure-devops`.";
 pub const AZURE_NOT_AUTHENTICATED: &str = "Azure CLI is not signed in. Run `az login` and retry.";
-pub const BITBUCKET_UNAUTHENTICATED: &str = "Bitbucket needs an API token. Add one in Settings under Source control, or set BITBUCKET_API_TOKEN (with BITBUCKET_EMAIL for an Atlassian API token).";
+pub const BITBUCKET_UNAUTHENTICATED: &str =
+    "Bitbucket isn't connected. Add your Bitbucket token in Settings → Source control.";
+pub const BITBUCKET_REJECTED: &str = "Bitbucket rejected the configured credentials. Check Settings → Source control (an access token there takes precedence over an API token); API tokens require \"Create API token with scopes\" for Bitbucket, not classic Atlassian API tokens.";
 pub const GITCAFE_UNAUTHENTICATED: &str = "GitCafe needs a token. Add one in Settings under Source control, set CAFE_TOKEN, or install the GitCafe CLI and run `cafe auth login`.";
 pub const ORIGIN_UNAUTHENTICATED: &str =
     "Cursor Origin is not signed in. Run `origin auth login` and retry.";

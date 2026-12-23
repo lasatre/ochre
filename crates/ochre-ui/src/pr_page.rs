@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::github::PrState;
 use ochre_wire::pr_page::{self, Involvement, ListState, Sort};
@@ -14,7 +15,7 @@ use ochre_wire::pr_page::{
 };
 use ochre_wire::pr_page_ops::{PAGE_SIZE, PageList, PageListInput, PageProject, PageRef};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
@@ -161,6 +162,8 @@ pub(crate) struct PrPage {
     pub(crate) rows: u64,
     pub(crate) projects: Vec<PageProject>,
     pub(crate) projects_known: bool,
+    /// The linked pull requests' rows as their hosts list them, for the readiness sorts.
+    pub(crate) linked: Vec<ListEntry>,
     pub(crate) menu: Dropdown,
     pub(crate) views: crate::pr_filters::ViewsUi,
     /// The pull requests opened beside the list, and the one shown.
@@ -401,6 +404,9 @@ impl AppState {
     pub(crate) fn submit_pr_query(&mut self) {
         let q = self.pr.q.text.trim().to_owned();
         self.pr.q_at = None;
+        if self.open_pasted_pull_request(&q) {
+            return;
+        }
         self.settings.pull_requests.list.q = (!q.is_empty()).then_some(q.clone());
         self.save_pr_prefs();
         if q != self.pr.q_sent {
@@ -408,6 +414,18 @@ impl AppState {
             self.pr.rows = PAGE_SIZE;
             self.load_pr_list();
         }
+    }
+
+    /// A pull request URL in the search box opens it, as a click on that link would, and the
+    /// search empties. A URL no project's host covers stays a search.
+    fn open_pasted_pull_request(&mut self, q: &str) -> bool {
+        let projects = self.pr_repository_projects();
+        let Some(target) = pr_page::resolve_link(q, &projects, true) else {
+            return false;
+        };
+        self.update_pr_prefs(|p| p.q = None);
+        self.open_pull_request_target(&target);
+        true
     }
 
     /// A control of the list changed: stored, and the host asked again.

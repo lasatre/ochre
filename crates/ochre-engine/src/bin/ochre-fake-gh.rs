@@ -200,6 +200,29 @@ fn main() {
         }
     }
     let call = parse(&args);
+    // `pulls[n].artifacts` in the state file, five to a page, with the headers `--include` adds.
+    if call.path.ends_with("/artifacts") {
+        let number = number_after(&call.path, "/pulls/").unwrap_or(1);
+        let skip = (page_of(&call.query) as usize - 1) * 5;
+        let commit = call
+            .query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("commit_oid="));
+        let all: Vec<Value> = pull(&load(), number)
+            .and_then(|p| p["artifacts"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| commit.is_none_or(|c| a["commit_oid"] == c))
+            .collect();
+        let next = if all.len() > skip + 5 {
+            "Link: <https://api.github.com/x?page=2>; rel=\"next\"\r\n"
+        } else {
+            ""
+        };
+        let rows: Vec<Value> = all.into_iter().skip(skip).take(5).collect();
+        print!("HTTP/2.0 200 OK\r\n{next}\r\n{}", json!(rows));
+        return;
+    }
     let out = if call.path == "graphql" {
         graphql(&call)
     } else {

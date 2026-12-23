@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::broadcast::{TextArea, TextInput};
 use crate::platform::Platform;
 use ochre_i18n::{jsx, msg, t};
 use ochre_voice::capture::Microphones;
@@ -22,7 +23,7 @@ use ochre_voice::whisper::{Acceleration, Unload};
 use ochre_voice::words::{self, CustomWord};
 use ochre_wire::voice::{CleanupPrompt, Destination};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Slider, TextArea, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Slider};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

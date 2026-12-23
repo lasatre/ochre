@@ -7,12 +7,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::broadcast::TextInput;
 use ochre_wire::{EntryKind, ReadFile};
 use rune::{Color, El, GrowthSpec, ScrollSpec, Span, SurfaceFit, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::Markdown;
-use rune_kit::{
-    FileNode, FileTree, Kit, Menu, MenuEntry, MenuItem, TextInput, Tree, TreeItem, TreeModel,
-};
+use rune_kit::{FileNode, FileTree, Kit, Menu, MenuEntry, MenuItem, Tree, TreeItem, TreeModel};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
@@ -343,6 +342,9 @@ impl AppState {
             self.details_popover = false;
             self.terminal_open &= tab == Tab::Terminal;
         }
+        if tab == Tab::Linked {
+            self.load_linked_ranks();
+        }
         self.surfaces_open = false;
         self.files.add_menu = false;
         self.files.hidden = false;
@@ -555,14 +557,9 @@ impl AppState {
 
     /// T3's "Mute tab" / "Unmute tab".
     pub(crate) fn toggle_tab_muted(&mut self, id: &str) {
-        let muted = !self.browser.muted.contains(id);
-        if muted {
+        // `browser_sync_visibility` tells the page, which is quiet while hidden as well.
+        if !self.browser.muted.remove(id) {
             self.browser.muted.insert(id.to_owned());
-        } else {
-            self.browser.muted.remove(id);
-        }
-        if let Some(page) = self.browser.pages.get(id) {
-            page.view().set_muted(muted);
         }
     }
 
@@ -1586,7 +1583,10 @@ fn tree_view(state: &AppState, kit: &Kit) -> El {
         )
         .name(t!("Files"))
         .row(move |n, r| {
-            let item = TreeItem::file(n, r);
+            let mut item = TreeItem::file(n, r);
+            if crate::broadcast::covers(&n.name) {
+                item = item.label_color(Color::TRANSPARENT);
+            }
             match n.data {
                 Some(Ignored {
                     ignored: true,
@@ -1913,6 +1913,11 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
                         "file",
                         kit,
                     )
+                    .highlights(crate::broadcast::marks(
+                        &crate::md::prepare(&file.contents, state.settings.appearance.render_math)
+                            .text,
+                        Vec::new(),
+                    ))
                     .selectable(true)
                     .wrap_anywhere(true)
                     .build(kit),
@@ -2107,11 +2112,11 @@ fn source(file: Rc<ReadFile>, path: &str, view: &FileView, kit: &Kit) -> El {
                     .child(if wrap { line.wrap() } else { line.nowrap() });
                 let cards =
                     crate::review_ui::file_line_cards(state, &number_path, i + 1, &number_kit);
-                if cards.is_empty() {
+                crate::broadcast::hide(if cards.is_empty() {
                     row
                 } else {
                     col().w_full().child(row).children(cards)
-                }
+                })
             },
         );
     let viewport = col()
@@ -2176,11 +2181,21 @@ fn linked_surface(state: &AppState, kit: &Kit) -> El {
         .filter(|l| l.state.as_deref().is_none_or(|s| s == "open"))
         .count();
     let mut body = col().w_full().px(6.0).py(6.0).gap(4.0);
+    let sort = crate::pr_watch_ui::linked_sort_menu(state, kit);
     if let Some(issues) = issues {
         body = body.child(heading(jsx!("Issues"))).child(issues);
         if prs.is_some() {
-            body = body.child(heading(jsx!("Pull requests")));
+            body = body.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(heading(jsx!("Pull requests")))
+                    .child(rune::el().grow(1.0))
+                    .children(sort),
+            );
         }
+    } else if let Some(sort) = sort {
+        body = body.child(row().w_full().justify_end().child(sort));
     }
     body = body.children(prs);
     col()

@@ -749,6 +749,7 @@ mod handlers {
         p: ThreadParams,
     ) -> Result<threads::SoleWorktree, WireError> {
         Ok(threads::SoleWorktree {
+            unsaved: ctx.ochre.unsaved_in_worktree(&p.thread_id).await,
             path: ctx.ochre.sole_worktree(&p.thread_id),
         })
     }
@@ -1253,7 +1254,7 @@ mod handlers {
         p: ochre_wire::projects::RemoveWorktree,
     ) -> Result<Empty, WireError> {
         ctx.ochre
-            .remove_worktree(&p.project_id, p.path)
+            .remove_worktree(&p.project_id, p.path, p.unsaved)
             .await
             .map_err(|message| WireError::new("worktree", message))?;
         Ok(Empty {})
@@ -1549,6 +1550,13 @@ mod handlers {
             .await
             .map_err(forge_error)?;
         Ok(ochre_wire::pr_page_ops::ViewedMarks { marks })
+    }
+
+    pub async fn pr_page_artifacts(
+        ctx: &Ctx,
+        p: ochre_wire::github_page::ArtifactsParams,
+    ) -> Result<ochre_wire::github_page::ArtifactPage, WireError> {
+        ctx.ochre.pr_page_artifacts(p).await.map_err(forge_error)
     }
 
     pub async fn pr_page_set_viewed(
@@ -2687,17 +2695,30 @@ mod handlers {
         let Some(engine) = ctx.ochre.workflows() else {
             return Ok(WorkflowsView::default());
         };
+        // The newest runs, and any older one that still asks something.
+        let mut runs = engine
+            .list(&RunFilter {
+                include_skipped: p.show_skipped,
+                limit: Some(500),
+                ..Default::default()
+            })
+            .unwrap_or_default();
+        let questions = engine.questions(None).unwrap_or_default();
+        for q in &questions {
+            if !runs.iter().any(|r| r.id == q.run_id)
+                && let Ok(view) = engine.run(&q.run_id)
+            {
+                runs.push(view.run);
+            }
+        }
+        let mut progress = engine.progress().unwrap_or_default();
+        progress.retain(|id, _| runs.iter().any(|r| &r.id == id));
         Ok(WorkflowsView {
             available: true,
             enabled: engine.enabled(),
-            runs: engine
-                .list(&RunFilter {
-                    top_level_only: true,
-                    include_skipped: p.show_skipped,
-                    ..Default::default()
-                })
-                .unwrap_or_default(),
-            questions: engine.questions(None).unwrap_or_default(),
+            runs,
+            questions,
+            progress,
             view: p.selected.as_deref().and_then(|id| engine.run(id).ok()),
         })
     }

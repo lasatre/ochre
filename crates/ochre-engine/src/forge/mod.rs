@@ -14,9 +14,9 @@ use crate::github_pr::{
     ReviewThread, Stack, ThreadComment,
 };
 pub use ochre_wire::forge::{
-    ALL_KINDS, AZURE_MISSING_TOOL, AZURE_NOT_AUTHENTICATED, BITBUCKET_UNAUTHENTICATED,
-    FORGEJO_MISSING_TOOL, FORGEJO_NOT_AUTHENTICATED, ForgeKind, GITCAFE_UNAUTHENTICATED,
-    GITLAB_MISSING_TOOL, GITLAB_NOT_AUTHENTICATED, ORIGIN_UNAUTHENTICATED,
+    ALL_KINDS, AZURE_MISSING_TOOL, AZURE_NOT_AUTHENTICATED, BITBUCKET_REJECTED,
+    BITBUCKET_UNAUTHENTICATED, FORGEJO_MISSING_TOOL, FORGEJO_NOT_AUTHENTICATED, ForgeKind,
+    GITCAFE_UNAUTHENTICATED, GITLAB_MISSING_TOOL, GITLAB_NOT_AUTHENTICATED, ORIGIN_UNAUTHENTICATED,
     TANSTACK_UNAUTHENTICATED, Wording,
 };
 pub use ochre_wire::forge::{Capabilities, ViewedFiles};
@@ -82,7 +82,8 @@ impl ForgeErrorReason {
         } else if t.contains("not authenticated")
             || t.contains("is not signed in")
             || t.contains(" needs a token")
-            || t.contains(" needs an api token")
+            || t.contains("isn't connected")
+            || t.contains("rejected the configured credentials")
             || t.contains("401")
             || t.contains("auth login")
             || t.contains("unauthorized")
@@ -90,7 +91,11 @@ impl ForgeErrorReason {
             Self::Unauthenticated
         } else if t.contains("rate limit") || t.contains("429") {
             Self::RateLimited
-        } else if t.contains("403") || t.contains("forbidden") || t.contains("not permitted") {
+        } else if t.contains("403")
+            || t.contains("forbidden")
+            || t.contains("not permitted")
+            || t.contains("can't access this repository")
+        {
             Self::Forbidden
         } else if t.contains("404") || t.contains("not found") {
             Self::NotFound
@@ -444,6 +449,17 @@ pub trait Forge: Send + Sync {
     fn delete_branch(&self, host: &str, repo: &str, number: u64) -> Result<(), String> {
         Err(self.unsupported("delete_branch"))
     }
+    /// One page of the reports left on a change request's commit.
+    fn artifacts(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        page: u64,
+        head: Option<&str>,
+    ) -> Result<crate::github_page::Artifacts, String> {
+        Err(self.unsupported("artifacts"))
+    }
     fn files_viewed(
         &self,
         host: &str,
@@ -513,6 +529,12 @@ mod tests {
             (
                 crate::github::NOT_AUTHENTICATED,
                 ForgeErrorReason::Unauthenticated,
+            ),
+            (BITBUCKET_UNAUTHENTICATED, ForgeErrorReason::Unauthenticated),
+            (BITBUCKET_REJECTED, ForgeErrorReason::Unauthenticated),
+            (
+                "Your Bitbucket token can't access this repository or action.",
+                ForgeErrorReason::Forbidden,
             ),
             (crate::github::RATE_LIMITED, ForgeErrorReason::RateLimited),
             ("HTTP 403: Forbidden", ForgeErrorReason::Forbidden),

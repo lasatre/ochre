@@ -807,3 +807,13 @@ Also worth a look: change to Plan and back while a background command runs (`run
 - Labs > Background compaction with a real Codex 0.163 or later and a long thread: no warning about unstable features, and the turn does not stop for a compaction.
 - Usage on Codex logs from before `thread_settings_applied` with a thread run in Ochre on the Fast tier: its cost counts as fast.
 - (UI) Codex's goal banner on a real `/goal`, and the MCP sign-in row's button: neither was clicked in a window, only rendered.
+
+## Leftovers (branch `feat/leftovers`)
+- Labs > Broadcast mode on, then share the screen for real: walk through chat, diff, a terminal with `git log`, Settings > Providers and Sharing & access. No address, key or amount shows. Web pages and pictures are not covered. Open popout windows and a Windows notification say only "Ochre".
+- Delete a thread of a project with several repositories while its agent has just answered, with an editor open in one checkout: the folder stays with a message. Close the editor and use the cleanup: it goes.
+- A real MCP server that signs in with OAuth and does not let agents register (Google's): add it with Manual, a client id and secret, and sign in from Claude Code and from Codex.
+- Turn off a server that is in your own Claude or Codex config: a new thread in Ochre does not list it, `claude mcp list` in a terminal still does, and the config file keeps its time stamp.
+- A page with sound in the preview browser: switch to another thread and it is silent; back, and it sounds again. A page with unsaved input: closing its tab shows WebView2's "Leave site?".
+- Publish a new repository to a real GitLab group; with no Bitbucket token, Bitbucket's pull requests name what is missing.
+- Approve a pull request from the header with a real GitHub account, and open the Artifacts tab of one with a CI report.
+- From a second PC attached over the network, attach a file of 20 to 50 MB.

@@ -3,12 +3,11 @@
 
 use std::time::Duration;
 
+use crate::broadcast::TextInput;
 use ochre_core::ProviderKind;
 use ochre_wire::settings::{ChatWidth, ColorScheme};
 use rune::{Color, El, Icon, ScrollSpec, TextStyle, Tx, col, el, row, text};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Kit, Select, SelectAppearance, Slider, Switch, TextInput,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Select, SelectAppearance, Slider, Switch};
 
 use crate::app::AppState;
 use crate::labels::{permission_label, supported_modes};
@@ -956,7 +955,7 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
     ));
     rows.push(
         col().w_full().px(16.0).py(12.0).child(
-            rune_kit::TextArea::new(&state.settings_edits.title_instructions)
+            crate::broadcast::TextArea::new(&state.settings_edits.title_instructions)
                 .label(t!("Thread title instructions"))
                 .placeholder(t!(
                     "Keep titles to a few words. Lead with the main subject."
@@ -2397,7 +2396,7 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
     if sc.writing_style == WritingStyle::Custom {
         rows.push(
             inert_in_project_scope(col().w_full().px(16.0).py(12.0)).child(
-                rune_kit::TextArea::new(&state.settings_edits.custom_instructions)
+                crate::broadcast::TextArea::new(&state.settings_edits.custom_instructions)
                     .label(t!("Custom commit and pull request instructions"))
                     .placeholder(t!(
                         "Describe how commit messages and pull requests should be written."
@@ -2744,7 +2743,7 @@ fn review_guide_rows(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec
             ))
             .child(
                 col().w_full().px(16.0).pb(12.0).child(
-                    rune_kit::TextArea::new(&state.settings_edits.review_guide_instructions)
+                    crate::broadcast::TextArea::new(&state.settings_edits.review_guide_instructions)
                         .label(t!("Review guide instructions"))
                         .placeholder(t!("Lead with the tests. Skip generated files."))
                         .width(None)
@@ -3077,7 +3076,7 @@ fn branches_section(state: &AppState, kit: &Kit) -> El {
         ));
         rows.push(
             col().w_full().px(16.0).py(12.0).child(
-                rune_kit::TextArea::new(&state.settings_edits.branch_instructions)
+                crate::broadcast::TextArea::new(&state.settings_edits.branch_instructions)
                     .label(t!("Branch naming instructions"))
                     .placeholder(t!(
                         "Use julius/ followed by the issue ID and a short description."
@@ -3326,6 +3325,7 @@ fn labs_page(state: &AppState, kit: &Kit) -> El {
             false,
             |s, on| s.thread_group_tint = on,
         ),
+        crate::broadcast::labs_row(state, kit),
         settings_row(
             kit,
             &t!("Suggest next prompt"),

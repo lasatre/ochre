@@ -5,9 +5,10 @@
 
 use std::sync::OnceLock;
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{jsx, t};
 use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Kit, TextInput};
+use rune_kit::Kit;
 use serde::Deserialize;
 
 use crate::app::AppState;

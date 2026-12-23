@@ -87,12 +87,16 @@ pub fn tool_args(config: &SessionConfig) -> Vec<String> {
     if let Some(overrides) = crate::tools::skill_overrides(&tools.disabled_skills) {
         settings.insert("skillOverrides".into(), overrides);
     }
+    if let Some(denied) = crate::tools::denied_servers(&tools.agent_servers_off) {
+        settings.insert("deniedMcpServers".into(), denied);
+    }
     let mut out = crate::tools::with_claude_settings(&config.extra_args, &config.cwd, settings);
     let mut servers = tools.servers.clone();
     if let Some(ochre) = &tools.ochre {
         servers.push((
             crate::thread_mcp::SERVER_NAME.to_owned(),
             crate::tools::McpTransport::Http {
+                oauth: None,
                 url: ochre.url.clone(),
                 headers: vec![crate::tools::McpVar {
                     name: "Authorization".into(),
@@ -2182,12 +2186,14 @@ async fn run(
             // unless this one still has work of its own to finish (T3 #62509).
             if let Some(tools) = wanted_tools.take() {
                 let same = tools.servers == config.tools.servers
-                    && tools.disabled_skills == config.tools.disabled_skills;
+                    && tools.disabled_skills == config.tools.disabled_skills
+                    && tools.agent_servers_off == config.tools.agent_servers_off;
                 if !same && proc.is_some() && tr.has_own_work() {
                     wanted_tools = Some(tools);
                 } else if !same {
                     config.tools.servers = tools.servers;
                     config.tools.disabled_skills = tools.disabled_skills;
+                    config.tools.agent_servers_off = tools.agent_servers_off;
                     if let Some(p) = proc.take() {
                         close(p).await;
                         tr.process_gone();
@@ -3432,11 +3438,13 @@ mod tests {
                 servers: vec![(
                     "docs".into(),
                     McpTransport::Http {
+                        oauth: None,
                         url: "https://example.com/mcp".into(),
                         headers: vec![],
                     },
                 )],
                 disabled_skills: vec!["deploy".into()],
+                agent_servers_off: vec!["figma".into()],
                 ochre: None,
             },
             checkpoints: true,
@@ -3453,6 +3461,10 @@ mod tests {
         let settings: Value = serde_json::from_str(&a[2]).unwrap();
         assert_eq!(settings["theme"], "dark");
         assert_eq!(settings["skillOverrides"]["deploy"], "off");
+        assert_eq!(
+            settings["deniedMcpServers"],
+            json!([{ "serverName": "figma" }])
+        );
         assert_eq!(a[3], "--mcp-config");
         let mcp: Value = serde_json::from_str(&a[4]).unwrap();
         assert_eq!(mcp["mcpServers"]["docs"]["type"], "http");
@@ -3484,11 +3496,13 @@ mod tests {
                 servers: vec![(
                     "docs".into(),
                     McpTransport::Http {
+                        oauth: None,
                         url: "https://example.com/mcp".into(),
                         headers: vec![],
                     },
                 )],
                 disabled_skills: vec!["deploy".into()],
+                agent_servers_off: vec!["figma".into()],
                 ochre: None,
             },
             checkpoints: true,

@@ -168,6 +168,9 @@ fn refuse_local_work(worktree: &Path, admin: &Path) -> Result<(), String> {
 
 /// Moves `folder` to a new name beside it, on the same drive, or leaves it as it was.
 fn move_aside(folder: &Path) -> io::Result<PathBuf> {
+    // Without a separator at the end: the new name would be inside the folder, and a link would
+    // be taken for what it leads to.
+    let folder: &Path = &folder.components().collect::<PathBuf>();
     let mut aside = folder.as_os_str().to_owned();
     aside.push(format!(".removing-{}-{}", std::process::id(), uuid_like()));
     let aside = PathBuf::from(aside);

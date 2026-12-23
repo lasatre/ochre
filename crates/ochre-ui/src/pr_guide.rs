@@ -1172,7 +1172,7 @@ fn excerpt_draft(key: &str, draft: &ExcerptDraft, kit: &Kit) -> El {
         .gap(6.0)
         .fill(kit.c.bg_base)
         .child(
-            rune_kit::TextArea::new(&draft.edit)
+            crate::broadcast::TextArea::new(&draft.edit)
                 .label(t!(
                     "Comment on lines {rangeLabel}",
                     rangeLabel = format!("L{}", draft.line)

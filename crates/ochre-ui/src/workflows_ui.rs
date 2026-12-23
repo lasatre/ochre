@@ -2,27 +2,20 @@
 //! and all of them, one run's feed with its steps and questions, and the definitions editor.
 //! Opened from the palette ("Open workflows"); agent threads open from their step.
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{jsx, t};
 use ochre_wire::workflows::{
-    DefinitionFile, DeleteDefinition, Question, Run, RunView, SaveDefinition, Signal, StepView,
-    ViewParams, Withdraw, WorkflowsView,
+    DefinitionFile, DeleteDefinition, Question, Run, RunView, SaveDefinition, StepView, ViewParams,
+    Withdraw, WorkflowsView,
 };
 use ochre_wire::{IdParams, method};
 use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, TextArea, TextInput};
-use serde_json::{Value, json};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl};
+use serde_json::Value;
 
 use crate::app::AppState;
 use crate::icons;
 use crate::layout::tap;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Filter {
-    #[default]
-    NeedsYou,
-    Running,
-    All,
-}
 
 /// The definitions editor: the files, and the one being written.
 pub(crate) struct Definitions {
@@ -39,43 +32,23 @@ pub(crate) struct Definitions {
 #[derive(Default)]
 pub(crate) struct WorkflowsPage {
     pub(crate) open: bool,
-    filter: Filter,
-    show_skipped: bool,
+    pub(crate) inbox: crate::workflow_inbox::Inbox,
     /// The host has a workflow database (it opened).
     available: bool,
-    enabled: bool,
-    runs: Vec<Run>,
-    questions: Vec<Question>,
-    selected: Option<String>,
-    view: Option<Box<RunView>>,
-    /// The choice that waits for a reason, and the reason being written.
-    choice: Option<(String, String)>,
-    reason: TextEdit,
+    pub(crate) enabled: bool,
+    pub(crate) runs: Vec<Run>,
+    pub(crate) questions: Vec<Question>,
+    pub(crate) progress: std::collections::BTreeMap<String, ochre_wire::workflows::Progress>,
+    pub(crate) selected: Option<String>,
+    pub(crate) view: Option<Box<RunView>>,
     error: Option<String>,
-    defs: Option<Box<Definitions>>,
+    pub(crate) defs: Option<Box<Definitions>>,
     /// Titles of the runs that thread chips name, and the runs already asked for.
     chip_titles: std::collections::BTreeMap<String, String>,
     chip_asked: std::collections::BTreeSet<String>,
 }
 
 const STARTER: &str = "const { workflow, step, ask, stop, title } = T3;\n\nworkflow(\n  \"my-workflow\",\n  { version: 1, payload: Schema.Struct({ name: Schema.String }) },\n  Effect.fn(function* (payload) {\n    yield* title(`Hello ${payload.name}`);\n    const answer = yield* ask(\"ok\", { title: `Run for ${payload.name}?`, choices: [\"Yes\", \"No\"] });\n    if (Option.isNone(answer) || answer.value.choice === \"No\") return yield* stop(\"declined\");\n    return yield* step(\"done\", { returns: Schema.String }, Effect.succeed(`Hello ${payload.name}`));\n  }),\n);\n";
-
-impl WorkflowsPage {
-    fn needs_you(&self, run: &Run) -> bool {
-        run.status == "paused" || self.questions.iter().any(|q| q.run_id == run.id)
-    }
-
-    fn shown(&self) -> Vec<&Run> {
-        self.runs
-            .iter()
-            .filter(|r| match self.filter {
-                Filter::NeedsYou => !r.is_ended() && self.needs_you(r),
-                Filter::Running => !r.is_ended() && !self.needs_you(r),
-                Filter::All => true,
-            })
-            .collect()
-    }
-}
 
 impl AppState {
     /// The page opens at once with the runs it last read: they are kept up to date while
@@ -86,12 +59,12 @@ impl AppState {
         self.close_pr_page();
         self.close_issues_page();
         self.workflows.open = true;
+        self.inbox_sync();
     }
 
     pub(crate) fn open_workflow_run(&mut self, run: &str) {
         self.open_workflows();
-        self.workflows.filter = Filter::All;
-        self.workflow_select(Some(run.to_owned()));
+        self.inbox_show_run(run);
     }
 
     pub(crate) fn close_workflows(&mut self) {
@@ -104,7 +77,7 @@ impl AppState {
             return;
         }
         let params = ViewParams {
-            show_skipped: self.workflows.show_skipped,
+            show_skipped: true,
             selected: self.workflows.selected.clone(),
         };
         let selected = params.selected.clone();
@@ -139,6 +112,7 @@ impl AppState {
                     enabled,
                     runs,
                     questions,
+                    progress,
                     view,
                 } = view;
                 let p = &mut *state.workflows;
@@ -149,9 +123,13 @@ impl AppState {
                 p.enabled = enabled;
                 p.runs = runs;
                 p.questions = questions;
+                p.progress = progress;
                 p.view = view.map(Box::new);
                 if let (Some(d), Some(files)) = (p.defs.as_mut(), files) {
                     d.files = files;
+                }
+                if state.workflows.open {
+                    state.inbox_sync();
                 }
             },
         );
@@ -159,19 +137,18 @@ impl AppState {
 
     /// A run or the definitions stand over the list in a compact window.
     pub(crate) fn workflow_detail_open(&self) -> bool {
-        self.workflows.selected.is_some() || self.workflows.defs.is_some()
+        let p = &self.workflows;
+        p.defs.is_some() || p.inbox.opened && p.selected.is_some()
     }
 
     pub(crate) fn workflow_leave_detail(&mut self) {
         if self.workflows.defs.take().is_none() {
-            self.workflow_select(None);
+            self.workflows.inbox.opened = false;
         }
     }
 
-    fn workflow_select(&mut self, run: Option<String>) {
+    pub(crate) fn workflow_select(&mut self, run: Option<String>) {
         self.workflows.selected = run;
-        self.workflows.choice = None;
-        self.workflows.reason = TextEdit::default();
         self.workflows.error = None;
         self.workflows_refresh();
     }
@@ -183,24 +160,8 @@ impl AppState {
         }
         self.call_then::<M>(params, |state, done| {
             state.workflows.error = done.err();
-            state.workflows.choice = None;
-            state.workflows.reason = TextEdit::default();
             state.workflows_refresh();
         });
-    }
-
-    fn workflow_answer(
-        &mut self,
-        run: String,
-        wait: String,
-        choice: String,
-        reason: Option<String>,
-    ) {
-        let mut value = json!({ "choice": choice });
-        if let Some(r) = reason {
-            value["reason"] = json!(r);
-        }
-        self.workflow_action::<method::WorkflowSignal>(Signal { run, wait, value });
     }
 
     fn open_definitions(&mut self) {
@@ -390,36 +351,23 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
         }));
     let mut right = row().gap(8.0).center_y();
     if !editing {
-        let needs = p
-            .runs
-            .iter()
-            .filter(|r| !r.is_ended() && p.needs_you(r))
-            .count();
-        let running = p
-            .runs
-            .iter()
-            .filter(|r| !r.is_ended() && !p.needs_you(r))
-            .count();
-        let labels = [t!("Needs you"), t!("Running"), t!("All")];
+        let labels = [
+            t!(
+                "Needs you",
+                context = "workflow runs that wait on the user, worked through one by one"
+            ),
+            t!("All runs", context = "every workflow run"),
+        ];
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-        let index = match p.filter {
-            Filter::NeedsYou => 0,
-            Filter::Running => 1,
-            Filter::All => 2,
-        };
+        let index = usize::from(p.inbox.scope == crate::workflow_inbox::Scope::All);
         right = right
             .child(
-                text(format!("{needs} · {running}"))
-                    .font(kit.ty.small)
-                    .color(kit.c.text_faint),
-            )
-            .child(
                 SegmentedControl::new(&labels, Some(index))
-                    .label(t!("Which runs"))
+                    .label(t!("How to show workflows"))
                     .fit()
                     .on_pick(|state: &mut AppState, i, _| {
-                        state.workflows.filter =
-                            [Filter::NeedsYou, Filter::Running, Filter::All][i];
+                        use crate::workflow_inbox::Scope;
+                        state.inbox_scope(if i == 0 { Scope::NeedsYou } else { Scope::All });
                     })
                     .build(kit)
                     .key("workflows-filter"),
@@ -455,7 +403,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
         } else if editing {
             definitions_view(state, kit)
         } else {
-            runs_view(state, kit)
+            crate::workflow_inbox::workspace(state, kit)
         };
         return col()
             .key("workflows-page")
@@ -487,7 +435,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
     } else if editing {
         definitions_view(state, kit)
     } else {
-        runs_view(state, kit)
+        crate::workflow_inbox::workspace(state, kit)
     };
     col()
         .key("workflows-page")
@@ -543,143 +491,7 @@ fn status_color(status: &str, kit: &Kit) -> rune::Color {
     }
 }
 
-fn runs_view(state: &AppState, kit: &Kit) -> El {
-    let p = &state.workflows;
-    let list = p.shown();
-    let skipped = p.runs.iter().filter(|r| r.status == "skipped").count();
-    let mut items = col().w_full().gap(2.0).padding(8.0);
-    if list.is_empty() {
-        items = items.child(muted(
-            if p.runs.is_empty() {
-                t!("No workflow runs yet")
-            } else {
-                t!("No questions of this kind wait on you.")
-            },
-            kit,
-        ));
-    }
-    for run in list {
-        let selected = p.selected.as_deref() == Some(run.id.as_str());
-        let id = run.id.clone();
-        let needs = !run.is_ended() && p.needs_you(run);
-        let sub = [run.workflow.as_str(), run.detail.as_deref().unwrap_or("")]
-            .iter()
-            .filter(|s| !s.is_empty())
-            .copied()
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let mut line = row().gap(8.0).center_y().child(
-            col()
-                .size(8.0, 8.0)
-                .radius(4.0)
-                .fill(status_color(&run.status, kit)),
-        );
-        line = line.child(
-            text(run.title.clone())
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_base)
-                .truncate()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0),
-        );
-        if needs {
-            line = line.child(
-                text(t!("Needs you"))
-                    .font(kit.ty.small)
-                    .color(kit.c.warning.fg),
-            );
-        } else {
-            line = line.child(
-                text(run.status.clone())
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted),
-            );
-        }
-        items = items.child(
-            col()
-                .key(format!("workflow-run-{}", run.id))
-                .role("button")
-                .label(run.title.clone())
-                .focusable(true)
-                .w_full()
-                .px(10.0)
-                .py(8.0)
-                .gap(2.0)
-                .radius(kit.radius.md)
-                .fill(if selected {
-                    kit.c.layer_02
-                } else {
-                    kit.c.bg_base
-                })
-                .hover(kit.c.hover)
-                .on_press(move |state: &mut AppState| state.workflow_select(Some(id.clone())))
-                .child(line)
-                .child(
-                    text(sub)
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted)
-                        .truncate(),
-                ),
-        );
-    }
-    if skipped > 0 || p.show_skipped {
-        let label = if p.show_skipped {
-            t!("Hide skipped")
-        } else {
-            t!("Show {count} skipped", count = skipped)
-        };
-        items = items.child(
-            Button::new(label)
-                .control_size(ControlSize::Small)
-                .variant(ButtonVariant::Ghost)
-                .on_press(|state: &mut AppState| {
-                    state.workflows.show_skipped = !state.workflows.show_skipped;
-                    state.workflows_refresh();
-                })
-                .build(kit)
-                .key("workflows-skipped"),
-        );
-    }
-    let compact = state.compact();
-    let left = col().key("workflows-list");
-    let left = if compact {
-        left.w_full().grow(1.0).shrink().min_h(0.0)
-    } else {
-        left.w(380.0).h_full()
-    }
-    .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted)
-    .scroll(rune::ScrollSpec::default())
-    .child(items);
-    let right = match &p.view {
-        Some(view) => feed(state, view, kit),
-        None => muted(
-            if p.runs.is_empty() {
-                t!("No workflow runs yet")
-            } else {
-                String::new()
-            },
-            kit,
-        ),
-    };
-    let detail = state.workflow_detail_open();
-    if compact && !detail {
-        return left;
-    }
-    let body = row().w_full().grow(1.0).min_h(0.0);
-    body.children((!compact).then_some(left)).child(
-        col()
-            .key("workflows-feed")
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .h_full()
-            .scroll(rune::ScrollSpec::default())
-            .child(right),
-    )
-}
-
-fn short(v: &Value) -> String {
+pub(crate) fn short(v: &Value) -> String {
     let s = match v {
         Value::String(s) => s.clone(),
         other => other.to_string(),
@@ -691,7 +503,7 @@ fn short(v: &Value) -> String {
     }
 }
 
-fn feed(state: &AppState, view: &RunView, kit: &Kit) -> El {
+pub(crate) fn feed(state: &AppState, view: &RunView, kit: &Kit) -> El {
     let p = &state.workflows;
     let run = &view.run;
     let mut head = col().w_full().px(20.0).pt(16.0).pb(8.0).gap(6.0);
@@ -897,134 +709,38 @@ fn step_row(state: &AppState, view: &RunView, step: &StepView, kit: &Kit) -> El 
         .iter()
         .find(|q| q.run_id == run_id && q.name == step.name)
     {
-        card = card.child(question_card(state, q, kit));
+        card = card.child(open_question(q, kit));
     }
     card
 }
 
-fn question_card(state: &AppState, q: &Question, kit: &Kit) -> El {
-    let p = &state.workflows;
-    let mut card = col()
+/// A question in the run's feed: it is decided beside the list, and can be taken back here.
+fn open_question(q: &Question, kit: &Kit) -> El {
+    let (run, wait) = (q.run_id.clone(), q.name.clone());
+    row()
         .w_full()
-        .padding(10.0)
         .gap(8.0)
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_02)
-        .child(
-            text(t!("Needs you"))
-                .font(kit.ty.small_medium)
-                .color(kit.c.warning.fg),
-        )
+        .center_y()
         .child(
             text(q.title.clone())
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_base)
-                .wrap(),
-        );
-    if let Some(label) = q.kind_label.as_ref() {
-        card = card.child(
-            text(label.clone())
                 .font(kit.ty.small)
-                .color(kit.c.text_muted),
-        );
-    }
-    for link in &q.links {
-        if let (Some(label), Some(url)) = (link["label"].as_str(), link["url"].as_str()) {
-            let url = url.to_owned();
-            card = card.child(
-                Button::new(label.to_owned())
-                    .control_size(ControlSize::Small)
-                    .variant(ButtonVariant::Ghost)
-                    .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                        let _ = tx.open_url(&url);
-                    })
-                    .build(kit),
-            );
-        }
-    }
-    let mut choices = row().gap(8.0).wrap();
-    for c in &q.choices {
-        let Some(choice) = c.as_str() else { continue };
-        let detail = q
-            .details
-            .iter()
-            .find(|d| d["value"] == choice)
-            .cloned()
-            .unwrap_or(Value::Null);
-        let needs_reason = detail["requireReason"] == true;
-        let (run, wait, picked) = (q.run_id.clone(), q.name.clone(), choice.to_owned());
-        let selected = p.choice.as_ref().is_some_and(|(_, c)| c == choice);
-        choices = choices.child(
-            Button::new(choice.to_owned())
+                .color(kit.c.warning.fg)
+                .wrap()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        )
+        .child(
+            Button::new(t!("Withdraw"))
                 .control_size(ControlSize::Small)
-                .variant(if selected {
-                    ButtonVariant::Submit
-                } else {
-                    ButtonVariant::Outline
-                })
+                .variant(ButtonVariant::Ghost)
                 .on_press(move |state: &mut AppState| {
-                    if needs_reason {
-                        state.workflows.choice = Some((wait.clone(), picked.clone()));
-                    } else {
-                        state.workflow_answer(run.clone(), wait.clone(), picked.clone(), None);
-                    }
+                    let (r, w) = (run.clone(), wait.clone());
+                    state.workflow_action::<method::WorkflowWithdraw>(Withdraw { run: r, wait: w });
                 })
                 .build(kit)
-                .key(format!("workflow-choice-{choice}")),
-        );
-        if let Some(d) = detail["description"].as_str() {
-            card = card.child(
-                text(d.to_owned())
-                    .font(kit.ty.small)
-                    .color(kit.c.text_faint)
-                    .wrap(),
-            );
-        }
-    }
-    card = card.child(choices);
-    if let Some((wait, choice)) = p.choice.clone()
-        && wait == q.name
-    {
-        let (run, w, c) = (q.run_id.clone(), q.name.clone(), choice);
-        card = card
-            .child(
-                TextArea::new(&p.reason)
-                    .label(t!("Reason"))
-                    .placeholder(t!("Reason"))
-                    .width(None)
-                    .auto_grow(2, 5)
-                    .on_edit(|state: &mut AppState| &mut state.workflows.reason)
-                    .build(kit)
-                    .key("workflow-reason"),
-            )
-            .child(
-                Button::new(t!("Answer"))
-                    .control_size(ControlSize::Small)
-                    .on_press(move |state: &mut AppState| {
-                        let reason = state.workflows.reason.text.trim().to_owned();
-                        if reason.is_empty() {
-                            state.workflows.error =
-                                Some(t!("\"{choice}\" needs a reason.", choice = c.clone()));
-                        } else {
-                            state.workflow_answer(run.clone(), w.clone(), c.clone(), Some(reason));
-                        }
-                    })
-                    .build(kit)
-                    .key("workflow-answer"),
-            );
-    }
-    let (run, wait) = (q.run_id.clone(), q.name.clone());
-    card.child(
-        Button::new(t!("Withdraw"))
-            .control_size(ControlSize::Small)
-            .variant(ButtonVariant::Ghost)
-            .on_press(move |state: &mut AppState| {
-                let (r, w) = (run.clone(), wait.clone());
-                state.workflow_action::<method::WorkflowWithdraw>(Withdraw { run: r, wait: w });
-            })
-            .build(kit)
-            .key("workflow-withdraw"),
-    )
+                .key("workflow-withdraw"),
+        )
 }
 
 // ---- definitions -------------------------------------------------------------------------------
@@ -1190,7 +906,7 @@ fn definitions_view(state: &AppState, kit: &Kit) -> El {
 /// grows with the text inside a bordered, scrolling box.
 fn source_field(d: &Definitions, kit: &Kit) -> El {
     let mono = kit.ty.mono;
-    let highlights = rune_kit::syntax::highlight(Some("typescript"), &d.text.text);
+    let highlights = crate::broadcast::highlight(Some("typescript"), &d.text.text);
     let spans = rune_kit::syntax::SyntaxTheme::from_kit(kit).spans(&highlights, 0);
     let field = rune::text_input(&d.text, mono)
         .key("workflow-source")

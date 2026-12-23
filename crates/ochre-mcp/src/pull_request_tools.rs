@@ -109,10 +109,14 @@ pub fn definitions() -> Vec<Value> {
                     "include": {
                         "type": "array",
                         "items": { "type": "string", "enum": READ_SECTIONS },
-                        "description": "threads: unresolved review threads.",
+                        "description": "threads: unresolved review threads. artifacts: GitHub reports on the head commit.",
                     },
                     "include_resolved": { "type": "boolean" },
                     "cursor": { "type": "string", "minLength": 1 },
+                    "artifact": {
+                        "type": ["integer", "string"],
+                        "description": "One artifact's body, by number or exact name. Follow artifacts.next_cursor.",
+                    },
                 }),
             ),
             &[],
@@ -467,6 +471,10 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         include,
                         include_resolved: flag(args, "include_resolved")?.unwrap_or(false),
                         cursor: text(args, "cursor")?,
+                        artifact: match &args["artifact"] {
+                            Value::Number(n) => Some(n.to_string()),
+                            _ => text(args, "artifact")?,
+                        },
                     },
                 )
                 .await?

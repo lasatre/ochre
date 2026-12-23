@@ -892,6 +892,9 @@ pub(crate) fn fresh_diff_state(files: Vec<diff::FileDiff>) -> DiffState {
     let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let count = files.len();
     let mut state = DiffState::new(files);
+    if crate::broadcast::hides_private() {
+        crate::broadcast::diff(&mut state, true);
+    }
     // T3's `diffFilesCollapsed`: files start collapsed or expanded.
     if FILES_COLLAPSED.get() {
         for file in 0..count {

@@ -6,9 +6,10 @@
 use ochre_i18n::t;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::broadcast::TextArea;
 use rune::{El, Key, SelectionChange, TextEdit, Tx, col, el, row, text};
 use rune_kit::diff::{Annotation, LineRange};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, Kit, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, Kit};
 
 use crate::app::AppState;
 use crate::icons;

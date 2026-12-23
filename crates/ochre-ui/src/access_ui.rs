@@ -2,12 +2,13 @@
 //! pairing links and paired clients of this machine, with Revoke, and a dialog that makes a link
 //! with chosen permissions and shows it as a QR code.
 
+use crate::broadcast::TextInput;
 use ochre_i18n::format::{Civil, Formats};
 use ochre_i18n::{jsx, t};
 use ochre_wire::pairing_url;
 use ochre_wire::{CreatedGrant, GrantInfo, Scope, SessionInfo};
 use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit};
 
 use crate::app::AppState;
 use crate::layout::tap;
@@ -259,12 +260,12 @@ fn grant_row(grant: &GrantInfo, kit: &Kit) -> El {
                 .shrink()
                 .min_w(0.0)
                 .gap(2.0)
-                .child(
+                .child(crate::broadcast::private(
                     text(grant.label.clone().unwrap_or_else(|| t!("Pairing link")))
                         .font(kit.ty.ui_medium)
                         .color(kit.c.text_base)
                         .truncate(),
-                )
+                ))
                 .child(
                     text(t!("Link created at {time}", time = when(grant.created_at)))
                         .font(kit.ty.small)
@@ -278,14 +279,14 @@ fn grant_row(grant: &GrantInfo, kit: &Kit) -> El {
                         .wrap(),
                 ),
         )
-        .child(
+        .children((!crate::broadcast::hides_private()).then(|| {
             Button::new(t!("Revoke"))
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
                 .on_press(move |state: &mut AppState| state.access_revoke_grant(&id))
                 .build(kit)
-                .key(format!("access-revoke-grant-{}", grant.id)),
-        )
+                .key(format!("access-revoke-grant-{}", grant.id))
+        }))
 }
 
 fn session_row(session: &SessionInfo, kit: &Kit) -> El {
@@ -297,7 +298,7 @@ fn session_row(session: &SessionInfo, kit: &Kit) -> El {
         .py(12.0)
         .gap(16.0)
         .center_y()
-        .child(
+        .child(crate::broadcast::private(
             col()
                 .grow(1.0)
                 .shrink()
@@ -318,15 +319,16 @@ fn session_row(session: &SessionInfo, kit: &Kit) -> El {
                     .color(kit.c.text_muted),
                 )
                 .child(scope_chips(&session.scopes, kit)),
-        )
-        .child(
+        ))
+        // Revoking blind could cut off the wrong one.
+        .children((!crate::broadcast::hides_private()).then(|| {
             Button::new(t!("Revoke"))
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
                 .on_press(move |state: &mut AppState| state.access_revoke_session(&id))
                 .build(kit)
-                .key(format!("access-revoke-session-{}", session.id)),
-        )
+                .key(format!("access-revoke-session-{}", session.id))
+        }))
 }
 
 pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
@@ -416,7 +418,7 @@ fn create_dialog(dialog: &GrantDialog, kit: &Kit, overlays: &mut Vec<El>) {
         .padding(16.0)
         .gap(12.0)
         .child(
-            TextInput::new(&dialog.label)
+            TextInput::private(&dialog.label)
                 .label(jsx!("Client label (optional)"))
                 .placeholder(t!("e.g. Living room iPad"))
                 .width(None)
@@ -588,14 +590,14 @@ fn link_dialog(created: &Created, kit: &Kit, overlays: &mut Vec<El>) {
         .items_center()
         .child(picker)
         // Nothing to scan when no other device can open the link.
-        .children((!names_this_device(&created.url)).then_some(qr))
-        .child(
+        .children((!names_this_device(&created.url)).then(|| crate::broadcast::private(qr)))
+        .child(crate::broadcast::private(
             text(created.url.clone())
                 .font(kit.ty.mono)
                 .color(kit.c.text_muted)
                 .wrap_anywhere()
                 .selectable(true),
-        )
+        ))
         .children(local_only.then(|| {
             text(t!(
                 "This machine only. Turn on Network access, Tailscale HTTPS or a Cloudflare tunnel to share a link."

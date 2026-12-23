@@ -2,10 +2,11 @@
 //! with Match case, Match whole word and Use regular expression, results grouped per file,
 //! and a match opening its file at the line.
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{jsx, t};
 use ochre_wire::workspace::{ContentOptions, ContentSearch};
 use rune::{Color, El, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Kit, TextInput};
+use rune_kit::Kit;
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

@@ -173,6 +173,64 @@ fn state_of(v: &Value) -> PrState {
     }
 }
 
+/// The longest Markdown artifact shown, and the longest HTML one (T3's limits).
+const ARTIFACT_MARKDOWN_BYTES: usize = 65_536;
+const ARTIFACT_HTML_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct ArtifactRow {
+    pub number: u64,
+    pub name: String,
+    /// `generic` (Markdown) or `embedded_html`.
+    pub kind: String,
+    pub body: String,
+    pub commit_sha: Option<String>,
+    pub updated_at: String,
+    pub author: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Artifacts {
+    pub items: Vec<ArtifactRow>,
+    pub has_next_page: bool,
+}
+
+impl Artifacts {
+    /// What a window gets: the rows without their HTML, or the one document asked for while it
+    /// is still that version.
+    pub fn page(self, html: Option<(u64, &str)>) -> ochre_wire::github_page::ArtifactPage {
+        let is_html =
+            |a: &ArtifactRow| a.kind == "embedded_html" && a.body.len() <= ARTIFACT_HTML_BYTES;
+        if let Some((number, at)) = html {
+            return ochre_wire::github_page::ArtifactPage {
+                html: self
+                    .items
+                    .into_iter()
+                    .find(|a| a.number == number && a.updated_at == at && is_html(a))
+                    .map(|a| a.body),
+                ..Default::default()
+            };
+        }
+        ochre_wire::github_page::ArtifactPage {
+            items: self
+                .items
+                .into_iter()
+                .map(|a| ochre_wire::github_page::Artifact {
+                    html_updated_at: is_html(&a).then(|| a.updated_at.clone()),
+                    markdown: (a.kind == "generic" && a.body.len() <= ARTIFACT_MARKDOWN_BYTES)
+                        .then_some(a.body),
+                    number: a.number,
+                    name: a.name,
+                    author: a.author,
+                    commit_sha: a.commit_sha,
+                })
+                .collect(),
+            has_next_page: self.has_next_page,
+            html: None,
+        }
+    }
+}
+
 impl Gh {
     /// The page's listing: GraphQL `search` over `repos` of one host (T3's `PullRequestSearch`).
     pub fn page_search(&self, host: &str, input: &SearchInput<'_>) -> Result<SearchOut, String> {
@@ -579,6 +637,44 @@ impl Gh {
             &json!({}),
         )
         .map(drop)
+    }
+
+    /// One page of the pull request's artifacts (T3's `getPullRequestArtifacts`), five at a time
+    /// as each carries its whole body.
+    pub fn artifacts(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        page: u64,
+        head: Option<&str>,
+    ) -> Result<Artifacts, String> {
+        let commit = head.map_or_else(String::new, |sha| format!("&commit_oid={sha}"));
+        let (v, has_next_page) = self.api_page(
+            host,
+            &format!("repos/{repo}/pulls/{number}/artifacts?per_page=5&page={page}{commit}"),
+        )?;
+        let text = |v: &Value| v.as_str().map(str::to_owned);
+        let items = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| {
+                Some(ArtifactRow {
+                    number: a["number"].as_u64()?,
+                    name: text(&a["name"])?,
+                    kind: text(&a["type"])?,
+                    body: text(&a["body"]).unwrap_or_default(),
+                    commit_sha: text(&a["commit_oid"]),
+                    updated_at: text(&a["updated_at"]).unwrap_or_default(),
+                    author: text(&a["updated_by_actor"]["login"]),
+                })
+            })
+            .collect();
+        Ok(Artifacts {
+            items,
+            has_next_page,
+        })
     }
 
     /// Each changed file's viewed mark on GitHub: `VIEWED`, `UNVIEWED` or `DISMISSED` (changed

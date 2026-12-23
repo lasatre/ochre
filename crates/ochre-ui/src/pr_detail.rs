@@ -31,9 +31,10 @@ pub(crate) enum DetailTab {
     Guide,
     Timeline,
     Code,
+    Artifacts,
 }
 
-const TABS: [(DetailTab, Msg); 4] = [
+const TABS: [(DetailTab, Msg); 5] = [
     (DetailTab::Summary, msg!("Summary")),
     (
         DetailTab::Guide,
@@ -41,6 +42,10 @@ const TABS: [(DetailTab, Msg); 4] = [
     ),
     (DetailTab::Timeline, msg!("Timeline")),
     (DetailTab::Code, msg!("Code")),
+    (
+        DetailTab::Artifacts,
+        msg!("Artifacts", context = "pull request tab"),
+    ),
 ];
 
 /// A read that can be refreshed while its last answer stays on screen.
@@ -61,7 +66,7 @@ impl<T> Default for Slot<T> {
 }
 
 impl<T> Slot<T> {
-    fn answer(&mut self, result: Result<T, String>) {
+    pub(crate) fn answer(&mut self, result: Result<T, String>) {
         self.loading = false;
         match result {
             Ok(data) => {
@@ -85,6 +90,8 @@ pub(crate) struct DetailView {
     /// A "Confirm …?" button waiting for its second press, and since when.
     pub(crate) armed: Option<(&'static str, f64)>,
     pub(crate) pending: Option<&'static str>,
+    /// The commit approved from the header, until the next read of the reviews shows it.
+    pub(crate) approved_head: Option<String>,
     pub(crate) merge_method: Option<String>,
     pub(crate) timeline_oldest_first: bool,
     pub(crate) comments_oldest_first: bool,
@@ -108,6 +115,7 @@ pub(crate) struct DetailView {
     /// A link's `#diff-` fragment waiting for the diff, to scroll to its file.
     pub(crate) reveal: Option<String>,
     pub(crate) reactions: crate::pr_reactions::Reactions,
+    pub(crate) artifacts: crate::pr_artifacts::ArtifactsUi,
 }
 
 pub(crate) const MERGE_LABELS: [(&str, Msg); 3] = [
@@ -273,6 +281,140 @@ pub(crate) fn primary_control(
     can_merge.then_some(Primary::Merge)
 }
 
+/// The viewer's own review as the header's Approve button shows it (T3's
+/// `resolvePullRequestViewerReview`): whether they approved the newest commit already. `None`
+/// where they cannot approve, or the host does not say who approved.
+pub(crate) fn viewer_approved(detail: &Detail, activity: Option<&Activity>) -> Option<bool> {
+    let caps = detail.forge.capabilities();
+    let viewer = detail.viewer.as_deref()?;
+    if detail.state != PrState::Open
+        || detail.is_draft
+        || detail.permissions.author
+        || !caps.review_verdicts
+        || detail.forge == ochre_wire::forge::ForgeKind::GitLab
+    {
+        return None;
+    }
+    Some(approved_newest(viewer, activity?))
+}
+
+fn approved_newest(viewer: &str, activity: &Activity) -> bool {
+    let approved = activity
+        .verdicts
+        .iter()
+        .any(|(who, v)| who.eq_ignore_ascii_case(viewer) && v == "approved");
+    if !approved {
+        return false;
+    }
+    let newest = activity
+        .commits
+        .iter()
+        .filter_map(|c| chrono::DateTime::parse_from_rfc3339(&c.committed_at).ok())
+        .map(|at| at.timestamp_millis())
+        .max();
+    // A host that lists verdicts without their reviews gives no time to compare.
+    let given = activity
+        .comments
+        .iter()
+        .filter(|c| {
+            c.author
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(viewer))
+                && c.review_state
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("approved"))
+        })
+        .map(|c| c.created_at)
+        .max();
+    !matches!((given, newest), (Some(at), Some(commit)) if at < commit)
+}
+
+/// T3's `PullRequestApproveAction`: approve in two clicks, or finish the review already begun.
+fn approve_control(
+    view: &DetailView,
+    detail: &Detail,
+    key: &str,
+    emphasized: bool,
+    kit: &Kit,
+) -> Option<El> {
+    let approved = viewer_approved(detail, view.activity.data.as_deref())?;
+    let advisory = detail.permissions.approval_advisory;
+    let tone = if emphasized && !advisory {
+        Tone::Primary
+    } else {
+        Tone::Outline
+    };
+    let help = |label: String| {
+        if advisory {
+            format!("{label}\n{}", crate::pr_code::approval_note())
+        } else {
+            label
+        }
+    };
+    if !view.code.drafts.is_empty() || !view.composer.summary.text.trim().is_empty() {
+        let key = key.to_owned();
+        return Some(
+            xs_button(
+                "pr-finish-review".into(),
+                Some(&icons::MESSAGE_CIRCLE),
+                jsx!("Finish review"),
+                tone,
+                kit,
+            )
+            .on_press(move |state: &mut AppState| {
+                state.select_pr_tab(&key, DetailTab::Code);
+                if let Some(v) = state.pr_view_mut(&key) {
+                    v.composer.open = true;
+                    v.composer.mode = crate::pr_code::ComposerMode::Review;
+                }
+            }),
+        );
+    }
+    if approved || (view.approved_head.is_some() && view.approved_head == view.seen_head) {
+        let label = t!("You approved");
+        return Some(
+            row()
+                .key("pr-approved")
+                .role("img")
+                .label(label.clone())
+                .help(help(label.clone()))
+                .h(24.0)
+                .px(8.0)
+                .gap(5.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .border(1.0, kit.c.border_base)
+                .child(glyph(&icons::CHECK, 13.0, kit.c.icon_muted))
+                .child(text(label).font(kit.ty.small_medium).color(kit.c.text_base)),
+        );
+    }
+    let label = if view.pending == Some("approve-review") {
+        t!("Approving...")
+    } else if view.armed.is_some_and(|(a, _)| a == "approve-review") {
+        t!("Confirm approve?")
+    } else {
+        t!("Approve", context = "review verdict")
+    };
+    let (key, head) = (key.to_owned(), view.seen_head.clone());
+    Some(
+        xs_button(
+            "pr-approve".into(),
+            Some(&icons::CHECK),
+            label.clone(),
+            tone,
+            kit,
+        )
+        .help(help(label))
+        .on_press(move |state: &mut AppState| {
+            state.pr_confirm(
+                &key,
+                "approve-review",
+                PrRun::Approve { head: head.clone() },
+            )
+        }),
+    )
+}
+
 /// T3's `buildResolveConflictsPrompt`.
 fn resolve_conflicts_prompt(detail: &Detail) -> String {
     [
@@ -337,6 +479,14 @@ impl AppState {
             }))
         });
         self.load_pr_activity(key, true);
+        if self
+            .pr
+            .details
+            .get(key)
+            .is_some_and(|v| v.tab == DetailTab::Artifacts)
+        {
+            self.load_pr_artifacts(key, true);
+        }
     }
 
     /// Reads what the open tab shows once.
@@ -355,6 +505,7 @@ impl AppState {
                     self.load_pr_diff(key);
                 }
             }
+            DetailTab::Artifacts => self.load_pr_artifacts(key, false),
             DetailTab::Guide => {
                 let (need_diff, need_guide) = (
                     view.diff.data.is_none() && !view.diff.loading,
@@ -464,6 +615,9 @@ impl AppState {
             }
             Reply::Activity { key, result } => {
                 if let Some(view) = self.pr_view_mut(&key) {
+                    if result.is_ok() && view.pending.is_none() {
+                        view.approved_head = None;
+                    }
                     view.activity.answer(result);
                 }
                 self.load_pr_reactions(&key);
@@ -531,6 +685,24 @@ impl AppState {
                     self.toast(t!("Your ticks could not be read"), Some(error), true, none);
                     self.load_pr_diff(key);
                 }
+                return;
+            }
+            "approve-review" => {
+                match result {
+                    Ok(()) => {
+                        if let Some(view) = self.pr_view_mut(key) {
+                            view.approved_head = view.seen_head.clone();
+                        }
+                        self.toast(t!("Review submitted"), None, false, none);
+                    }
+                    Err(error) => self.toast(
+                        t!("The review could not be submitted"),
+                        Some(error),
+                        true,
+                        none,
+                    ),
+                }
+                self.refresh_pr_detail(key);
                 return;
             }
             "review-comment" | "review-approve" | "review-changes" => {
@@ -625,6 +797,7 @@ impl AppState {
                     auto,
                     stack,
                 } => api.merge(&target, &head, &method, auto, stack).await,
+                PrRun::Approve { head } => api.review(&target, "approve", "", vec![], head).await,
                 PrRun::RebaseStack {
                     number,
                     stack_number,
@@ -771,6 +944,10 @@ pub(crate) enum PrRun {
         method: String,
         auto: bool,
         stack: bool,
+    },
+    /// An approval of the commits on screen, without a comment.
+    Approve {
+        head: Option<String>,
     },
     /// Rebases every open layer of the stack; `number` is its top layer.
     RebaseStack {
@@ -1076,6 +1253,7 @@ fn detail_body_scoped(state: &AppState, key: &str, kit: &Kit, overlays: &mut Vec
         DetailTab::Guide => crate::pr_guide::guide_tab(state, view, key, kit, overlays),
         DetailTab::Timeline => crate::pr_tabs::timeline(state, view, detail, key, kit),
         DetailTab::Code => crate::pr_code::code_tab(state, view, detail, key, kit, overlays),
+        DetailTab::Artifacts => crate::pr_artifacts::tab(view, detail, key, kit),
     };
     crate::pr_stack::dialog(state, view, detail, key, kit, overlays);
     let mut body = col()
@@ -1150,6 +1328,7 @@ fn tab_bar(
     let tabs: Vec<(DetailTab, &Msg)> = TABS
         .iter()
         .filter(|(t, _)| *t != DetailTab::Guide || guides)
+        .filter(|(t, _)| *t != DetailTab::Artifacts || detail.artifacts_url().is_some())
         .map(|(t, m)| (*t, m))
         .collect();
     let labels: Vec<String> = tabs.iter().map(|(_, m)| m.text()).collect();
@@ -1179,6 +1358,7 @@ fn tab_bar(
     let mut bar = crate::layout::flow(row())
         .key("pr-tab-bar")
         .w_full()
+        .flex_wrap()
         .px(16.0)
         .py(8.0)
         .gap(8.0)
@@ -1218,8 +1398,10 @@ fn tab_bar(
         DetailTab::Timeline => {
             let key_owned = key.to_owned();
             let oldest = view.timeline_oldest_first;
-            bar = bar.child(el().grow(1.0)).child(
+            bar = bar.child(
                 row()
+                    .grow(1.0)
+                    .justify_end()
                     .gap(10.0)
                     .center_y()
                     .child(
@@ -1295,7 +1477,7 @@ fn tab_bar(
                     ),
             );
         }
-        DetailTab::Guide => {}
+        DetailTab::Guide | DetailTab::Artifacts => {}
         DetailTab::Code => {
             bar = crate::pr_code::tab_bar_extras(state, bar, view, detail, key, kit, overlays);
         }
@@ -1359,6 +1541,8 @@ fn header(
     // -- Title row: glyph, number, title; the check out, primary and actions controls.
     let mut actions = row().gap(6.0).center_y().shrink().min_w(0.0);
     actions = actions.child(checkout_menu(state, view, key, kit, overlays));
+    let emphasized = !matches!(primary, Some(Primary::Merge | Primary::EnableAutoMerge));
+    actions = actions.children(approve_control(view, detail, key, emphasized, kit));
     match primary {
         Some(Primary::Resolve) => {
             let key_owned = key.to_owned();
@@ -2084,6 +2268,41 @@ mod tests {
             classify_checks(&[check(CheckStatus::Cancelled)]),
             ChecksSummary::Failing
         );
+    }
+
+    #[test]
+    fn an_approval_counts_until_a_newer_commit() {
+        let at = |iso: &str| {
+            chrono::DateTime::parse_from_rfc3339(iso)
+                .expect("a time")
+                .timestamp_millis()
+        };
+        let mut activity = Activity {
+            verdicts: vec![("Tester".into(), "approved".into())],
+            comments: vec![ochre_wire::github::Remark {
+                id: "review:1".into(),
+                author: Some("Tester".into()),
+                body: String::new(),
+                created_at: at("2026-12-02T00:00:00Z"),
+                edited_at: None,
+                path: None,
+                url: None,
+                review_state: Some("APPROVED".into()),
+            }],
+            commits: vec![ochre_wire::github_page::CommitRow {
+                sha: "a".into(),
+                headline: String::new(),
+                committed_at: "2026-12-01T00:00:00Z".into(),
+                author: None,
+            }],
+            ..Default::default()
+        };
+        assert!(approved_newest("tester", &activity));
+        assert!(!approved_newest("ada", &activity));
+        activity.commits[0].committed_at = "2026-12-03T00:00:00Z".into();
+        assert!(!approved_newest("tester", &activity), "it is stale");
+        activity.verdicts[0].1 = "dismissed".into();
+        assert!(!approved_newest("tester", &activity));
     }
 
     #[test]

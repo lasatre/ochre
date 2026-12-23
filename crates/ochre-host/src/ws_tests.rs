@@ -12,7 +12,7 @@ use ochre_engine::{Config, Ochre};
 use ochre_wire::{Empty, method};
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -281,6 +281,65 @@ async fn rename(ochre: &Ochre, thread_id: &ThreadId, title: &str) {
 
 fn title(client: &Client, thread_id: &ThreadId) -> Option<String> {
     client.summary(thread_id).map(|s| s.thread.title)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_file_arrives_over_both_links_and_the_socket_stays() {
+    for link in [Link::Local, Link::Ws] {
+        let (_home, ochre) = engine().await;
+        let (client, _proxy) = client(link, &ochre).await;
+        with_limit("first sync", client.synced()).await;
+        let drops = Arc::new(AtomicUsize::new(0));
+        let (seen, mut state) = (drops.clone(), client.watch_connection());
+        tokio::spawn(async move {
+            while state.changed().await.is_ok() {
+                if !state.borrow_and_update().is_connected() {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        // Over the 8 MiB a message holds once it is base64, so the socket could not carry it.
+        let bytes: Vec<u8> = (0..7 * 1024 * 1024u32)
+            .map(|i| i.to_le_bytes()[0])
+            .collect();
+        let source = ochre_wire::snapshot::Source {
+            kind: "snap-shot".into(),
+            captured_at: "2026-12-22T00:00:00Z".into(),
+            app_name: "Notes & co".into(),
+            window_title: "Notes".into(),
+            accessible_text: None,
+            accessibility: None,
+            app_icon_data_url: None,
+        };
+        let sender = client.clone();
+        let sent = bytes.clone();
+        let (plain, capture) = with_limit(
+            "the upload",
+            tokio::task::spawn_blocking(move || {
+                (
+                    sender.save_attachment("r\u{e9}sum\u{e9} & 1.txt", &sent, None),
+                    sender.save_attachment("window.png", &sent, Some(&source)),
+                )
+            }),
+        )
+        .await
+        .unwrap();
+        let dir = ochre.attachments_dir();
+        let capture = capture.unwrap();
+        for file in [plain.unwrap(), capture.clone()] {
+            assert_eq!(std::fs::read(dir.join(file)).unwrap(), bytes, "{link:?}");
+        }
+        let kept = ochre_engine::snapshot::read_source(&dir, &capture);
+        assert_eq!(kept.map(|s| s.app_name).as_deref(), Some("Notes & co"));
+        assert_eq!(drops.load(Ordering::SeqCst), 0, "{link:?}");
+        // The host's own refusal is what the window hears.
+        let refused = tokio::task::spawn_blocking(move || {
+            client.save_attachment("big.bin", &vec![1; 51 * 1024 * 1024], None)
+        })
+        .await
+        .unwrap();
+        assert!(refused.is_err(), "{link:?}");
+    }
 }
 
 #[tokio::test]

@@ -625,12 +625,13 @@ impl Client {
         Ok(flag.value)
     }
 
-    /// The thread's worktree folder when no other thread uses it.
-    pub async fn sole_worktree(&self, thread_id: &ThreadId) -> Result<Option<String>, ClientError> {
-        let sole = self
-            .call::<method::ThreadSoleWorktree>(thread(thread_id))
-            .await?;
-        Ok(sole.path)
+    /// The thread's worktree folder when no other thread uses it, with what is saved only there.
+    pub async fn sole_worktree(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<ochre_wire::threads::SoleWorktree, ClientError> {
+        self.call::<method::ThreadSoleWorktree>(thread(thread_id))
+            .await
     }
 
     /// The next message the provider predicted for the thread.

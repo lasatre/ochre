@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::broadcast::TextInput;
 use ochre_core::ProjectId;
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::issues::prefs::{self};
@@ -15,7 +16,6 @@ use ochre_wire::issues::{Category, Involvement, ListState, Sort, State as IssueS
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Menu, MenuEntry, MenuItem, ScrollBar as _,
-    TextInput,
 };
 
 use crate::app::{AppState, Incoming};

@@ -154,6 +154,21 @@ impl Gh {
         serde_json::from_slice(&out).map_err(|e| e.to_string())
     }
 
+    /// A list page, and whether the host names a next one.
+    pub(crate) fn api_page(&self, host: &str, path: &str) -> Result<(Value, bool), String> {
+        let out = self.run_api(host, &["--include", path], None)?;
+        let text = String::from_utf8_lossy(&out);
+        let (head, body) = text
+            .split_once("\r\n\r\n")
+            .or_else(|| text.split_once("\n\n"))
+            .ok_or("GitHub sent no answer.")?;
+        let more = head.lines().any(|l| {
+            l.split_once(':')
+                .is_some_and(|(k, v)| k.eq_ignore_ascii_case("link") && v.contains("rel=\"next\""))
+        });
+        Ok((serde_json::from_str(body).map_err(|e| e.to_string())?, more))
+    }
+
     /// `gh api` on `host`, answering text (a diff, a log).
     pub(crate) fn api_text(&self, host: &str, args: &[&str]) -> Result<String, String> {
         Ok(String::from_utf8_lossy(&self.run_api(host, args, None)?).into_owned())

@@ -270,16 +270,11 @@ pub(super) fn status_error(resp: &Resp) -> ForgeError {
     match resp.status {
         401 => ForgeError::new(
             ForgeErrorReason::Unauthenticated,
-            crate::forge::BITBUCKET_UNAUTHENTICATED,
+            crate::forge::BITBUCKET_REJECTED,
         ),
         403 => ForgeError::new(
             ForgeErrorReason::Forbidden,
-            format!(
-                "Bitbucket denied access (HTTP 403: Forbidden). {}",
-                message.unwrap_or_default()
-            )
-            .trim_end()
-            .to_owned(),
+            "Your Bitbucket token can't access this repository or action.",
         ),
         404 => ForgeError::new(
             ForgeErrorReason::NotFound,

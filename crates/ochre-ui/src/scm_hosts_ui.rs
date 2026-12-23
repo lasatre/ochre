@@ -4,10 +4,11 @@
 //! One section lists every host: `gh`, `glab` and `az` logins, then the tokens of the hosts Ochre
 //! reads over REST (`source_hosts_ui`).
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{jsx, t};
 use ochre_wire::scm_hosts::{HostStatus, Provider};
 use rune::{El, TextEdit, col, el, row};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
 
 use crate::app::{AppState, Incoming};
 use crate::settings_view::{owned_select, plain_row, section};
@@ -40,6 +41,7 @@ impl AppState {
             let apply: Box<dyn FnOnce(&mut AppState) + Send> = Box::new(move |state| {
                 state.extra.scm.scanning = false;
                 state.extra.scm.list = Some(hosts);
+                state.publish_hosts_loaded();
             });
             if sender.send(Incoming::Settings(apply)).is_ok() {
                 wake();

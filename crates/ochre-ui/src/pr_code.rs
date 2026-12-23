@@ -3,6 +3,7 @@
 //! pull request's diff with line comments kept as a local draft until the review is submitted,
 //! GitHub's per-file viewed marks, and the verdict.
 
+use crate::broadcast::TextArea;
 use ochre_i18n::{jsx, t};
 use ochre_wire::github::PrState;
 use ochre_wire::github_page::Detail;
@@ -10,9 +11,7 @@ use ochre_wire::pr_page_ops::PageRef;
 use ochre_wire::pull_requests::ReviewLine;
 use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::diff::{self, Annotation, DiffMode, DiffState, DiffView, LineRange, LineRef, Side};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Kit, ScrollBar as _, SegmentedControl, TextArea,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _, SegmentedControl};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
@@ -443,7 +442,9 @@ pub(crate) fn tab_bar_extras(
     if state.compact() {
         return bar.child(review);
     }
-    bar.child(el().grow(1.0)).child(layout).child(review)
+    // One piece, so that a narrow panel moves both to a second line.
+    let controls = row().grow(1.0).justify_end().gap(8.0).center_y();
+    bar.child(controls.child(layout).child(review))
 }
 
 fn layout_index(view: &DetailView) -> usize {
@@ -1068,6 +1069,13 @@ fn comment_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str,
         .child(actions)
 }
 
+/// T3's `ApprovalNote`.
+pub(crate) fn approval_note() -> String {
+    jsx!(
+        "Without write access, your approval is visible but doesn't count toward required reviews."
+    )
+}
+
 fn review_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str, kit: &Kit) -> El {
     let c = &view.composer;
     let pending = view.code.drafts.len();
@@ -1175,13 +1183,11 @@ fn review_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str, 
         )
         .children(
             (detail.permissions.approval_advisory && verdict == Verdict::Approve).then(|| {
-                text(jsx!(
-                    "Without write access, your approval is visible but doesn't count toward required reviews."
-                ))
-                .key("pr-approval-note")
-                .font(kit.ty.small)
-                .color(kit.c.text_muted)
-                .wrap()
+                text(approval_note())
+                    .key("pr-approval-note")
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .wrap()
             }),
         )
         .child(actions)

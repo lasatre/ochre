@@ -33,6 +33,22 @@ fn repo(dir: &Path) {
     git(dir, &["commit", "-qm", "init"]);
 }
 
+/// A junction on Windows, which needs no privilege, and a symbolic link elsewhere.
+fn link_dir(to: &Path, at: &Path) {
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            // It takes a slash for a switch.
+            .args([at, to].map(|p| p.to_string_lossy().replace('/', "\\")))
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+}
+
 struct Env {
     ochre: Ochre,
     project: ProjectId,
@@ -314,6 +330,176 @@ async fn deleting_the_thread_with_cleanup_removes_every_worktree() {
         1
     );
     assert!(e.shop.join("README.md").exists());
+}
+
+/// "Delete the worktree too?" answered with yes: the whole folder goes, as in T3.
+#[tokio::test]
+async fn deleting_the_worktree_too_removes_the_whole_task_folder() {
+    let e = env().await;
+    let thread = worktree_thread(&e, NewWorktree::default()).await;
+    let w = worktree(&e, &thread);
+    let folder = w.task_folder.clone().unwrap();
+    e.ochre.delete_thread(&thread).await.unwrap();
+    let answer = e
+        .ochre
+        .remove_worktree(&e.project, w.path.clone(), vec![])
+        .await;
+    assert_eq!(answer, Ok(()));
+    assert!(!Path::new(&folder.root).exists(), "the whole folder went");
+    for name in ["api", "web"] {
+        let source = e.shop.join(name);
+        assert_eq!(git(&source, &["worktree", "list"]).lines().count(), 1);
+        assert!(source.join("a.txt").exists());
+        git(&source, &["rev-parse", &w.branch]);
+    }
+    assert!(e.shop.join("README.md").exists());
+}
+
+/// Work saved nowhere else is named in the question, and goes only when it was.
+#[tokio::test]
+async fn deleting_the_worktree_too_keeps_work_the_user_was_not_told_of() {
+    let e = env().await;
+    let thread = worktree_thread(&e, NewWorktree::default()).await;
+    let w = worktree(&e, &thread);
+    let root = PathBuf::from(w.task_folder.clone().unwrap().root);
+    let at = PathBuf::from(&w.path);
+    assert_eq!(e.ochre.unsaved_in_worktree(&thread).await, vec![]);
+
+    // The branch keeps a commit; nothing keeps one made on a detached HEAD.
+    std::fs::write(at.join("api/b.txt"), "b").unwrap();
+    git(&at.join("api"), &["add", "."]);
+    git(&at.join("api"), &["commit", "-qm", "on the branch"]);
+    assert_eq!(e.ochre.unsaved_in_worktree(&thread).await, vec![]);
+    git(&at.join("api"), &["checkout", "-q", "--detach"]);
+    std::fs::write(at.join("api/c.txt"), "c").unwrap();
+    git(&at.join("api"), &["add", "."]);
+    git(&at.join("api"), &["commit", "-qm", "on no branch"]);
+    std::fs::write(at.join("web/a.txt"), "changed").unwrap();
+    std::fs::write(at.join("notes.txt"), "beside the links").unwrap();
+    let unsaved = e.ochre.unsaved_in_worktree(&thread).await;
+    let reasons: Vec<&str> = unsaved.iter().map(|u| u.reason.as_str()).collect();
+    assert_eq!(
+        reasons,
+        [
+            "has 1 commit on no branch",
+            "has uncommitted changes (1 file)",
+            "has files that exist only in this folder"
+        ]
+    );
+    let told: Vec<String> = unsaved.into_iter().map(|u| u.path).collect();
+    e.ochre.delete_thread(&thread).await.unwrap();
+
+    // Leaving any one out keeps all of it.
+    for left_out in 0..told.len() {
+        let mut some = told.clone();
+        let missing = some.remove(left_out);
+        let kept = e.ochre.remove_worktree(&e.project, w.path.clone(), some);
+        let kept = kept.await.unwrap_err();
+        assert!(kept.starts_with(&format!("Kept {missing} (")), "{kept}");
+        for file in ["api/c.txt", "web/a.txt", "notes.txt", "README.md"] {
+            assert!(at.join(file).exists(), "{file}");
+        }
+    }
+    let answer = e.ochre.remove_worktree(&e.project, w.path.clone(), told);
+    assert_eq!(answer.await, Ok(()));
+    assert!(!root.exists());
+}
+
+/// What a link in the folder leads to is never deleted, nor a folder the record does not mean.
+#[tokio::test]
+async fn deleting_the_worktree_too_does_not_follow_links_or_leave_the_worktrees_folder() {
+    let e = env().await;
+    let precious = e.base.join("precious");
+    std::fs::create_dir_all(precious.join("sub")).unwrap();
+    std::fs::write(precious.join("sub/keep.txt"), "keep").unwrap();
+    let thread = worktree_thread(&e, NewWorktree::default()).await;
+    let w = worktree(&e, &thread);
+    let root = PathBuf::from(w.task_folder.clone().unwrap().root);
+    let at = PathBuf::from(&w.path);
+    link_dir(&precious, &at.join("web/linked"));
+    link_dir(&precious, &at.join("linked"));
+    std::fs::write(at.join("notes.txt"), "mine").unwrap();
+    let told = e.ochre.unsaved_in_worktree(&thread).await;
+    let told: Vec<String> = told.into_iter().map(|u| u.path).collect();
+    e.ochre.delete_thread(&thread).await.unwrap();
+
+    // The folder swapped for a link to somewhere else.
+    let away = e.base.join("away");
+    // The agent's process may still be on its way out of the folder.
+    let deadline = std::time::Instant::now() + WAIT;
+    while let Err(error) = std::fs::rename(&root, &away) {
+        assert!(std::time::Instant::now() < deadline, "{error}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    link_dir(&away, &root);
+    let again = |told: Vec<String>| e.ochre.remove_worktree(&e.project, w.path.clone(), told);
+    assert!(again(told.clone()).await.is_err());
+    let inside = at.strip_prefix(&root).unwrap();
+    assert!(away.join(inside).join("notes.txt").exists());
+    assert!(away.join(inside).join("web/a.txt").exists());
+    std::fs::remove_dir(&root)
+        .or_else(|_| std::fs::remove_file(&root))
+        .unwrap();
+    std::fs::rename(&away, &root).unwrap();
+
+    assert_eq!(again(told).await, Ok(()));
+    assert!(!root.exists());
+    assert!(precious.join("sub/keep.txt").exists());
+    assert!(e.shop.join("README.md").exists());
+    assert!(e.shop.join("web/a.txt").exists());
+}
+
+/// A thread anywhere in the folder keeps all of it, and is not asked about the others' work.
+#[tokio::test]
+async fn deleting_the_worktree_too_keeps_a_folder_another_thread_is_in() {
+    let e = env().await;
+    let thread = worktree_thread(&e, NewWorktree::default()).await;
+    let w = worktree(&e, &thread);
+    let web = Path::new(&w.path).join("web");
+    let inner = e
+        .ochre
+        .create_project("Inner", web.to_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(e.ochre.sole_worktree(&thread), None);
+    e.ochre.delete_thread(&thread).await.unwrap();
+    let again = || e.ochre.remove_worktree(&e.project, w.path.clone(), vec![]);
+    let refused = again().await.unwrap_err();
+    assert_eq!(
+        refused,
+        "The worktree is still used by the project \"Inner\"."
+    );
+    assert!(web.join("a.txt").exists() && Path::new(&w.path).join("api/a.txt").exists());
+    e.ochre.delete_project(&inner).await.unwrap();
+    assert_eq!(again().await, Ok(()));
+}
+
+/// A worktree nobody was told has unsaved work stays; one with a single repository too.
+#[tokio::test]
+async fn a_single_worktree_with_untold_work_stays() {
+    let e = env().await;
+    let api = e.shop.join("api");
+    let project = e.ochre.create_project("", api.to_str().unwrap());
+    let project = project.await.unwrap();
+    let tree = e._dirs.0.path().join("worktrees").join("api").join("one");
+    git(
+        &api,
+        &["worktree", "add", "-q", "-b", "one", tree.to_str().unwrap()],
+    );
+    std::fs::write(tree.join("new.txt"), "x").unwrap();
+    let path = tree.to_string_lossy().into_owned();
+    let kept = e
+        .ochre
+        .remove_worktree(&project, path.clone(), vec![])
+        .await;
+    assert_eq!(
+        kept.unwrap_err(),
+        format!("Kept {path} (has uncommitted changes (1 file)).")
+    );
+    assert!(tree.join("new.txt").exists());
+    let told = vec![path.clone()];
+    assert_eq!(e.ochre.remove_worktree(&project, path, told).await, Ok(()));
+    assert!(!tree.exists());
 }
 
 #[tokio::test]

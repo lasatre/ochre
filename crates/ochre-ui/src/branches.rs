@@ -2,12 +2,13 @@
 //! the draft's workspace and branch strip under the composer, the workspace and branch rows of
 //! the thread details card, and the "Search refs..." picker both open.
 
+use crate::broadcast::TextInput;
 use ochre_core::{ProjectId, ThreadId};
 use ochre_i18n::{jsx, t};
 use ochre_wire::git::GitRef;
 use ochre_wire::git::sanitize_new_ref_name;
 use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Kit, Placement, Switch, TextInput, popover};
+use rune_kit::{Kit, Placement, Switch, popover};
 
 use crate::app::AppState;
 use crate::icons;

@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::broadcast::TextInput;
 use base64::Engine as _;
 use ochre_core::time::Instant;
 use ochre_i18n::{jsx, t};
@@ -31,7 +32,7 @@ use ochre_wire::read_aloud::{
     SpeechSynthesize, SpeechWord, Synthesized, SystemVoice,
 };
 use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Highlight, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Highlight, Kit};
 
 use crate::app::{AppState, Incoming, wake_every};
 use crate::icons;

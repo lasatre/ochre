@@ -128,7 +128,18 @@ pub struct RunFilter {
     pub subject: Option<String>,
     pub include_skipped: bool,
     pub top_level_only: bool,
+    /// Only runs listed after the run with this id: the next page.
+    pub before: Option<String>,
     pub limit: Option<usize>,
+}
+
+/// How far a run is: what its row in a list draws (T3's `WorkflowRunProgress`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    pub done: u32,
+    /// The step it is on, or the last it started, and since when.
+    pub step: String,
+    pub since: Millis,
 }
 
 /// `workflows_view`: what the Workflows page shows.
@@ -148,6 +159,9 @@ pub struct WorkflowsView {
     pub enabled: bool,
     pub runs: Vec<Run>,
     pub questions: Vec<Question>,
+    /// How far each listed run is, by its id.
+    #[serde(default)]
+    pub progress: std::collections::BTreeMap<String, Progress>,
     pub view: Option<RunView>,
 }
 

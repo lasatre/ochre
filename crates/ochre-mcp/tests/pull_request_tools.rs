@@ -471,3 +471,42 @@ async fn an_outside_client_drives_a_pull_request_from_open_to_merged() {
     let rerun = go("ci_rerun", json!({})).await;
     assert_eq!(rerun["checks"], json!([]));
 }
+
+#[tokio::test]
+async fn artifacts_are_named_then_read_one_at_a_time() {
+    let e = env(true).await;
+    e.open_pull();
+    let path = e.repo.join(".git/ochre-fake-gh.json");
+    let mut state: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let rows: Vec<Value> = (1..=7)
+        .map(|n| {
+            json!({
+                "number": n, "name": format!("report-{n}"), "type": "generic",
+                "body": format!("body {n}"), "commit_oid": "abc123",
+                "updated_at": "2026-12-02T00:00:00Z", "updated_by_actor": null,
+            })
+        })
+        .collect();
+    state["pulls"][0]["artifacts"] = json!(rows);
+    std::fs::write(&path, state.to_string()).unwrap();
+    let t = e.thread("t1", "supervised").await;
+    let read = async |mut args: Value| {
+        args["thread_id"] = json!(t);
+        call(&e.ochre, "pull_request_read", &args).await.unwrap()["artifacts"].clone()
+    };
+    let first = read(json!({ "include": ["artifacts"] })).await;
+    assert_eq!(first["items"].as_array().unwrap().len(), 5);
+    assert!(first["items"][0].get("body").is_none());
+    let next = read(json!({ "cursor": first["next_cursor"] })).await;
+    assert_eq!(next["items"][1]["name"], "report-7");
+    assert!(next["next_cursor"].is_null());
+    // One on a later page: the cursor keeps the name.
+    let named = read(json!({ "artifact": "report-7" })).await;
+    assert_eq!(named["items"], json!([]));
+    let found = read(json!({ "cursor": named["next_cursor"] })).await;
+    assert_eq!(found["items"][0]["body"], "body 7");
+    assert_eq!(
+        read(json!({ "artifact": 2 })).await["items"][0]["body"],
+        "body 2"
+    );
+}

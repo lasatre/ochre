@@ -1,0 +1,11 @@
+{"events":[
+{"t":0.2,"type":"tap","key":"open-settings"},
+{"t":0.6,"type":"tap","key":"settings-nav-Tools"},
+{"t":3.0,"type":"tap","key":"agent-mcp-off-0","wait_s":30},
+{"t":5.0,"type":"mark","name":"off"},
+{"t":5.2,"type":"tap","key":"settings-mcp-add"},
+{"t":6.2,"type":"tap","key":"segment1"},
+{"t":6.6,"type":"mark","name":"automatic"},
+{"t":6.8,"type":"tap","key":"mcp-client/segment1"},
+{"t":7.8,"type":"mark","name":"manual"}
+]}

@@ -135,6 +135,8 @@ pub(crate) struct Page {
     view: Rc<dyn View>,
     thread: ThreadId,
     pub(crate) visible: Cell<bool>,
+    /// Its sound is off: nobody sees the page, or the tab is muted.
+    quiet: Cell<bool>,
     /// The agent browser tools read this page's protocol events.
     pub(crate) agent_subscribed: bool,
     /// Give the page keyboard focus once it is on screen (T3 focuses it after navigating).
@@ -174,7 +176,7 @@ pub(crate) struct Browser {
     address_for: Option<(String, String)>,
     pub(crate) address_focused: bool,
     /// The tab whose placeholder the last frame laid out.
-    shown: RefCell<Vec<String>>,
+    pub(crate) shown: RefCell<Vec<String>>,
     /// The overlays built this frame, and where each root last laid out.
     overlay_entries: RefCell<Vec<OverlayEntry>>,
     overlay_rects: Rc<RefCell<HashMap<String, [f32; 4]>>>,
@@ -524,6 +526,8 @@ impl AppState {
                 if let Some((bounds, scale)) = self.browser.rects.get(tab) {
                     view.set_bounds(*bounds, *scale);
                 }
+                // A page can start playing before anything shows it.
+                view.set_muted(true);
                 self.browser.tools.forget_emulation(tab);
                 self.browser.pages.insert(
                     tab.to_owned(),
@@ -531,6 +535,7 @@ impl AppState {
                         view: Rc::from(view),
                         thread: thread.clone(),
                         visible: Cell::new(false),
+                        quiet: Cell::new(true),
                         agent_subscribed: false,
                         focus_pending: Cell::new(false),
                         focused: Cell::new(false),
@@ -1262,10 +1267,16 @@ impl AppState {
         let shown = std::mem::take(&mut *self.browser.shown.borrow_mut());
         let stamp = self.browser.stamp.get() + 1;
         for (id, page) in &self.browser.pages {
-            if self.browser.popped(id) {
+            let popped = self.browser.popped(id);
+            let placeholder_shown = shown.contains(id);
+            // An open menu hides the page for a moment; its sound goes on.
+            let quiet = !(placeholder_shown || popped) || self.browser.muted.contains(id);
+            if quiet != page.quiet.replace(quiet) {
+                page.view.set_muted(quiet);
+            }
+            if popped {
                 continue;
             }
-            let placeholder_shown = shown.contains(id);
             let bounds = self.browser.rects.get(id).map(|(b, _)| b);
             let overlay_open =
                 bounds.is_some_and(|b| self.browser.overlays_block([b.x, b.y, b.width, b.height]));
@@ -1536,7 +1547,10 @@ pub(crate) mod tests {
         assert_eq!(state.files.tabs, vec![Tab::Browser(id.clone())]);
         assert!(state.browser.has_page(&id));
         let view = fake(&state).view(0).expect("view");
-        assert_eq!(view.calls(), vec!["load http://localhost:3000/"]);
+        assert_eq!(
+            view.calls(),
+            vec!["load http://localhost:3000/", "muted true"]
+        );
         // An empty tab wants the address bar and has no page.
         let (empty, focus) = state.open_tab_core(None).expect("opens");
         assert!(focus && !state.browser.has_page(&empty));
@@ -1988,7 +2002,7 @@ pub(crate) mod tests {
         assert!(state.browser.has_page(&id));
         assert_eq!(
             fake(&state).view(0).expect("view").calls(),
-            vec!["load http://localhost:3000/"]
+            vec!["load http://localhost:3000/", "muted true"]
         );
         // Settings > Browser floats what an agent opens; the panel does not take it too.
         assert_eq!(

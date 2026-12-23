@@ -3519,6 +3519,7 @@ mod tests {
             (
                 "web".into(),
                 McpTransport::Http {
+                    oauth: None,
                     url: "https://example.com/mcp".into(),
                     headers: vec![],
                 },

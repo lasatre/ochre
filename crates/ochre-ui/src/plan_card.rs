@@ -181,7 +181,7 @@ pub(crate) fn card(
     let collapsed = fold && !expanded;
     let body = if collapsed { preview(&shown) } else { shown };
     let prepared = crate::md::prepare(&body, state.settings.appearance.render_math);
-    let marks = prepared.map_marks(marks);
+    let marks = crate::broadcast::marks(&prepared.text, prepared.map_marks(marks));
     let markdown_el =
         crate::md::with_diagrams(Markdown::new(prepared.text.as_ref()), state, &key, kit)
             .highlights(marks)
@@ -331,7 +331,8 @@ impl crate::app::AppState {
 }
 
 pub(crate) fn save_dialog(state: &crate::app::AppState, kit: &Kit, overlays: &mut Vec<El>) {
-    use rune_kit::{Button, ButtonVariant, Dialog, TextInput};
+    use crate::broadcast::TextInput;
+    use rune_kit::{Button, ButtonVariant, Dialog};
     let Some(save) = state.plan_save.as_deref() else {
         return;
     };

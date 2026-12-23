@@ -612,7 +612,7 @@ fn font_row(state: &AppState, kit: &Kit, f: FontRow, overlays: &mut Vec<El>) -> 
     };
     let changed = !family_of(t, f.slot).is_empty() || size != f.default;
     let slot = f.slot;
-    let family = rune_kit::TextInput::new(&state.font_edits[slot])
+    let family = crate::broadcast::TextInput::new(&state.font_edits[slot])
         .label(t!("{title} family", title = f.title.text()))
         .placeholder(if slot == 0 || slot == 1 {
             t!("System default")

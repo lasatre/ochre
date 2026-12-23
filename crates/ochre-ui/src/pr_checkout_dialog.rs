@@ -3,11 +3,12 @@
 //! then prepares the pull request's branch in the project's checkout (Local) or a new worktree
 //! and starts a draft thread there.
 
+use crate::broadcast::TextInput;
 use ochre_core::ProjectId;
 use ochre_i18n::t;
 use ochre_wire::pr_page_ops::{Checkout, CheckoutMode, PageRef};
 use rune::{TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
 use crate::app::{AppState, Incoming};
 

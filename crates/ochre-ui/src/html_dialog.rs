@@ -276,6 +276,8 @@ pub(crate) struct HtmlDialog {
     generation: u64,
     thread: Option<ThreadId>,
     reference: Reference,
+    /// The page itself, when it is not one of the host's stored ones.
+    document: Option<Arc<String>>,
     zoom: u32,
     content_height: Option<f64>,
     load: Load,
@@ -320,6 +322,26 @@ impl AppState {
 
     /// Opens a page full screen (T3's "Open full screen").
     pub(crate) fn open_html_dialog(&mut self, reference: Reference, tx: Option<&mut Tx>) {
+        self.open_dialog(reference, None, tx);
+    }
+
+    /// Opens a page the window already holds, such as a pull request's artifact.
+    pub(crate) fn open_html_document(&mut self, title: String, html: String, tx: &mut Tx) {
+        let reference = Reference {
+            attachment_id: String::new(),
+            title,
+            height: 0,
+            heights: None,
+        };
+        self.open_dialog(reference, Some(Arc::new(html)), Some(tx));
+    }
+
+    fn open_dialog(
+        &mut self,
+        reference: Reference,
+        document: Option<Arc<String>>,
+        tx: Option<&mut Tx>,
+    ) {
         self.close_html_dialog();
         self.close_mcp_dialog();
         self.html_dialog_generation += 1;
@@ -328,6 +350,7 @@ impl AppState {
             generation,
             thread: self.selected.clone(),
             reference,
+            document,
             zoom: 100,
             content_height: None,
             load: Load::Loading,
@@ -357,6 +380,7 @@ impl AppState {
     fn start_dialog_view(&mut self, dialog: &mut HtmlDialog) -> Result<(), String> {
         let generation = dialog.generation;
         let (client, attachment_id) = (self.client.clone(), dialog.reference.attachment_id.clone());
+        let document = dialog.document.clone();
         let proxy_port = self.html_proxy_port()?;
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
         let sink: ochre_webview::EventSink = {
@@ -401,17 +425,22 @@ impl AppState {
         let served = link.clone();
         self.spawn(async move {
             let opened = async {
-                let html = client
-                    .call::<ochre_wire::method::HtmlDocument>(ochre_wire::mcp_app::DocumentParams {
-                        attachment_id,
-                    })
-                    .await
-                    .map_err(|e| e.message())?
-                    .html;
+                let html = match document {
+                    Some(html) => html,
+                    None => Arc::new(
+                        client
+                            .call::<ochre_wire::method::HtmlDocument>(
+                                ochre_wire::mcp_app::DocumentParams { attachment_id },
+                            )
+                            .await
+                            .map_err(|e| e.message())?
+                            .html,
+                    ),
+                };
                 let capturer = Capturer::open(served).await?;
                 tokio::time::timeout(
                     LOAD_TIMEOUT,
-                    capturer.show(Arc::new(html), theme.dark, &theme.fragment()),
+                    capturer.show(html, theme.dark, &theme.fragment()),
                 )
                 .await
                 .map_err(|_| "the page did not finish loading".to_owned())??;

@@ -5,11 +5,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
+use crate::broadcast::{TextArea, TextInput};
 use ochre_core::{Millis, Project, ProjectId, ThreadActivity, ThreadGroup, ThreadId};
 use ochre_wire::ThreadSummary;
 use ochre_wire::thread_groups::{self, Row, Section};
 use rune::{Color, El, GrowthSpec, Icon, Key, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{ScrollBar as _, Spinner, TextArea, TextInput};
+use rune_kit::{ScrollBar as _, Spinner};
 
 use crate::app::AppState;
 use crate::boring_sidebar::{self, Dot, Listing};
@@ -899,16 +900,16 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         move |_: &AppState, index| key_rows[index].key().into(),
         move |state: &AppState, index| {
             let key = rows[index].key();
-            let mut row = rows[index]
-                .render(
-                    state,
-                    selected.as_ref(),
-                    &expanded,
-                    now,
-                    drop.as_ref(),
-                    &row_look,
-                )
-                .offset(0.0, shifts.get(&key).copied().unwrap_or(0.0));
+            let row = rows[index].render(
+                state,
+                selected.as_ref(),
+                &expanded,
+                now,
+                drop.as_ref(),
+                &row_look,
+            );
+            let mut row =
+                crate::broadcast::hide(row).offset(0.0, shifts.get(&key).copied().unwrap_or(0.0));
             if follow.contains(&key) {
                 row = row.offset_motion(rune::Anim::INSTANT).raise();
             }

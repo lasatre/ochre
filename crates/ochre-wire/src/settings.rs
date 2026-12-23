@@ -147,6 +147,8 @@ pub struct Settings {
     /// T3's `boringSidebarEnabled` (off by default): the sidebar groups active threads into
     /// project folders.
     pub boring_sidebar: bool,
+    /// T3's `broadcastMode` (Labs): hides sensitive details while the screen is shared.
+    pub broadcast_mode: bool,
     /// T3's `threadGroupsEnabled` (Labs, off by default): threads can be put in groups, by the
     /// user and by agents. Off hides groups; threads keep theirs.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -242,6 +244,9 @@ pub struct Settings {
     /// T3's `mcpServers` and `disabledSkills`: what every agent session gets.
     pub mcp_servers: BTreeMap<String, crate::tools::McpServer>,
     pub disabled_skills: Vec<String>,
+    /// MCP servers from the agents' own configs that Ochre's agent sessions skip, by name. The
+    /// configs stay as they are.
+    pub disabled_agent_mcp_servers: Vec<String>,
     /// T3's `projectSettingsOverrides`: per project id, the settings it sets for itself.
     pub project_overrides: BTreeMap<String, ProjectOverrides>,
     /// T3's `sourceControlHosts`: what Settings keeps of each host besides its tokens (those are
@@ -288,6 +293,9 @@ pub struct Settings {
 pub struct PullRequestPagePrefs {
     pub list: crate::pr_page::ListPrefs,
     pub views: Vec<crate::pr_page::SavedView>,
+    /// How a thread's linked pull requests are ordered; recently updated when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_sort: Option<crate::pr_page::LinkedSort>,
 }
 
 /// What the issues page remembers (T3 keeps these in the browser's local storage).
@@ -1369,6 +1377,7 @@ impl Default for Settings {
             notifications_only_when_needed: false,
             hidden_navigation: Vec::new(),
             boring_sidebar: false,
+            broadcast_mode: false,
             thread_groups_enabled: false,
             usage_limits_show_used: false,
             usage_limits_open: Default::default(),
@@ -1409,6 +1418,7 @@ impl Default for Settings {
             source_hosts: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             disabled_skills: Vec::new(),
+            disabled_agent_mcp_servers: Vec::new(),
             usage_retention_days: retention_default(),
             usage_price_overrides: BTreeMap::new(),
             usage_model_aliases: BTreeMap::new(),

@@ -243,6 +243,7 @@ fn json_entry(name: &str, entry: &Value, project: Option<&str>) -> Option<Found>
             // A WebSocket server is not an HTTP one, and there is no transport for it.
             Some("ws") => return None,
             _ => Some(McpTransport::Http {
+                oauth: None,
                 url: address(url, &mut values_to_enter),
                 headers: variables(entry.get("headers"), true, &mut values_to_enter),
             }),
@@ -364,6 +365,7 @@ fn codex_entry(name: &str, entry: &Map<String, Value>) -> Option<Found> {
                 }),
         );
         McpTransport::Http {
+            oauth: None,
             url,
             headers: first_by_name(headers, true),
         }
@@ -486,6 +488,14 @@ fn moved(env: &BTreeMap<String, String>, variable: &str) -> Option<PathBuf> {
         .or_else(|| std::env::var(variable).ok())?;
     let value = value.trim();
     (!value.is_empty()).then(|| crate::paths::expand_home(value))
+}
+
+/// The servers Codex's own config defines, with the environment its session starts with.
+pub(crate) fn codex_names(env: &BTreeMap<String, String>) -> HashSet<String> {
+    let dir = moved(env, "CODEX_HOME").unwrap_or_else(|| crate::paths::expand_home("~/.codex"));
+    std::fs::read_to_string(dir.join("config.toml"))
+        .map(|text| parse_codex(&text).into_iter().map(|f| f.name).collect())
+        .unwrap_or_default()
 }
 
 impl crate::Ochre {
@@ -611,7 +621,7 @@ mod tests {
 
         let api = &found[2];
         assert_eq!(api.sources[0].project.as_deref(), Some("C:/work/app"));
-        let Some(McpTransport::Http { url, headers }) = &api.transport else {
+        let Some(McpTransport::Http { url, headers, .. }) = &api.transport else {
             panic!("{api:?}")
         };
         assert_eq!(url, "https://api.dev/mcp?api_key=&team=a");

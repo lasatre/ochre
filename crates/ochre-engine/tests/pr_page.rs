@@ -208,6 +208,46 @@ async fn detail_activity_diff_and_viewed_marks_are_read() {
 }
 
 #[tokio::test]
+async fn artifacts_come_five_to_a_page_for_the_head_commit() {
+    let mut a = pull(1, "Add feature");
+    let head = a["head"]["sha"].as_str().unwrap_or_default().to_owned();
+    let row = |n: u64, kind: &str, body: &str, sha: &str| {
+        json!({
+            "number": n, "name": format!("report-{n}"), "type": kind, "body": body,
+            "commit_oid": sha, "updated_at": "2026-12-02T00:00:00Z",
+            "updated_by_actor": { "login": "bot" },
+        })
+    };
+    let mut list: Vec<Value> = (1..=5).map(|n| row(n, "generic", "# ok", &head)).collect();
+    list.push(row(6, "embedded_html", "<b>hi</b>", &head));
+    list.push(row(7, "generic", "old", "0000000"));
+    list.push(row(8, "generic", &"x".repeat(70_000), &head));
+    a["artifacts"] = json!(list);
+    let e = env(json!([a])).await;
+    let ask = |page, html| ochre_wire::github_page::ArtifactsParams {
+        target: e.page_ref(1),
+        page,
+        head_sha: (!head.is_empty()).then(|| head.clone()),
+        html,
+    };
+    let first = e.ochre.pr_page_artifacts(ask(1, None)).await.unwrap();
+    assert_eq!((first.items.len(), first.has_next_page), (5, true));
+    assert_eq!(first.items[0].markdown.as_deref(), Some("# ok"));
+    let second = e.ochre.pr_page_artifacts(ask(2, None)).await.unwrap();
+    let numbers: Vec<u64> = second.items.iter().map(|a| a.number).collect();
+    assert_eq!((numbers, second.has_next_page), (vec![6, 8], false));
+    assert!(second.html.is_none() && second.items[0].markdown.is_none());
+    assert!(second.items[1].markdown.is_none(), "too long to show");
+    let version = second.items[0].html_updated_at.clone().unwrap();
+    let html = |at: String| e.ochre.pr_page_artifacts(ask(2, Some((6, at))));
+    assert_eq!(
+        html(version).await.unwrap().html.as_deref(),
+        Some("<b>hi</b>")
+    );
+    assert_eq!(html("2027".into()).await.unwrap().html, None, "it changed");
+}
+
+#[tokio::test]
 async fn a_viewer_without_write_access_is_told_the_approval_does_not_count() {
     let mut mine = pull(2, "My change");
     mine["user"] = json!({ "login": "tester" });

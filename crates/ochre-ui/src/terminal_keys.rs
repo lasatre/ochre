@@ -5,9 +5,10 @@ use ochre_client::TerminalInput;
 use ochre_i18n::t;
 use ochre_wire::terminal_keys::{Key, Modifiers, encode_key};
 use rune::{El, KeyEvent, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Kit, TextInput};
+use rune_kit::Kit;
 
 use crate::app::AppState;
+use crate::broadcast::TextInput;
 use crate::icons;
 use crate::view::glyph;
 

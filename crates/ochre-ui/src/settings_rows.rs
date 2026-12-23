@@ -665,7 +665,7 @@ pub(crate) fn continue_threads_row(state: &AppState, kit: &Kit) -> El {
 
 /// T3's New projects section: where the add-project browser opens and how clones are laid out.
 pub(crate) fn new_projects_section(state: &AppState, kit: &Kit) -> El {
-    use rune_kit::TextInput;
+    use crate::broadcast::TextInput;
     let base = TextInput::new(&state.settings_edits.add_project_base)
         .label(t!("Add project starts in"))
         .placeholder("~/")

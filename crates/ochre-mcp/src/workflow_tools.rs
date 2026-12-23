@@ -14,7 +14,7 @@ pub fn definitions() -> Vec<Value> {
     let text = |d: &str| json!({ "type": "string", "description": d });
     vec![json!({
         "name": "workflow",
-        "description": "Durable workflow runs on this machine. start: `workflow`, `input`, `idempotencyKey` (same key, same run). list: runs, by `status`, `tag` and `subject` (the web address or thread id a run is about). read: one run and its steps. questions: what runs ask a person, by `kind`. hooks: the URL paths that start runs. store: what workflows keep, under keys starting with `key`; store_set a `key` to `value`; store_delete. signal: wake a wait with `value`, addressed by `runId` and `wait`, or by `workflow` and `channel`; answers a question as `{choice, reason?}`. withdraw: end the question `wait` of `runId` unanswered, with an optional `reason`; its run goes on as if the question timed out. resume: run a paused run's failed step again. cancel.",
+        "description": "Durable workflow runs on this machine. start: `workflow`, `input`, `idempotencyKey` (same key, same run). list: runs, newest first, by `status`, `tag` and `subject` (the web address or thread id a run is about); page with `limit` and `before` (the last run's id), and `more` says whether older runs follow. read: one run and its steps. questions: what runs ask a person, by `kind`. hooks: the URL paths that start runs. store: what workflows keep, under keys starting with `key`; store_set a `key` to `value`; store_delete. signal: wake a wait with `value`, addressed by `runId` and `wait`, or by `workflow` and `channel`; answers a question as `{choice, reason?}`. withdraw: end the question `wait` of `runId` unanswered, with an optional `reason`; its run goes on as if the question timed out. resume: run a paused run's failed step again. cancel.",
         "inputSchema": { "type": "object", "properties": {
             "action": { "type": "string", "enum": ["list", "read", "questions", "store", "hooks", "start", "signal", "resume", "cancel", "withdraw", "store_set", "store_delete"] },
             "workflow": text("A workflow name."),
@@ -31,6 +31,8 @@ pub fn definitions() -> Vec<Value> {
             "value": { "description": "A signal's or a store entry's value, as JSON." },
             "signalId": text("Reuse it to retry the same signal. A new signal gets a new id."),
             "reason": text("Why."),
+            "before": text("list: only runs after the run with this id."),
+            "limit": { "type": "integer", "minimum": 1, "maximum": 500 },
         }, "required": ["action"] },
         "annotations": { "title": "Workflow runs", "readOnlyHint": false, "destructiveHint": true },
     })]
@@ -74,6 +76,19 @@ pub async fn call(ochre: &Ochre, args: &Value) -> Result<Value, ToolError> {
             }
             "list" => {
                 let status = args["status"].as_str().map(str::to_owned);
+                let limit = match &args["limit"] {
+                    Value::Null => None,
+                    n => Some(
+                        n.as_u64()
+                            .filter(|n| (1..=500).contains(n))
+                            .and_then(|n| usize::try_from(n).ok())
+                            .ok_or_else(|| {
+                                ToolError("`limit` is a whole number from 1 to 500.".into())
+                            })?,
+                    ),
+                };
+                let before = args["before"].as_str().map(str::to_owned);
+                let paged = limit.is_some() || before.is_some();
                 let runs = engine
                     .list(&RunFilter {
                         workflow: args["workflow"].as_str().map(str::to_owned),
@@ -82,12 +97,13 @@ pub async fn call(ochre: &Ochre, args: &Value) -> Result<Value, ToolError> {
                         subject: args["subject"].as_str().map(str::to_owned),
                         kind: args["kind"].as_str().map(str::to_owned),
                         include_skipped: status.as_deref() == Some("skipped"),
+                        before,
                         ..Default::default()
                     })
                     .map_err(ToolError)?;
                 // A skipped run is listed unless another run invoked nothing: only with `skipped`,
                 // or when a parent run invoked it.
-                let runs: Vec<_> = runs
+                let mut runs: Vec<_> = runs
                     .into_iter()
                     .filter(|r| {
                         r.status != "skipped"
@@ -95,7 +111,13 @@ pub async fn call(ochre: &Ochre, args: &Value) -> Result<Value, ToolError> {
                             || status.as_deref() == Some("skipped")
                     })
                     .collect();
-                json!({ "runs": runs })
+                if !paged {
+                    return Ok(json!({ "runs": runs }));
+                }
+                let limit = limit.unwrap_or(500);
+                let more = runs.len() > limit;
+                runs.truncate(limit);
+                json!({ "runs": runs, "more": more })
             }
             "read" => {
                 let id = args["runId"]

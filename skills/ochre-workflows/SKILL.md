@@ -219,7 +219,7 @@ workflow(
 | ----------------------------------------------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `invoke(name, workflow, payload, { key? })`                       | Body             | Starts a child run and waits for it (including while it is paused). Listed and resumed independently; cancelling the parent cancels the child. Pass the definition `workflow(…)` returned, not its name. `key` names the child run; one already started under that key by something else is refused.                              |
 | `start(workflow, payload, { key, subject? })`                     | `step` / `onEnd` | Fire-and-forget. Returns `{ runId }`. Same `key` returns the same run. Use for fan-out. `subject` is what a new run is about, as `subject(…)` takes it.                                                                                                                                                                           |
-| `runs({ workflow?, status?, keyPrefix?, kind?, tag?, subject? })` | `step` / `onEnd` | Lists up to 500 matching runs (skipped runs included), newest first: `{ id, workflow, key, title, status, detail, tags, subject, startedAt, endedAt }`. `workflow` is a definition or its name; `tag` is one of the run's `tags`; `subject` takes what `subject(…)` does; `kind` matches runs with an open question of that kind. |
+| `runs({ workflow?, status?, keyPrefix?, kind?, tag?, subject?, before?, limit? })` | `step` / `onEnd` | Lists matching runs (skipped runs included), newest first, `limit` (1 to 500, default 500) at most; pass the last run's `id` as `before` for the next page, and a shorter page is the last: `{ id, workflow, key, title, status, detail, tags, subject, startedAt, endedAt }`. `workflow` is a definition or its name; `tag` is one of the run's `tags`; `subject` takes what `subject(…)` does; `kind` matches runs with an open question of that kind. |
 | `cancel(runId, reason)`                                           | `step` / `onEnd` | Cancels another run (stops agents, withdraws questions, cancels invoked children, runs `onEnd`). Cannot cancel self—use `stop`.                                                                                                                                                                                                   |
 
 To find the runs about an issue or pull request, give them a `subject` and use `runs({ subject: issue })`. When matching on keys instead, end them with a separator (e.g. `issue/412/`), so `runs({ workflow: fix, keyPrefix: "issue/412/" })` does not match `issue/4120`.
@@ -379,7 +379,7 @@ If an edited file fails to load, its last good version keeps running and Ochre's
 
 ```sh
 ochre workflow start <name> --input '<json>' --key <key>
-ochre workflow list [--status paused] [--tag <tag>] [--subject <url or id>]
+ochre workflow list [--status paused] [--tag <tag>] [--subject <url or id>] [--limit <n>] [--before <run>]
 ochre workflow show <run> [--json]
 ochre workflow resume <run>
 ochre workflow cancel <run> [--reason '<why>']

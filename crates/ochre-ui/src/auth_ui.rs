@@ -382,7 +382,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                             .gap(8.0)
                             .center_y()
                             .child(
-                                rune_kit::TextInput::new(&state.auth_code_edit)
+                                crate::broadcast::TextInput::new(&state.auth_code_edit)
                                     .label(message.clone())
                                     .placeholder(message.clone())
                                     .width(Some(280.0))

@@ -2,10 +2,11 @@
 //! compatible or Anthropic endpoint with its own key, added, edited, listed by model and
 //! removed. The text generation model picker offers the models of the ones that are on.
 
+use crate::broadcast::TextInput;
 use ochre_i18n::{jsx, t};
 use ochre_wire::text_generators::{GeneratorKind, SERVICES, TextGenerator};
 use rune::{El, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Switch};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

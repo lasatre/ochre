@@ -106,6 +106,11 @@ impl AppState {
             (false, _) if project.is_empty() => thread,
             (false, _) => format!("{project} / {thread}"),
         };
+        // A share shows the taskbar and the title bar too.
+        let title = match self.settings.broadcast_mode {
+            true => crate::broadcast::APP.to_owned(),
+            false => title,
+        };
         if self.extra.a11y.title != title {
             tx.set_title(title.clone());
             self.extra.a11y.title = title;

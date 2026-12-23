@@ -279,7 +279,7 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "mcp_server_update",
-            "Add, replace or remove (`server: null`) an MCP server Ochre gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`). Values are saved as written, so a secret is `${ENV_VAR}`, `{ secret_ref, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `project_id`, that project only; there `{ enabled }` alone switches the server the settings define. Agents get the change when their next session starts.",
+            "Add, replace or remove (`server: null`) an MCP server Ochre gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered with a server that needs one, such as Google's). Values are saved as written, so a secret is `${ENV_VAR}`, `{ secret_ref, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `project_id`, that project only; there `{ enabled }` alone switches the server the settings define. Agents get the change when their next session starts.",
             false,
             json!({
                 "project_id": { "type": "string" },
@@ -1205,7 +1205,12 @@ fn mcp_server_schema() -> Value {
             "args": { "type": "array", "items": { "type": "string" } },
             "env": { "type": "object", "additionalProperties": value },
             "url": { "type": "string" },
-            "headers": { "type": "object", "additionalProperties": value }
+            "headers": { "type": "object", "additionalProperties": value },
+            "oauth": {
+                "type": "object",
+                "properties": { "client_id": { "type": "string" }, "client_secret": value },
+                "required": ["client_id"]
+            }
         }
     })
 }
@@ -1936,7 +1941,7 @@ pub async fn call_as(
         // A `secret_ref` is spent for this thread's project and saved as a secret.
         "mcp_server_update" => {
             let mut server = args.get("server").cloned().unwrap_or(Value::Null);
-            for field in ["env", "headers"] {
+            for field in ["env", "headers", "oauth"] {
                 let Some(vars) = server.get_mut(field).and_then(Value::as_object_mut) else {
                     continue;
                 };

@@ -2,11 +2,12 @@
 //! and its reasoning level, and a popover with a provider rail, a searchable model list, a
 //! Reasoning column, and a footer for speed, Ultracode and permissions.
 
+use crate::broadcast::{TextArea, TextInput};
 use ochre_core::{PermissionMode, ProviderKind};
 use ochre_i18n::{jsx, t};
 use ochre_wire::models::{ModelInfo, ModelOption, UpdateRequired};
 use rune::{Color, El, Icon, Key, Tx, col, el, row, text};
-use rune_kit::{Kit, Placement, TextArea, TextInput, popover};
+use rune_kit::{Kit, Placement, popover};
 
 use crate::app::AppState;
 use crate::composer::{Pane, act, owned, owned_key};
@@ -461,7 +462,8 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .key("model-picker")
         .role("dialog")
         .label(t!("Model picker"))
-        .w(crate::layout::fit(540.0))
+        .w(crate::layout::fit(552.0))
+        .min_h(0.0)
         .on_key(owned_key(|state: &mut AppState, event| {
             if matches!(event.key, Key::Escape) {
                 state.close_picker();
@@ -477,7 +479,7 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             let models = row()
                 .w_full()
                 .h((room * 0.5).clamp(90.0, 300.0))
-                .child(rail(state, kit).scroll(rune::ScrollSpec::default()))
+                .child(rail(state, kit))
                 .child(model_column(state, kit));
             let levels = reasoning_column(state, kit).map(|column| {
                 column
@@ -491,7 +493,10 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             vec![
                 row()
                     .w_full()
-                    .h(300.0)
+                    // T3's `h-86.5`; a short window shrinks it and keeps the footer.
+                    .h(346.0)
+                    .shrink()
+                    .min_h(0.0)
                     .child(rail(state, kit))
                     .child(model_column(state, kit))
                     .children(reasoning_column(state, kit)),
@@ -520,38 +525,24 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
 /// cannot (a turn is running, a side chat, a provider's subagent) the others are disabled.
 fn rail(state: &AppState, kit: &Kit) -> El {
     let tab = state.picker_tab();
-    let mut rail = col()
-        .w(44.0)
-        .h_full()
-        .pt(8.0)
-        .gap(4.0)
-        .items_center()
-        .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted);
+    let mut rail = col().w_full().padding(4.0).gap(4.0);
     let favorites = state.cs().picker.favorites;
-    rail = rail.child(
-        row()
-            .key("picker-tab-favorites")
-            .role("tab")
-            .label(t!("Favorites"))
-            .help(t!("Favorites"))
-            .size(44.0, 34.0)
+    rail = rail
+        .child(
+            rail_button(
+                kit,
+                "picker-tab-favorites".into(),
+                t!("Favorites"),
+                favorites,
+                rune::icon(&icons::STAR, 20.0).color(kit.c.icon_muted),
+            )
             .focusable(true)
             .hover(kit.c.hover)
             .on_press(owned(|state: &mut AppState| {
                 state.cs_mut().picker.favorites = true
-            }))
-            .child(el().w(2.0).h(18.0).radius(1.0).fill(if favorites {
-                kit.c.border_focus
-            } else {
-                Color::TRANSPARENT
-            }))
-            .child(
-                el().grow(1.0)
-                    .h_full()
-                    .center()
-                    .child(rune::icon(&icons::STAR, 18.0).color(kit.c.icon_muted)),
-            ),
-    );
+            })),
+        )
+        .child(el().w_full().h(1.0).fill(kit.c.border_muted));
     for kind in ProviderKind::SUPPORTED {
         let (icon, tint) = provider_icon(kind);
         let selected = kind == tab && !favorites;
@@ -564,29 +555,19 @@ fn rail(state: &AppState, kit: &Kit) -> El {
         } else {
             crate::provider_switch::tab_tooltip(kind.label())
         };
-        let mut button = row()
-            .key(format!("picker-tab-{kind:?}"))
-            .role("tab")
-            .label(label.clone())
-            .help(label)
-            .size(44.0, 34.0)
-            .child(el().w(2.0).h(18.0).radius(1.0).fill(if selected {
-                kit.c.border_focus
-            } else {
-                Color::TRANSPARENT
-            }))
-            .child(
-                el().grow(1.0)
-                    .h_full()
-                    .center()
-                    .child(rune::icon(icon, 18.0).color(tint)),
-            );
+        let mut button = rail_button(
+            kit,
+            format!("picker-tab-{kind:?}"),
+            label,
+            selected,
+            rune::icon(icon, 20.0).color(tint),
+        );
         if usable {
             button = button.focusable(true).hover(kit.c.hover).on_press(owned(
                 move |state: &mut AppState| state.show_picker_tab(kind, None),
             ));
         } else {
-            button = button.opacity(0.4);
+            button = button.opacity(0.5);
         }
         rail = rail.child(button);
     }
@@ -609,23 +590,13 @@ fn rail(state: &AppState, kit: &Kit) -> El {
             crate::provider_switch::tab_tooltip(&agent.label)
         };
         let id = agent.id.clone();
-        let mut button = row()
-            .key(format!("picker-tab-acp-{}", agent.id))
-            .role("tab")
-            .label(label.clone())
-            .help(label)
-            .size(44.0, 34.0)
-            .child(el().w(2.0).h(18.0).radius(1.0).fill(if selected {
-                kit.c.border_focus
-            } else {
-                Color::TRANSPARENT
-            }))
-            .child(
-                el().grow(1.0)
-                    .h_full()
-                    .center()
-                    .child(monogram(&agent.label, kit)),
-            );
+        let mut button = rail_button(
+            kit,
+            format!("picker-tab-acp-{}", agent.id),
+            label,
+            selected,
+            monogram(&agent.label, kit),
+        );
         if usable {
             button = button.focusable(true).hover(kit.c.hover).on_press(owned(
                 move |state: &mut AppState| {
@@ -633,11 +604,64 @@ fn rail(state: &AppState, kit: &Kit) -> El {
                 },
             ));
         } else {
-            button = button.opacity(0.4);
+            button = button.opacity(0.5);
         }
         rail = rail.child(button);
     }
-    rail
+    col()
+        .w(44.0)
+        .h_full()
+        .fill(kit.c.text_base.alpha(0.02))
+        .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted)
+        .child(
+            col()
+                .key("picker-rail")
+                .role("tablist")
+                .label(t!("Providers"))
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec::default())
+                .child(rail),
+        )
+        .child(
+            col().w_full().px(4.0).pb(4.0).child(
+                rail_button(
+                    kit,
+                    "picker-add-provider".into(),
+                    t!("Add provider"),
+                    false,
+                    rune::icon(&icons::PLUS, 20.0).color(kit.c.icon_muted),
+                )
+                .role("button")
+                .focusable(true)
+                .hover(kit.c.hover)
+                .on_press(owned(|state: &mut AppState| {
+                    state.close_picker();
+                    state.open_acp_add();
+                })),
+            ),
+        )
+}
+
+/// One square of the rail; the chosen one has T3's bar at its right edge.
+fn rail_button(kit: &Kit, key: String, label: String, selected: bool, mark: El) -> El {
+    el().key(key)
+        .role("tab")
+        .label(label.clone())
+        .help(label)
+        .size(35.0, 35.0)
+        .center()
+        .radius(kit.radius.md)
+        .child(mark)
+        .children(selected.then(|| {
+            el().absolute(32.0, 7.5)
+                .w(3.0)
+                .h(20.0)
+                .radius(1.5)
+                .fill(kit.c.border_focus)
+        }))
 }
 
 /// An added ACP agent's mark: its name's first letter.
@@ -1121,7 +1145,7 @@ fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
         return None;
     }
     let mut column = col()
-        .w(176.0)
+        .w(192.0)
         .h_full()
         .px(6.0)
         .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted);

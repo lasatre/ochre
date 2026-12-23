@@ -486,7 +486,7 @@ pub(crate) fn editor_view(
             );
         }
     }
-    let highlights = rune_kit::syntax::highlight(crate::files::language(path), &edit.text);
+    let highlights = crate::broadcast::highlight(crate::files::language(path), &edit.text);
     let spans = rune_kit::syntax::SyntaxTheme::from_kit(kit).spans(&highlights, 0);
     let (edit_path, change_path, key_path, submit_path, image_path) = (
         path.to_owned(),

@@ -462,6 +462,7 @@ async fn two_launches_of_a_thread_start_claude_code_the_same() {
     let mut settings = e.ochre.settings();
     for name in ["zebra", "docs", "alpha"] {
         let transport = McpTransport::Http {
+            oauth: None,
             url: format!("https://{name}.example.com/mcp"),
             headers: vec![],
         };

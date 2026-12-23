@@ -15,7 +15,7 @@ use crate::js::{self, DefMeta, DriveInput, Host};
 use crate::platform::{AgentStart, AgentStatus, Platform, StartError};
 use crate::schedule;
 pub use ochre_wire::workflows::{
-    DefinitionFile, DefinitionInfo, Question, RunFilter, RunView, StepView,
+    DefinitionFile, DefinitionInfo, Progress, Question, RunFilter, RunView, StepView,
 };
 
 /// T3's `Workflows.off` message, with Ochre's names.
@@ -451,6 +451,15 @@ impl Engine {
 
     pub fn questions(&self, kind: Option<&str>) -> Result<Vec<Question>, String> {
         self.core.questions(kind)
+    }
+
+    /// How far each run that has started a step is, by run.
+    pub fn progress(&self) -> Result<std::collections::BTreeMap<String, Progress>, String> {
+        let rows = self.core.db.progress().map_err(s)?;
+        Ok(rows
+            .into_iter()
+            .map(|(run, done, step, since)| (run, Progress { done, step, since }))
+            .collect())
     }
 
     /// Answers an open question (or sends a value to a `wait`).
@@ -2504,6 +2513,13 @@ impl Core {
 
     fn list_runs(&self, f: &RunFilter) -> Result<Vec<Run>, String> {
         let mut runs = self.db.all_runs().map_err(s)?;
+        if let Some(before) = &f.before {
+            let at = runs
+                .iter()
+                .position(|r| &r.id == before)
+                .ok_or_else(|| format!("No run {before} to list after."))?;
+            runs.drain(..=at);
+        }
         runs.retain(|r| {
             f.workflow.as_ref().is_none_or(|w| &r.workflow == w)
                 && f.status.as_ref().is_none_or(|st| &r.status == st)
@@ -3019,7 +3035,13 @@ impl Host for DriveHost {
                     subject: arg["subject"]["key"].as_str().map(str::to_owned),
                     include_skipped: true,
                     top_level_only: false,
-                    limit: Some(500),
+                    before: arg["before"].as_str().map(str::to_owned),
+                    limit: Some(
+                        arg["limit"]
+                            .as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .unwrap_or(500),
+                    ),
                 };
                 Ok(Value::Array(
                     core.list_runs(&filter)?.iter().map(run_summary).collect(),

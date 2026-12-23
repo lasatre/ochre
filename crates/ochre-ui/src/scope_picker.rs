@@ -2,10 +2,11 @@
 //! click picks one, Shift+click or Shift+Enter toggles), "All projects" clears it, and a search
 //! field narrows the list.
 
+use crate::broadcast::TextInput;
 use ochre_core::{Project, ProjectId};
 use ochre_i18n::t;
 use rune::{Color, El, Key, KeyEvent, PopupItem, PopupMenu, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Kit, Placement, TextInput, popover};
+use rune_kit::{Kit, Placement, popover};
 
 use crate::app::AppState;
 use crate::icons;

@@ -4,11 +4,12 @@
 use ochre_i18n::{jsx, t};
 use std::collections::BTreeMap;
 
+use crate::broadcast::TextInput;
 use ochre_wire::acp_registry::DistKind;
 use ochre_wire::acp_registry::SearchResult;
 use ochre_wire::settings::{AcpAgent, AcpSource};
 use rune::{El, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Switch};
 
 use crate::app::AppState;
 use crate::layout::tap;
@@ -190,7 +191,7 @@ pub(crate) fn agents_section(state: &AppState, kit: &Kit) -> El {
                 Some(&t!(
                     "API keys, base URLs, and other per-instance CLI settings. One KEY=VALUE per line."
                 )),
-                rune_kit::TextArea::new(env)
+                crate::broadcast::TextArea::new(env)
                     .label(t!("Environment"))
                     .placeholder("KEY=value")
                     .width(Some(280.0))

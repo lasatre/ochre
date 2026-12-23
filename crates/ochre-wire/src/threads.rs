@@ -426,6 +426,17 @@ pub struct Flag {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoleWorktree {
     pub path: Option<String>,
+    /// Work that exists only in what would go with it, for the question to name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsaved: Vec<UnsavedWork>,
+}
+
+/// A folder with work that is saved nowhere else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsavedWork {
+    pub path: String,
+    /// Follows the folder's name: "has uncommitted changes (2 files)".
+    pub reason: String,
 }
 
 /// `new_thread_model`'s arguments: the project the draft is for (none: the global settings).

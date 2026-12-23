@@ -246,6 +246,23 @@ pub fn remove_for_cleanup(repo: &Path, path: &Path, clean: bool) -> Result<(), S
     crate::removal::remove_linked_worktree(repo, path, clean)
 }
 
+/// Commits that go with a worktree because no branch, tag or remote has them: made on a detached
+/// HEAD. Those of a branch stay with the branch.
+pub fn unreachable_commits_reason(cwd: &Path) -> Option<String> {
+    if succeeds(cwd, &["symbolic-ref", "-q", "HEAD"]) {
+        return None;
+    }
+    let args = ["rev-list", "--count", "HEAD", "--not", "--branches"];
+    let count = run_ok(cwd, &[&args[..], &["--remotes", "--tags"]].concat())
+        .and_then(|n| n.trim().parse::<usize>().ok());
+    match count {
+        Some(0) => None,
+        Some(1) => Some("has 1 commit on no branch".into()),
+        Some(n) => Some(format!("has {n} commits on no branch")),
+        None => Some("worktree could not be fully inspected".into()),
+    }
+}
+
 /// Deletes a folder that is no worktree whole, or leaves it as it was when a program has
 /// something in it open. Links go, not what they lead to.
 pub fn remove_folder(path: &Path) -> std::io::Result<()> {

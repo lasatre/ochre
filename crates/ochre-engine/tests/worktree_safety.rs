@@ -208,7 +208,10 @@ async fn a_worktree_someone_still_uses_is_not_deleted() {
     e.ochre.delete_thread(&first).await.unwrap();
     for at in [w.clone(), inside] {
         let joined = e.joins("Joined", at).await;
-        let refused = e.ochre.remove_worktree(&e.project, w.path.clone()).await;
+        let refused = e
+            .ochre
+            .remove_worktree(&e.project, w.path.clone(), vec![])
+            .await;
         assert_eq!(
             refused.unwrap_err(),
             "The worktree is still used by a thread."
@@ -224,11 +227,14 @@ async fn a_worktree_someone_still_uses_is_not_deleted() {
     let (keeper, same) = (e.joins("Keeper", w.clone()).await, e.ochre.clone());
     assert_eq!(same.sole_worktree(&keeper), None, "a project lives in it");
     same.delete_thread(&keeper).await.unwrap();
-    let refused = e.ochre.remove_worktree(&e.project, w.path.clone()).await;
+    let refused = e
+        .ochre
+        .remove_worktree(&e.project, w.path.clone(), vec![])
+        .await;
     assert!(refused.unwrap_err().contains("still used by the project"));
     e.ochre.delete_project(&project).await.unwrap();
     e.ochre
-        .remove_worktree(&e.project, w.path.clone())
+        .remove_worktree(&e.project, w.path.clone(), vec![])
         .await
         .unwrap();
     assert!(!path.exists());
