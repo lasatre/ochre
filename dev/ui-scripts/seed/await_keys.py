@@ -37,9 +37,10 @@ keys = [k for k, shown in KEYS.items() if f'"key": "{shown}"' in tree]
 keys += [k for k in ("branch-trigger", "details-branch") if f'"key": "{k}"' in tree]
 data = json.load(open(script, encoding="utf-8"))
 events = data["events"]
-# A tap on a branch button waits for it too.
+# A tap on a branch button or on a listed pull request waits for it too.
 for e in events:
-    if e.get("type") == "tap" and e.get("key") in ("branch-trigger", "details-branch"):
+    key = e.get("key") or ""
+    if e.get("type") == "tap" and key.startswith(("branch-trigger", "details-branch", "pr-row-")):
         e.setdefault("wait_s", 30)
 at = None
 for i, e in enumerate(events):
