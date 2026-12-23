@@ -10,6 +10,7 @@ pub mod antigravity_outcome;
 pub mod attachments;
 pub mod claude;
 pub mod claude_chrome;
+mod claude_exit;
 mod claude_live;
 pub mod claude_shim;
 pub mod codex;

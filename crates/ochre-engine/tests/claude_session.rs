@@ -497,6 +497,43 @@ async fn remove(folder: &std::path::Path) {
     }
 }
 
+/// T3 #62600: the old process may still be writing the conversation the new one resumes.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_new_process_waits_until_the_old_one_of_its_conversation_is_gone() {
+    let e = env().await;
+    let both = e.dirs.0.path().join("both.jsonl");
+    let log = e.log_args();
+    e.claude(|c| {
+        let value = both.to_string_lossy().into_owned();
+        c.env.insert("OCHRE_FAKE_CLAUDE_WRITERS".into(), value);
+        c.env
+            .insert("OCHRE_FAKE_CLAUDE_LINGER".into(), "3000".into());
+    });
+    let thread = e.launch("hello").await;
+    let server = serde_json::json!({ "url": "https://docs.example/mcp" });
+    e.ochre
+        .mcp_server_update(None, "docs", Some(&server))
+        .unwrap();
+    // The session closes its process for this message, and is let go while that one lingers.
+    e.ochre.send(&thread, "again").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    e.ochre.disconnect_session(&thread).await.unwrap();
+    e.idle(&thread).await;
+    let started = std::time::Instant::now();
+    e.send(&thread, "after").await;
+    assert_eq!(e.last_text(&thread), "echo: after [resume-at=none]");
+    assert!(logged(&log).len() >= 2);
+    let overlaps = std::fs::read_to_string(&both).unwrap_or_default();
+    assert_eq!(overlaps, "", "after {:?}", started.elapsed());
+    // Nobody waits for a process that is gone.
+    let started = std::time::Instant::now();
+    e.ochre.disconnect_session(&thread).await.unwrap();
+    e.send(&thread, "once more").await;
+    assert!(started.elapsed() < Duration::from_secs(8));
+    assert_eq!(std::fs::read_to_string(&both).unwrap_or_default(), "");
+}
+
 /// The agent dies with an unread steer while messages wait, and their folder goes: the waiting
 /// messages go out once each, in order, and neither the steer nor the turn that died does.
 #[tokio::test]

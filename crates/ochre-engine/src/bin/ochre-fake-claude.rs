@@ -33,6 +33,9 @@
 //! - `OCHRE_FAKE_CLAUDE_REFUSE=<subtype>`: refuses that request; `OCHRE_FAKE_CLAUDE_CONTROL_DELAY=<ms>`
 //!   answers those three late.
 //! - `OCHRE_FAKE_CLAUDE_ONESHOTS=<file>`: appends the arguments and folder of every one-shot.
+//! - `OCHRE_FAKE_CLAUDE_LINGER=<ms>`: goes on that long after its input ended, as one that saves its
+//!   conversation does. `OCHRE_FAKE_CLAUDE_WRITERS=<file>`: appends the id of a conversation each time
+//!   a process starts on it while another still runs on it (Windows only).
 //! - `OCHRE_FAKE_CLAUDE_LOST=result|stderr`: `--resume` finds no conversation, and says so there.
 //! - `OCHRE_FAKE_CLAUDE_LIMIT_UNTIL=<epoch s>`: every turn is refused by a usage limit with that reset.
 //! - `mcp-script:<file>`: runs the tool calls of a JSON list (`{name, arguments}` or
@@ -147,6 +150,21 @@ fn log_line(variable: &str, line: &Value) {
     {
         let _ = log.write_all(format!("{line}\n").as_bytes());
     }
+}
+
+/// Holds a file of the conversation for as long as this process lives, and logs when another
+/// process has it.
+fn write_alone(session: &str) -> Option<std::fs::File> {
+    let log = std::path::PathBuf::from(std::env::var_os("OCHRE_FAKE_CLAUDE_WRITERS")?);
+    let mut open = std::fs::OpenOptions::new();
+    open.create(true).append(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut open, 0);
+    let held = open.open(log.with_file_name(format!("{session}.held")));
+    if held.is_err() {
+        log_line("OCHRE_FAKE_CLAUDE_WRITERS", &json!(session));
+    }
+    held.ok()
 }
 
 /// The requests that change a running session. The shapes are the Claude Agent SDK's.
@@ -1098,6 +1116,7 @@ fn main() {
     } else {
         arg("--resume").unwrap_or_else(uuid)
     };
+    let _writing = write_alone(&session);
     let mut fake = Fake {
         session,
         lines: Input::spawn(),
@@ -1161,5 +1180,8 @@ fn main() {
             Some("control_request") => emit(&control_response(&v["request_id"], &v["request"])),
             _ => {}
         }
+    }
+    if let Ok(ms) = std::env::var("OCHRE_FAKE_CLAUDE_LINGER") {
+        std::thread::sleep(std::time::Duration::from_millis(ms.parse().unwrap_or(0)));
     }
 }

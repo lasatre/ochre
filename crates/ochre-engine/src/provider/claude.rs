@@ -1951,7 +1951,15 @@ async fn close(p: Proc) {
         while let Ok(Some(_)) = lines.next_line().await {}
         let _ = child.wait().await;
     };
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), ended).await;
+    let limit = std::time::Duration::from_secs(5);
+    if tokio::time::timeout(limit, ended).await.is_err() {
+        end(&mut child).await;
+    }
+}
+
+/// Kills a process and waits until it is gone.
+async fn end(child: &mut Child) {
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.kill()).await;
 }
 
 /// Ends a process that no longer reads its input. Its output then ends too, which fails the
@@ -2084,6 +2092,7 @@ async fn run(
     tr.adopt_model = running_model(&config).is_none();
     let mut live = Live::default();
     let mut proc: Option<Proc> = None;
+    let mut writing = super::claude_exit::Writing::new(&config);
     let mut controls: Controls = HashMap::new();
     let mut wanted_tools: Option<crate::tools::AgentTools> = None;
     // The app notes the agent has seen, and the ones this turn sent (seen once it completes).
@@ -2201,6 +2210,7 @@ async fn run(
                 }
             }
             if proc.is_none() {
+                writing.last_one_gone().await;
                 match start(&config) {
                     Ok(p) => proc = Some(p),
                     Err(e) => {
@@ -2453,6 +2463,7 @@ async fn run(
                                 config.resume = Some(id.clone());
                                 config.resume_at = None;
                                 config.fork = false;
+                                writing.conversation(&thread_id, &id);
                                 send(SessionOutput::SessionId(id));
                             }
                             Action::Out(SessionOutput::ModelChanged { from, to }) => {
@@ -2567,6 +2578,10 @@ async fn run(
     }
     let message = "The session stopped.".to_owned();
     fail_all(&mut queue, &mut tr, message);
+    if let Some(mut p) = proc.take() {
+        end(&mut p.child).await;
+    }
+    writing.last_one_gone().await;
 }
 
 #[cfg(test)]
