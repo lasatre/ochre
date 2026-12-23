@@ -327,10 +327,18 @@ impl Ochre {
         Ok(view)
     }
 
-    /// A task stopped on purpose hands nothing back.
-    pub(crate) async fn mark_task_cancelled(&self, child: &ThreadId) {
+    /// Runs `stop` on a task that is stopped on purpose: it hands nothing back, neither what it
+    /// had ready nor what a message of its queue leaves in the moment between.
+    pub(crate) async fn stop_quietly(
+        &self,
+        child: &ThreadId,
+        stop: Command,
+    ) -> Result<(), OchreError> {
         let _held = delivery().lock().await;
         self.set_delivery(child, false, true).await;
+        self.dispatch(stop).await?;
+        self.set_delivery(child, false, true).await;
+        Ok(())
     }
 
     pub(crate) async fn set_delivery(&self, child: &ThreadId, wake: bool, delivered: bool) {
@@ -523,6 +531,11 @@ impl Ochre {
     /// Hands a settled task's result to its parent as a message (T3's completion wake), once.
     async fn deliver(&self, child: &ThreadId) {
         let _held = delivery().lock().await;
+        self.deliver_held(child).await;
+    }
+
+    /// [`Self::deliver`] for one that holds the delivery lock.
+    async fn deliver_held(&self, child: &ThreadId) {
         let Some((d, title, settled)) = self.read(|s| {
             let t = s.threads.get(child)?;
             Some((
@@ -577,6 +590,7 @@ impl Ochre {
     /// A turn of a task ended: its result goes to the parent. A follow-up that had waited in a
     /// held queue when the last result went out owes one of its own.
     async fn on_task_turn_ended(&self, child: &ThreadId, turn: &TurnId) {
+        let _held = delivery().lock().await;
         let owes = self.read(|s| {
             s.threads.get(child).is_some_and(|t| {
                 t.delegated_from.as_ref().is_some_and(|d| d.delivered)
@@ -591,7 +605,7 @@ impl Ochre {
                 })
                 .await;
         }
-        self.deliver(child).await;
+        self.deliver_held(child).await;
     }
 
     /// The task whose latest result `turn` was to carry, when the parent's agent never started
@@ -607,7 +621,9 @@ impl Ochre {
             return None;
         }
         let task = s.threads.values().find(|t| {
-            t.delegated_from.as_ref().is_some_and(|d| d.delivered)
+            t.delegated_from
+                .as_ref()
+                .is_some_and(|d| d.delivered && d.wake)
                 && t.track.task.wakes.last() == Some(&turn.id)
         })?;
         let delay = WAKE_RETRY_MS.get(task.track.task.wakes.len() - 1)?;

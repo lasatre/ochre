@@ -1198,3 +1198,73 @@ async fn a_restart_carries_the_steer_codex_never_read_and_a_stop_drops_it() {
     assert!(e.last_text(&thread).starts_with("echo: after the stop"));
     assert_eq!(asked(&e, "never mind"), 0);
 }
+
+/// T3's fallback: without a Claude Code that can write, Codex does, on its small model.
+#[tokio::test]
+async fn codex_writes_the_titles_when_claude_code_cannot() {
+    for signed_out in [true, false] {
+        let e = env().await;
+        let mut settings = e.ochre.settings();
+        let mut claude = settings.provider(ProviderKind::ClaudeCode);
+        if signed_out {
+            claude
+                .env
+                .insert("OCHRE_FAKE_CLAUDE_AUTH".into(), "out".into());
+        } else {
+            claude.binary = Some("ochre-no-such-claude".into());
+        }
+        settings.providers.insert(ProviderKind::ClaudeCode, claude);
+        e.ochre.update_settings(settings).unwrap();
+        let (thread, _) = e.launch("hello").await;
+        let title = || e.ochre.read(|s| s.threads[&thread].title.clone());
+        let deadline = std::time::Instant::now() + WAIT;
+        while title() != "fake title" {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "signed out: {signed_out}, titled {}",
+                title()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let log = std::fs::read_to_string(e.scratch.path().join("log.jsonl")).unwrap();
+        assert!(log.contains("gpt-6-luna"), "{log}");
+    }
+}
+
+/// What leads a Codex conversation is the same for every process of a thread, so OpenAI's prompt
+/// cache holds across them.
+#[tokio::test]
+async fn two_processes_of_a_thread_open_it_the_same() {
+    let e = env().await;
+    e.ochre.set_mcp_port(4321);
+    let (thread, _) = e.launch("hello").await;
+    for text in ["again", "and again"] {
+        e.ochre.disconnect_session(&thread).await.unwrap();
+        e.ochre.rename_thread(&thread, text).await.unwrap();
+        e.send(&thread, text).await;
+    }
+    let opened: Vec<serde_json::Value> = e
+        .sent()
+        .into_iter()
+        .filter(|(method, _)| method == "thread/resume")
+        .map(|(_, mut params)| {
+            let text = params.to_string();
+            // Only the token is the session's own.
+            if let Some(at) = text.find("Bearer ") {
+                let token = text[at..].split('"').next().unwrap().to_owned();
+                params = serde_json::from_str(&text.replace(&token, "Bearer x")).unwrap();
+            }
+            params
+        })
+        .collect();
+    assert_eq!(opened.len(), 2);
+    assert_eq!(opened[0].to_string(), opened[1].to_string());
+    let told: Vec<String> = e
+        .sent()
+        .into_iter()
+        .filter(|(method, _)| method == "turn/start")
+        .map(|(_, params)| params["additionalContext"].to_string())
+        .collect();
+    assert_eq!(told.len(), 3);
+    assert!(told.iter().all(|t| t == &told[0] && t.contains("## Ochre")));
+}

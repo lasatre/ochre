@@ -10,6 +10,7 @@ pub mod antigravity_outcome;
 pub mod attachments;
 pub mod claude;
 pub mod claude_chrome;
+mod claude_live;
 pub mod claude_shim;
 pub mod codex;
 pub mod codex_wire;
@@ -68,6 +69,40 @@ pub struct SessionConfig {
     pub prompt_suggestions: bool,
     /// The goal the thread was pursuing when this session starts (T3's `/goal`).
     pub goal: Option<ochre_core::ProviderGoal>,
+}
+
+/// The settings of a thread that a session can take over while it lives.
+#[derive(Clone, Debug)]
+pub struct SessionSettings {
+    pub model: Option<String>,
+    pub model_options: std::collections::BTreeMap<String, String>,
+    pub manifest: std::sync::Arc<crate::model_manifest::Manifest>,
+    pub permission_mode: PermissionMode,
+}
+
+impl SessionSettings {
+    pub fn of(config: &SessionConfig) -> Self {
+        Self {
+            model: config.model.clone(),
+            model_options: config.model_options.clone(),
+            manifest: config.manifest.clone(),
+            permission_mode: config.permission_mode,
+        }
+    }
+
+    fn adopt(self, config: &mut SessionConfig) {
+        config.model = self.model;
+        config.model_options = self.model_options;
+        config.manifest = self.manifest;
+        config.permission_mode = self.permission_mode;
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.model == other.model
+            && self.model_options == other.model_options
+            && self.permission_mode == other.permission_mode
+            && std::sync::Arc::ptr_eq(&self.manifest, &other.manifest)
+    }
 }
 
 /// The notes MCP apps left for the agent (`ui/update-model-context`), read by the session each
@@ -154,6 +189,12 @@ pub enum SessionInput {
     /// The MCP servers and disabled skills as the settings have them now, sent ahead of a turn
     /// (Claude Code, which reads them only when it starts).
     Tools(Box<crate::tools::AgentTools>),
+    /// What the thread is to run with now, sent ahead of a turn and when it changed (Claude Code,
+    /// which can change without a new process). `reply`, only between turns: `Ok` once it holds.
+    Settings {
+        settings: Box<SessionSettings>,
+        reply: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+    },
     /// A control request for the provider's own protocol (Claude Code's `mcp_status` and the
     /// like), answered with its reply body.
     Control {

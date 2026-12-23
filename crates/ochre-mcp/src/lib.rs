@@ -69,15 +69,21 @@ pub async fn handle_as(ochre: &Ochre, msg: &Value, caller: &tools::Caller) -> Op
     let id = msg.get("id").cloned()?;
     let method = msg["method"].as_str().unwrap_or_default();
     let result = match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
-            "capabilities": {
-                "tools": { "listChanged": false },
-                "extensions": { (events::EXTENSION_ID): {} },
-            },
-            "serverInfo": { "name": "ochre", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": INSTRUCTIONS,
-        })),
+        "initialize" => {
+            let mut answer = json!({
+                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
+                "capabilities": {
+                    "tools": { "listChanged": false },
+                    "extensions": { (events::EXTENSION_ID): {} },
+                },
+                "serverInfo": { "name": "ochre", "version": env!("CARGO_PKG_VERSION") },
+            });
+            // A thread's agent has its own instructions, and these tell it to launch threads.
+            if caller == &tools::Caller::Outside {
+                answer["instructions"] = INSTRUCTIONS.into();
+            }
+            Ok(answer)
+        }
         "ping" => Ok(json!({})),
         m if m.starts_with("events/") && caller != &tools::Caller::Outside => {
             Err(json!({ "code": -32601, "message": format!("method not found: {m}") }))
@@ -444,6 +450,21 @@ pub fn load_or_create_token(home: &Path) -> std::io::Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn only_an_outside_client_is_told_how_to_run_threads() {
+        let (_home, ochre) = throwaway().await;
+        let hello = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+        for (caller, told) in [
+            (super::tools::Caller::Outside, true),
+            (super::tools::Caller::Thread("t".into()), false),
+        ] {
+            let answer = super::handle_as(&ochre, &hello, &caller)
+                .await
+                .expect("an answer");
+            assert_eq!(answer["result"]["instructions"].is_string(), told);
+        }
+    }
+
     #[test]
     fn instructions_fit_openclaw_cap_and_tools_are_unique() {
         assert!(super::INSTRUCTIONS.len() < 2000);

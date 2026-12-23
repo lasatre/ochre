@@ -2,6 +2,7 @@
 //! user messages on stdin, the control protocol (`control_request`/`control_response`) for tool
 //! approvals and interrupts.
 
+use super::claude_live::{Live, Next};
 use super::{Capabilities, SessionConfig, SessionInput, SessionOutput, now_ms};
 use ochre_core::*;
 use serde_json::{Value, json};
@@ -32,33 +33,18 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    a.push(
-        match config.permission_mode {
-            // T3 maps approval-required to the SDK's `default`.
-            PermissionMode::Supervised => "default",
-            PermissionMode::AcceptEdits => "acceptEdits",
-            PermissionMode::FullAccess => "bypassPermissions",
-            PermissionMode::Plan => "plan",
-        }
-        .into(),
-    );
+    a.push(super::claude_live::permission_mode(config).into());
     if config.permission_mode == PermissionMode::FullAccess {
         a.push("--allow-dangerously-skip-permissions".into());
     }
     for root in &config.extra_roots {
         a.extend(["--add-dir".into(), root.to_string_lossy().into_owned()]);
     }
-    if let Some(model) = &config.model {
-        a.extend([
-            "--model".into(),
-            crate::models::claude_model_arg(&config.manifest, model, &config.model_options),
-        ]);
+    let selection = selection(config);
+    a.extend(selection.effort_args());
+    if let Some(model) = selection.model {
+        a.extend(["--model".into(), model]);
     }
-    a.extend(crate::models::claude_option_args(
-        &config.manifest,
-        running_model(config).as_deref(),
-        &config.model_options,
-    ));
     if config.prompt_suggestions {
         // `--prompt-suggestions [value]` is optional-valued, so the value is joined to it.
         a.push("--prompt-suggestions=true".into());
@@ -84,30 +70,24 @@ fn running_model(config: &SessionConfig) -> Option<String> {
     })
 }
 
+pub(super) fn selection(config: &SessionConfig) -> crate::models::ClaudeSelection {
+    crate::models::claude_selection(
+        &config.manifest,
+        config.model.as_deref(),
+        running_model(config).as_deref(),
+        &config.model_options,
+    )
+}
+
 /// The user's extra arguments with T3's agent tools added: `--mcp-config` for the servers, and
-/// the disabled skills as `skillOverrides` merged into the user's own `--settings`.
+/// what Ochre sets merged into the user's own `--settings`.
 pub fn tool_args(config: &SessionConfig) -> Vec<String> {
     let tools = &config.tools;
-    let mut out = Vec::new();
-    let mut user_settings = None;
-    let mut args = config.extra_args.iter();
-    while let Some(a) = args.next() {
-        if a == "--settings" && !tools.disabled_skills.is_empty() {
-            user_settings = args.next().cloned();
-        } else if let Some(v) = a
-            .strip_prefix("--settings=")
-            .filter(|_| !tools.disabled_skills.is_empty())
-        {
-            user_settings = Some(v.to_owned());
-        } else {
-            out.push(a.clone());
-        }
+    let mut settings = selection(config).settings();
+    if let Some(overrides) = crate::tools::skill_overrides(&tools.disabled_skills) {
+        settings.insert("skillOverrides".into(), overrides);
     }
-    if let Some(settings) =
-        crate::tools::claude_skill_settings(user_settings.as_deref(), &tools.disabled_skills)
-    {
-        out.extend(["--settings".into(), settings]);
-    }
+    let mut out = crate::tools::with_claude_settings(&config.extra_args, &config.cwd, settings);
     let mut servers = tools.servers.clone();
     if let Some(ochre) = &tools.ochre {
         servers.push((
@@ -145,8 +125,9 @@ pub fn tool_args(config: &SessionConfig) -> Vec<String> {
 fn system_prompt_addition(config: &SessionConfig) -> String {
     let mut parts = vec![crate::thread_mcp::runtime_info(
         "Claude Code",
-        running_model(config).as_deref(),
-        config.model_options.get("effort").map(String::as_str),
+        // As T3: the model and effort can change while the session lives.
+        None,
+        None,
     )];
     if let Some(ochre) = &config.tools.ochre {
         parts.push(ochre.instructions(true));
@@ -1884,6 +1865,10 @@ fn chrome_default(config: &SessionConfig) -> bool {
     )
 }
 
+fn has_env(config: &SessionConfig, name: &str) -> bool {
+    config.env.iter().any(|(k, _)| k == name) || std::env::var_os(name).is_some()
+}
+
 fn start(config: &SessionConfig) -> std::io::Result<Proc> {
     if let (Some(id), Some(dir)) = (&config.resume, claude_config_dir(config)) {
         match carry_transcript(&dir, &config.cwd, id) {
@@ -1903,6 +1888,11 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
         .kill_on_drop(true);
     if chrome_default(config) {
         cmd.env(super::claude_chrome::ENV_NAME, "1");
+    }
+    // As T3: the first request of a resumed session otherwise goes out before its MCP servers
+    // connect, and Claude Code tells the agent they disconnected.
+    if config.resume.is_some() && !has_env(config, "MCP_CONNECTION_NONBLOCKING") {
+        cmd.env("MCP_CONNECTION_NONBLOCKING", "0");
     }
     #[cfg(windows)]
     {
@@ -2030,6 +2020,25 @@ async fn write(stdin: &mut ChildStdin, v: &Value) -> std::io::Result<()> {
     stdin.flush().await
 }
 
+fn window_of(config: &SessionConfig) -> Option<u64> {
+    crate::models::claude_context_window(
+        &config.manifest,
+        running_model(config).as_deref(),
+        &config.model_options,
+    )
+}
+
+/// Asks Claude Code to change; the answers go to [`Live`].
+async fn ask(p: &mut Proc, requests: Vec<(String, Value)>) {
+    for (id, request) in requests {
+        let line = json!({ "type": "control_request", "request_id": id, "request": request });
+        if write(&mut p.stdin, &line).await.is_err() {
+            hang_up(p);
+            return;
+        }
+    }
+}
+
 /// The control requests the session sent and has no answer to yet, by request id.
 type Controls = HashMap<String, tokio::sync::oneshot::Sender<Result<Value, String>>>;
 
@@ -2064,12 +2073,10 @@ async fn run(
     let mut no_suggestion: std::collections::HashSet<TurnId> = Default::default();
     let mut tr = Translator::new(thread_id.clone());
     tr.goal = config.goal.clone();
-    tr.window = crate::models::claude_context_window(
-        &config.manifest,
-        running_model(&config).as_deref(),
-        &config.model_options,
-    );
+    let mut window = window_of(&config);
+    tr.window = window;
     tr.adopt_model = running_model(&config).is_none();
+    let mut live = Live::default();
     let mut proc: Option<Proc> = None;
     let mut controls: Controls = HashMap::new();
     let mut wanted_tools: Option<crate::tools::AgentTools> = None;
@@ -2114,10 +2121,61 @@ async fn run(
         };
 
     loop {
+        if live.settle(&mut config, tr.has_own_work(), tr.current_turn().is_some())
+            && let Some(p) = proc.take()
+        {
+            close(p).await;
+            tr.process_gone();
+        }
+        let mut wait = false;
+        if tr.current_turn().is_some() {
+            let requests = live.during_turn(&mut config);
+            if let Some(p) = proc.as_mut() {
+                ask(p, requests).await;
+            }
+        } else {
+            match live.between_turns(
+                &mut config,
+                proc.is_some(),
+                !queue.is_empty(),
+                tr.has_own_work(),
+            ) {
+                Next::Ready => {}
+                Next::Wait => wait = true,
+                Next::Write(requests) => {
+                    wait = true;
+                    if let Some(p) = proc.as_mut() {
+                        ask(p, requests).await;
+                    }
+                }
+                Next::Close => {
+                    if let Some(p) = proc.take() {
+                        close(p).await;
+                        tr.process_gone();
+                    }
+                    continue;
+                }
+            }
+        }
+        if window_of(&config) != window {
+            window = window_of(&config);
+            tr.window = window;
+        }
         // Start the next queued turn once the previous one finished.
         if tr.current_turn().is_none()
+            && !wait
             && let Some((turn_id, text)) = queue.pop_front()
         {
+            // T3 lets a turn nobody typed go on with what runs.
+            if live.blocked() && !no_suggestion.contains(&turn_id) {
+                send(SessionOutput::TurnFinished {
+                    turn_id,
+                    status: TurnStatus::Failed {
+                        message: super::claude_live::BLOCKED_TURN.into(),
+                    },
+                });
+                continue;
+            }
             // Claude Code reads its servers when it starts, so changed ones need a new process,
             // unless this one still has work of its own to finish (T3 #62509).
             if let Some(tools) = wanted_tools.take() {
@@ -2209,9 +2267,18 @@ async fn run(
                 None => std::future::pending().await,
             }
         };
+        let unanswered = live.deadline();
+        let timeout = async {
+            match unanswered {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
+            () = timeout => live.timed_out(),
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
+                Some(SessionInput::Settings { settings, reply }) => live.want(*settings, reply),
                 Some(SessionInput::Tools(tools)) => wanted_tools = Some(*tools),
                 Some(SessionInput::Turn { turn_id, text, suggest }) => {
                     if !suggest {
@@ -2318,7 +2385,13 @@ async fn run(
                     for action in tr.on_line(&line, now_ms()) {
                         match action {
                             Action::ControlReply { request_id, result } => {
-                                if let Some(reply) = controls.remove(&request_id) {
+                                if let Err(error) = &result
+                                    && live.answered(&request_id, false)
+                                {
+                                    tracing::warn!(%error, "claude code refused a settings change");
+                                } else if !live.answered(&request_id, true)
+                                    && let Some(reply) = controls.remove(&request_id)
+                                {
                                     let _ = reply.send(result);
                                 }
                             }
@@ -3432,7 +3505,7 @@ mod tests {
             a[at + 1].clone()
         };
         let plain = prompt_of(&c);
-        assert!(plain.starts_with("<runtime_info>In case you're asked: you are running in Ochre through the Claude Code harness, as claude-sonnet-5-5 with high reasoning effort."));
+        assert!(plain.starts_with("<runtime_info>In case you're asked: you are running in Ochre through the Claude Code harness. No need"));
         assert!(
             !plain.contains("## Ochre"),
             "no Ochre tools in this session"
@@ -3515,7 +3588,7 @@ mod tests {
         assert!(
             a.contains("--permission-mode bypassPermissions --allow-dangerously-skip-permissions")
         );
-        assert!(a.ends_with("--model haiku --resume s1"));
+        assert!(a.ends_with("--effort medium --model haiku --resume s1"));
         c.permission_mode = PermissionMode::Supervised;
         assert!(args(&c).join(" ").contains("--permission-mode default"));
     }

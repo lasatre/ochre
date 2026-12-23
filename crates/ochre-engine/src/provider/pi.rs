@@ -1745,7 +1745,7 @@ async fn run(
         tokio::select! {
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
-                Some(SessionInput::Tools(_)) => {}
+                Some(SessionInput::Tools(_) | SessionInput::Settings { .. }) => {}
                 Some(SessionInput::Turn { turn_id, text, .. }) => s.queue.push_back((turn_id, text)),
                 Some(SessionInput::Interrupt { turn_id }) => {
                     s.queue.retain(|(t, _)| t != &turn_id);

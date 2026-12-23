@@ -7,6 +7,9 @@ use ochre_engine::{Config, LaunchThread, Ochre};
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[path = "claude_session/settings.rs"]
+mod settings;
+
 const WAIT: Duration = Duration::from_secs(60);
 
 struct Env {
@@ -223,10 +226,7 @@ async fn a_thread_whose_conversation_is_gone_goes_on_with_its_history() {
             c.env.insert("OCHRE_FAKE_CLAUDE_LOST".into(), how.into());
         });
         // A new process has to resume the conversation.
-        e.ochre
-            .set_thread_settings(&thread, None, Default::default(), PermissionMode::Plan)
-            .await
-            .unwrap();
+        e.ochre.disconnect_session(&thread).await.unwrap();
         e.send(&thread, "again").await;
         let failed = e.turns(&thread).pop().unwrap().status;
         assert!(
@@ -610,10 +610,7 @@ async fn claude_is_told_the_default_model_however_a_thread_starts() {
     // Launch, and a new process that resumes the conversation.
     let thread = e.launch("hello").await;
     assert_eq!(e.thread(&thread).model.as_deref(), Some(DEFAULT));
-    e.ochre
-        .set_thread_settings(&thread, None, Default::default(), PermissionMode::Plan)
-        .await
-        .unwrap();
+    e.ochre.disconnect_session(&thread).await.unwrap();
     e.send(&thread, "again").await;
     told(2);
     assert!(value_of(&logged(&log)[1], "--resume").is_some());
@@ -713,10 +710,7 @@ async fn an_older_conversation_keeps_the_model_claude_code_picked() {
     e.claude(|c| {
         c.env.remove("ANTHROPIC_MODEL");
     });
-    e.ochre
-        .set_thread_settings(&thread, None, Default::default(), PermissionMode::Plan)
-        .await
-        .unwrap();
+    e.ochre.disconnect_session(&thread).await.unwrap();
     assert_eq!(e.thread(&thread).model, None);
     e.send(&thread, "again").await;
     assert_eq!(models(&log), [None, None]);
@@ -870,11 +864,7 @@ async fn a_new_model_list_reaches_the_pickers_and_moves_no_conversation() {
 
     // The next processes of both conversations are told what the first ones were.
     for thread in [&chosen, &alias] {
-        let model = e.thread(thread).model;
-        e.ochre
-            .set_thread_settings(thread, model, Default::default(), PermissionMode::Plan)
-            .await
-            .unwrap();
+        e.ochre.disconnect_session(thread).await.unwrap();
         e.send(thread, "again").await;
     }
     e.launch("a new thread").await;

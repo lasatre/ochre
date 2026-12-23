@@ -1648,7 +1648,7 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                     })
                     .build(kit),
             );
-        let mut compaction_row = None;
+        let mut compaction_rows = vec![];
         if kind == ProviderKind::ClaudeCode {
             let current = match settings.idle_compaction {
                 None => "default",
@@ -1656,7 +1656,22 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                 Some(IdleCompactionMode::BeforeCacheExpires) => "beforeCacheExpires",
                 Some(IdleCompactionMode::Off) => "off",
             };
-            compaction_row = Some(settings_row(
+            let typed = &state.settings_edits.auto_compact;
+            compaction_rows.push(settings_row(
+                kit,
+                &t!("Auto-compact after"),
+                Some(&t!(
+                    "Compact after 100,000 to 1,000,000 tokens. Leave empty to use Claude's default."
+                )),
+                TextInput::new(typed)
+                    .label(t!("Auto-compact after"))
+                    .placeholder(t!("e.g. 300000"))
+                    .width(Some(280.0))
+                    .on_edit(|state: &mut AppState| &mut state.settings_edits.auto_compact)
+                    .on_change(|state: &mut AppState, _| state.save_settings())
+                    .build(kit),
+            ));
+            compaction_rows.push(settings_row(
                 kit,
                 &t!("Compact idle threads"),
                 Some(&t!(
@@ -1730,7 +1745,7 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                     crate::provider_instance_ui::variables(state, kit, kind),
                 ]
                 .into_iter()
-                .chain(compaction_row)
+                .chain(compaction_rows)
                 .chain(crate::provider_instance_ui::rows(state, kit, kind))
                 .chain(
                     antigravity

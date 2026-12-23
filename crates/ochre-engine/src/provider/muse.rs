@@ -100,14 +100,20 @@ struct TurnState {
     finishing: bool,
     /// The prompt, kept while the model is being set.
     held: Option<Held>,
+    /// The context parts it carried, known to Muse once it completed.
+    told: Context,
 }
 
 #[derive(Debug)]
 struct Held {
     text: String,
     images: Vec<(String, String)>,
-    context: String,
+    context: Context,
 }
+
+/// What Ochre tells the agent besides the message, by name. Muse keeps a turn's input in its
+/// history, so each part goes again only when it changed or the history was summarized.
+type Context = Vec<(String, String)>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
@@ -136,6 +142,8 @@ pub struct Translator {
     applied_model: Option<String>,
     turn: Option<TurnState>,
     last_turn: Option<TurnId>,
+    /// The context parts in Muse's history.
+    told: HashMap<String, String>,
     requests: HashMap<String, OpenRequest>,
     usage: Option<Value>,
     context_used: Option<u64>,
@@ -175,6 +183,7 @@ impl Translator {
             applied_model: None,
             turn: None,
             last_turn: None,
+            told: HashMap::new(),
             requests: HashMap::new(),
             usage: None,
             context_used: None,
@@ -321,15 +330,15 @@ impl Translator {
     }
 
     /// The first part of a turn: what the agent is told about where it runs.
-    fn runtime_info(&self, extra: &str, model: Option<&str>, effort: Option<&str>) -> String {
+    fn runtime_info(&self, extra: &Context, model: Option<&str>, effort: Option<&str>) -> String {
         let mut text = format!(
             "<runtime_info>In case you're asked: you are running in Ochre through the Muse Code harness{}{}. No need to mention this otherwise.</runtime_info>",
             model.map_or_else(String::new, |m| format!(", as {m}")),
             effort.map_or_else(String::new, |e| format!(" with {e} reasoning effort")),
         );
-        if !extra.is_empty() {
+        for (_, part) in extra {
             text.push_str("\n\n");
-            text.push_str(extra);
+            text.push_str(part);
         }
         text
     }
@@ -341,7 +350,7 @@ impl Translator {
         turn_id: TurnId,
         text: &str,
         images: &[(String, String)],
-        context: &str,
+        context: &Context,
     ) -> Vec<Action> {
         let native = wire::mint_id();
         let trimmed = text.trim();
@@ -369,7 +378,7 @@ impl Translator {
                 turn.held = Some(Held {
                     text: text.to_owned(),
                     images: images.to_vec(),
-                    context: context.to_owned(),
+                    context: context.clone(),
                 });
             }
             return vec![self.command(
@@ -399,16 +408,22 @@ impl Translator {
         turn_id: &TurnId,
         text: &str,
         images: &[(String, String)],
-        context: &str,
+        context: &Context,
     ) -> Vec<Action> {
-        let Some(turn) = self.turn.as_ref().filter(|t| &t.id == turn_id) else {
+        let Some(turn) = self.turn.as_mut().filter(|t| &t.id == turn_id) else {
             return Vec::new();
         };
+        let unsaid: Context = context
+            .iter()
+            .filter(|(name, part)| self.told.get(name) != Some(part))
+            .cloned()
+            .collect();
+        turn.told.clone_from(&unsaid);
         let native = turn.native.clone();
         let model = self.applied_model.clone().or_else(|| self.target_model());
         let effort = self.effort(model.as_deref());
         let mut input = vec![
-            json!({ "type": "text", "text": self.runtime_info(context, model.as_deref(), effort.as_deref()) }),
+            json!({ "type": "text", "text": self.runtime_info(&unsaid, model.as_deref(), effort.as_deref()) }),
         ];
         input.extend(self.input_parts(text, images));
         let mut params = json!({
@@ -654,6 +669,7 @@ impl Translator {
         match pending {
             Pending::Open if self.resuming && error.session_missing() => {
                 self.gone = true;
+                self.told.clear();
                 self.fatal = Some("Muse's saved session is gone.".into());
                 Vec::new()
             }
@@ -999,6 +1015,12 @@ impl Translator {
             turn.items.insert(id.clone(), item.clone());
         }
         out.extend(self.publish(&id, None, now));
+        if kind == "compaction" && wire::item_status(&item) == "completed" {
+            self.told.clear();
+            if let Some(turn) = self.turn.as_mut() {
+                turn.told.clear();
+            }
+        }
         let compact_done = self.turn.as_ref().is_some_and(|t| t.compact)
             && kind == "compaction"
             && item["status"] != "inProgress";
@@ -1629,6 +1651,9 @@ impl Translator {
             return out;
         };
         turn.finishing = true;
+        if ended == "completed" {
+            self.told.extend(turn.told.drain(..));
+        }
         let id = turn.id.clone();
         self.turn = None;
         out.push(Action::Out(SessionOutput::TurnFinished {
@@ -1831,12 +1856,12 @@ fn user_input(config: &SessionConfig, text: &str) -> (String, Vec<(String, Strin
     (expanded.text, expanded.images)
 }
 
-/// What Ochre tells the agent besides the message: its instructions when its own MCP server is
-/// there, the thread's other folders and the notes MCP apps left.
-fn context_of(config: &SessionConfig) -> String {
-    let mut parts = Vec::new();
+/// Ochre's instructions when its own MCP server is there, the thread's other folders and the
+/// notes MCP apps left.
+fn context_of(config: &SessionConfig) -> Context {
+    let mut parts = Context::new();
     if let Some(ochre) = &config.tools.ochre {
-        parts.push(ochre.instructions(false));
+        parts.push(("instructions".into(), ochre.instructions(false)));
     }
     let folders: Vec<String> = config
         .folders
@@ -1845,18 +1870,22 @@ fn context_of(config: &SessionConfig) -> String {
         .map(|f| f.display().to_string())
         .collect();
     if !folders.is_empty() {
-        parts.push(format!(
-            "This thread also works in these folders: {}",
-            folders.join(", ")
+        parts.push((
+            "folders".into(),
+            format!(
+                "This thread also works in these folders: {}",
+                folders.join(", ")
+            ),
         ));
     }
     for note in config.app_context.notes() {
-        parts.push(format!(
+        let text = format!(
             "<external_note name=\"{}\">{}</external_note>",
             note.key, note.text
-        ));
+        );
+        parts.push((format!("note {}", note.key), text));
     }
-    parts.join("\n\n")
+    parts
 }
 
 struct Session {
@@ -2054,7 +2083,7 @@ async fn run(
         tokio::select! {
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
-                Some(SessionInput::Tools(_)) => {}
+                Some(SessionInput::Tools(_) | SessionInput::Settings { .. }) => {}
                 Some(SessionInput::Turn { turn_id, text, .. }) => s.queue.push_back((turn_id, text)),
                 Some(SessionInput::Interrupt { turn_id }) => {
                     s.queue.retain(|(t, _)| t != &turn_id);

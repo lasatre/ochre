@@ -335,6 +335,47 @@ impl Ochre {
         (kind, self.launch_spec(kind), model)
     }
 
+    /// `chosen`, or when its agent is off, missing or signed out the first other one that can
+    /// write, with T3's order and models (`fallbackTextGenerationModelSelection`). Nobody else is
+    /// asked when none can, so the error names what the user set up.
+    async fn usable_writer(
+        &self,
+        chosen: (ProviderKind, super::LaunchSpec, String),
+    ) -> (ProviderKind, super::LaunchSpec, String) {
+        const OTHERS: [(ProviderKind, &str); 5] = [
+            (ProviderKind::Codex, "gpt-6-luna"),
+            (ProviderKind::ClaudeCode, "haiku"),
+            (ProviderKind::Muse, "default"),
+            (ProviderKind::Pi, "default"),
+            (ProviderKind::OpenCode, "opencode/big-pickle"),
+        ];
+        if chosen.1.enabled {
+            let status = self.provider_status(chosen.0, false).await;
+            if status.installed && !status.needs_sign_in {
+                return chosen;
+            }
+        }
+        // A test or a harness run that names its Claude must not find a real agent on PATH.
+        let only_named = self.inner.config.claude_binary.is_some();
+        for (kind, model) in OTHERS.into_iter().filter(|(kind, _)| *kind != chosen.0) {
+            let named =
+                kind == ProviderKind::ClaudeCode || self.settings().provider(kind).binary.is_some();
+            let spec = self.launch_spec(kind);
+            if !spec.enabled
+                || (only_named && !named)
+                || self.managed_policy().provider_denial(kind).is_some()
+            {
+                continue;
+            }
+            let status = self.provider_status(kind, false).await;
+            if status.installed && !status.needs_sign_in && status.message.is_none() {
+                tracing::debug!(from = ?chosen.0, to = ?kind, "another agent writes the text");
+                return (kind, spec, model.to_owned());
+            }
+        }
+        chosen
+    }
+
     /// The text generator the text generation model names, when it is on (and no separate
     /// source control writer model takes the job).
     fn generator_choice(
@@ -378,6 +419,43 @@ impl Ochre {
         .map_err(|e| e.to_string())?
     }
 
+    async fn run_writer(
+        &self,
+        (kind, spec, model): (ProviderKind, &super::LaunchSpec, &str),
+        cwd: &Path,
+        prompt: &str,
+        schema: &serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        let writer = crate::textgen::Writer::of(kind).unwrap_or(crate::textgen::Writer::Claude);
+        let args = match writer {
+            crate::textgen::Writer::Claude => {
+                crate::textgen::claude_flags(&self.model_manifest(), model, &spec.args, cwd)
+            }
+            _ => spec.args.clone(),
+        };
+        crate::textgen::generate_by(
+            writer,
+            &spec.binary,
+            &args,
+            &spec.env,
+            cwd,
+            prompt,
+            schema,
+            model,
+            timeout,
+        )
+        .await
+    }
+
+    /// Where Claude Code writes titles, as T3: one empty folder, so no project's instructions are
+    /// read for them and its list of projects gets a single entry.
+    fn title_folder(&self) -> Option<std::path::PathBuf> {
+        let folder = self.inner.config.home.join("claude-title");
+        std::fs::create_dir_all(&folder).ok()?;
+        Some(folder)
+    }
+
     /// A short generation by the writer model (titles, branch names) in `cwd`, `None` (logged)
     /// when it is not available or fails: these are niceties, never a reason to fail anything.
     pub(crate) async fn generate_short(
@@ -394,19 +472,20 @@ impl Ochre {
                 .map_err(|e| tracing::debug!(error = %e, "text generation failed"))
                 .ok();
         }
-        let (kind, spec, model) = self.writer_for(cwd, source_control);
+        let chosen = self.writer_for(cwd, source_control);
+        let (kind, spec, model) = self.usable_writer(chosen).await;
         if !spec.enabled {
             return None;
         }
-        crate::textgen::generate_by(
-            crate::textgen::Writer::of(kind).unwrap_or(crate::textgen::Writer::Claude),
-            &spec.binary,
-            &spec.args,
-            &spec.env,
+        let titles = (kind == ProviderKind::ClaudeCode && !source_control)
+            .then(|| self.title_folder())
+            .flatten();
+        let cwd = titles.as_deref().unwrap_or(cwd);
+        self.run_writer(
+            (kind, &spec, &model),
             cwd,
             prompt,
             schema,
-            &model,
             Duration::from_secs(60),
         )
         .await
@@ -431,23 +510,14 @@ impl Ochre {
                 )
                 .await;
         }
-        let (kind, spec, model) = self.writer(cwd);
+        let (kind, spec, model) = self.usable_writer(self.writer(cwd)).await;
         if !spec.enabled {
             return Err("No text generation provider is available. Enable a provider that can generate text in Settings → Providers.".into());
         }
         let timeout = Duration::from_secs(180);
-        let result = crate::textgen::generate_by(
-            crate::textgen::Writer::of(kind).unwrap_or(crate::textgen::Writer::Claude),
-            &spec.binary,
-            &spec.args,
-            &spec.env,
-            cwd,
-            prompt,
-            &schema,
-            &model,
-            timeout,
-        )
-        .await;
+        let result = self
+            .run_writer((kind, &spec, &model), cwd, prompt, &schema, timeout)
+            .await;
         result.map_err(|e| format!("Text generation failed in {operation}: {e}"))
     }
 
@@ -458,10 +528,11 @@ impl Ochre {
         let dedicated = self.settings().voice.cleanup_model;
         let cwd = std::env::temp_dir().join("ochre-voice-cleanup");
         std::fs::create_dir_all(&cwd).map_err(|e| e.to_string())?;
-        let (kind, spec, model) = match dedicated {
+        let chosen = match dedicated {
             Some((kind, model)) => (kind, self.launch_spec(kind), model),
             None => self.writer(&cwd),
         };
+        let (kind, spec, model) = self.usable_writer(chosen).await;
         if !spec.enabled {
             return Err("No text generation provider is available. Enable a provider that can generate text in Settings → Providers.".into());
         }
@@ -471,19 +542,10 @@ impl Ochre {
             "required": ["transcription"],
         });
         let timeout = Duration::from_secs(120);
-        let out = crate::textgen::generate_by(
-            crate::textgen::Writer::of(kind).unwrap_or(crate::textgen::Writer::Claude),
-            &spec.binary,
-            &spec.args,
-            &spec.env,
-            &cwd,
-            prompt,
-            &schema,
-            &model,
-            timeout,
-        )
-        .await
-        .map_err(|e| format!("Text generation failed in transcript cleanup: {e}"))?;
+        let out = self
+            .run_writer((kind, &spec, &model), &cwd, prompt, &schema, timeout)
+            .await
+            .map_err(|e| format!("Text generation failed in transcript cleanup: {e}"))?;
         out["transcription"]
             .as_str()
             .map(|t| t.trim().to_owned())

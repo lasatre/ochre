@@ -577,6 +577,11 @@ pub enum Effect {
     StopSession {
         thread_id: ThreadId,
     },
+    /// The thread's model, options or permission mode changed: its session takes them over, or
+    /// ends once no turn runs in it.
+    ApplySettings {
+        thread_id: ThreadId,
+    },
     /// Removes a thread's worktree if it has no uncommitted changes (work is never discarded),
     /// and its branch if Ochre named it.
     RemoveWorktree {

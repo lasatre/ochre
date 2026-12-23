@@ -230,13 +230,27 @@ impl Ochre {
         Ok(running)
     }
 
-    /// The Stop button, as T3's `thread.stop` plus `stopDelegatedTasks`: interrupts the running
-    /// turn, holds the queue, ends the thread's pull request watches and stops every task it
-    /// delegated, and theirs in turn. Returns the turn it interrupted, if any.
+    /// The Stop button as an agent presses it, with the reason it gave.
     pub async fn stop_thread(
         &self,
         thread_id: &ThreadId,
         reason: Option<&str>,
+    ) -> Result<Option<TurnId>, OchreError> {
+        self.stop_with_tasks(thread_id, |thread_id| Command::Stop {
+            thread_id,
+            reason: reason.map(str::to_owned),
+        })
+        .await
+    }
+
+    /// The Stop button, as T3's `thread.stop` plus `stopDelegatedTasks`: `stop` interrupts the
+    /// running turn and holds the queue; the thread's pull request watches end, and every task
+    /// it delegated is stopped the same way, and theirs in turn. No stopped task reports to its
+    /// parent, except `thread_id` itself. Returns the turn it interrupted, if any.
+    pub(crate) async fn stop_with_tasks(
+        &self,
+        thread_id: &ThreadId,
+        stop: impl Fn(ThreadId) -> Command,
     ) -> Result<Option<TurnId>, OchreError> {
         let mut stopped = None;
         let mut pending = vec![thread_id.clone()];
@@ -250,20 +264,17 @@ impl Ochre {
                     .find(|t| t.status.is_open() && !t.waiting)
                     .map(|t| t.id.clone())
             });
-            self.dispatch(Command::Stop {
-                thread_id: thread.clone(),
-                reason: reason.map(str::to_owned),
-            })
-            .await?;
             if thread == *thread_id {
+                self.dispatch(stop(thread.clone())).await?;
                 stopped = running;
+            } else if let Err(e) = self.stop_quietly(&thread, stop(thread.clone())).await {
+                tracing::warn!(error = %e, %thread, "could not stop a delegated task");
             }
             // Its watches end; the links stay.
             if let Err(e) = self.stop_pull_request_watches(&thread).await {
                 tracing::warn!(error = %e, "could not end the pull request watches on stop");
             }
-            // Its delegates stop as `task_cancel` stops them.
-            let children: Vec<ThreadId> = self.read(|s| {
+            pending.extend(self.read(|s| {
                 s.threads
                     .values()
                     .filter(|c| {
@@ -272,14 +283,8 @@ impl Ochre {
                             .is_some_and(|d| d.parent_thread_id == thread)
                     })
                     .map(|c| c.id.clone())
-                    .collect()
-            });
-            for child in children {
-                if self.read(|s| s.open_turn(&child).is_some()) {
-                    self.mark_task_cancelled(&child).await;
-                }
-                pending.push(child);
-            }
+                    .collect::<Vec<_>>()
+            }));
         }
         Ok(stopped)
     }

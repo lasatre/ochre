@@ -88,7 +88,8 @@ impl Env {
     fn request(&self, mode: PermissionMode, prompt: &str) -> LaunchThread {
         LaunchThread {
             project_id: self.project.clone(),
-            title: String::new(),
+            // Muse would write one: there is no Claude to.
+            title: "A thread".into(),
             provider: ProviderKind::Muse,
             provider_instance: None,
             model: None,
@@ -788,6 +789,28 @@ async fn ochres_mcp_server_goes_in_as_an_optional_session_server() {
         .to_owned();
     assert!(first.contains("## Ochre"), "{first}");
     let _ = thread;
+}
+
+/// What Muse was told stays in its history: again only when that was summarized, or when the turn
+/// that told it did not finish.
+#[tokio::test]
+async fn ochres_instructions_go_once_and_again_after_a_compaction() {
+    let e = env().await;
+    e.ochre.set_mcp_port(4321);
+    let (thread, _) = e.launch("fail").await;
+    for prompt in ["one", "two", "/compact", "three", "four"] {
+        e.send(&thread, prompt).await;
+    }
+    let told: Vec<bool> = e
+        .sent("turn/start")
+        .iter()
+        .map(|t| {
+            let first = t["params"]["input"][0]["text"].as_str().unwrap();
+            assert!(first.starts_with("<runtime_info>"), "every turn: {first}");
+            first.contains("## Ochre")
+        })
+        .collect();
+    assert_eq!(told, [true, true, false, true, false]);
 }
 
 #[tokio::test]

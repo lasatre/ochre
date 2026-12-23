@@ -329,13 +329,19 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             permission_mode,
             model_options,
         } => {
-            let mut t = thread(state, thread_id)?.clone();
+            let before = thread(state, thread_id)?;
+            let mut t = before.clone();
             t.model = normalize_model(model.as_deref());
             t.model_options = model_options.clone();
             t.permission_mode = *permission_mode;
+            if &t == before {
+                return Ok(d);
+            }
+            if t.permission_mode != before.permission_mode && state.open_turn(thread_id).is_some() {
+                return Err(CommandError::Conflict(MODE_DURING_TURN.into()));
+            }
             t.updated_at = now;
-            // A running session keeps its settings; the next session start picks these up.
-            d.effects.push(Effect::StopSession {
+            d.effects.push(Effect::ApplySettings {
                 thread_id: thread_id.clone(),
             });
             d.events.push(Event::ThreadUpserted { thread: t });
@@ -606,12 +612,13 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             thread_id,
             delegation,
         } => {
-            let mut t = thread(state, thread_id)?.clone();
-            if t.delegated_from.as_ref() != Some(delegation) {
-                t.delegated_from = Some(delegation.clone());
-                if delegation.delivered {
-                    keep_waiting_follow_ups(state, &mut t);
-                }
+            let before = thread(state, thread_id)?;
+            let mut t = before.clone();
+            t.delegated_from = Some(delegation.clone());
+            if delegation.delivered {
+                keep_waiting_follow_ups(state, &mut t);
+            }
+            if &t != before {
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
         }
@@ -2137,6 +2144,9 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
     }
     Ok(d)
 }
+
+/// T3's refusal of a runtime mode change while a turn runs.
+pub const MODE_DURING_TURN: &str = "Stop the current turn to change the runtime mode.";
 
 /// What a resumed turn says to the agent (T3's `RestartContinuation` prompt).
 pub const CONTINUE_PROMPT: &str = "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";

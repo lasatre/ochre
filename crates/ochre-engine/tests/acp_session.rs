@@ -234,6 +234,35 @@ async fn plan_mode_is_the_agents_own_where_it_has_one() {
     assert!(e.last(&thread).contains("mode=ask"));
 }
 
+/// Agents that read their settings at the start get a new process, but not in the middle of a turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_picked_during_a_turn_waits_for_the_next() {
+    let e = env(&[]).await;
+    let thread = e
+        .launch(ProviderKind::OpenCode, PermissionMode::Supervised, None)
+        .await;
+    e.ochre.send(&thread, "hang").await.unwrap();
+    let status = || {
+        e.ochre
+            .read(|s| s.turns_of(&thread).next().map(|t| t.status.clone()))
+    };
+    while status() != Some(TurnStatus::Running) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let pick = |mode| {
+        e.ochre
+            .set_thread_settings(&thread, Some("big".into()), Default::default(), mode)
+    };
+    pick(PermissionMode::Supervised).await.unwrap();
+    let refused = pick(PermissionMode::Plan).await.unwrap_err().to_string();
+    assert!(refused.contains("Stop the current turn"), "{refused}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(status(), Some(TurnStatus::Running));
+    e.ochre.interrupt(&thread).await.unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert!(e.send(&thread, "hi").await.contains("model=big"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_model_leaves_the_thread_on_the_one_that_runs() {
     let e = env(&[("OCHRE_FAKE_ACP_REFUSE_MODEL", "1")]).await;

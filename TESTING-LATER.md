@@ -775,3 +775,22 @@ Needs a real mouse, real agents or real accounts; everything else was looked at 
 - Leave Ochre open until T3 publishes a new Claude model. Within about an hour, or on opening the model picker, it is listed without a restart, in a browser client too, and `<home>/model-manifest.json` has the new `updatedAt`. A thread that is open keeps its model.
 - With a real Claude Code older than a listed model needs: the model is missing from the picker, the notice names the version, and after "Update now" the model appears.
 - A real Codex older than 0.177.3: the picker says GPT-6.3 Astra needs an update, and older GPT models are under "Show more".
+
+## Token use (about ten minutes on Haiku 5.5, a few cents or a sliver of the 5-hour window)
+Needs a real Claude Code. Keep the gaps under five minutes, or the cache expires and every number below is wrong.
+1. Make a throwaway repository with two text files of about 60 KB each (`big1.txt`, `big2.txt`) and add it as a project. In PowerShell define the reader; it prints one line per request of the newest conversation:
+   ```powershell
+   function tok { $f = gci "$HOME\.claude\projects" -r -filter *.jsonl | sort LastWriteTime | select -last 1
+     gc $f.FullName | % { $_ | ConvertFrom-Json } | ? { $_.message.usage } | group { $_.message.id } | % { $m = $_.Group[-1].message; $u = $m.usage
+       "{0}  read {1}  written {2}  fresh {3}  out {4}" -f $m.model, $u.cache_read_input_tokens, $u.cache_creation_input_tokens, $u.input_tokens, $u.output_tokens } }
+   ```
+2. **Baseline.** New thread, Haiku 5.5, Supervised: "Read big1.txt and big2.txt completely, then reply OK." Then "Reply OK." twice. `tok`: on the last two lines *read* is nearly the whole context (30,000 or more) and *written* a few hundred. Call that whole context C.
+3. **Restart.** Quit Ochre, start it, open the thread, "Reply OK." Expect *read* near C and *written* under about 2,000. *Written* near C means a resumed conversation loses its cache: look in the .jsonl for a "disconnected" note (the MCP servers) and tell what the first differing thing is.
+4. **Live changes.** Idle, pick Auto-accept edits, "Reply OK.": *read* near C, and Task Manager still shows the same `claude.exe` process id. Then pick effort Low, "Reply OK.": the same process. *Written* may be up to C here (the API can key the conversation on effort); note which it is, nothing in Ochre changes it. In a terminal `/effort` is not needed: the output of this turn should just be small.
+5. **During a turn.** "Count to 300 in words, one per line." While it runs, pick effort High: the text goes on, no "The session stopped." Then pick Full access: a message says "Stop the current turn to change the runtime mode." and the control still shows the old mode.
+6. **Full access** while idle, then "Reply OK.": a new process id, *read* near C again.
+7. **Stop.** "Delegate a task that counts to 500 in words with delegate_task, and wait for it." Once the child runs, press Stop on the parent (once from a phone, if one is paired). Both stop, and after a minute the parent has no new turn.
+8. **Effort as shown.** Two new threads with "Write a function that parses ISO dates, with tests.", one with the effort untouched, one with Medium picked by hand. `tok` after each: the *out* totals are of the same size (within what two runs of one prompt differ by).
+9. **Hooks.** Add a `Stop` hook to `~/.claude/settings.json` that appends a line to a file, start a thread with "hi", count the lines: one, for the turn, none for its title. Remove the hook. For the review's finding 7, compare the console's request count before and after such a thread: turn plus title is two; a third request is Claude Code naming the session itself.
+10. **Muse**, if signed in: four short messages. The context meter grows by the message and answer only from the second one on (it used to grow by about 1,300 tokens more each time).
+Also worth a look: change to Plan and back while a background command runs (`run_in_background` "sleep 300"): the command must survive. The refusal of Full access in a running session, and the note Claude Code prints after a model change, were only ever seen from the fake.

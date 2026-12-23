@@ -300,6 +300,72 @@ async fn a_stopped_task_with_a_queued_follow_up_reports_that_it_was_stopped() {
     assert!(first.contains("[interrupted]:"), "{first}");
 }
 
+/// Stop is for the whole piece of work: what the thread delegated, and what that delegated.
+#[tokio::test]
+async fn the_users_stop_reaches_every_delegated_task_and_none_wakes_its_parent() {
+    let e = env().await;
+    let parent = e.start("hang", None).await;
+    e.until_running(&parent).await;
+    let child = e.child(&parent, task("hang")).await;
+    let grandchild = e.child(&child, task("hang")).await;
+    let other = e.child(&parent, task("hang")).await;
+    for thread in [&child, &grandchild, &other] {
+        e.until_running(thread).await;
+    }
+    // Asked for by the parent's agent: owes a result of its own if it runs.
+    let follow_up = e.queue(&child, "the follow-up").await;
+    let queued = e.queue(&parent, "for later").await;
+    e.ochre
+        .dispatch(Command::SetThreadPullRequests {
+            thread_id: parent.clone(),
+            pull_requests: vec![link(7, now())],
+        })
+        .await
+        .unwrap();
+
+    e.ochre.interrupt(&parent).await.unwrap();
+    for thread in [&parent, &child, &grandchild, &other] {
+        assert_eq!(e.turns(thread)[0].status, TurnStatus::Interrupted);
+    }
+    for turn in [&follow_up, &queued] {
+        assert!(e.ochre.read(|s| s.turns[turn].held), "waits for Resume");
+    }
+    assert!(e.thread(&parent).pull_requests[0].watch.is_none());
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(e.turns(&parent).len(), 2, "{:?}", e.asked(&parent));
+    assert_eq!(e.turns(&child).len(), 2, "{:?}", e.asked(&child));
+    let said = e.ochre.read(|s| {
+        s.items_of(&grandchild).find_map(|i| match &i.kind {
+            ItemKind::Interrupt { message } => Some(message.clone()),
+            _ => None,
+        })
+    });
+    assert_eq!(said.as_deref(), Some("Stopped by user"));
+}
+
+/// A wake that failed to start is tried again later, but not once the user stopped the parent.
+#[tokio::test]
+async fn a_stop_calls_off_a_result_that_was_to_be_handed_over_again() {
+    let e = env().await;
+    let parent = e.launch("hello").await;
+    let child = e.child(&parent, task("die-steered")).await;
+    e.until_running(&child).await;
+    e.ochre.disconnect_session(&parent).await.unwrap();
+    let gone = e.home.path().join("claude-being-updated.exe");
+    e.claude(|c| c.binary = Some(gone.clone()));
+    e.ochre.steer(&child, "go").await.unwrap();
+    e.until("the wake fails", |s| {
+        s.turns_of(&parent)
+            .any(|t| matches!(t.status, TurnStatus::Failed { .. }) && t.started_at.is_none())
+            .then_some(())
+    })
+    .await;
+    e.ochre.interrupt(&parent).await.unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_ochre-fake-claude"), &gone).unwrap();
+    tokio::time::sleep(Duration::from_millis(6000)).await;
+    assert_eq!(e.results(&parent, &child).len(), 1);
+}
+
 #[tokio::test]
 async fn a_result_whose_wake_could_not_start_is_handed_over_again() {
     let e = env().await;

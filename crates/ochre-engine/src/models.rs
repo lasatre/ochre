@@ -435,18 +435,56 @@ pub fn claude_context_window(
     profile.context_window_tokens.get(chosen).copied()
 }
 
-/// Claude Code flags for a model's options: `--effort` (through the profile's effort map) and
-/// `--settings` for boolean toggles, as T3's `claudeModelOptions.ts` does. Unknown options and
-/// values the model does not offer are dropped.
-pub fn claude_option_args(
+/// What a thread's model and options mean to Claude Code (T3's `compileClaudeModelSelection`).
+/// `effort` and `fast_mode` are what the picker shows, chosen or not, so neither Claude Code's
+/// own default nor the user's `effortLevel` runs behind it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClaudeSelection {
+    /// The model id with its suffix; `None` leaves the model to Claude Code.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub fast_mode: Option<bool>,
+    pub thinking: Option<bool>,
+    pub ultracode: bool,
+}
+
+impl ClaudeSelection {
+    /// What it adds to `--settings`.
+    pub fn settings(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut settings = serde_json::Map::new();
+        if let Some(thinking) = self.thinking {
+            settings.insert("alwaysThinkingEnabled".into(), thinking.into());
+        }
+        if let Some(fast) = self.fast_mode {
+            settings.insert("fastMode".into(), fast.into());
+        }
+        if self.ultracode {
+            settings.insert("ultracode".into(), true.into());
+        }
+        settings
+    }
+
+    pub fn effort_args(&self) -> Vec<String> {
+        self.effort
+            .iter()
+            .flat_map(|level| ["--effort".to_owned(), level.clone()])
+            .collect()
+    }
+}
+
+/// `model` is the thread's; `running` the one that runs, which without a thread model is what
+/// `ANTHROPIC_MODEL` names, or `None` when only Claude Code knows. Unknown options and values
+/// the model does not offer count as not chosen. With no known model the picker shows no effort,
+/// so only a chosen one is passed.
+pub fn claude_selection(
     manifest: &Manifest,
     model: Option<&str>,
+    running: Option<&str>,
     options: &BTreeMap<String, String>,
-) -> Vec<String> {
+) -> ClaudeSelection {
     let claude = manifest.claude();
-    // No model means the provider default, which is the manifest's default chat model.
     let profile = claude
-        .find(model.unwrap_or(&claude.default))
+        .find(running.unwrap_or(&claude.default))
         .map(|m| &m.profile);
     let offered = |id: &str| -> Option<&Descriptor> {
         profile?
@@ -454,50 +492,41 @@ pub fn claude_option_args(
             .iter()
             .find(|d| d.id == id && SUPPORTED_OPTIONS.contains(&d.id.as_str()))
     };
-    let mut args = vec![];
-    // The user's own model, or one a newer manifest dropped: Claude's own levels still apply (T3's
-    // `resolveClaudeCatalogEffort`).
-    if profile.is_none()
-        && let Some(effort) = options.get("effort")
-        && ["low", "medium", "high", "xhigh", "max"].contains(&effort.as_str())
-    {
-        args.extend(["--effort".to_owned(), effort.clone()]);
-    }
-    let mut settings = serde_json::Map::new();
-    if let Some(effort) = options.get("effort")
-        && let Some(d) = offered("effort")
-        && d.options.iter().any(|c| &c.id == effort)
-        && !profile.is_some_and(|p| p.prompt_injected.contains(effort))
-    {
-        let mapped = match profile.and_then(|p| p.effort_map.get(effort)) {
-            Some(Some(m)) => Some(m.clone()),
-            Some(None) => None,
-            None => Some(effort.clone()),
-        };
-        if let Some(level) = mapped {
-            args.extend(["--effort".to_owned(), level]);
+    let mut selection = ClaudeSelection {
+        model: model.map(|m| claude_model_arg(manifest, m, options)),
+        ..Default::default()
+    };
+    let chosen = options.get("effort");
+    match profile {
+        // The user's own model, or one a newer manifest dropped: Claude's own levels still apply
+        // (T3's `resolveClaudeCatalogEffort`).
+        None => {
+            selection.effort = chosen
+                .filter(|e| ["low", "medium", "high", "xhigh", "max"].contains(&e.as_str()))
+                .cloned();
         }
-        if effort == "ultracode" {
-            settings.insert("ultracode".into(), true.into());
-        }
-    }
-    for (id, key) in [
-        ("fastMode", "fastMode"),
-        ("thinking", "alwaysThinkingEnabled"),
-    ] {
-        if offered(id).is_some()
-            && let Some(v) = options.get(id)
-        {
-            settings.insert(key.into(), (v == "true").into());
+        Some(p) => {
+            let choices = offered("effort").map_or(&[][..], |d| d.options.as_slice());
+            let default = || choices.iter().find(|c| c.is_default).map(|c| &c.id);
+            let level = chosen
+                .filter(|e| choices.iter().any(|c| &c.id == *e) && !p.prompt_injected.contains(e))
+                .or_else(|| running.and_then(|_| default()));
+            selection.effort = level.and_then(|level| match p.effort_map.get(level) {
+                Some(mapped) => mapped.clone(),
+                None => Some(level.clone()),
+            });
+            selection.ultracode = level.is_some_and(|l| l == "ultracode");
         }
     }
-    if !settings.is_empty() {
-        args.extend([
-            "--settings".to_owned(),
-            serde_json::Value::Object(settings).to_string(),
-        ]);
-    }
-    args
+    let toggle = |id: &str| {
+        offered(id)
+            .and(options.get(id))
+            .map(|value| value == "true")
+    };
+    selection.thinking = toggle("thinking");
+    selection.fast_mode = toggle("fastMode")
+        .or_else(|| (running.is_some() && offered("fastMode").is_some()).then_some(false));
+    selection
 }
 
 #[cfg(test)]
@@ -505,6 +534,20 @@ mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
     use super::*;
     use crate::model_manifest::bundled;
+
+    fn claude_option_args(
+        manifest: &Manifest,
+        model: Option<&str>,
+        options: &BTreeMap<String, String>,
+    ) -> Vec<String> {
+        let selection = claude_selection(manifest, model, model, options);
+        let mut args = selection.effort_args();
+        let settings = selection.settings();
+        if !settings.is_empty() {
+            args.push(serde_json::Value::Object(settings).to_string());
+        }
+        args
+    }
 
     fn catalog() -> Vec<ModelInfo> {
         claude_catalog(&bundled(), None, 0)
@@ -580,7 +623,7 @@ mod tests {
                     Some(slug),
                     &[("effort".to_owned(), "ultracode".to_owned())].into()
                 ),
-                ["--effort", "xhigh", "--settings", r#"{"ultracode":true}"#]
+                ["--effort", "xhigh", r#"{"ultracode":true}"#]
             );
         }
         // The earlier names keep their models.
@@ -623,10 +666,18 @@ mod tests {
             claude_option_args(&bundled(), Some("opus"), &opts(&[("effort", "high")])),
             ["--effort", "high"]
         );
+        for chosen in [opts(&[]), opts(&[("effort", "nonsense")])] {
+            assert_eq!(
+                claude_option_args(&bundled(), Some("opus"), &chosen),
+                ["--effort", "medium"],
+                "what the picker shows"
+            );
+        }
         assert!(
-            claude_option_args(&bundled(), Some("opus"), &opts(&[("effort", "nonsense")]))
-                .is_empty()
+            claude_option_args(&bundled(), None, &opts(&[])).is_empty(),
+            "nobody knows the model, so the picker shows no effort"
         );
+        assert!(claude_option_args(&bundled(), Some("my-custom-model"), &opts(&[])).is_empty());
         assert_eq!(
             claude_option_args(&bundled(), None, &opts(&[("effort", "low")])),
             ["--effort", "low"],
@@ -655,7 +706,12 @@ mod tests {
             Some("claude-opus-5-5"),
             &opts(&[("fastMode", "true")]),
         );
-        assert_eq!(fast, ["--settings", r#"{"fastMode":true}"#]);
+        assert_eq!(fast, ["--effort", "medium", r#"{"fastMode":true}"#]);
+        assert_eq!(
+            claude_option_args(&bundled(), Some("claude-opus-5-5"), &opts(&[])),
+            ["--effort", "medium", r#"{"fastMode":false}"#],
+            "off, whatever the user's own settings say"
+        );
     }
 
     #[test]
@@ -734,8 +790,11 @@ mod tests {
             apply_prompt_effort_prefix(&bundled(), "fix it", model, &high),
             "fix it"
         );
-        // The flag path still leaves the prompt-injected level out.
-        assert!(claude_option_args(&bundled(), model, &ultra).is_empty());
+        // The flag stays at the default; the prompt carries the rest.
+        assert_eq!(
+            claude_option_args(&bundled(), model, &ultra)[..2],
+            ["--effort", "medium"]
+        );
     }
 }
 
