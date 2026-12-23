@@ -1,5 +1,5 @@
-//! Two of T3's optional ways to spend less with Claude Code: when it compacts, and how long the
-//! prompt cache of a delegated task lives. Both are off unless the user sets them.
+//! T3's ways to spend less with Claude Code: when it compacts and how long the prompt cache of a
+//! delegated task lives, both off unless the user sets them, and no Artifact tools for such a task.
 
 use crate::tools::with_claude_settings;
 use serde_json::{Value, json};
@@ -55,6 +55,16 @@ pub fn task_cache_ttl(env: &[(String, String)], cwd: &Path) -> Option<(String, S
         })
     })?;
     Some((CACHE_TTL.to_owned(), ttl))
+}
+
+/// A delegated task does without the Artifact tools, which cost about 8,000 tokens per request:
+/// its parent can publish for it. Windows reads names in any case, so any spelling is the user's
+/// choice.
+pub fn task_artifacts(env: &[(String, String)]) -> Option<(String, String)> {
+    const NAME: &str = "CLAUDE_CODE_ARTIFACT";
+    let chosen = env.iter().any(|(k, _)| k.eq_ignore_ascii_case(NAME))
+        || std::env::vars_os().any(|(k, _)| k.eq_ignore_ascii_case(NAME));
+    (!chosen).then(|| (NAME.to_owned(), "0".to_owned()))
 }
 
 #[cfg(test)]

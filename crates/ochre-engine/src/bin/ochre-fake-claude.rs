@@ -127,7 +127,8 @@ fn note_call(file: &str, request: &Value) {
 }
 
 /// What the environment log holds. Named one by one: others can be secrets.
-const LOGGED_ENV: [&str; 3] = [
+const LOGGED_ENV: [&str; 4] = [
+    "CLAUDE_CODE_ARTIFACT",
     "MCP_CONNECTION_NONBLOCKING",
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
     "CLAUDE_CODE_PROMPT_CACHE_TTL",

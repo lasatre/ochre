@@ -1918,6 +1918,7 @@ impl Ochre {
             extra_args = claude_options::auto_compact(&extra_args, root.as_ref(), window);
             if thread.delegated_from.is_some() {
                 env.extend(claude_options::task_cache_ttl(&env, root.as_ref()));
+                env.extend(claude_options::task_artifacts(&env));
             }
         }
         if thread.provider == ProviderKind::OpenCode {
