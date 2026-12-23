@@ -96,6 +96,10 @@ pub enum Command {
         notification: Option<Notification>,
         held: bool,
     },
+    /// Records that a steer may never have reached the agent.
+    CancelSteer {
+        item_id: ItemId,
+    },
     /// Queues a scheduled task's run that starts a fresh session, behind the running turn.
     QueueFreshRun {
         thread_id: ThreadId,

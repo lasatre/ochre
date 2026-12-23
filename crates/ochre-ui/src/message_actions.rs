@@ -533,38 +533,78 @@ pub(crate) fn user_body(
     }))
 }
 
-/// T3's `UserMessageIntentMarker`: "Steer" over a message that joined a running turn. Ochre does
-/// not know when the agent reads it, so the "waiting to be read" wording is not shown.
-pub(crate) fn steer_marker(state: &AppState, item: &ochre_core::Item, kit: &Kit) -> Option<El> {
-    use ochre_core::ItemKind;
-    let thread = state.thread.as_ref()?;
+/// What the label over a sent message says (T3's `resolveUserMessageDelivery`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    /// A turn that never started: the agent never got the message.
+    NotSent,
+    Steered,
+    /// A steer the turn ended on before the agent confirmed reading it.
+    Cancelled,
+}
+
+/// `items` and `turn` are the message's thread and turn. Ochre learns that a steer went unread
+/// only when the turn ends, so T3's "waiting to be read" is not shown.
+pub(crate) fn delivery(
+    items: &[ochre_core::Item],
+    turn: Option<&ochre_core::Turn>,
+    item: &ochre_core::Item,
+) -> Option<Delivery> {
+    use ochre_core::{ItemKind, TurnStatus};
     let said = |i: &ochre_core::Item| matches!(i.kind, ItemKind::UserMessage { .. });
-    let mut turn = thread.items.iter().filter(|i| i.turn_id == item.turn_id);
-    let first = turn.clone().find(|i| said(i))?;
+    let mut in_turn = items.iter().filter(|i| i.turn_id == item.turn_id);
+    let first = in_turn.clone().find(|i| said(i))?;
     if first.id == item.id {
-        return None;
+        return turn
+            .is_some_and(|t| {
+                t.started_at.is_none() && matches!(t.status, TurnStatus::Failed { .. })
+            })
+            .then_some(Delivery::NotSent);
+    }
+    if turn.is_some_and(|t| t.cancelled_steers.contains(&item.id)) {
+        return Some(Delivery::Cancelled);
     }
     // Only the first of consecutive steers is labelled, as T3's `continuesSteer`.
-    let above = turn.by_ref().take_while(|i| i.id != item.id).last()?;
-    if said(above) && above.id != first.id {
-        return None;
+    let above = in_turn.by_ref().take_while(|i| i.id != item.id).last()?;
+    (!said(above) || above.id == first.id).then_some(Delivery::Steered)
+}
+
+/// T3's `UserMessageDeliveryMarker`: "Steer" over a message that joined a running turn, and
+/// what became of one the agent may not have got.
+pub(crate) fn steer_marker(state: &AppState, item: &ochre_core::Item, kit: &Kit) -> Option<El> {
+    let thread = state.thread.as_ref()?;
+    let turn = thread.turns.iter().find(|t| t.id == item.turn_id);
+    let delivery = delivery(&thread.items, turn, item)?;
+    let small = |s: String, color| text(s).font(kit.ty.small).color(color);
+    let marker = row()
+        .key(format!("steer-{}", item.id))
+        .gap(4.0)
+        .pr(4.0)
+        .center_y();
+    if delivery == Delivery::NotSent {
+        return Some(marker.child(small(t!("Not sent"), kit.c.danger.fg)));
     }
-    let label = t!("Steered the active turn");
+    let cancelled = delivery == Delivery::Cancelled;
+    let help = if cancelled {
+        t!("Stopped before the agent confirmed reading this. It may not have been delivered.")
+    } else {
+        t!("Steered the active turn")
+    };
     Some(
-        row()
-            .key(format!("steer-{}", item.id))
-            .gap(4.0)
-            .pr(4.0)
-            .center_y()
-            .help(label)
+        marker
+            .help(help)
             .child(glyph(&icons::REDO_2, 12.0, kit.c.text_muted))
-            .child(
-                text(t!(
+            .child(small(
+                t!(
                     "Steer",
                     context = "noun, a message that steers the running turn"
-                ))
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
+                ),
+                kit.c.text_muted,
+            ))
+            .children(cancelled.then(|| small("\u{b7}".into(), kit.c.text_muted)))
+            .children(
+                cancelled
+                    .then(|| small(t!("Cancelled", context = "steer status"), kit.c.danger.fg)),
             ),
     )
 }
@@ -679,6 +719,41 @@ pub(crate) fn with_thread_titles<'a>(
 mod tests {
     use super::user_markdown;
     use crate::view::InlineRef;
+
+    #[test]
+    fn a_message_says_when_it_was_cancelled_or_not_sent() {
+        use super::{Delivery, delivery};
+        use ochre_core::{Item, ItemId, ItemKind, ThreadId, TurnId, TurnStatus};
+        let said = |text: &str| Item {
+            id: ItemId::new(),
+            thread_id: ThreadId::from("t"),
+            turn_id: TurnId::from("u"),
+            kind: ItemKind::UserMessage { text: text.into() },
+            created_at: 0,
+        };
+        let items = vec![said("go"), said("a"), said("b")];
+        let mut turn = crate::view::tests::turn(TurnStatus::Interrupted);
+        turn.cancelled_steers = vec![items[2].id.clone()];
+        assert_eq!(
+            delivery(&items, Some(&turn), &items[1]),
+            Some(Delivery::Steered)
+        );
+        assert_eq!(
+            delivery(&items, Some(&turn), &items[2]),
+            Some(Delivery::Cancelled),
+            "also behind another steer"
+        );
+        turn.status = TurnStatus::Failed {
+            message: "no".into(),
+        };
+        turn.started_at = None;
+        assert_eq!(
+            delivery(&items, Some(&turn), &items[0]),
+            Some(Delivery::NotSent)
+        );
+        turn.started_at = Some(1);
+        assert_eq!(delivery(&items, Some(&turn), &items[0]), None);
+    }
 
     #[test]
     fn thread_links_name_their_thread() {

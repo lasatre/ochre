@@ -435,6 +435,7 @@ async fn an_imported_thread_without_a_session_gets_its_history_as_imported_conte
         ended_at: Some(at),
         checkpoint_before: None,
         checkpoint_after: None,
+        cancelled_steers: Vec::new(),
         provider_cursor: None,
         output: Default::default(),
         continuation: false,

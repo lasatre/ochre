@@ -5351,6 +5351,7 @@ pub(crate) mod tests {
             ended_at: Some(5_000),
             checkpoint_before: None,
             checkpoint_after: None,
+            cancelled_steers: Vec::new(),
             provider_cursor: None,
             output: Default::default(),
             continuation: false,

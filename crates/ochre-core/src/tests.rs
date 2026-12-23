@@ -664,6 +664,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             ended_at: Some(8),
             checkpoint_before: None,
             checkpoint_after: None,
+            cancelled_steers: Vec::new(),
             provider_cursor: None,
             output: Default::default(),
             continuation: false,

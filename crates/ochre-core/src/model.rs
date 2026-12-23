@@ -963,6 +963,10 @@ pub struct Turn {
     /// The provider's id for the last message of this turn; a rollback resumes there.
     #[serde(default)]
     pub provider_cursor: Option<String>,
+    /// Steers Stop or a failure ended this turn on before the agent confirmed reading them
+    /// (T3's `cancelled` user message).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cancelled_steers: Vec<ItemId>,
     /// The result the turn was asked to return as data, and what it returned (T3's run
     /// `outputSchema` and `output`).
     #[serde(default, skip_serializing_if = "TurnOutput::is_empty")]

@@ -153,13 +153,17 @@ impl Ochre {
             let (notification, held) = match from {
                 Some(SteerFrom::Notice(n)) => (Some(n), stopped || broke),
                 Some(SteerFrom::Agent(sender)) if stopped => {
+                    self.cancel_steer(&item_id).await;
                     if let Some(sender) = sender {
                         self.tell_sender(&sender, thread_id, &item_id).await;
                     }
                     continue;
                 }
                 // Stop drops what was on its way, and a turn that broke keeps it on show.
-                _ if stopped || broke => continue,
+                _ if stopped || broke => {
+                    self.cancel_steer(&item_id).await;
+                    continue;
+                }
                 _ => (None, false),
             };
             let requeued = self
@@ -173,6 +177,15 @@ impl Ochre {
             if let Err(e) = requeued {
                 tracing::warn!(error = %e, "could not send an unread steer again");
             }
+        }
+    }
+
+    async fn cancel_steer(&self, item_id: &ItemId) {
+        let command = Command::CancelSteer {
+            item_id: item_id.clone(),
+        };
+        if let Err(e) = self.dispatch(command).await {
+            tracing::warn!(error = %e, "could not record a cancelled steer");
         }
     }
 
