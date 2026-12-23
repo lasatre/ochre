@@ -1129,18 +1129,26 @@ pub fn pr_context(cwd: &Path, base: &str) -> Result<(String, String, String)> {
         ],
     )?
     .unwrap_or_default();
-    let stat = run_ok(cwd, &["diff", "--stat", &three])?.unwrap_or_default();
+    let stat = run_ok(
+        cwd,
+        &[&crate::commit::DIFF[..], &["--stat", "--no-color", &three]].concat(),
+    )?
+    .unwrap_or_default();
     let patch = git(
         cwd,
-        &os_args(&[
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--patch",
-            "--minimal",
-            &three,
-        ]),
+        &os_args(
+            &[
+                &crate::commit::DIFF[..],
+                &[
+                    "--no-color",
+                    "--submodule=short",
+                    "--patch",
+                    "--minimal",
+                    &three,
+                ],
+            ]
+            .concat(),
+        ),
         &[],
         None,
         true,
@@ -1320,7 +1328,7 @@ impl Drop for ReviewCheckout {
 
 /// Checks out the head of pull request `number` at `dir/checkout`, fetched from `remote`.
 /// `head_sha` is what the reader was shown (a hex prefix of 7 or more characters works); a head
-/// that has moved is refused. Repository hooks do not run (they only slow a scratch checkout).
+/// that has moved is refused. `merged` says that the pull request landed. Repository hooks do not run (they only slow a scratch checkout).
 #[allow(clippy::too_many_arguments)]
 pub fn review_checkout(
     repo: &Path,
@@ -1331,6 +1339,7 @@ pub fn review_checkout(
     head_sha: &str,
     dir: &Path,
     run_id: &str,
+    merged: bool,
 ) -> Result<ReviewCheckout> {
     if base_branch.starts_with('+')
         || base_branch.contains(':')
@@ -1398,10 +1407,48 @@ pub fn review_checkout(
             added.stderr_text()
         )));
     }
-    checkout.base_commit = run(&checkout.path, &["merge-base", &base_ref, "HEAD"])?
-        .trim()
-        .to_owned();
+    let merge_base = |revision: &str| -> Result<String> {
+        Ok(run(&checkout.path, &["merge-base", revision, "HEAD"])?
+            .trim()
+            .to_owned())
+    };
+    let mut base_commit = merge_base(&base_ref)?;
+    if merged && base_commit == head {
+        base_commit = commit_before_landing(&checkout.path, &base_ref)
+            .and_then(|before| merge_base(&before).ok())
+            .unwrap_or(base_commit);
+    }
+    checkout.base_commit = base_commit;
     Ok(checkout)
+}
+
+/// The base branch's last commit without the checked out head, which a merge commit brought in
+/// (T3's `commitBeforeLanding`): first parents from its tip, past every commit that holds the
+/// head. A shallow clone may not have that history.
+fn commit_before_landing(checkout: &Path, base_ref: &str) -> Option<String> {
+    let shallow = run(checkout, &["rev-parse", "--is-shallow-repository"]).ok()?;
+    if shallow.trim() != "false" {
+        return None;
+    }
+    let range = format!("HEAD..{base_ref}");
+    let since = run(
+        checkout,
+        &["rev-list", "--parents", "--ancestry-path", &range],
+    )
+    .ok()?;
+    let first_parents: std::collections::HashMap<&str, &str> = since
+        .lines()
+        .filter_map(|line| {
+            let mut commits = line.split(' ');
+            Some((commits.next()?, commits.next()?))
+        })
+        .collect();
+    let tip = run(checkout, &["rev-parse", base_ref]).ok()?;
+    let mut commit = tip.trim();
+    while let Some(parent) = first_parents.get(commit) {
+        commit = parent;
+    }
+    Some(commit.to_owned())
 }
 
 /// What an agent reading a checkout needs of its change: the changed paths (NUL separated) and
