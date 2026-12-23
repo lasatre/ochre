@@ -449,7 +449,9 @@ pub(crate) fn tab_bar_extras(
         .build(kit)
         .key("pr-review-open");
     let review = composer_popover(state, view, detail, key, kit, overlays, review);
-    bar.child(el().grow(1.0)).child(layout).child(review)
+    // One piece, so that a narrow panel moves both to a second line.
+    let controls = row().grow(1.0).justify_end().gap(8.0).center_y();
+    bar.child(controls.child(layout).child(review))
 }
 
 fn layout_index(view: &DetailView) -> usize {

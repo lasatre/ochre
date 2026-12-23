@@ -2561,3 +2561,11 @@ T3's `ModelManifest.ts`: `model_manifest.rs` (decoder, home copy, download), `mo
 **Large files from a desktop window on a socket** go over HTTP (`ochre-client/src/upload.rs`), so the 8 MiB message limit no longer closes the connection.
 
 **Model picker.** The provider column scrolls instead of drawing over the composer, in T3's sizes, with Add provider at its end.
+
+**Harness.** New scripts: `model-picker-rail`, `publish`, `pr-artifacts`, `mcp-switch`, `broadcast` (12 trees). Against the baselines of `integrate/dec-22`, 29 of 221 trees differ, all on purpose, and need recording:
+- `model-picker`, `new-thread-picker`: the provider column is a scrolling list.
+- `workflows@needs-you`, `@run`: the new workspace (the script waits longer too).
+- `pr-page@summary`, `@timeline`, `@files`, `@review`, `pr-page-edit@stack`, `@stack-menu`, `@people`, `@labels`, `@title`, `pr-line-voice@done`, `pr-line-voice-clean@done`: Approve and the Artifacts tab. The tab row wraps in a narrow panel, as in T3; before, the Review button was cut off.
+- `mcp-import@found`, `@add`, `@added`: Turn off.
+- `repositories-details@card`, `@open`, `actions@card`, `@menu`, `@imported`, `@ran`, `@editor`: the folder's path has no separator at its end.
+- `html-rows@rows`, `@dialog`, `mcp-app@row`, `@dialog`: only the path of the checkout they ran in.

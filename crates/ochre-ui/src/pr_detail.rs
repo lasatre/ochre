@@ -1346,6 +1346,7 @@ fn tab_bar(
     let mut bar = row()
         .key("pr-tab-bar")
         .w_full()
+        .flex_wrap()
         .px(16.0)
         .py(8.0)
         .gap(8.0)
@@ -1385,8 +1386,10 @@ fn tab_bar(
         DetailTab::Timeline => {
             let key_owned = key.to_owned();
             let oldest = view.timeline_oldest_first;
-            bar = bar.child(el().grow(1.0)).child(
+            bar = bar.child(
                 row()
+                    .grow(1.0)
+                    .justify_end()
                     .gap(10.0)
                     .center_y()
                     .child(
