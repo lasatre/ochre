@@ -89,12 +89,46 @@ fn approval_key(c: &WatchCheck) -> String {
     workflow_run_of(c.url.as_deref()).unwrap_or_else(|| c.name.clone())
 }
 
-/// CodeRabbit's "Review triggered." reply to a review request says nothing new.
+/// Codex's summary comment while its reviews run and have found nothing (T3's
+/// `decodeCodexProgress`). The connector edits it once they are done.
+fn is_codex_progress(body: &str) -> bool {
+    let head: String = body.chars().take(2_000).collect();
+    let state = head
+        .strip_prefix("<!-- codex-pull-request-review-summary -->")
+        .and_then(|rest| {
+            rest.trim_start()
+                .strip_prefix("<!-- codex-review-state:v1 ")
+        })
+        .and_then(|rest| rest.lines().next()?.rsplit_once(" -->"))
+        .and_then(|(state, _)| serde_json::from_str::<serde_json::Value>(state).ok());
+    let nothing = |v: &serde_json::Value| matches!(v.as_bool(), None | Some(false));
+    let running = |review: &serde_json::Value| {
+        review["status"] == "running"
+            && nothing(&review["has_any_findings"])
+            && nothing(&review["has_unresolved_findings"])
+    };
+    // Only the code review runs by default; the other one is then left out or all null.
+    let inactive = |review: &serde_json::Value| {
+        review
+            .as_object()
+            .is_none_or(|fields| fields.values().all(serde_json::Value::is_null))
+    };
+    head.contains("<summary><strong>Codex Review Summary</strong>: \u{1f504} Running</summary>")
+        && state.is_some_and(|s| {
+            running(&s["code_review"])
+                && (inactive(&s["security_review"]) || running(&s["security_review"]))
+        })
+}
+
+/// CodeRabbit's "Review triggered." reply to a review request says nothing new, nor does Codex's
+/// "review running".
 fn is_review_acknowledgement(r: &Remark) -> bool {
-    let bot = r
-        .author
-        .as_deref()
-        .is_some_and(|a| a.to_lowercase().trim_end_matches("[bot]") == "coderabbitai");
+    let login = r.author.as_deref().unwrap_or_default().to_lowercase();
+    if login.trim_end_matches("[bot]") == "chatgpt-codex-connector" {
+        let on_the_request = r.path.is_none() && r.review_state.is_none();
+        return on_the_request && is_codex_progress(&r.body);
+    }
+    let bot = login.trim_end_matches("[bot]") == "coderabbitai";
     let head: String = r.body.chars().take(1_000).collect();
     bot && head.contains("<!-- This is an auto-generated reply by CodeRabbit -->")
         && (head.contains("Actions performed</summary>")
@@ -1673,6 +1707,86 @@ mod tests {
             url: None,
             review_state: None,
         }
+    }
+
+    /// T3 #62603: "review running" says nothing; findings and the edited result do.
+    #[test]
+    fn codex_progress_without_findings_wakes_nobody() {
+        let summary = |status: &str, findings: serde_json::Value, heading: &str| {
+            let state = serde_json::json!({
+                "code_review": {
+                    "commit_sha": "aaaaaaaaaa", "status": status,
+                    "has_any_findings": findings, "has_unresolved_findings": findings
+                },
+                "security_review": {
+                    "commit_sha": null, "status": null,
+                    "has_any_findings": null, "has_unresolved_findings": null
+                }
+            });
+            remark(
+                "c1",
+                "chatgpt-codex-connector[bot]",
+                2_000,
+                &format!(
+                    "<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 {state} -->\n\n<details>\n<summary><strong>Codex Review Summary</strong>: {heading}</summary>"
+                ),
+            )
+        };
+        let running = "\u{1f504} Running";
+        let none = serde_json::Value::Null;
+        assert!(is_review_acknowledgement(&summary(
+            "running",
+            none.clone(),
+            running
+        )));
+        assert!(is_review_acknowledgement(&summary(
+            "running",
+            false.into(),
+            running
+        )));
+        assert!(!is_review_acknowledgement(&summary(
+            "running",
+            true.into(),
+            running
+        )));
+        assert!(!is_review_acknowledgement(&summary(
+            "completed",
+            false.into(),
+            "\u{2705} Completed"
+        )));
+        assert!(!is_review_acknowledgement(&summary(
+            "completed",
+            none.clone(),
+            running
+        )));
+        let mut inline = summary("running", none.clone(), running);
+        inline.path = Some("a.rs".into());
+        assert!(!is_review_acknowledgement(&inline));
+        let mut somebody = summary("running", none.clone(), running);
+        somebody.author = Some("octocat".into());
+        assert!(!is_review_acknowledgement(&somebody));
+        // A security review that found something is news.
+        let mut security = summary("running", none, running);
+        security.body = security.body.replace(
+            r#""has_any_findings":null,"has_unresolved_findings":null,"status":null"#,
+            r#""has_any_findings":true,"has_unresolved_findings":true,"status":"running""#,
+        );
+        assert!(security.body.contains(r#":true"#));
+        assert!(!is_review_acknowledgement(&security));
+
+        let first = evaluate(
+            &fresh(),
+            &read("a", vec![]),
+            Some(&[summary("running", serde_json::Value::Null, running)]),
+            Some("me"),
+            3_000,
+        );
+        assert!(
+            !first
+                .changes
+                .iter()
+                .any(|c| matches!(c, Change::Remarks(_)))
+        );
     }
 
     #[test]
