@@ -82,6 +82,11 @@ pub(crate) struct Composer {
     pub(crate) pending: bool,
 }
 
+/// A patch's files in the order they are reviewed in, not the host's.
+fn files_for_review(patch: &str) -> Vec<diff::FileDiff> {
+    crate::changed_file_kind::order_for_review(diff::parse(patch), |file| file.path())
+}
+
 pub(crate) fn line_number(range: &LineRange) -> (u32, Option<u32>, Side) {
     let (a, b) = (range.start, range.end);
     let side = b.side;
@@ -122,7 +127,7 @@ impl AppState {
             .as_ref()
             .map(|d| d.patch.clone())
             .unwrap_or_default();
-        view.code.view = crate::diff_sources::fresh_diff_state(diff::parse(&patch));
+        view.code.view = crate::diff_sources::fresh_diff_state(files_for_review(&patch));
         view.code.view.set_mode(mode);
         view.code.view.set_wrap(wrap);
         self.sync_pr_annotations(key);
@@ -1195,3 +1200,27 @@ fn review_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str, 
 
 #[allow(dead_code)]
 fn unused(_: DetailTab) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_diffs_files_come_in_review_order() {
+        let file = |path: &str| {
+            format!(
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n"
+            )
+        };
+        let patch = ["Cargo.lock", "src/a.test.ts", "src/b.ts", "docs/x.md"]
+            .map(file)
+            .concat();
+        let files = files_for_review(&patch);
+        let paths: Vec<&str> = files.iter().map(|f| f.path()).collect();
+        // The test joins its folder; the lockfile stays last.
+        assert_eq!(
+            paths,
+            ["docs/x.md", "src/b.ts", "src/a.test.ts", "Cargo.lock"]
+        );
+    }
+}
