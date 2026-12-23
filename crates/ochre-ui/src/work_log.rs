@@ -204,6 +204,21 @@ pub(crate) fn label(item: &Item) -> String {
     }
 }
 
+/// The call a running group's line names (T3's `latestRunningWork`). A batch of calls can be
+/// running at once, and a read or search ends almost as it starts, so one that still looks running
+/// beside another running call is waiting for it and gives way.
+pub(crate) fn live_item(items: &[Item]) -> Option<&Item> {
+    let running = |i: &&Item| matches!(&i.kind, ItemKind::ToolCall { output: None, .. });
+    let lookup = |i: &&Item| matches!(kind(i), Some(Kind::Read | Kind::CodeSearch));
+    items
+        .iter()
+        .rev()
+        .filter(running)
+        .find(|i| !lookup(i))
+        .or_else(|| items.iter().rev().find(running))
+        .or_else(|| items.last())
+}
+
 /// T3's live label for the newest call of a running group.
 pub(crate) fn live_label(item: &Item) -> String {
     let ItemKind::ToolCall { input, name, .. } = &item.kind else {
@@ -514,6 +529,28 @@ mod tests {
             )),
             "mcp__other__pull_request_read"
         );
+    }
+
+    #[test]
+    fn the_live_line_names_the_command_not_a_read_queued_behind_it() {
+        let items = vec![
+            tool("Bash", json!({"command": "sleep 60"}), None, false),
+            tool("Read", json!({"file_path": "shot.png"}), None, false),
+        ];
+        assert_eq!(
+            live_label(live_item(&items).expect("a call")),
+            "Running sleep"
+        );
+        let only_reads = vec![
+            tool("Read", json!({"file_path": "a"}), None, false),
+            tool("Grep", json!({"pattern": "x"}), None, false),
+        ];
+        assert_eq!(live_item(&only_reads).expect("a call").id, only_reads[1].id);
+        let done = vec![
+            tool("Bash", json!({"command": "ls"}), Some(""), false),
+            tool("Read", json!({"file_path": "a"}), Some(""), false),
+        ];
+        assert_eq!(live_item(&done).expect("a call").id, done[1].id);
     }
 
     #[test]

@@ -2606,8 +2606,7 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
     let is_open = expanded.contains(&key);
     let toggle = key.clone();
     let label = if live {
-        items
-            .last()
+        crate::work_log::live_item(items)
             .map(crate::work_log::live_label)
             .unwrap_or_default()
     } else {
