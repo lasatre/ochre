@@ -761,3 +761,13 @@ Needs a real mouse, real agents or real accounts; everything else was looked at 
 - Leave Ochre open until T3 publishes a new Claude model. Within about an hour, or on opening the model picker, it is listed without a restart, in a browser client too, and `<home>/model-manifest.json` has the new `updatedAt`. A thread that is open keeps its model.
 - With a real Claude Code older than a listed model needs: the model is missing from the picker, the notice names the version, and after "Update now" the model appears.
 - A real Codex older than 0.177.3: the picker says GPT-6.3 Astra needs an update, and older GPT models are under "Show more".
+
+## Leftovers (branch `feat/leftovers`)
+- Labs > Broadcast mode on, then share the screen for real: walk through chat, diff, a terminal with `git log`, Settings > Providers and Sharing & access. No address, key or amount shows. Web pages and pictures are not covered. Open popout windows and a Windows notification say only "Ochre".
+- Delete a thread of a project with several repositories while its agent has just answered, with an editor open in one checkout: the folder stays with a message. Close the editor and use the cleanup: it goes.
+- A real MCP server that signs in with OAuth and does not let agents register (Google's): add it with Manual, a client id and secret, and sign in from Claude Code and from Codex.
+- Turn off a server that is in your own Claude or Codex config: a new thread in Ochre does not list it, `claude mcp list` in a terminal still does, and the config file keeps its time stamp.
+- A page with sound in the preview browser: switch to another thread and it is silent; back, and it sounds again. A page with unsaved input: closing its tab shows WebView2's "Leave site?".
+- Publish a new repository to a real GitLab group; with no Bitbucket token, Bitbucket's pull requests name what is missing.
+- Approve a pull request from the header with a real GitHub account, and open the Artifacts tab of one with a CI report.
+- From a second PC attached over the network, attach a file of 20 to 50 MB.
