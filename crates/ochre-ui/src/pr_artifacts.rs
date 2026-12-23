@@ -316,6 +316,7 @@ fn artifact_row(ui: &ArtifactsUi, item: &Artifact, url: &str, key: &str, kit: &K
             .key(format!("pr-artifact-open-{number}"))
             .role("link")
             .focusable(true)
+            .min_h(crate::layout::tap(0.0))
             .padding(8.0)
             .gap(4.0)
             .center_y()

@@ -1,0 +1,11 @@
+{"events":[{"t":0.5,"type":"tap","key":"open-palette","wait_s":10},
+{"t":1.5,"type":"type","text":"Open workflows"},
+{"t":2.6,"type":"key","name":"Enter"},
+{"t":3.6,"type":"mark","name":"needs-you"},
+{"t":3.8,"type":"tap","key":"segment1"},
+{"t":4.8,"type":"tap","key":"RUN_ROW","wait_s":10},
+{"t":6.0,"type":"mark","name":"question"},
+{"t":6.2,"type":"tap","key":"workflow-open-run","wait_s":10},
+{"t":7.2,"type":"mark","name":"run"},
+{"t":7.4,"type":"tap","key":"compact-back"},
+{"t":8.4,"type":"mark","name":"all-runs"}]}

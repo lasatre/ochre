@@ -5,7 +5,7 @@ narrow_marks() { grep -oE '"mark", *"name": *"[a-z-]+"' "$narrow/$1.json" | grep
 # narrow_run <script> <home> <project> <thread> [mark...]
 narrow_run() {
   local name="$1" home="$2" project="$3" thread="$4" mark; shift 4
-  sed "s/FIRST_DIFF/$first_diff/g" "$narrow/$name.json" > "$run/narrow/$name.json"
+  sed "s/FIRST_DIFF/$first_diff/g; s/RUN_ROW/workflow-row-run:$run_key/g" "$narrow/$name.json" > "$run/narrow/$name.json"
   for mark in ${*:-$(narrow_marks "$name")}; do
     fresh_copy "$home" "$run/homenx"
     [ -n "$language" ] && python3 -I -c '
@@ -28,6 +28,8 @@ every_screen() {
   narrow_run terminal "$home8" "$project8" "$thread8"
   narrow_run settings "$home8" "$project8" "$thread8"
   narrow_run pages "$home8" "$project8" "$thread8"
+  # The palette is searched for its English name.
+  [ -n "$language" ] || narrow_run workflows "$home2" "$project2" "$thread2"
   # German's long tab names scroll the last tab out of reach of a script.
   narrow_run pulls "$home5" "$project5" "$thread8" pulls pull $([ -n "$language" ] || echo pull-code)
   narrow_run groups "$home11" "$project11" "$loose11"

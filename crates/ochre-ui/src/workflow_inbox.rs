@@ -1525,6 +1525,7 @@ fn decision(state: &AppState, r: &Row, q: &Question, kit: &Kit) -> El {
             .grow(1.0)
             .min_w(176.0)
             .min_h(tap(0.0))
+            .justify_center()
             .px(10.0)
             .py(8.0)
             .gap(2.0)
