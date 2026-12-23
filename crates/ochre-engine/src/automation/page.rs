@@ -104,10 +104,24 @@ const FOCUS_TEXT_FN: &str = r#"function(useActive) {
   if (!el) return false;
   const nonText = ['button','checkbox','color','file','hidden','image','radio','range','reset','submit'];
   const text = el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !nonText.includes(el.type || 'text'));
-  if (!(text || el.isContentEditable) || el.disabled || el.readOnly) return false;
-  el.focus();
-  const active = el.getRootNode().activeElement;
-  return active != null && (active === el || el.contains(active));
+  if (!(text || el.isContentEditable)) return false;
+  // Only the editor itself takes focus, not a paragraph inside it.
+  let host = el;
+  while (!text && host.parentElement && host.parentElement.isContentEditable) host = host.parentElement;
+  if (host.disabled || host.readOnly) return false;
+  host.focus();
+  const active = host.getRootNode().activeElement;
+  if (active == null || !(active === host || host.contains(active))) return false;
+  if (text) return true;
+  const selection = el.ownerDocument.defaultView.getSelection();
+  if (selection.rangeCount === 0 || !(selection.anchorNode && el.contains(selection.anchorNode))) {
+    const range = el.ownerDocument.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  return true;
 }"#;
 
 const VALUE_ONLY_FN: &str = r#"function() {
