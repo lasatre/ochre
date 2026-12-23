@@ -222,7 +222,8 @@ pub fn layout_anchor(project_root: &Path, repositories: &[PathBuf]) -> (PathBuf,
 }
 
 fn mapped(root: &Path, anchor: &Path, source: &Path) -> PathBuf {
-    root.join(relative(anchor, source))
+    // Joining nothing leaves a separator at the end, and `link\` is what the link leads to.
+    root.join(relative(anchor, source)).components().collect()
 }
 
 fn depth(path: &Path) -> usize {
@@ -737,7 +738,12 @@ fn remove_links(target: &Path, manifest: &Manifest) -> bool {
 
 /// Whether `remove_links` would leave nothing: only links and folders of links are inside.
 fn holds_only_links(target: &Path, manifest: &Manifest) -> bool {
-    if is_link(target) {
+    holds_only_links_beside(target, manifest, &[])
+}
+
+/// [`holds_only_links`] of a folder with checkouts in it that are looked at on their own.
+fn holds_only_links_beside(target: &Path, manifest: &Manifest, checkouts: &[PathBuf]) -> bool {
+    if is_link(target) || checkouts.iter().any(|c| c == target) {
         return true;
     }
     let Ok(meta) = std::fs::metadata(target) else {
@@ -753,7 +759,7 @@ fn holds_only_links(target: &Path, manifest: &Manifest) -> bool {
         entries
             .flatten()
             .filter(|e| e.file_name() != LINK_MANIFEST)
-            .all(|e| holds_only_links(&target.join(e.file_name()), manifest))
+            .all(|e| holds_only_links_beside(&target.join(e.file_name()), manifest, checkouts))
     })
 }
 
@@ -1115,6 +1121,7 @@ pub fn create(input: &CreateInput) -> Result<Created, String> {
                     keep_branch_in: &state.had_branch,
                     gate: &gate,
                     inspect: None,
+                    loose_files: true,
                     laid_out: state.layout_started,
                     forget: true,
                 },
@@ -1427,6 +1434,38 @@ fn create_repository_worktree(
 
 // ---- Remove -----------------------------------------------------------------------------------
 
+/// The work that exists only in this folder, as `(folder, reason)`: changes and commits of each
+/// checkout, and files outside them that are not the links this module made.
+pub fn unsaved(folder: &TaskFolder) -> Vec<(PathBuf, String)> {
+    let root = p(&folder.root);
+    let mut checkouts: Vec<PathBuf> = folder
+        .repositories
+        .iter()
+        .map(|r| p(&r.worktree_path))
+        .collect();
+    if folder.project_is_worktree {
+        checkouts.push(project_path(folder));
+    }
+    let mut found: Vec<(PathBuf, String)> = checkouts
+        .iter()
+        .filter(|c| c.exists())
+        .filter_map(|c| Some((c.clone(), unsaved_in(c)?)))
+        .collect();
+    if !holds_only_links_beside(&root, &read_manifest(&root), &checkouts) {
+        found.push((root, ONLY_HERE.into()));
+    }
+    found
+}
+
+/// Why removing a checkout loses work, or `None` when it does not.
+pub fn unsaved_in(checkout: &Path) -> Option<String> {
+    let keep_when = ochre_git::cleanup::KeepWhen::UncommittedChanges;
+    ochre_git::cleanup::local_changes_reason(checkout, keep_when)
+        .or_else(|| ochre_git::cleanup::unreachable_commits_reason(checkout))
+}
+
+const ONLY_HERE: &str = "has files that exist only in this folder";
+
 /// What [`remove`] is asked to do.
 pub struct RemoveOptions<'a> {
     pub force: bool,
@@ -1437,6 +1476,8 @@ pub struct RemoveOptions<'a> {
     /// May keep a checkout, with the reason to report, or allow forcing it; without it every
     /// checkout is removed with `force`.
     pub inspect: Option<&'a dyn Fn(&Checkout) -> Verdict>,
+    /// Also deletes files that are in no checkout and only in this folder.
+    pub loose_files: bool,
     /// False when the folder's layout command never started: nothing to tear down.
     pub laid_out: bool,
     pub forget: bool,
@@ -1612,61 +1653,35 @@ pub fn remove(folder: &TaskFolder, options: &RemoveOptions) -> Removal {
         // A folder that stays keeps its links: restoring relinks only a folder that is gone.
         let mut gone =
             holds_only_links(&project_path, &manifest) && remove_links(&project_path, &manifest);
-        if !gone && options.force && options.inspect.is_none() {
-            // Forced: what is left are files the thread wrote beside the links.
+        if !gone && options.loose_files {
+            // What is left are files the thread wrote beside the links.
             gone = remove_tree(&project_path);
         }
         if gone {
             removal.removed.push(project_path.clone());
         } else {
-            removal.kept.push((
-                project_path.clone(),
-                "has files that exist only in this folder".into(),
-            ));
+            removal.kept.push((project_path.clone(), ONLY_HERE.into()));
         }
     }
     if removal.kept.is_empty() {
         let mut gone = remove_links(&root, &manifest);
-        if !gone && options.force && options.inspect.is_none() {
+        if !gone && options.loose_files {
             gone = remove_tree(&root);
         }
         if !gone {
-            removal.kept.push((
-                root.clone(),
-                "has files that exist only in this folder".into(),
-            ));
+            removal.kept.push((root.clone(), ONLY_HERE.into()));
         }
     }
     let _ = options.forget;
     removal
 }
 
-/// Deletes a folder tree, taking links off first so what they point at is never followed.
+/// Deletes a folder whole or leaves it as it was. Links go, not what they lead to.
 fn remove_tree(path: &Path) -> bool {
     if is_link(path) {
         return remove_link(path).is_ok();
     }
-    let Ok(meta) = std::fs::metadata(path) else {
-        return true;
-    };
-    if meta.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(path) {
-            for e in entries.flatten() {
-                remove_tree(&path.join(e.file_name()));
-            }
-        }
-        return std::fs::remove_dir(path).is_ok();
-    }
-    #[cfg(windows)]
-    {
-        // Read-only files (git objects) refuse removal on Windows.
-        if let Ok(mut perms) = std::fs::metadata(path).map(|m| m.permissions()) {
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(path, perms);
-        }
-    }
-    std::fs::remove_file(path).is_ok()
+    !path.exists() || ochre_git::cleanup::remove_folder(path).is_ok()
 }
 
 // ---- Rename -----------------------------------------------------------------------------------

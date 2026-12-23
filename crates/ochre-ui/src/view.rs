@@ -5044,15 +5044,28 @@ fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
 /// T3's confirm after deleting the only thread in a worktree. Dismissing it keeps the worktree;
 /// the thread is deleted either way.
 fn delete_worktree_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
-    let Some((_, _, path)) = &state.delete_worktree else {
+    let Some(left) = &state.delete_worktree else {
         return;
     };
     // T3's `formatWorktreePathForDisplay`: the folder's name.
-    let path = path
-        .trim()
-        .rsplit(['/', '\\'])
-        .find(|s| !s.is_empty())
-        .unwrap_or(path);
+    fn name(path: &str) -> &str {
+        let mut parts = path.trim().rsplit(['/', '\\']);
+        parts.find(|s| !s.is_empty()).unwrap_or(path)
+    }
+    let path = name(&left.path);
+    let unsaved: String = left
+        .unsaved
+        .iter()
+        .map(|u| format!("\n{} {}", name(&u.path), u.reason))
+        .collect();
+    let unsaved = if unsaved.is_empty() {
+        unsaved
+    } else {
+        format!(
+            "\n\n{}{unsaved}",
+            t!("This work is saved nowhere else and is deleted with it:")
+        )
+    };
     let actions = row()
         .w_full()
         .padding(16.0)
@@ -5074,7 +5087,7 @@ fn delete_worktree_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         );
     Dialog::new("delete-worktree", t!("Delete worktree?"))
         .description(format!(
-            "{}\n{path}\n\n{}",
+            "{}\n{path}{unsaved}\n\n{}",
             t!("This thread is the only one linked to this worktree:"),
             t!("Delete the worktree too?")
         ))

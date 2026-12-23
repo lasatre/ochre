@@ -737,6 +737,7 @@ mod handlers {
         p: ThreadParams,
     ) -> Result<threads::SoleWorktree, WireError> {
         Ok(threads::SoleWorktree {
+            unsaved: ctx.ochre.unsaved_in_worktree(&p.thread_id).await,
             path: ctx.ochre.sole_worktree(&p.thread_id),
         })
     }
@@ -1241,7 +1242,7 @@ mod handlers {
         p: ochre_wire::projects::RemoveWorktree,
     ) -> Result<Empty, WireError> {
         ctx.ochre
-            .remove_worktree(&p.project_id, p.path)
+            .remove_worktree(&p.project_id, p.path, p.unsaved)
             .await
             .map_err(|message| WireError::new("worktree", message))?;
         Ok(Empty {})

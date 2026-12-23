@@ -127,7 +127,7 @@ pub(crate) enum Incoming {
     /// Whether a rewind of the thread may restore files (it has a worktree of its own).
     RestoreIsolated(ThreadId, bool),
     /// The worktree of the thread being deleted, when no other thread uses it.
-    SoleWorktree(ThreadId, Option<String>),
+    SoleWorktree(ThreadId, Option<ochre_wire::threads::SoleWorktree>),
     /// What the host predicts the thread's next message to be.
     Suggestion(ThreadId, Option<ochre_wire::threads::PromptSuggestion>),
     /// Background work that only reports failure finished.
@@ -479,6 +479,15 @@ pub(crate) struct Browse {
     pub(crate) folder_for: Option<crate::workspace_ui::FolderFor>,
 }
 
+/// A deleted thread's worktree, while "Delete the worktree too?" is open.
+pub(crate) struct LeftWorktree {
+    pub thread_id: ThreadId,
+    pub project: ProjectId,
+    pub path: String,
+    /// Named in the question, so that the answer covers it.
+    pub unsaved: Vec<ochre_wire::threads::UnsavedWork>,
+}
+
 pub(crate) struct AppState {
     /// Threads whose next message starts a fresh provider session (T3's `/clear`).
     pub(crate) fresh_armed: BTreeSet<ThreadId>,
@@ -755,7 +764,7 @@ pub(crate) struct AppState {
     /// Files are being dragged over the sidebar (T3's "Drop folders to add projects").
     pub(crate) sidebar_drop: bool,
     /// T3's second question on delete: the thread, its project, and the worktree only it uses.
-    pub(crate) delete_worktree: Option<(ThreadId, ProjectId, String)>,
+    pub(crate) delete_worktree: Option<LeftWorktree>,
     /// Worktree cleanup settings: a "Delete now" sweep running, and the Advanced and Last run
     /// folds.
     pub(crate) cleanup_pending: bool,
@@ -1645,9 +1654,10 @@ impl AppState {
                     };
                     changed = true;
                 }
-                Incoming::SoleWorktree(thread_id, path) => {
+                Incoming::SoleWorktree(thread_id, sole) => {
                     changed = true;
-                    let ask = path.and_then(|path| {
+                    let ask = sole.and_then(|sole| {
+                        let path = sole.path?;
                         let project = self
                             .threads
                             .iter()
@@ -1655,11 +1665,16 @@ impl AppState {
                             .find(|s| s.thread.id == thread_id)
                             .map(|s| s.thread.project_id.clone())?;
                         let on_delete = self.settings.cleanup_for(project.as_str()).on_delete;
-                        (!on_delete).then_some((project, path))
+                        (!on_delete).then_some((project, path, sole.unsaved))
                     });
                     match ask {
-                        Some((project, path)) => {
-                            self.delete_worktree = Some((thread_id, project, path));
+                        Some((project, path, unsaved)) => {
+                            self.delete_worktree = Some(LeftWorktree {
+                                thread_id,
+                                project,
+                                path,
+                                unsaved,
+                            });
                         }
                         None => self.delete_thread_now(thread_id, None),
                     }
@@ -5450,41 +5465,42 @@ impl AppState {
         // A thread that is the only one in its worktree asks about the folder too.
         let client = self.client.clone();
         self.spawn_message(async move {
-            let path = client.sole_worktree(&thread_id).await.ok().flatten();
-            Incoming::SoleWorktree(thread_id, path)
+            let sole = client.sole_worktree(&thread_id).await.ok();
+            Incoming::SoleWorktree(thread_id, sole)
         });
     }
 
     /// The answer to "Delete the worktree too?"; the thread is deleted either way.
     pub(crate) fn finish_delete(&mut self, remove_worktree: bool) {
-        let Some((thread_id, project, path)) = self.delete_worktree.take() else {
+        let Some(left) = self.delete_worktree.take() else {
             return;
         };
-        self.delete_thread_now(thread_id, remove_worktree.then_some((project, path)));
+        self.delete_thread_now(left.thread_id.clone(), remove_worktree.then_some(left));
     }
 
     pub(crate) fn delete_thread_now(
         &mut self,
         thread_id: ThreadId,
-        worktree: Option<(ProjectId, String)>,
+        worktree: Option<LeftWorktree>,
     ) {
         let client = self.client.clone();
         self.spawn_message(async move {
             if let Err(error) = client.delete_thread(&thread_id).await {
                 return Incoming::Failed(error.to_string());
             }
-            let Some((project, path)) = worktree else {
+            let Some(left) = worktree else {
                 return Incoming::ThreadDeleted(None);
             };
             match client
                 .call::<ochre_wire::method::WorktreeRemove>(ochre_wire::projects::RemoveWorktree {
-                    project_id: project,
-                    path: path.clone(),
+                    project_id: left.project,
+                    path: left.path.clone(),
+                    unsaved: left.unsaved.into_iter().map(|u| u.path).collect(),
                 })
                 .await
             {
                 Ok(_) => Incoming::ThreadDeleted(None),
-                Err(error) => Incoming::ThreadDeleted(Some((path, error.message()))),
+                Err(error) => Incoming::ThreadDeleted(Some((left.path, error.message()))),
             }
         });
     }

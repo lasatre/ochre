@@ -451,6 +451,7 @@
   "c0e6d56f5a40c776": "Pull request #{number} : {title}",
   "c0f756221736393f": "Aperçu 00b7 {title}",
   "c0fbd8a3ddfe25c2": "il y a {hours} h",
+  "c1332eed05346b2f": "Ce travail n'est enregistré nulle part ailleurs et sera supprimé avec :",
   "c14d4aea9d28b77f": "Chemin : {root}\n{threads_line}\nCela ne supprime que les entrées du projet, pas les fichiers sur le disque.\nCette action est irréversible.",
   "c154631ee085de09": "Rien ne lit depuis {label}. Les secrets eux-mêmes ne sont pas modifiés.",
   "c23c85e3e81eee71": "Outils MCP, listes de tâches et tous les autres outils.",

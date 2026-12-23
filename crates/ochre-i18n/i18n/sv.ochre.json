@@ -451,6 +451,7 @@
   "c0e6d56f5a40c776": "Pull request #{number}: {title}",
   "c0f756221736393f": "Förhandsvisning 00b7 {title}",
   "c0fbd8a3ddfe25c2": "{hours} tim sedan",
+  "c1332eed05346b2f": "Det här arbetet är inte sparat någon annanstans och tas bort samtidigt:",
   "c14d4aea9d28b77f": "Sökväg: {root}\\n{threads_line}\\nDetta tar bara bort projektposterna, inte filerna på disken.\\nDen här åtgärden kan inte ångras.",
   "c154631ee085de09": "Inget läser från {label}. Själva hemligheterna rörs inte.",
   "c23c85e3e81eee71": "MCP-verktyg, att göra-listor och alla andra verktyg.",

@@ -451,6 +451,7 @@
   "c0e6d56f5a40c776": "Pull request #{number}: {title}",
   "c0f756221736393f": "Vista previa 00b7 {title}",
   "c0fbd8a3ddfe25c2": "hace {hours} h",
+  "c1332eed05346b2f": "Este trabajo no está guardado en ningún otro sitio y se eliminará también:",
   "c14d4aea9d28b77f": "Ruta: {root}\n{threads_line}\nEsto solo quita las entradas del proyecto, no los archivos del disco.\nEsta acción no se puede deshacer.",
   "c154631ee085de09": "Nada lee de {label}. Los secretos en sí no se tocan.",
   "c23c85e3e81eee71": "Herramientas MCP, listas de tareas y cualquier otra herramienta.",

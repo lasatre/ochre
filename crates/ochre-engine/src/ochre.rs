@@ -353,6 +353,9 @@ struct Inner {
     runtime: tokio::runtime::Handle,
     /// The last worktree cleanup sweep, and the lock that keeps sweeps one at a time.
     cleanup_report: Mutex<Option<cleanup::CleanupReport>>,
+    /// What deleted threads left, by the path of their worktree: "Delete the worktree too?" is
+    /// answered after the thread, which held the record, is gone.
+    left_worktrees: Mutex<HashMap<String, cleanup::LeftWorktree>>,
     cleanup_running: tokio::sync::Mutex<()>,
     favicons: crate::favicon::Cache,
     /// Terminals of "Stop this action when the thread settles" actions, by thread.
@@ -536,6 +539,7 @@ impl Ochre {
                 keybindings: Default::default(),
                 runtime: tokio::runtime::Handle::current(),
                 cleanup_report: Mutex::new(cleanup::load_report(&config_home)),
+                left_worktrees: Mutex::new(HashMap::new()),
                 cleanup_running: tokio::sync::Mutex::new(()),
                 favicons: Default::default(),
                 stop_on_settle: Mutex::new(HashMap::new()),
@@ -1610,6 +1614,7 @@ impl Ochre {
                             keep_branch_in: &Default::default(),
                             gate: &gate,
                             inspect: Some(&inspect),
+                            loose_files: false,
                             laid_out: true,
                             forget: true,
                         },
@@ -4770,6 +4775,15 @@ impl Ochre {
             return Ok(false);
         }
         self.inner.preview.close(thread_id, None);
+        if let Some(d) = &deleted {
+            self.left_worktrees().insert(
+                cleanup::worktree_key(&d.worktree.path),
+                cleanup::LeftWorktree {
+                    folder: d.worktree.task_folder.clone(),
+                    session: session.clone(),
+                },
+            );
+        }
         if let Some(d) = deleted
             && self
                 .settings()

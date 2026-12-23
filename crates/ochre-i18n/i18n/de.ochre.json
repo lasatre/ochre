@@ -451,6 +451,7 @@
   "c0e6d56f5a40c776": "Pull Request #{number}: {title}",
   "c0f756221736393f": "Vorschau 00b7 {title}",
   "c0fbd8a3ddfe25c2": "vor {hours} Std.",
+  "c1332eed05346b2f": "Diese Arbeit ist sonst nirgends gespeichert und wird mitgelöscht:",
   "c14d4aea9d28b77f": "Pfad: {root}\n{threads_line}\nDadurch werden nur die Projekteinträge entfernt, nicht die Dateien auf dem Datenträger.\nDiese Aktion kann nicht rückgängig gemacht werden.",
   "c154631ee085de09": "Nichts liest aus {label}. Die Geheimnisse selbst bleiben unverändert.",
   "c23c85e3e81eee71": "MCP-Tools, To-do-Listen und alle anderen Tools.",

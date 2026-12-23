@@ -451,6 +451,7 @@
   "c0e6d56f5a40c776": "Pull request #{number}: {title}",
   "c0f756221736393f": "Prévia 00b7 {title}",
   "c0fbd8a3ddfe25c2": "há {hours} h",
+  "c1332eed05346b2f": "Este trabalho não está salvo em nenhum outro lugar e será excluído junto:",
   "c14d4aea9d28b77f": "Caminho: {root}\n{threads_line}\nIsso remove apenas as entradas do projeto, não os arquivos em disco.\nEsta ação não pode ser desfeita.",
   "c154631ee085de09": "Nada lê de {label}. Os segredos em si não são alterados.",
   "c23c85e3e81eee71": "Ferramentas MCP, listas de tarefas e todas as outras ferramentas.",

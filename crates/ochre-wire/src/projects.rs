@@ -59,10 +59,14 @@ pub struct ImportSummary {
     pub skipped_in_source: u64,
 }
 
-/// `worktree_remove`: a worktree of the project's repository, with its uncommitted work (the
-/// answer to "Delete the worktree too?"). The branch is kept.
+/// `worktree_remove`: a worktree of the project's repository, or the whole folder of a thread
+/// with several repositories (the answer to "Delete the worktree too?"). Branches are kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoveWorktree {
     pub project_id: ProjectId,
     pub path: String,
+    /// The folders whose unsaved work the user was told goes too
+    /// ([`crate::threads::SoleWorktree::unsaved`]). Nothing is removed while another has some.
+    #[serde(default)]
+    pub unsaved: Vec<String>,
 }

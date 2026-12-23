@@ -12,6 +12,8 @@ use ochre_git::cleanup::{self as git, KeepWhen};
 
 use super::{Ochre, Update, is_inside};
 use crate::settings::WorktreeCleanup;
+pub use ochre_wire::threads::UnsavedWork;
+
 pub use ochre_wire::cleanup::{CleanupEntry, CleanupOutcome, CleanupReport, CleanupTrigger};
 
 const DAY_MS: Millis = 86_400_000;
@@ -19,6 +21,15 @@ const DAY_MS: Millis = 86_400_000;
 const ORPHAN_GRACE_MS: Millis = 3_600_000;
 const REPORT_ENTRY_LIMIT: usize = 200;
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
+
+/// What is needed to remove a deleted thread's worktree when the user says so.
+#[derive(Clone)]
+pub(crate) struct LeftWorktree {
+    /// The record of a thread with several repositories.
+    pub folder: Option<ochre_core::TaskFolder>,
+    /// The agent that may still be on its way out of the folder.
+    pub session: Option<tokio::sync::mpsc::UnboundedSender<super::SessionInput>>,
+}
 
 /// A thread deleted just now, whose worktree the on-delete rule may remove.
 #[derive(Clone, Debug)]
@@ -71,6 +82,34 @@ fn removed_keys(path: &str, task_folder: Option<&ochre_core::TaskFolder>) -> Vec
         );
     }
     keys
+}
+
+/// Work that exists only in what goes with a worktree.
+fn unsaved(path: &str, task_folder: Option<&ochre_core::TaskFolder>) -> Vec<UnsavedWork> {
+    let found = match task_folder {
+        Some(folder) => crate::task_folders::unsaved(folder),
+        None if !Path::new(path).exists() => vec![],
+        None => crate::task_folders::unsaved_in(Path::new(path))
+            .map(|reason| (PathBuf::from(path), reason))
+            .into_iter()
+            .collect(),
+    };
+    found
+        .into_iter()
+        .map(|(path, reason)| UnsavedWork {
+            path: path.to_string_lossy().into_owned(),
+            reason,
+        })
+        .collect()
+}
+
+/// T3's answer when something stayed.
+fn kept(what: &[(PathBuf, String)]) -> String {
+    let what: Vec<String> = what
+        .iter()
+        .map(|(path, reason)| format!("{} ({reason})", path.display()))
+        .collect();
+    format!("Kept {}.", what.join(", "))
 }
 
 fn is_in(key: &str, folders: &[String]) -> bool {
@@ -650,6 +689,7 @@ impl Ochre {
                 keep_branch_in: &kept_branches,
                 gate: &gate,
                 inspect: Some(&inspect),
+                loose_files: false,
                 laid_out: true,
                 forget: true,
             },
@@ -917,45 +957,126 @@ impl Ochre {
     /// The thread's worktree, when no other thread uses it and it is still there: what T3's
     /// delete asks about ("Delete the worktree too?").
     pub fn sole_worktree(&self, thread_id: &ThreadId) -> Option<String> {
-        let path = self.read(|s| {
-            let w = s.threads.get(thread_id)?.worktree.clone()?;
-            let shared = s.threads.values().any(|o| {
-                &o.id != thread_id
-                    && o.worktree
-                        .as_ref()
-                        .is_some_and(|x| worktree_key(&x.path) == worktree_key(&w.path))
-            });
-            (!shared).then_some(w.path)
-        })?;
-        (Path::new(&path).is_dir() && self.project_in(&path, None).is_none()).then_some(path)
+        let w = self.read(|s| s.threads.get(thread_id)?.worktree.clone())?;
+        let folder = w.task_folder.as_ref();
+        let sole = Path::new(&w.path).is_dir()
+            && self.project_in(&w.path, folder).is_none()
+            && self
+                .threads_in(&w.path, folder)
+                .iter()
+                .all(|id| id == thread_id);
+        sole.then_some(w.path)
     }
 
-    /// Removes a worktree of a project's repository, uncommitted work and all (the answer to
-    /// "Delete the worktree too?"). The branch is kept.
+    /// The work that would be lost with [`Self::sole_worktree`], for the question to name.
+    pub async fn unsaved_in_worktree(&self, thread_id: &ThreadId) -> Vec<UnsavedWork> {
+        let Some(w) = self.read(|s| s.threads.get(thread_id)?.worktree.clone()) else {
+            return vec![];
+        };
+        tokio::task::spawn_blocking(move || unsaved(&w.path, w.task_folder.as_ref()))
+            .await
+            .unwrap_or_default()
+    }
+
+    /// Removes a worktree of a project's repository, or the whole task folder of a thread that
+    /// had several (the answer to "Delete the worktree too?"). `told` names the folders whose
+    /// unsaved work the user knows goes too; with work anywhere else, nothing is removed.
+    /// Branches are kept.
     pub async fn remove_worktree(
         &self,
         project_id: &ProjectId,
         path: String,
+        told: Vec<String>,
     ) -> Result<(), String> {
         let repo = self
             .read(|s| s.projects.get(project_id).map(|p| p.root.clone()))
             .ok_or_else(|| "The project is gone.".to_owned())?;
+        let gate = self.layout_gate(project_id, None);
+        let key = worktree_key(&path);
+        let left = self.left_worktrees().get(&key).cloned();
+        let (folder, session) = left.map_or((None, None), |l| (l.folder, l.session));
+        // Windows cannot remove a folder the agent still works in.
+        if let Some(session) = session {
+            let _ = tokio::time::timeout(Duration::from_secs(10), session.closed()).await;
+        }
         let ochre = self.clone();
         tokio::task::spawn_blocking(move || {
+            let folder = folder.filter(|f| ochre_core::same_path(&f.project_root, &repo));
             // The answer can come long after the question: a thread may have joined since.
-            if let Some(project) = ochre.project_in(&path, None) {
+            if let Some(project) = ochre.project_in(&path, folder.as_ref()) {
                 return Err(format!(
                     "The worktree is still used by the project \"{project}\"."
                 ));
             }
-            if !ochre.threads_in(&path, None).is_empty() {
+            if !ochre.threads_in(&path, folder.as_ref()).is_empty() {
                 return Err("The worktree is still used by a thread.".to_owned());
             }
-            ochre_git::remove_worktree(Path::new(&repo), Path::new(&path), false, true)
-                .map_err(|e| e.to_string())
+            let told = |p: &str| told.iter().any(|t| ochre_core::same_path(t, p));
+            let untold: Vec<_> = unsaved(&path, folder.as_ref())
+                .into_iter()
+                .filter(|u| !told(&u.path))
+                .map(|u| (PathBuf::from(u.path), u.reason))
+                .collect();
+            if !untold.is_empty() {
+                return Err(kept(&untold));
+            }
+            let Some(folder) = folder else {
+                ochre_git::remove_worktree(Path::new(&repo), Path::new(&path), false, true)
+                    .map_err(|e| e.to_string())?;
+                ochre.left_worktrees().remove(&key);
+                return Ok(());
+            };
+            let root = Path::new(&folder.root);
+            if root
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_symlink())
+            {
+                return Err(kept(&[(root.into(), "is a symbolic link".into())]));
+            }
+            if !ochre.is_managed_worktree(root) {
+                let reason = "is outside the managed worktree folder";
+                return Err(kept(&[(root.into(), reason.into())]));
+            }
+            // Looked at again right before each goes, as the ones before it took their time.
+            let inspect = |checkout: &crate::task_folders::Checkout| {
+                let at = checkout.worktree_path.to_string_lossy();
+                crate::task_folders::Verdict {
+                    keep: (!told(&at))
+                        .then(|| crate::task_folders::unsaved_in(&checkout.worktree_path))
+                        .flatten(),
+                    force: true,
+                }
+            };
+            let removal = crate::task_folders::remove(
+                &folder,
+                &crate::task_folders::RemoveOptions {
+                    force: false,
+                    delete_branch: None,
+                    keep_branch_in: &HashSet::new(),
+                    gate: &gate,
+                    inspect: Some(&inspect),
+                    loose_files: told(&folder.root),
+                    laid_out: true,
+                    forget: true,
+                },
+            );
+            if !removal.kept.is_empty() {
+                return Err(kept(&removal.kept));
+            }
+            ochre.left_worktrees().remove(&key);
+            Ok(())
         })
         .await
         .map_err(|e| e.to_string())?
+    }
+
+    pub(crate) fn left_worktrees(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, LeftWorktree>> {
+        self.inner
+            .left_worktrees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// Recreates the thread's worktree when its folder is gone or holds only build leftovers

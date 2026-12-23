@@ -451,6 +451,7 @@
   "c0e6d56f5a40c776": "Pull request #{number}: {title}",
   "c0f756221736393f": "Podgląd 00b7 {title}",
   "c0fbd8a3ddfe25c2": "{hours} godz. temu",
+  "c1332eed05346b2f": "Ta praca nie jest zapisana nigdzie indziej i zostanie usunięta razem z nim:",
   "c14d4aea9d28b77f": "Ścieżka: {root}\\n{threads_line}\\nUsunie to tylko wpisy projektu, nie pliki na dysku.\\nTej akcji nie można cofnąć.",
   "c154631ee085de09": "Nic nie czyta z {label}. Same sekrety pozostają nietknięte.",
   "c23c85e3e81eee71": "Narzędzia MCP, listy zadań i wszystkie pozostałe narzędzia.",
