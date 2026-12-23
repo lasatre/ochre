@@ -21,6 +21,8 @@
 //! - `later:<ms>[:<ms>|:hang]`: ends the turn, and `ms` later goes on by itself, as after a background
 //!   command that finished, for the second `ms` or until an interrupt. `later-ask`: a background agent asks for a
 //!   permission after the turn, and the main agent then tells the answer.
+//! - `peer-hold`: a message of another Claude session is held during the turn, and after the turn one
+//!   waits for room in the queue and one expires (`peer_message_hold`, as T3's tests have it).
 //! - `task:start` and `task:finish`: a background task starts, or finishes, during the turn.
 //! - `fallback[:local|:other]` and `restricted`: Claude Code switches models, for a safeguard or by the
 //!   organization's rules.
@@ -458,6 +460,23 @@ impl Fake {
                 "the agent was denied"
             });
             self.result(None);
+        } else if prompt.trim() == "peer-hold" {
+            let hold = |id: &str, state: &str, more: Value| {
+                let mut v = json!({
+                    "type": "system", "subtype": "peer_message_hold", "lane": "socket",
+                    "from": "uds:/tmp/sender.sock", "from_name": "Sender thread",
+                    "hold_id": id, "state": state,
+                });
+                if let (Some(v), Some(more)) = (v.as_object_mut(), more.as_object()) {
+                    v.extend(more.clone());
+                }
+                emit(&v);
+            };
+            hold("h1", "held", json!({ "cause": "mode-mismatch" }));
+            self.text("ok");
+            self.result(None);
+            hold("h2", "held", json!({}));
+            hold("h1", "dropped", json!({ "outcome": "expired" }));
         } else if let Some(what) = prompt.trim().strip_prefix("task:") {
             emit(&if what == "start" {
                 json!({ "type": "system", "subtype": "task_started", "task_id": "bg1",

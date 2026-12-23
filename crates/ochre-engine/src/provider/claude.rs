@@ -205,6 +205,10 @@ pub struct Translator {
     continuation: bool,
     /// The turn that finished last and whether it was a continuation: a prediction follows it.
     settled: Option<(TurnId, bool)>,
+    /// The latest turn, also once it is over: what comes between turns is shown there.
+    last_turn: Option<TurnId>,
+    /// The rows of messages from other sessions that Claude Code holds, by hold and state.
+    holds: HashMap<String, ItemId>,
     /// The thread's goal as the CLI's transcript last showed it (T3's `/goal`).
     pub goal: Option<ProviderGoal>,
     /// The CLI replied as the model (not as itself) while the goal was active this turn: its
@@ -342,6 +346,39 @@ fn model_switch(v: &Value) -> Option<(&str, &str)> {
     Some((from.as_str()?, to.as_str()?))
 }
 
+/// What to say of a message from another Claude session that Claude Code parked or let expire
+/// (T3's `claudePeerMessageHoldNotice`). The Agent SDK's types leave the message out.
+fn peer_message_notice(v: &Value) -> Option<String> {
+    if v["type"] != "system" || v["subtype"] != "peer_message_hold" || !v["hold_id"].is_string() {
+        return None;
+    }
+    let sender = [&v["from_name"], &v["from"]]
+        .into_iter()
+        .filter_map(|s| s.as_str().map(str::trim))
+        .find(|s| !s.is_empty())
+        .unwrap_or("an unnamed sender");
+    if v["state"] == "dropped" && v["outcome"] == "expired" {
+        return Some(format!(
+            "Cross-session message from {sender} expired before it was delivered."
+        ));
+    }
+    if v["state"] != "held" {
+        return None;
+    }
+    // Without a cause the message only waits for room in the queue.
+    let why = match v["cause"].as_str()? {
+        "mode-mismatch" => ": the sender runs in a different permission mode",
+        "no-mode-asserted" => ": the sender did not report its permission mode",
+        "explicit-setting" | "invalid-setting" => {
+            ": Claude Code's crossSessionInbound setting holds these messages"
+        }
+        _ => "",
+    };
+    Some(format!(
+        "Cross-session message from {sender} is held and has not been delivered{why}."
+    ))
+}
+
 /// Whether a message is the main agent answering: a turn is running. What Claude Code makes up
 /// itself (`<synthetic>`) does not count.
 fn main_agent_speaks(v: &Value) -> bool {
@@ -462,6 +499,8 @@ impl Translator {
             capabilities: Default::default(),
             continuation: false,
             settled: None,
+            last_turn: None,
+            holds: HashMap::new(),
             goal: None,
             goal_checked: false,
         }
@@ -616,6 +655,7 @@ impl Translator {
         self.only_asked = false;
         self.settled = None;
         self.continuation = false;
+        self.last_turn = Some(turn_id.clone());
         self.turn = Some(turn_id);
         self.text_item = None;
         self.cursor = None;
@@ -822,6 +862,14 @@ impl Translator {
                 from: Some(from.to_owned()),
                 to: to.to_owned(),
             }));
+        }
+        if let Some(message) = peer_message_notice(&v)
+            && let Some(turn_id) = self.last_turn.clone()
+        {
+            let key = format!("{}:{}", v["hold_id"], v["state"]);
+            let id = self.holds.entry(key).or_default().clone();
+            let title = "Message from another session".into();
+            out.push(self.item(&turn_id, id, ItemKind::Notice { title, message }, now));
         }
         // Tasks start and finish between turns too.
         if v["type"] == "system"

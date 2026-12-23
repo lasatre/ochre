@@ -534,6 +534,30 @@ async fn a_new_process_waits_until_the_old_one_of_its_conversation_is_gone() {
     assert_eq!(std::fs::read_to_string(&both).unwrap_or_default(), "");
 }
 
+/// T3 #63367: without a notice nobody learns of it in the thread that was to receive it.
+#[tokio::test]
+async fn a_held_message_of_another_session_shows_also_after_the_turn() {
+    let e = env().await;
+    let thread = e.launch("peer-hold").await;
+    e.until("both notices", |s| {
+        let notices = s.items_of(&thread);
+        (notices
+            .filter(|i| matches!(i.kind, ItemKind::Notice { .. }))
+            .count()
+            >= 2)
+            .then_some(())
+    })
+    .await;
+    assert_eq!(
+        e.notices(&thread),
+        [
+            "Cross-session message from Sender thread is held and has not been delivered: the sender runs in a different permission mode.",
+            "Cross-session message from Sender thread expired before it was delivered.",
+        ]
+    );
+    assert_eq!(e.turns(&thread).len(), 1);
+}
+
 /// The agent dies with an unread steer while messages wait, and their folder goes: the waiting
 /// messages go out once each, in order, and neither the steer nor the turn that died does.
 #[tokio::test]
