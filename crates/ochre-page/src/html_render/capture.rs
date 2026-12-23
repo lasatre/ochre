@@ -130,9 +130,65 @@ fn object_text(object: &Value) -> String {
     }
 }
 
+/// `format` cut into plain text and placeholders, last first, to be popped in order.
+fn format_tokens(format: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let (mut plain, mut at) = (0, 0);
+    let bytes = format.as_bytes();
+    while at + 1 < bytes.len() {
+        if bytes[at] == b'%' && b"%sdifoOc".contains(&bytes[at + 1]) {
+            tokens.push(format[plain..at].to_owned());
+            tokens.push(format[at..at + 2].to_owned());
+            at += 2;
+            plain = at;
+        } else {
+            at += 1;
+        }
+    }
+    tokens.push(format[plain..].to_owned());
+    tokens.reverse();
+    tokens
+}
+
+/// Chrome sends a format string and its values apart; `%c` only styles the text.
+fn console_args_text(args: &[Value]) -> String {
+    let join = |values: &[Value]| values.iter().map(object_text).collect::<Vec<_>>().join(" ");
+    let Some((first, mut rest)) = args.split_first().filter(|(f, _)| f["type"] == "string") else {
+        return join(args);
+    };
+    let mut text = String::new();
+    let mut tokens = format_tokens(&object_text(first));
+    while let Some(token) = tokens.pop() {
+        let placeholder = matches!(
+            token.as_str(),
+            "%s" | "%d" | "%i" | "%f" | "%o" | "%O" | "%c"
+        );
+        if token == "%%" {
+            text.push('%');
+        } else if !placeholder {
+            text.push_str(&token);
+        } else if let Some((value, after)) = rest.split_first() {
+            rest = after;
+            match token.as_str() {
+                // Text filled in by `%s` can hold placeholders of its own.
+                "%s" => tokens.extend(format_tokens(&object_text(value))),
+                "%c" => {}
+                _ => text.push_str(&object_text(value)),
+            }
+        } else {
+            text.push_str(&token);
+        }
+    }
+    if !rest.is_empty() {
+        text = format!("{text} {}", join(rest));
+    }
+    text
+}
+
 fn console_level(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "log" | "debug" | "dir" | "dirxml" | "table" | "trace" => "log",
+        // Chrome sends a count's or a timer's label already formatted with its number.
+        "log" | "debug" | "dir" | "dirxml" | "table" | "trace" | "count" | "timeEnd" => "log",
         "info" => "info",
         "warning" => "warning",
         "error" | "assert" => "error",
@@ -144,12 +200,16 @@ fn console_level(kind: &str) -> Option<&'static str> {
 pub fn console_message(method: &str, params: &Value) -> Option<ConsoleMessage> {
     match method {
         "Runtime.consoleAPICalled" => {
-            let level = console_level(params["type"].as_str()?)?;
+            let kind = params["type"].as_str()?;
+            let level = console_level(kind)?;
             let args = params["args"].as_array()?;
-            Some(ConsoleMessage {
-                level,
-                text: args.iter().map(object_text).collect::<Vec<_>>().join(" "),
-            })
+            // `console.dir` shows a value as it is, never as a format string.
+            let text = if kind == "dir" {
+                args.iter().map(object_text).collect::<Vec<_>>().join(" ")
+            } else {
+                console_args_text(args)
+            };
+            Some(ConsoleMessage { level, text })
         }
         "Runtime.exceptionThrown" => {
             let details = &params["exceptionDetails"];
@@ -900,6 +960,82 @@ mod tests {
         ] {
             assert_eq!(thrown(exception).as_deref(), Some(text));
         }
+    }
+
+    #[test]
+    fn counts_and_timers_are_reported() {
+        for kind in ["count", "timeEnd"] {
+            let params = json!({"type": kind, "args": [{"type": "string", "value": "a: 1"}]});
+            assert_eq!(
+                console_message("Runtime.consoleAPICalled", &params),
+                Some(ConsoleMessage {
+                    level: "log",
+                    text: "a: 1".into()
+                })
+            );
+        }
+    }
+
+    /// T3's cases for `consoleArgsText` (#63126), with the values as Chrome sends them: it has
+    /// already made `%i`'s 7.9 a 7.
+    #[test]
+    fn format_strings_are_filled_as_the_console_does() {
+        let text = |kind: &str, args: Value| {
+            console_message(
+                "Runtime.consoleAPICalled",
+                &json!({"type": kind, "args": args}),
+            )
+            .map(|m| m.text)
+            .unwrap_or_default()
+        };
+        let s = |value: &str| json!({"type": "string", "value": value});
+        let n = |value: f64, shown: &str| json!({"type": "number", "value": value, "description": shown});
+        assert_eq!(
+            text("log", json!([s("%c Loaded"), s("color: green")])),
+            " Loaded"
+        );
+        assert_eq!(
+            text(
+                "error",
+                json!([
+                    s("Invalid DOM property '%s'. Did you mean '%s'?%s"),
+                    s("class"),
+                    s("className"),
+                    s(" at ul")
+                ])
+            ),
+            "Invalid DOM property 'class'. Did you mean 'className'? at ul"
+        );
+        assert_eq!(
+            text(
+                "log",
+                json!([
+                    s("%d of %i rows, %f%%"),
+                    n(3.0, "3"),
+                    n(7.0, "7"),
+                    n(42.5, "42.5"),
+                    s("extra")
+                ])
+            ),
+            "3 of 7 rows, 42.5% extra"
+        );
+        assert_eq!(text("log", json!([s("100% done %s")])), "100% done %s");
+        assert_eq!(
+            text(
+                "log",
+                json!([s("%s: %d"), s("%s"), s("item"), n(42.0, "42")])
+            ),
+            "item: 42"
+        );
+        assert_eq!(
+            text(
+                "dir",
+                json!([s("literal %c"), {"type": "object", "description": "Object"}])
+            ),
+            "literal %c Object"
+        );
+        // Not a format string unless the first value is a string.
+        assert_eq!(text("log", json!([n(1.0, "1"), s("%s")])), "1 %s");
     }
 
     #[test]
