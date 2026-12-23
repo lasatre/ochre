@@ -31,6 +31,7 @@ mod browser_tools;
 mod browser_tools_view;
 mod browser_ui;
 mod browser_view;
+mod changed_file_kind;
 mod chat_links;
 mod client_calls;
 mod clock;

@@ -396,140 +396,6 @@ pub(crate) fn count(n: u64) -> String {
     ochre_i18n::format::Formats::current().integer(n as i64)
 }
 
-/// T3's `classifyChangedFile` (`packages/shared/src/changedFileKind.ts`): the breakdown row a
-/// changed file counts under.
-pub(crate) fn classify(path: &str) -> &'static str {
-    let path = path.replace('\\', "/");
-    let mut segments: Vec<&str> = path.split('/').collect();
-    let name = segments.pop().unwrap_or_default();
-    let lower = name.to_lowercase();
-    let dirs: Vec<String> = segments.iter().map(|s| s.to_lowercase()).collect();
-    let in_dir = |set: &[&str]| dirs.iter().any(|d| set.contains(&d.as_str()));
-    const GENERATED_FILES: [&str; 20] = [
-        "bun.lock",
-        "bun.lockb",
-        "cargo.lock",
-        "composer.lock",
-        "deno.lock",
-        "flake.lock",
-        "gemfile.lock",
-        "go.sum",
-        "gradle.lockfile",
-        "mix.lock",
-        "npm-shrinkwrap.json",
-        "package-lock.json",
-        "packages.lock.json",
-        "pipfile.lock",
-        "pnpm-lock.yaml",
-        "podfile.lock",
-        "poetry.lock",
-        "pubspec.lock",
-        "uv.lock",
-        "yarn.lock",
-    ];
-    let generated_name = lower.contains(".generated.")
-        || lower.contains(".gen.")
-        || lower.ends_with(".g.dart")
-        || lower.ends_with(".pb.go")
-        || lower.ends_with("_pb2.py")
-        || lower.ends_with("_pb2_grpc.py")
-        || lower.ends_with(".pb.cc")
-        || lower.ends_with(".pb.h")
-        || lower.ends_with(".min.js")
-        || lower.ends_with(".min.css")
-        || lower.ends_with(".js.map")
-        || lower.ends_with(".css.map");
-    if GENERATED_FILES.contains(&lower.as_str())
-        || generated_name
-        || in_dir(&["__generated__", "_generated", "generated"])
-    {
-        return "generated";
-    }
-    let ext_mid = |words: &[&str]| {
-        let parts: Vec<&str> = lower.split('.').collect();
-        parts.len() >= 3 && words.contains(&parts[parts.len() - 2])
-    };
-    let mock_prefix = [
-        "Mock", "mock", "Mocks", "mocks", "Fixture", "fixture", "Fixtures", "fixtures", "Stub",
-        "stub", "Stubs", "stubs", "Fake", "fake", "Fakes", "fakes",
-    ]
-    .iter()
-    .any(|p| {
-        name.strip_prefix(p).is_some_and(|rest| {
-            rest.is_empty()
-                || rest.starts_with(['-', '_', '.'])
-                || rest.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-        })
-    });
-    if lower.ends_with(".snap")
-        || ext_mid(&[
-            "mock", "mocks", "fixture", "fixtures", "stub", "stubs", "fake", "fakes",
-        ])
-        || mock_prefix
-        || in_dir(&[
-            "__fixtures__",
-            "__mocks__",
-            "__snapshots__",
-            "fakes",
-            "fixture",
-            "fixtures",
-            "mock",
-            "mocks",
-            "stubs",
-            "testdata",
-        ])
-    {
-        return "mocks";
-    }
-    let stem_suffix = |sfx: &[&str]| {
-        lower
-            .rsplit_once('.')
-            .is_some_and(|(stem, _)| sfx.iter().any(|s| stem.ends_with(s)))
-    };
-    let class_test = [
-        "java", "kt", "kts", "scala", "groovy", "cs", "php", "swift", "m",
-    ]
-    .iter()
-    .any(|ext| {
-        ["Test", "Tests", "Spec"]
-            .iter()
-            .any(|t| name.ends_with(&format!("{t}.{ext}")))
-    });
-    if ext_mid(&["test", "spec", "e2e", "eval", "stories"])
-        || stem_suffix(&["_test", "_tests", "_spec"])
-        || (lower.starts_with("test_") && lower.ends_with(".py"))
-        || lower == "conftest.py"
-        || lower.starts_with("vitest.setup.")
-        || lower.starts_with("jest.setup.")
-        || class_test
-        || in_dir(&[
-            "__tests__",
-            "__test__",
-            "cypress",
-            "e2e",
-            "evals",
-            "spec",
-            "specs",
-            "test",
-            "tests",
-        ])
-    {
-        return "tests";
-    }
-    let docs = [".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"]
-        .iter()
-        .any(|e| lower.ends_with(e));
-    let not_docs = lower.ends_with(".txt")
-        && ["requirements", "constraints"]
-            .iter()
-            .any(|p| lower.starts_with(p))
-        || ["cmakelists.txt", "robots.txt", "llms.txt"].contains(&lower.as_str());
-    if docs && !not_docs {
-        return "docs";
-    }
-    "code"
-}
-
 // ---- State ---------------------------------------------------------------------------------
 
 /// An action or pull while it runs.
@@ -1912,15 +1778,16 @@ fn breakdown_grid<'a>(
     total: Option<(u64, u64)>,
     kit: &Kit,
 ) -> El {
-    let mut sums: Vec<(&str, String, u64, u64)> = [
-        ("code", t!("Code")),
-        ("tests", t!("Tests", context = "kind of changed file")),
-        ("mocks", t!("Mocks", context = "kind of changed file")),
+    use crate::changed_file_kind::{Kind, classify};
+    let mut sums: Vec<(Kind, String, u64, u64)> = [
+        (Kind::Code, t!("Code")),
+        (Kind::Tests, t!("Tests", context = "kind of changed file")),
+        (Kind::Mocks, t!("Mocks", context = "kind of changed file")),
         (
-            "generated",
+            Kind::Generated,
             t!("Generated", context = "kind of changed file"),
         ),
-        ("docs", jsx!("Docs")),
+        (Kind::Docs, jsx!("Docs")),
     ]
     .into_iter()
     .map(|(k, l)| (k, l, 0, 0))
@@ -3421,14 +3288,7 @@ mod tests {
     }
 
     #[test]
-    fn files_are_classified_like_t3() {
-        assert_eq!(classify("Cargo.lock"), "generated");
-        assert_eq!(classify("src/__mocks__/x.ts"), "mocks");
-        assert_eq!(classify("src/a.test.ts"), "tests");
-        assert_eq!(classify("FooTest.java"), "tests");
-        assert_eq!(classify("Latest.java"), "code");
-        assert_eq!(classify("README.md"), "docs");
-        assert_eq!(classify("requirements.txt"), "code");
+    fn counts_and_times_read_as_t3s() {
         assert_eq!(count(1234567), "1,234,567");
         assert_eq!(elapsed(0.0, 65.0), "1m 5s");
     }
