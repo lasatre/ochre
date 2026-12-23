@@ -353,6 +353,17 @@ pub struct ReadArgs {
     pub artifact: Option<String>,
 }
 
+/// Said about a listing with a query and more pages on a host that cannot search: Ochre matches
+/// its rows after reading them, so a page without a match says nothing about the ones behind it.
+/// (T3 passes such rows on unfiltered and says that instead, #63162.)
+fn page_match_note(host: &str, can: crate::forge::Capabilities) -> Option<String> {
+    (!can.search).then(|| {
+        format!(
+            "{host} cannot search PRs, so query was matched against this page only. Follow next_cursor for more, also when this page is empty."
+        )
+    })
+}
+
 /// What `pull_request_list` filters by.
 #[derive(Clone, Debug, Default)]
 pub struct ListArgs {
@@ -503,7 +514,7 @@ impl Ochre {
                 args.limit.unwrap_or(30),
                 after.as_deref(),
             )?;
-            Ok(json!({
+            let mut listed = json!({
                 "pull_requests": page.rows.iter().map(|r| json!({
                     "number": r.number,
                     "title": r.title,
@@ -519,7 +530,14 @@ impl Ochre {
                 })).collect::<Vec<_>>(),
                 "truncated": page.truncated,
                 "next_cursor": page.next_cursor.map(|c| encode_cursor(&json!({ "after": c }))),
-            }))
+            });
+            if args.query.is_some()
+                && !listed["next_cursor"].is_null()
+                && let Some(note) = page_match_note(&host, gh.capabilities())
+            {
+                listed["note"] = json!(note);
+            }
+            Ok(listed)
         })
         .await
     }
@@ -1394,5 +1412,14 @@ mod tests {
         let c = encode_cursor(&json!({ "after": "x" }));
         assert_eq!(decode_cursor(&c).expect("round trip")["after"], "x");
         assert!(decode_cursor("not a cursor!").is_err());
+    }
+
+    #[test]
+    fn a_host_that_cannot_search_says_that_a_page_is_not_everything() {
+        use crate::forge::Capabilities;
+        assert!(page_match_note("dev.azure.com", Capabilities::azure()).is_some());
+        assert!(page_match_note("codeberg.org", Capabilities::forgejo()).is_some());
+        assert!(page_match_note("github.com", Capabilities::github()).is_none());
+        assert!(page_match_note("gitlab.com", Capabilities::gitlab()).is_none());
     }
 }
