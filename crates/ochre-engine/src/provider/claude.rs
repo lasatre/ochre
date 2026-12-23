@@ -182,6 +182,8 @@ pub struct Translator {
     /// Background tasks (commands, monitors, subagents) the session reported started and has
     /// not reported finished, by task id.
     background: std::collections::HashSet<String>,
+    /// The newest run of each task: one that is resumed keeps its id and gets a new run.
+    task_runs: HashMap<String, String>,
     /// The ones the agent asked to wait on with `background_wait`: the turn stays open until they
     /// finish, as T3 keeps the thread Working.
     awaited: std::collections::HashSet<String>,
@@ -450,6 +452,7 @@ impl Translator {
             subagents: Default::default(),
             task_calls: HashMap::new(),
             background: Default::default(),
+            task_runs: HashMap::new(),
             awaited: Default::default(),
             held_result: None,
             subagent_tools: HashMap::new(),
@@ -665,11 +668,36 @@ impl Translator {
         }))
     }
 
+    /// Whether a task's message is a late one, of a run before its newest. Run ids of one task
+    /// sort as text in the order its runs began.
+    fn of_an_earlier_run(&mut self, v: &Value) -> bool {
+        if v["type"] != "system"
+            || !matches!(
+                v["subtype"].as_str(),
+                Some("task_started" | "task_progress" | "task_notification")
+            )
+        {
+            return false;
+        }
+        let (Some(task), Some(run)) = (v["task_id"].as_str(), v["run_id"].as_str()) else {
+            return false;
+        };
+        let newest = self.task_runs.entry(task.to_owned()).or_default();
+        if run < newest.as_str() {
+            return true;
+        }
+        run.clone_into(newest);
+        false
+    }
+
     pub fn on_line(&mut self, line: &str, now: Millis) -> Vec<Action> {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             tracing::debug!(line, "claude: non-JSON stdout line");
             return vec![];
         };
+        if self.of_an_earlier_run(&v) {
+            return vec![];
+        }
         let mut out = vec![];
         let speaks = main_agent_speaks(&v);
         if self.turn.is_none()
@@ -1660,6 +1688,7 @@ impl Translator {
         self.subagents.clear();
         self.subagent_tools.clear();
         self.background.clear();
+        self.task_runs.clear();
         self.awaited.clear();
         self.held_result = None;
         self.compaction = None;
@@ -3013,6 +3042,36 @@ mod tests {
         tr.begin_turn(turn.clone());
         tr.on_line(r#"{"type":"result","subtype":"success","is_error":false,"result":"","num_turns":0,"origin":{"kind":"task-notification"}}"#, 1);
         assert_eq!(tr.current_turn(), Some(&turn));
+    }
+
+    /// T3 #53010: an agent resumed under the same task id gets a new run id.
+    #[test]
+    fn a_late_notice_of_an_earlier_run_does_not_end_a_resumed_agent() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        let line = |subtype: &str, call: &str, run: Option<&str>| {
+            json!({ "type": "system", "subtype": subtype, "task_id": "t1", "run_id": run,
+                "tool_use_id": call, "description": "Look around", "prompt": "Find it",
+                "status": "completed", "summary": "done" })
+            .to_string()
+        };
+        let finished = |acts: Vec<Action>| {
+            acts.iter().any(|a| {
+                matches!(a, Action::Out(SessionOutput::Subagent { event, .. })
+                    if matches!(event, crate::provider::SubagentEvent::Finished { .. }))
+            })
+        };
+        tr.on_line(&line("task_started", "c1", Some("run-1")), 1);
+        tr.on_line(&line("task_started", "c2", Some("run-2")), 2);
+        let late = tr.on_line(&line("task_notification", "c1", Some("run-1")), 3);
+        assert!(!finished(late) && tr.has_own_work());
+        let own = tr.on_line(&line("task_notification", "c2", Some("run-2")), 4);
+        assert!(finished(own) && !tr.has_own_work());
+        // Older versions name no run.
+        tr.on_line(&line("task_started", "c3", None), 5);
+        assert!(finished(
+            tr.on_line(&line("task_notification", "c3", None), 6)
+        ));
     }
 
     #[test]
