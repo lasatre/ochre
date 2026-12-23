@@ -1531,11 +1531,13 @@ impl Ochre {
                 item_id,
                 text,
             } => {
+                let typed = self.typed_by_a_person(&item_id);
                 let sent = sessions.get(&thread_id).is_some_and(|tx| {
                     tx.send(SessionInput::Steer {
                         turn_id: turn_id.clone(),
                         item_id: item_id.clone(),
                         text,
+                        typed,
                     })
                     .is_ok()
                 });
@@ -3577,6 +3579,7 @@ impl Ochre {
             })
             .ok_or_else(|| CommandError::NotFound(format!("turn {turn_id}")))?;
         let turn_id = turn_id.clone();
+        self.note_queued_steer(&turn_id);
         self.dispatch(
             if running && crate::provider::capabilities(provider).steer {
                 Command::SteerQueuedTurn { turn_id }

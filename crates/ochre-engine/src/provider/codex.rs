@@ -3556,7 +3556,7 @@ async fn run(
                     let actions = s.tr.interrupt_child(&tool_use_id);
                     s.apply(actions).await;
                 }
-                Some(SessionInput::Steer { turn_id, item_id, text }) => {
+                Some(SessionInput::Steer { turn_id, item_id, text, .. }) => {
                     if s.tr.current_turn() == Some(&turn_id) {
                         let (input, _) = user_input(&s.config, &text);
                         let actions = s.tr.steer(item_id, input);

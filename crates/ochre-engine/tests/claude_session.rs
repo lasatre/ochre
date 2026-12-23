@@ -9,6 +9,8 @@ use std::time::Duration;
 
 #[path = "claude_session/settings.rs"]
 mod settings;
+#[path = "claude_session/steers.rs"]
+mod steers;
 
 const WAIT: Duration = Duration::from_secs(60);
 

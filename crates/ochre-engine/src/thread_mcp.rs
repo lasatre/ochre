@@ -68,6 +68,11 @@ pub const CLAUDE_BACKGROUND_WAIT: &str = "### Background work you wait on
 
 To wait for a background command or Monitor you started (tests, a build), call `background_wait` with its task ID before you end your turn. Do not mark work you leave running, or PRs.";
 
+/// T3's `CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS`: Claude Code words every move as the user's, and
+/// only Ochre asks for them.
+pub const CLAUDE_BACKGROUND_MOVE: &str =
+    "\"Manually backgrounded by user\" means Ochre moved it to deliver a message, not the user.";
+
 /// T3's `<runtime_info>` (`buildRuntimeInstructions`): where the agent runs, and how to link the
 /// files it cites. `model` and `effort` are left out when the harness manages them itself.
 pub fn runtime_info(harness: &str, model: Option<&str>, effort: Option<&str>) -> String {
