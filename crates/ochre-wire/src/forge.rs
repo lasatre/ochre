@@ -370,11 +370,10 @@ impl Capabilities {
         }
     }
 
-    /// T3's `AzureDevOpsPullRequestProvider`: a diff, merge and squash, close and reopen,
+    /// T3's `AzureDevOpsPullRequestProvider`: a diff, merge, squash and rebase, close and reopen,
     /// draft, auto-complete, reviewer requests; no comments, review, labels or reactions.
     pub fn azure() -> Self {
         Self {
-            rebase_merge: false,
             update_branch: false,
             update_branch_merge: false,
             revert: false,

@@ -231,6 +231,41 @@ pub(super) fn policy_check(p: &Value, is_draft: bool) -> Option<WatchCheck> {
     })
 }
 
+const MERGE_STRATEGY_POLICY: &str = "fa4e907d-c16b-4a4c-9dfa-4916e5d171ab";
+
+/// How Azure completes a pull request.
+pub(super) const MERGE_STRATEGIES: [&str; 4] = ["noFastForward", "squash", "rebase", "rebaseMerge"];
+
+/// The merge strategies a branch policy forbids (T3's `toForbiddenMergeStrategies`). Azure leaves
+/// out the settings a policy does not allow.
+pub(super) fn forbidden_strategies(p: &Value) -> Vec<&'static str> {
+    let cfg = &p["configuration"];
+    if !text(&cfg["type"]["id"]).eq_ignore_ascii_case(MERGE_STRATEGY_POLICY)
+        || cfg["isBlocking"].as_bool() != Some(true)
+        || cfg["isEnabled"].as_bool() == Some(false)
+        || cfg["isDeleted"].as_bool() == Some(true)
+    {
+        return vec![];
+    }
+    let settings = [
+        "allowNoFastForward",
+        "allowSquash",
+        "allowRebase",
+        "allowRebaseMerge",
+    ];
+    let forbidden: Vec<&str> = MERGE_STRATEGIES
+        .into_iter()
+        .zip(settings)
+        .filter(|(_, setting)| cfg["settings"][setting].as_bool() != Some(true))
+        .map(|(strategy, _)| strategy)
+        .collect();
+    // A policy that allows nothing is in a form not known here, so it cannot say what it forbids.
+    if forbidden.len() == MERGE_STRATEGIES.len() {
+        return vec![];
+    }
+    forbidden
+}
+
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "tests")]
 mod tests {
