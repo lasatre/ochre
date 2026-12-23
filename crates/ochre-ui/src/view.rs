@@ -2475,8 +2475,9 @@ fn assistant_markdown(
         .child({
             let prepared = crate::md::prepare(source, state.settings.appearance.render_math);
             let marks = crate::broadcast::marks(&prepared.text, prepared.map_marks(marks));
-            crate::md::with_diagrams(
+            crate::md::with_fence_titles(
                 Markdown::new(prepared.text.as_ref()),
+                prepared.text.as_ref(),
                 state,
                 &item_id.to_string(),
                 kit,

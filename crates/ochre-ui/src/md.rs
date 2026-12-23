@@ -202,6 +202,19 @@ pub(crate) fn with_diagrams(
     scope: &str,
     kit: &Kit,
 ) -> Markdown {
+    with_fence_titles(markdown, "", state, scope, kit)
+}
+
+/// [`with_diagrams`] whose code blocks are headed by the file their fence names; `source` is the
+/// Markdown being shown.
+pub(crate) fn with_fence_titles(
+    markdown: Markdown,
+    source: &str,
+    state: &AppState,
+    scope: &str,
+    kit: &Kit,
+) -> Markdown {
+    let titles = crate::code_block::fence_titles(source);
     let (small, mono, muted) = (kit.ty.small, kit.ty.mono, kit.c.text_muted);
     let shown_code: HashSet<usize> = state
         .diagram_code
@@ -312,12 +325,14 @@ pub(crate) fn with_diagrams(
                 .unwrap_or(default_wrap)
         })
         .code_frame(move |card, frame| {
+            let title = crate::code_block::title_of(&titles, frame.index, frame.source);
             crate::code_block::frame(
                 card,
                 frame,
                 &frame_scope,
                 can_run,
                 copied.as_deref(),
+                title,
                 &kit_for_code,
             )
         });

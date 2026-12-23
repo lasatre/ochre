@@ -482,8 +482,9 @@ pub(crate) fn user_body(
         to_source(r.start, false)..to_source(r.end, true)
     });
     let marks = crate::broadcast::marks(&source, marks);
-    let markdown = crate::md::with_diagrams(
-        rune_kit::Markdown::new(source).hard_breaks(true),
+    let markdown = crate::md::with_fence_titles(
+        rune_kit::Markdown::new(source.as_str()).hard_breaks(true),
+        &source,
         state,
         &key,
         kit,

@@ -182,12 +182,17 @@ pub(crate) fn card(
     let body = if collapsed { preview(&shown) } else { shown };
     let prepared = crate::md::prepare(&body, state.settings.appearance.render_math);
     let marks = crate::broadcast::marks(&prepared.text, prepared.map_marks(marks));
-    let markdown_el =
-        crate::md::with_diagrams(Markdown::new(prepared.text.as_ref()), state, &key, kit)
-            .highlights(marks)
-            .selectable(true)
-            .wrap_anywhere(true)
-            .build(kit);
+    let markdown_el = crate::md::with_fence_titles(
+        Markdown::new(prepared.text.as_ref()),
+        prepared.text.as_ref(),
+        state,
+        &key,
+        kit,
+    )
+    .highlights(marks)
+    .selectable(true)
+    .wrap_anywhere(true)
+    .build(kit);
     let mut content = col().w_full().mt(16.0).child(markdown_el);
     if collapsed {
         content = content.max_h(416.0).child(
