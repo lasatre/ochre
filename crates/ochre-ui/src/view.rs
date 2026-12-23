@@ -737,33 +737,23 @@ pub(crate) fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<E
             if state.thread.is_none() {
                 return false;
             }
-            match &event.key {
-                Key::Text(c) if c.eq_ignore_ascii_case("b") => {
+            let Key::Text(typed) = &event.key else {
+                return false;
+            };
+            match crate::keys::surface_letter(typed, tx.physical_key()).as_str() {
+                "b" => {
                     state.open_browser_tab(None, tx);
-                    true
                 }
-                Key::Text(c) if c.eq_ignore_ascii_case("t") => {
-                    state.toggle_terminal(tx);
-                    true
-                }
-                Key::Text(c) if c.eq_ignore_ascii_case("d") => {
-                    state.toggle_diff_panel(tx);
-                    true
-                }
-                Key::Text(c) if c.eq_ignore_ascii_case("f") => {
-                    state.open_files_tab();
-                    true
-                }
-                Key::Text(c) if c.eq_ignore_ascii_case("a") && state.has_subagents() => {
-                    state.show_tab(crate::files::Tab::Subagents);
-                    true
-                }
-                Key::Text(c) if c.eq_ignore_ascii_case("s") => {
+                "t" => state.toggle_terminal(tx),
+                "d" => state.toggle_diff_panel(tx),
+                "f" => state.open_files_tab(),
+                "a" if state.has_subagents() => state.show_tab(crate::files::Tab::Subagents),
+                "s" => {
                     state.start_side_chat(None, None);
-                    true
                 }
-                _ => false,
+                _ => return false,
             }
+            true
         })
         .child(list)
 }
