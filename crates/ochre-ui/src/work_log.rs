@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::command_label;
 use crate::icons;
+use crate::timeline_minimap::plain_text;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -247,6 +248,83 @@ pub(crate) fn live_label(item: &Item) -> String {
         Some(Some(program)) => status.with(&program),
         None => status.with(name),
     }
+}
+
+/// The newest thought with something to show, which a live group previews above its line.
+pub(crate) fn thought(items: &[Item]) -> Option<&str> {
+    items.iter().rev().find_map(|i| match &i.kind {
+        ItemKind::Reasoning { text } if !text.trim().is_empty() => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+/// T3's `liveThoughtLine`: the newest finished `**Heading**` of a thought, else its first
+/// sentence, without markup.
+pub(crate) fn thought_line(thought: &str) -> String {
+    if let Some(heading) = latest_heading(thought) {
+        return plain_text(heading);
+    }
+    let end = thought
+        .char_indices()
+        .nth(8192)
+        .map_or(thought.len(), |(at, _)| at);
+    let text = plain_text(&thought[..end]);
+    first_sentence(&text).to_owned()
+}
+
+/// A line that is one bold span; T3's providers head each section of a thought this way.
+fn heading_line(line: &str) -> Option<&str> {
+    let line = line.trim_end();
+    let inner = line.strip_prefix("**")?.strip_suffix("**")?;
+    (!inner.is_empty() && !inner.contains('*')).then_some(inner)
+}
+
+fn latest_heading(thought: &str) -> Option<&str> {
+    let start = thought.trim_start();
+    let mut heading = heading_line(start.lines().next()?)?;
+    let mut fence: Option<(char, usize)> = None;
+    // The unterminated last line may still be streaming (`**Note:**` before its sentence).
+    for line in start.split_inclusive('\n').filter(|l| l.ends_with('\n')) {
+        let body = line.trim_start();
+        let marker = body.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run = marker.map_or(0, |m| body.chars().take_while(|c| *c == m).count());
+        let info = &body[run..];
+        match (fence, marker) {
+            (None, Some(m)) if run >= 3 && (m == '~' || !info.contains('`')) => {
+                fence = Some((m, run));
+            }
+            (Some((open, len)), Some(m)) if m == open && run >= len && info.trim().is_empty() => {
+                fence = None;
+            }
+            (None, _) if line.len() - body.len() <= 3 => {
+                heading = heading_line(body).unwrap_or(heading);
+            }
+            _ => {}
+        }
+    }
+    Some(heading)
+}
+
+fn first_sentence(text: &str) -> &str {
+    let closer = |c: char| "\"'\u{201d}\u{2019})\u{ff09}\u{300d}\u{300f}".contains(c);
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let wide = "\u{3002}\u{ff01}\u{ff1f}".contains(c);
+        if !wide && !".?!".contains(c) {
+            continue;
+        }
+        let mut end = at + c.len_utf8();
+        if let Some(&(i, next)) = chars.peek()
+            && closer(next)
+        {
+            end = i + next.len_utf8();
+        }
+        // CJK sentences end in full-width marks with no space after them.
+        if wide || text[end..].starts_with(char::is_whitespace) {
+            return &text[..end];
+        }
+    }
+    text
 }
 
 #[derive(Clone, Copy)]
@@ -551,6 +629,32 @@ mod tests {
             tool("Read", json!({"file_path": "a"}), Some(""), false),
         ];
         assert_eq!(live_item(&done).expect("a call").id, done[1].id);
+    }
+
+    #[test]
+    fn a_thought_previews_its_latest_finished_heading() {
+        for (thought, line) in [
+            (
+                "**First**\n\nBody.\n\n**Second**\n\nMore.\n\n**Third**\n",
+                "Third",
+            ),
+            ("**First**\r\n\r\nBody.\r\n\r\n**Second**\r\n", "Second"),
+            ("**First**\n\n**Note:**", "First"),
+            ("**First**\n\n```md\n**Not a heading**\n```\n", "First"),
+            (
+                "**First**\n\n````\n```\n**Still code**\n````\n\n**Second**\n",
+                "Second",
+            ),
+            ("**First**\n\n```inline```\n\n**Second**\n", "Second"),
+            ("Use **bold** here. Then more.", "Use bold here."),
+            ("See [Foo](https://example.com/a) now", "See Foo now"),
+            (
+                "\u{8fd9}\u{662f}\u{3002}\u{7136}\u{540e}",
+                "\u{8fd9}\u{662f}\u{3002}",
+            ),
+        ] {
+            assert_eq!(thought_line(thought), line, "{thought:?}");
+        }
     }
 
     #[test]

@@ -2613,27 +2613,37 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
         crate::work_log::summary(items)
     };
     let failed = items.iter().any(crate::work_log::failed);
-    let mut group = col().key(key).w_full().gap(1.0).child(
-        work_line(
-            glyph(crate::work_log::group_icon(items), 16.0, kit.c.icon_muted),
-            label,
-            failed,
-            kit,
+    let mut group = col()
+        .key(key)
+        .w_full()
+        .gap(1.0)
+        .children(
+            (live && !is_open)
+                .then(|| crate::work_log::thought(items))
+                .flatten()
+                .and_then(|t| thought_preview(t, toggle.clone(), kit)),
         )
-        .role("button")
-        .focusable(true)
-        .expanded(is_open)
-        .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
-        .child(glyph(
-            if is_open {
-                &icons::CHEVRON_DOWN
-            } else {
-                &icons::CHEVRON_RIGHT
-            },
-            12.0,
-            kit.c.icon_faint,
-        )),
-    );
+        .child(
+            work_line(
+                glyph(crate::work_log::group_icon(items), 16.0, kit.c.icon_muted),
+                label,
+                failed,
+                kit,
+            )
+            .role("button")
+            .focusable(true)
+            .expanded(is_open)
+            .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+            .child(glyph(
+                if is_open {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                12.0,
+                kit.c.icon_faint,
+            )),
+        );
     if is_open {
         for item in items {
             group = group.child(render_work_entry(
@@ -2646,6 +2656,39 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
         }
     }
     group
+}
+
+/// T3's live thought above the running line: a brain and up to four lines of what the agent is
+/// thinking about.
+fn thought_preview(thought: &str, toggle: String, kit: &Kit) -> Option<El> {
+    let line = crate::work_log::thought_line(thought);
+    (!line.is_empty()).then(|| {
+        row()
+            .key(format!("thought-{toggle}"))
+            .w_full()
+            .min_h(24.0)
+            .px(2.0)
+            .py(2.0)
+            .gap(6.0)
+            .radius(kit.radius.md)
+            .hover(kit.c.hover)
+            .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+            .child(el().size(24.0, 20.0).center().child(glyph(
+                &icons::BRAIN,
+                16.0,
+                kit.c.icon_muted,
+            )))
+            .child(
+                text(line)
+                    .font(kit.ty.ui)
+                    .color(kit.c.text_faint)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .wrap()
+                    .max_lines(4),
+            )
+    })
 }
 
 /// A work-log line that is a notice, not a tool call: the lead icon and `label` in `color`,
@@ -2773,6 +2816,12 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
     col()
         .key(key)
         .w_full()
+        .children(
+            (live && !expanded)
+                .then(|| crate::work_log::thought(std::slice::from_ref(item)))
+                .flatten()
+                .and_then(|t| thought_preview(t, toggle.clone(), kit)),
+        )
         .child(
             work_line(lead, label, crate::work_log::failed(item), kit)
                 .role("button")
