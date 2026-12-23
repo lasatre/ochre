@@ -124,9 +124,9 @@ fn object_text(object: &Value) -> String {
     if let Some(description) = object["description"].as_str() {
         return description.to_owned();
     }
-    match &object["value"] {
-        Value::Null => object["type"].as_str().unwrap_or_default().to_owned(),
-        other => other.to_string(),
+    match object.get("value") {
+        None => object["type"].as_str().unwrap_or_default().to_owned(),
+        Some(value) => value.to_string(),
     }
 }
 
@@ -153,12 +153,22 @@ pub fn console_message(method: &str, params: &Value) -> Option<ConsoleMessage> {
         }
         "Runtime.exceptionThrown" => {
             let details = &params["exceptionDetails"];
-            let text = details["exception"]["description"]
-                .as_str()
-                .or_else(|| details["text"].as_str())?;
+            let exception = &details["exception"];
+            let text = match exception["description"].as_str() {
+                Some(description) => description.to_owned(),
+                // A thrown string, boolean, null or undefined has no description.
+                None => {
+                    let text = details["text"].as_str()?;
+                    if exception.is_object() {
+                        format!("{text} {}", object_text(exception))
+                    } else {
+                        text.to_owned()
+                    }
+                }
+            };
             Some(ConsoleMessage {
                 level: "error",
-                text: text.to_owned(),
+                text,
             })
         }
         "Log.entryAdded" => {
@@ -867,6 +877,29 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// What each thrown value reads as: only an `Error` carries a description (T3 #62567).
+    #[test]
+    fn a_thrown_value_is_reported_with_the_exception() {
+        let thrown = |exception: Value| {
+            console_message(
+                "Runtime.exceptionThrown",
+                &json!({"exceptionDetails": {"text": "Uncaught", "exception": exception}}),
+            )
+            .map(|m| m.text)
+        };
+        for (exception, text) in [
+            (json!({"type": "string", "value": "boom"}), "Uncaught boom"),
+            (json!({"type": "boolean", "value": false}), "Uncaught false"),
+            (
+                json!({"type": "object", "subtype": "null", "value": null}),
+                "Uncaught null",
+            ),
+            (json!({"type": "undefined"}), "Uncaught undefined"),
+        ] {
+            assert_eq!(thrown(exception).as_deref(), Some(text));
+        }
     }
 
     #[test]

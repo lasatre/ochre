@@ -1378,15 +1378,21 @@ enum Found {
     Many(usize),
 }
 
-fn exception_text(details: &Value) -> String {
-    details["exception"]["description"]
+/// What a page threw, from `exceptionDetails`: the first line of an `Error`, or the protocol's
+/// "Uncaught" with the thrown string, boolean or null, which carry no description.
+pub(super) fn exception_text(details: &Value) -> String {
+    let exception = &details["exception"];
+    if let Some(description) = exception["description"].as_str() {
+        return description.lines().next().unwrap_or_default().to_owned();
+    }
+    let text = details["text"]
         .as_str()
-        .or(details["text"].as_str())
-        .unwrap_or("The page threw an error.")
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .to_owned()
+        .unwrap_or("The page threw an error.");
+    match exception.get("value") {
+        Some(Value::String(value)) => format!("{text} {value}"),
+        Some(value) => format!("{text} {value}"),
+        None => text.to_owned(),
+    }
 }
 
 fn truncate_target(text: &str) -> String {
@@ -1684,6 +1690,25 @@ mod tests {
         assert_eq!(aria_ref(" aria-ref = e3 "), Some("e3".into()));
         assert_eq!(aria_ref("aria-ref=a b"), None);
         assert_eq!(aria_ref("button.save"), None);
+    }
+
+    #[test]
+    fn a_thrown_value_is_named_in_the_error() {
+        let thrown =
+            |exception: Value| exception_text(&json!({"text": "Uncaught", "exception": exception}));
+        assert_eq!(
+            thrown(json!({"type": "string", "value": "boom"})),
+            "Uncaught boom"
+        );
+        assert_eq!(
+            thrown(json!({"type": "object", "subtype": "null", "value": null})),
+            "Uncaught null"
+        );
+        assert_eq!(thrown(json!({"type": "undefined"})), "Uncaught");
+        assert_eq!(
+            thrown(json!({"type": "object", "description": "Error: no\n    at <anonymous>:1:7"})),
+            "Error: no"
+        );
     }
 
     #[test]

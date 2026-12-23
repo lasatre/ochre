@@ -9,6 +9,7 @@ use ochre_core::ThreadId;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast};
 
+use super::page::exception_text;
 use super::snapshot::without_data_payload;
 use super::{CdpEvent, Control, PageLink};
 
@@ -227,12 +228,8 @@ impl TabAuto {
                 push_bounded(&mut self.data().console, entry, DIAGNOSTIC_BUFFER_LIMIT);
             }
             "Runtime.exceptionThrown" => {
-                let d = &p["exceptionDetails"];
-                let text = d["exception"]["description"]
-                    .as_str()
-                    .or(d["text"].as_str())
-                    .unwrap_or("Uncaught exception");
-                let entry = json!({"level": "error", "text": text.lines().next().unwrap_or(text), "timestamp": now_iso(), "source": "exception"});
+                let text = exception_text(&p["exceptionDetails"]);
+                let entry = json!({"level": "error", "text": text, "timestamp": now_iso(), "source": "exception"});
                 push_bounded(&mut self.data().console, entry, DIAGNOSTIC_BUFFER_LIMIT);
             }
             "Log.entryAdded" => {
@@ -339,5 +336,20 @@ impl TabAuto {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thrown_string_is_kept_in_the_console() {
+        let tab = TabAuto::new(ThreadId::from("thr_me"), "t".into(), None);
+        tab.apply(&CdpEvent {
+            method: "Runtime.exceptionThrown".into(),
+            params: json!({"exceptionDetails": {"text": "Uncaught", "exception": {"type": "string", "value": "boom"}}}),
+        });
+        assert_eq!(tab.data().console[0]["text"], "Uncaught boom");
     }
 }
