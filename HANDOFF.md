@@ -216,7 +216,7 @@ threads; `provider/mod.rs` and `ochre.rs` check Claude Code's sign-in with `clau
 --json`; MCP `agent_sessions_scan` / `agent_sessions_import`; CLI `ochre sessions scan|import`.
 Ochre additions: Settings → About (T3 has the row in its About section) and the "Bring in your T3
 Code projects" row on Welcome. Not ported: the Phone band (T3 Connect, out of scope); the telemetry
-notice (no telemetry); the Codex / Pi history sources (open for Codex, see "R4 and Codex"; the setup card
+notice (no telemetry); the Pi history source (Codex came with "Codex gaps"; the setup card
 and sign-in came with "Codex"); the "Still connecting" / settings-read recovery screen (settings are local and
 synchronous); the route-leave blocker (the buttons are disabled while importing instead);
 managed-policy filtering; "Start without a project" in the empty home (built in 4.7);
@@ -836,8 +836,8 @@ files before they show, so nothing is in flight); the ` (text extracted to: ...)
 extraction; the agent reads the saved path); `allowCustomAnswer: false` questions (Ochre has no such flag).
 
 ### Suggested next prompt
-Settings > Labs (a new page) > Beta > "Suggest next prompt", default off (`Settings.prompt_suggestions`). The description still
-drops T3's Codex parts, an Ochre-only string with machine translations, though Codex threads get suggestions too (open, see "R4 and Codex"). On: Claude starts with
+Settings > Labs (a new page) > Beta > "Suggest next prompt", default off (`Settings.prompt_suggestions`). The description is
+T3's without its "Space on mobile" (see U3). On: Claude starts with
 `--prompt-suggestions=true` (the flag's value is optional, so it is joined with `=`; checked against `claude --help` and the
 CLI's own choice validation, no turn run). `Translator` turns a `prompt_suggestion` message after `result` into
 `SessionOutput::PromptSuggestion`, only for a finished turn that is not a continuation and when no turn runs; the facade keeps
@@ -1280,7 +1280,7 @@ Closes what the R4 section lists as still open for Codex. Tests drive `ochre-fak
 **Subagents.**
 - Codex's second multi-agent protocol (`subAgentActivity` items, what Codex 0.145 and later sends) was ignored before: such a subagent now has its row and its thread, like a `collabAgentToolCall`'s. A subagent's own subagents hang under it (`SubagentEvent::Started.parent`). What Codex reports of a thread before the item that names it is kept until then, and its requests are refused if nothing does by the end of the turn.
 - A subagent's approvals and questions show on the thread that owns the session while a turn runs there (T3's `rootCodexTurn`); an approval's input carries `subagent`, its path. With no turn running there the card is on the subagent's own thread, which `family_approvals` shows on the parent. Cards still open when the parent's turn ends move there. T3 leaves a question on the subagent's thread always.
-- A subagent goes on after its turn (`close_provider_subagents` skips Codex unless the turn was stopped). Its result then wakes the thread with T3's text (`Subagent completed: ...`), because Codex itself does not. Stop on the thread, busy or idle, and Stop on the subagent's thread both reach Codex (`SessionInput::InterruptSubagent`); one that starts after the Stop is stopped as it starts.
+- A subagent goes on after its turn (`close_provider_subagents` skips Codex unless the turn was stopped). Its result then wakes the thread with T3's text (`Subagent completed: ...`), because Codex itself does not. Stop on the thread, busy or idle, and Stop on the subagent's thread both reach Codex (`SessionInput::InterruptSubagent`); one that starts after the Stop is stopped as it starts. It is the same walk that stops delegated tasks (`thread_run::stop_with_tasks`, see "Token use"), so it reaches what a delegated task's Codex left running too, but not a side chat's.
 - `ProviderSubagent.native_id` keeps Codex's thread id, so a later session records a subagent's next turn on the same thread. A restart fails the turn it was on: it lived in the Codex process.
 - The permission mode is the session's, so it covers the subagents. A mode change ends the session, and with it a subagent still working under the old mode. T3 lets that one finish under the old mode.
 
@@ -1594,7 +1594,7 @@ The harness (`dev/ui-scripts/README.md`) is isolated: every home and config dir 
 - **Different from T3's mobile app, on purpose:** 600-720 points is compact too (T3 floats its sidebar over the page there); panels, git and files are reached through one button instead of header menus; the terminal takes lines, not single keys; no swipe settings, no drag to reorder, no app extensions (widgets, share sheet, live activities), no dictation in a page (W16); no floating browser player beside the chat (its tab is one step away); a wide touch screen (a tablet) keeps the desktop's small targets.
 - **Testing it.** `OCHRE_UI_PHONE="touch insets=47,0,34,0 keyboard=336"` makes a headless window a phone. `dev/ui-scripts/run-narrow.sh` has the trees at 390x844, 844x390, 360x640 (German, dark) and 600x900 (a mouse), with baselines of its own (`baseline-narrow`, not committed). `dev/web/phone.mjs` is the smoke's phone: real touch events, Back, swipes, the keyboard (told to the page, Chromium has none), an approval, Stop, the terminal, the manifest.
 - **Size (release):** `app_bg.wasm` 34,703,269 B raw, **11,650,554 B gzip** (budget 12 MB; the merged build without the phone layout is 11,597,785 B, so the layout is 0.05 MB). The folder with fonts, sounds and icons is 12.19 MB gzip.
-- **Harness trees this changes:** none of the wide ones in what they show. `diff-turns@panel` and `diff-turns@scopes` hold the key of a scroller without a name, which rune makes from its line in `diff_view.rs`: record those two again after the merge. A script that cannot run is only a `SKIP` in `run-all.sh`; in `run-narrow.sh` it fails the run.
+- **Harness trees this changes:** none of the wide ones in what they show. `diff-turns@panel` and `diff-turns@scopes` hold the key of a scroller without a name, which rune makes from its line in `diff_view.rs`. A script that cannot run is only a `SKIP` in `run-all.sh`; in `run-narrow.sh` it fails the run.
 - **Next: W16** (dictation in a page, optional) and **W17** (release and docs).
 
 
@@ -2618,7 +2618,7 @@ From a review of what Ochre makes the agents spend. Tests: `ochre-engine/tests/c
 
 **Pull requests.** Artifacts tab (also MCP `artifacts`, `artifact`), Approve in the header, sorting of a thread's linked pull requests, a pasted link in the search. The HTML artifact's preview opens over the window, T3's inside the tab. Sorting by ready or blocked reads the open pull requests of those repositories when picked.
 
-**Workflows** is one workspace: list, question and run beside each other, keys as in T3, and runs read past 500 a page at a time. Linked items open where links open, not beside the list. The list is not virtual.
+**Workflows** is one workspace: list, question and run beside each other, keys as in T3, and runs read past 500 a page at a time. A compact window shows the list, then the row a person opened (`Inbox::opened`): a row is always *picked*, so do not take the pick for an open screen. Linked items open where links open, not beside the list. The list is not virtual.
 
 **Publish** says "Setup Required" for a host that is not ready. GitLab publishing was there since `feat/forges2`. T3 also publishes to Bitbucket, Azure DevOps and Forgejo; Ochre does not.
 
