@@ -1012,17 +1012,14 @@ fn repositories_menu(state: &AppState, kit: &Kit) -> El {
         .map(|(_, c)| c.clone())
         .unwrap_or_default();
     let selection = resolve(Some(&choices), state.repos.chosen.as_deref());
-    let filter = state.repos.filter.text.trim().to_lowercase();
+    let filter = ochre_wire::search_fold::fold_search(state.repos.filter.text.trim());
     let mut list = col().w_full().max_h(280.0);
     let visible: Vec<&Choice> = choices
         .iter()
         .filter(|c| {
             filter.is_empty()
-                || c.name.to_lowercase().contains(&filter)
-                || c.relative
-                    .as_deref()
-                    .unwrap_or(&c.path)
-                    .to_lowercase()
+                || ochre_wire::search_fold::fold_search(&c.name).contains(&filter)
+                || ochre_wire::search_fold::fold_search(c.relative.as_deref().unwrap_or(&c.path))
                     .contains(&filter)
         })
         .collect();

@@ -849,10 +849,10 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .key("group-list")
                 .scroll(rune::ScrollSpec::default());
             let mut any = false;
-            for g in groups
-                .into_iter()
-                .filter(|g| g.name.to_lowercase().contains(&typed))
-            {
+            for g in groups.into_iter().filter(|g| {
+                ochre_wire::search_fold::fold_search(&g.name)
+                    .contains(&ochre_wire::search_fold::fold_search(&typed))
+            }) {
                 any = true;
                 let icon = group_glyph(&g, kit, 16.0);
                 let label = g.name.clone();

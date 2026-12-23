@@ -61,6 +61,7 @@ pub mod scm_hosts;
 pub mod scm_text;
 mod scope;
 pub mod scratch;
+pub mod search_fold;
 pub mod secret_providers;
 pub mod settings;
 pub mod snapshot;

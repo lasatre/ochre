@@ -65,7 +65,7 @@ impl AppState {
         let query = self
             .scope_picker
             .as_ref()
-            .map(|p| p.query.text.trim().to_lowercase())
+            .map(|p| ochre_wire::search_fold::fold_search(p.query.text.trim()))
             .unwrap_or_default();
         let mut entries = vec![];
         if query.is_empty() {
@@ -75,7 +75,10 @@ impl AppState {
         entries.extend(
             crate::projects::pickable(self)
                 .into_iter()
-                .filter(|p| query.is_empty() || p.name.to_lowercase().contains(&query))
+                .filter(|p| {
+                    query.is_empty()
+                        || ochre_wire::search_fold::fold_search(&p.name).contains(&query)
+                })
                 .map(|p| Entry::Project(p.id.clone())),
         );
         entries

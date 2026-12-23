@@ -1137,16 +1137,16 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
 
     let mut fields = col().w_full().gap(2.0);
     if d.advanced {
-        let q = d.filter.text.trim().to_lowercase();
+        let q = ochre_wire::search_fold::fold_search(d.filter.text.trim());
         let mut any = false;
         for (group, items) in GROUPS {
             let shown: Vec<_> = items
                 .iter()
                 .filter(|(l, r, more)| {
                     q.is_empty()
-                        || l.text().to_lowercase().contains(&q)
-                        || r.to_lowercase().contains(&q)
-                        || more.to_lowercase().contains(&q)
+                        || ochre_wire::search_fold::fold_search(&l.text()).contains(&q)
+                        || ochre_wire::search_fold::fold_search(r).contains(&q)
+                        || ochre_wire::search_fold::fold_search(more).contains(&q)
                 })
                 .collect();
             if shown.is_empty() {

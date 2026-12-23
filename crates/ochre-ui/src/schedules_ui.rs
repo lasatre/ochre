@@ -853,7 +853,7 @@ fn thread_picker(state: &AppState, kit: &Kit, e: &ScheduleEditor, current: Optio
     if !e.thread_open {
         return out;
     }
-    let words = e.thread_search.text.trim().to_lowercase();
+    let words = ochre_wire::search_fold::fold_search(e.thread_search.text.trim());
     let mut list = col()
         .key("schedule-thread-list")
         .w_full()
@@ -868,8 +868,8 @@ fn thread_picker(state: &AppState, kit: &Kit, e: &ScheduleEditor, current: Optio
             .map_or("", |p| p.name.as_str());
         let title = summary.thread.title.clone();
         if !words.is_empty()
-            && !title.to_lowercase().contains(&words)
-            && !project.to_lowercase().contains(&words)
+            && !ochre_wire::search_fold::fold_search(&title).contains(&words)
+            && !ochre_wire::search_fold::fold_search(project).contains(&words)
         {
             continue;
         }

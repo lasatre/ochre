@@ -2,6 +2,7 @@
 //! skills and `:` for a skill's instructions as text, typed at the start of a word. Plus the rows compaction and fresh sessions leave in
 //! the timeline (`TimelineSystemDivider`).
 
+use ochre_wire::search_fold::fold_search;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -124,7 +125,7 @@ pub(crate) fn trigger(text: &str, caret: usize) -> Option<(std::ops::Range<usize
 
 /// T3's ranking: exact, prefix, word boundary, contains, then in-order letters.
 pub(crate) fn rank(name: &str, query: &str) -> Option<u32> {
-    let (name, query) = (name.to_lowercase(), query.to_lowercase());
+    let (name, query) = (fold_search(name), fold_search(query));
     if query.is_empty() || name == query {
         return Some(0);
     }
@@ -812,6 +813,12 @@ Terminal 1 line 2 now"
         );
         assert_eq!(found("\u{770b}\u{ff0c}#123"), Some((6, "#123".into())));
         assert_eq!(found("(#fix-ui"), Some((1, "#fix-ui".into())));
+    }
+
+    #[test]
+    fn menus_match_names_typed_without_accents() {
+        assert_eq!(super::rank("R\u{e9}sum\u{e9}r", "resu"), Some(2));
+        assert_eq!(super::rank("resume", "r\u{e9}su"), Some(2));
     }
 
     #[test]

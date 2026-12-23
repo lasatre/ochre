@@ -898,7 +898,7 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
             ),
     );
     if d.command.is_none() {
-        let q = d.query.text.trim().to_lowercase();
+        let q = ochre_wire::search_fold::fold_search(d.query.text.trim());
         let kb = state.client.keybindings();
         let mut commands = keybindings::commands();
         for r in &kb.rules {
@@ -910,8 +910,8 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
             .into_iter()
             .filter(|c| {
                 q.is_empty()
-                    || c.to_lowercase().contains(&q)
-                    || command_label(c).to_lowercase().contains(&q)
+                    || ochre_wire::search_fold::fold_search(c).contains(&q)
+                    || ochre_wire::search_fold::fold_search(&command_label(c)).contains(&q)
             })
             .take(8)
             .collect();
@@ -1181,7 +1181,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                 .child(add_row(state, &all, d, kit)),
         );
     }
-    let q = page.search.text.trim().to_lowercase();
+    let q = ochre_wire::search_fold::fold_search(page.search.text.trim());
     let shown: Vec<(usize, &RowData)> = all
         .iter()
         .enumerate()
@@ -1195,11 +1195,11 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                 Source::Default => "",
             };
             [
-                r.rule.command.to_lowercase(),
-                command_label(&r.rule.command).to_lowercase(),
-                r.rule.key.to_lowercase(),
-                label_of(&r.rule.key).to_lowercase(),
-                r.rule.when.clone().unwrap_or_default().to_lowercase(),
+                ochre_wire::search_fold::fold_search(&r.rule.command),
+                ochre_wire::search_fold::fold_search(&command_label(&r.rule.command)),
+                ochre_wire::search_fold::fold_search(&r.rule.key),
+                ochre_wire::search_fold::fold_search(&label_of(&r.rule.key)),
+                ochre_wire::search_fold::fold_search(r.rule.when.as_deref().unwrap_or_default()),
                 badge.to_owned(),
             ]
             .iter()

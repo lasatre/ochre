@@ -695,7 +695,7 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
     let kind = state.picker_tab();
     let tab_instance = state.picker_tab_instance();
     let models = state.client.models_for(kind, tab_instance.as_deref());
-    let query = state.cs().picker.query.text.trim().to_lowercase();
+    let query = ochre_wire::search_fold::fold_search(state.cs().picker.query.text.trim());
     let search = row()
         .w_full()
         .h(40.0)
@@ -735,7 +735,9 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
         let shown: Vec<_> = state
             .favorite_models()
             .into_iter()
-            .filter(|(_, _, m)| query.is_empty() || m.name.to_lowercase().contains(&query))
+            .filter(|(_, _, m)| {
+                query.is_empty() || ochre_wire::search_fold::fold_search(&m.name).contains(&query)
+            })
             .collect();
         for (kind, instance, m) in &shown {
             let blocked = state
@@ -809,7 +811,9 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
                 .any(|p| p.is(kind, tab_instance.as_deref(), slug)),
             None => selected.as_deref() == Some(slug),
         };
-        let matches = |m: &&ModelInfo| query.is_empty() || m.name.to_lowercase().contains(&query);
+        let matches = |m: &&ModelInfo| {
+            query.is_empty() || ochre_wire::search_fold::fold_search(&m.name).contains(&query)
+        };
         // T3's `getModelDisabledReason`: nothing while the picker is busy, and a thread that
         // cannot switch providers keeps its own models only.
         let blocked = if state.launching && state.subject_id().is_none() {
@@ -961,7 +965,10 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
 fn update_notice(kind: ProviderKind, missing: &[UpdateRequired], query: &str) -> Option<String> {
     let missing: Vec<&UpdateRequired> = missing
         .iter()
-        .filter(|m| m.name.to_lowercase().contains(query) || m.slug.contains(query))
+        .filter(|m| {
+            ochre_wire::search_fold::fold_search(&m.name).contains(query)
+                || ochre_wire::search_fold::fold_search(&m.slug).contains(query)
+        })
         .collect();
     let version = missing
         .iter()

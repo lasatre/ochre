@@ -33,8 +33,8 @@ fn groups<'a>(state: &'a AppState, query: &str) -> Vec<(&'a Project, Vec<&'a Thr
                 .filter(|s| s.thread.project_id == project.id)
                 .filter(|s| {
                     query.is_empty()
-                        || project.name.to_lowercase().contains(query)
-                        || non_empty_title(s).to_lowercase().contains(query)
+                        || ochre_wire::search_fold::fold_search(&project.name).contains(query)
+                        || ochre_wire::search_fold::fold_search(&non_empty_title(s)).contains(query)
                 })
                 .collect();
             threads.sort_by(|a, b| {
@@ -49,7 +49,7 @@ fn groups<'a>(state: &'a AppState, query: &str) -> Vec<(&'a Project, Vec<&'a Thr
 }
 
 pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
-    let query = state.extra.archive_search.text.trim().to_lowercase();
+    let query = ochre_wire::search_fold::fold_search(state.extra.archive_search.text.trim());
     let groups = groups(state, &query);
     if groups.is_empty() && query.is_empty() {
         // T3's empty archive: what goes here, and how.

@@ -645,7 +645,7 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     let kit = &look.kit;
     let side = &look.side;
     let now = now_millis();
-    let query = state.search.text.trim().to_lowercase();
+    let query = ochre_wire::search_fold::fold_search(state.search.text.trim());
     // An archived project's saved scope reads as every project.
     let scope = state.scope();
     let scope = scope.as_slice();
@@ -662,9 +662,11 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         };
         if !query.is_empty() {
             let branch = summary.thread.worktree.as_ref().map(|w| w.branch.as_str());
-            let in_title = summary.thread.title.to_lowercase().contains(&query);
-            let in_branch = branch.is_some_and(|b| b.to_lowercase().contains(&query));
-            let in_project = project.name.to_lowercase().contains(&query);
+            let in_title =
+                ochre_wire::search_fold::fold_search(&summary.thread.title).contains(&query);
+            let in_branch =
+                branch.is_some_and(|b| ochre_wire::search_fold::fold_search(b).contains(&query));
+            let in_project = ochre_wire::search_fold::fold_search(&project.name).contains(&query);
             if !in_title && !in_branch && !in_project {
                 continue;
             }
@@ -842,8 +844,8 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
                 .iter()
                 .find(|p| p.id == summary.thread.project_id)?;
             let hit = query.is_empty()
-                || summary.thread.title.to_lowercase().contains(&query)
-                || project.name.to_lowercase().contains(&query);
+                || ochre_wire::search_fold::fold_search(&summary.thread.title).contains(&query)
+                || ochre_wire::search_fold::fold_search(&project.name).contains(&query);
             hit.then(|| (summary.clone(), project.clone()))
         })
         .collect();
