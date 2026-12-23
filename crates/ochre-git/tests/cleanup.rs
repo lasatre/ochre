@@ -157,3 +157,15 @@ fn a_nested_checkout_recorded_as_a_gitlink_does_not_keep_its_parent() {
     ochre_git::remove_worktree(&main, &wt, false, true).expect("removed");
     assert!(!wt.exists());
 }
+
+/// A separator at the end would put the name to move it to inside the folder, which then moved
+/// into itself without end.
+#[test]
+fn a_folder_named_with_a_separator_at_the_end_goes_whole() {
+    let dir = tempfile::TempDir::new().expect("ok");
+    let folder = dir.path().join("gone");
+    fs::create_dir_all(folder.join("sub")).expect("ok");
+    fs::write(folder.join("sub/a.txt"), "a").expect("ok");
+    ochre_git::cleanup::remove_folder(&folder.join("")).expect("ok");
+    assert_eq!(fs::read_dir(dir.path()).expect("ok").count(), 0);
+}
