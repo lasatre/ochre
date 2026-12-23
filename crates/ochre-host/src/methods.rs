@@ -3482,18 +3482,27 @@ mod handlers {
     }
 }
 
+type Answer<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, WireError>> + Send + 'a>>;
+
 macro_rules! define_call {
     ($($name:ident: $ty:ident($params:ty) -> $result:ty, $scope:ident;)*) => {
         /// Runs one method. The caller has checked the scope.
         pub async fn call(ctx: &Ctx, method: &str, raw: Value) -> Result<Value, WireError> {
-            match method {
+            let answer = match method {
                 $(
                     <ochre_wire::method::$ty as ochre_wire::Method>::NAME => {
-                        ok(handlers::$name(ctx, params(raw)?).await?)
+                        // In a function of its own: a debug build gives this one's frame room for
+                        // the futures of all methods, which took most of a 2 MB stack.
+                        fn start(ctx: &Ctx, raw: Value) -> Answer<'_> {
+                            Box::pin(async move { ok(handlers::$name(ctx, params(raw)?).await?) })
+                        }
+                        start(ctx, raw)
                     }
                 )*
-                other => Err(WireError::new("unknown-method", other)),
-            }
+                other => return Err(WireError::new("unknown-method", other)),
+            };
+            answer.await
         }
     };
 }
