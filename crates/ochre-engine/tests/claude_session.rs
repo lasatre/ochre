@@ -560,6 +560,57 @@ async fn a_held_message_of_another_session_shows_also_after_the_turn() {
     assert_eq!(e.turns(&thread).len(), 1);
 }
 
+/// T3 #62515, with made-up network tables: a connection dies with its network, so an idle process
+/// starts again. One with work of its own stays, and so does one whose network is the same.
+#[tokio::test]
+async fn an_idle_process_starts_again_after_a_network_change() {
+    use ochre_engine::provider::network_watch::Network;
+    use std::sync::{Arc, Mutex};
+    let at = |last: u8| {
+        let address = std::net::Ipv4Addr::new(10, 0, 0, last);
+        Network {
+            address: Some(address),
+            cards: vec![address],
+        }
+    };
+    let e = env().await;
+    let log = e.log_args();
+    let network = Arc::new(Mutex::new(at(1)));
+    let read = network.clone();
+    e.ochre.watch_network(move || read.lock().unwrap().clone());
+    let thread = e.launch("hello").await;
+    let session = e.thread(&thread).provider_session_id;
+    e.send(&thread, "same network").await;
+    assert_eq!(logged(&log).len(), 1);
+
+    *network.lock().unwrap() = at(2);
+    e.send(&thread, "elsewhere").await;
+    assert_eq!(e.last_text(&thread), "echo: elsewhere [resume-at=none]");
+    let runs = logged(&log);
+    assert_eq!(runs.len(), 2, "a new process");
+    assert_eq!(value_of(&runs[1], "--resume"), session);
+    e.send(&thread, "still there").await;
+    assert_eq!(logged(&log).len(), 2);
+
+    // Never in the middle of a turn: a steer goes to the process that runs it.
+    e.ochre.send(&thread, "slow").await.unwrap();
+    e.until_running(&thread).await;
+    *network.lock().unwrap() = at(3);
+    e.ochre.steer(&thread, "hi").await.unwrap();
+    e.idle(&thread).await;
+    assert_eq!(e.last_text(&thread), "steered: hi");
+    assert_eq!(logged(&log).len(), 2);
+    e.send(&thread, "task:start").await;
+    assert_eq!(logged(&log).len(), 3, "with the next message");
+
+    // A background task would end with its process.
+    *network.lock().unwrap() = at(4);
+    e.send(&thread, "again").await;
+    e.send(&thread, "task:finish").await;
+    e.send(&thread, "again").await;
+    assert_eq!(logged(&log).len(), 3);
+}
+
 /// The agent dies with an unread steer while messages wait, and their folder goes: the waiting
 /// messages go out once each, in order, and neither the steer nor the turn that died does.
 #[tokio::test]

@@ -18,6 +18,7 @@ pub mod codex;
 pub mod codex_wire;
 pub mod muse;
 pub mod muse_wire;
+pub mod network_watch;
 pub mod pi;
 pub mod pi_wire;
 
@@ -75,6 +76,9 @@ pub struct SessionConfig {
     pub subagents: Vec<codex::KnownSubagent>,
     /// Compact beside the turn instead of stopping it (Codex; T3's Labs setting).
     pub background_compaction: bool,
+    /// How the machine reaches the internet, to notice a connection that died with its network
+    /// (Claude Code and Codex, as in T3).
+    pub network: network_watch::NetworkReader,
 }
 
 /// The settings of a thread that a session can take over while it lives.
@@ -644,6 +648,7 @@ mod checkpoint_tests {
             skills: Vec::new(),
             subagents: Default::default(),
             background_compaction: false,
+            network: Default::default(),
             tools: Default::default(),
             checkpoints,
             app_context: Default::default(),

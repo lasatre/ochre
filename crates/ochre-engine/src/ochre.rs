@@ -385,6 +385,7 @@ struct Inner {
     fork_starts: Mutex<HashMap<TurnId, (ThreadId, String)>>,
     /// Who wrote into which running turn, until the turn is over.
     steers: Mutex<steers::Book>,
+    network: std::sync::OnceLock<provider::network_watch::NetworkReader>,
     /// Counts the times a pull request watch was called off, so one that is still being set up
     /// does not start after it.
     watch_stops: Mutex<HashMap<String, u64>>,
@@ -455,6 +456,16 @@ impl Ochre {
         crate::reclaim::run_requested(&config.home);
         let store = Store::open(&config.home.join("ochre.sqlite"))?;
         Self::with_store(config, store).await
+    }
+
+    /// Has sessions notice a VPN or Wi-Fi change with this reader. Set once, by the host process;
+    /// without it they never do.
+    pub fn watch_network(
+        &self,
+        read: impl Fn() -> provider::network_watch::Network + Send + Sync + 'static,
+    ) {
+        let reader = provider::network_watch::NetworkReader(Some(Arc::new(read)));
+        let _ = self.inner.network.set(reader);
     }
 
     pub async fn with_store(config: Config, store: Store) -> Result<Self, OchreError> {
@@ -559,6 +570,7 @@ impl Ochre {
                 outdated: Mutex::default(),
                 fork_starts: Mutex::new(HashMap::new()),
                 steers: Default::default(),
+                network: Default::default(),
                 watch_stops: Default::default(),
                 limit_resumes: Mutex::new(HashMap::new()),
                 settings_changed: tokio::sync::Notify::new(),
@@ -1978,6 +1990,7 @@ impl Ochre {
                     Vec::new()
                 },
                 background_compaction: self.settings().background_compaction,
+                network: self.inner.network.get().cloned().unwrap_or_default(),
             },
             self.inner.outputs.clone(),
         )

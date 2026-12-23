@@ -1828,3 +1828,41 @@ async fn background_compaction_is_asked_for_when_the_lab_is_on() {
         assert_eq!(opened(&e)["suppress_unstable_features_warning"], true);
     }
 }
+
+/// T3 #62515, with made-up network tables.
+#[tokio::test]
+async fn an_idle_codex_starts_again_after_a_network_change() {
+    use ochre_engine::provider::network_watch::Network;
+    use std::sync::{Arc, Mutex};
+    let at = |last: u8| {
+        let address = std::net::Ipv4Addr::new(10, 0, 0, last);
+        Network {
+            address: Some(address),
+            cards: vec![address],
+        }
+    };
+    let e = env().await;
+    let network = Arc::new(Mutex::new(at(1)));
+    let read = network.clone();
+    e.ochre.watch_network(move || read.lock().unwrap().clone());
+    let processes = || {
+        let log = std::fs::read_to_string(e.scratch.path().join("log.jsonl")).unwrap_or_default();
+        log.lines()
+            .filter(|l| l.contains("\"method\":\"initialize\""))
+            .count()
+    };
+    let (thread, _) = e.launch("hello").await;
+    let before = processes();
+    e.send(&thread, "same network").await;
+    assert_eq!(processes(), before);
+    *network.lock().unwrap() = at(2);
+    e.send(&thread, "elsewhere").await;
+    assert_eq!(processes(), before + 1, "a new process");
+    e.send(&thread, "still there").await;
+    assert_eq!(processes(), before + 1);
+    // A command that goes on after its turn would end with the process.
+    e.send(&thread, "bg:sleep 60").await;
+    *network.lock().unwrap() = at(3);
+    e.send(&thread, "again").await;
+    assert_eq!(processes(), before + 1);
+}

@@ -195,6 +195,8 @@ pub struct Translator {
     held_result: Option<String>,
     /// Subagents' own open tool calls: call id to (item, parent tool use id, name, input, time).
     subagent_tools: HashMap<String, (ItemId, String, String, Value, Millis)>,
+    /// A task finished and no request to the model has carried that yet: Claude wakes up for it.
+    owes_wake: bool,
     /// Claude scheduled a job or a wakeup, which lives only in the process.
     scheduled: bool,
     /// The turn is one a background agent's permission request opened: the main agent is idle,
@@ -498,6 +500,7 @@ impl Translator {
             awaited: Default::default(),
             held_result: None,
             subagent_tools: HashMap::new(),
+            owes_wake: false,
             scheduled: false,
             only_asked: false,
             missing: false,
@@ -1114,6 +1117,7 @@ impl Translator {
                 match e["type"].as_str().unwrap_or_default() {
                     "message_start" => {
                         self.drop_unfinished(&turn_id, &mut out);
+                        self.owes_wake = false;
                         let id = e["message"]["id"].as_str().unwrap_or_default();
                         self.moves.writes(Some(id));
                         self.usage = Value::Null;
@@ -1753,6 +1757,7 @@ impl Translator {
         self.awaited.clear();
         self.held_result = None;
         self.compaction = None;
+        self.owes_wake = false;
         self.scheduled = false;
     }
 
@@ -1876,6 +1881,7 @@ impl Translator {
                 }
             }
             Some("task_notification") => {
+                self.owes_wake = true;
                 self.background.remove(task);
                 self.awaited.remove(task);
                 // Its thread ended with the turn that started it.
@@ -2280,6 +2286,7 @@ async fn run(
     let mut live = Live::default();
     let mut proc: Option<Proc> = None;
     let mut writing = super::claude_exit::Writing::new(&config);
+    let mut connection = super::network_watch::Connection::new(config.network.clone());
     let mut controls: Controls = HashMap::new();
     let mut wanted_tools: Option<crate::tools::AgentTools> = None;
     // The app notes the agent has seen, and the ones this turn sent (seen once it completes).
@@ -2400,8 +2407,19 @@ async fn run(
                     }
                 }
             }
+            if proc.is_some()
+                && connection.lost()
+                && !tr.has_own_work()
+                && !tr.owes_wake
+                && let Some(p) = proc.take()
+            {
+                tracing::info!(thread = %thread_id, "the network changed; starting claude again");
+                close(p).await;
+                tr.process_gone();
+            }
             if proc.is_none() {
                 writing.last_one_gone().await;
+                connection.opened();
                 match start(&config) {
                     Ok(p) => proc = Some(p),
                     Err(e) => {
@@ -3250,6 +3268,28 @@ mod tests {
         ));
     }
 
+    /// Between the notice and Claude's own turn for it nothing else says that it works.
+    #[test]
+    fn a_finished_task_owes_a_wake_until_a_request_carries_it() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        tr.on_line(
+            r#"{"type":"result","subtype":"success","is_error":false}"#,
+            1,
+        );
+        assert!(!tr.owes_wake);
+        tr.on_line(
+            r#"{"type":"system","subtype":"task_notification","task_id":"b1","status":"completed"}"#,
+            2,
+        );
+        assert!(tr.owes_wake);
+        tr.on_line(
+            r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{}}}"#,
+            3,
+        );
+        assert!(!tr.owes_wake);
+    }
+
     #[test]
     fn a_command_is_no_subagent_and_background_work_only_once_it_moved() {
         let mut tr = Translator::new(ThreadId::new());
@@ -3734,6 +3774,7 @@ mod tests {
             prompt_suggestions: false,
             subagents: Default::default(),
             background_compaction: false,
+            network: Default::default(),
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),
@@ -3792,6 +3833,7 @@ mod tests {
             prompt_suggestions: false,
             subagents: Default::default(),
             background_compaction: false,
+            network: Default::default(),
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),
@@ -3885,6 +3927,7 @@ mod tests {
             prompt_suggestions: false,
             subagents: Default::default(),
             background_compaction: false,
+            network: Default::default(),
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),
