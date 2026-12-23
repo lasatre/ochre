@@ -90,7 +90,16 @@ const WINDOWS_SHELL_PROGRAMS: &[&str] = &[
     "pwsh",
     "pwsh.exe",
 ];
-const SHELL_OPTIONS_WITH_VALUE: &[&str] = &["-o", "-O", "--rcfile", "--init-file"];
+// Small first steps. The next command says more about the work, when there is one to name.
+const LEAD_IN_PROGRAMS: &[&str] = &[
+    "date",
+    "echo",
+    "mkdir",
+    "printf",
+    "pwd",
+    "write-host",
+    "write-output",
+];
 const SHELL_COMMAND_WRAPPERS: &[&str] = &["builtin", "command", "exec"];
 const SHELL_PRECOMMAND_MODIFIERS: &[&str] = &["nocorrect", "noglob", "time"];
 const POWERSHELL_SETUP_PROGRAMS: &[&str] = &["pop-location", "push-location", "set-location"];
@@ -267,16 +276,7 @@ const TERMINAL_SHELL_PROGRAMS: &[&str] = &[
     "in", "not", "or", "repeat", "return", "select", "switch", "then", "try", "until", "while",
 ];
 
-const ENV_OPTIONS_WITH_VALUE: &[&str] = &[
-    "-a",
-    "--argv0",
-    "-C",
-    "--chdir",
-    "-S",
-    "--split-string",
-    "-u",
-    "--unset",
-];
+const ENV_OPTIONS_WITH_VALUE: &[&str] = &["-a", "--argv0", "-C", "--chdir", "-u", "--unset"];
 const ENV_FLAGS: &[&str] = &[
     "-",
     "-0",
@@ -332,6 +332,7 @@ const SUDO_FLAGS: &[&str] = &[
     "--stdin",
     "-s",
     "--shell",
+    "--preserve-env",
 ];
 
 impl Wrapper {
@@ -347,6 +348,71 @@ impl Wrapper {
             Wrapper::Sudo => SUDO_FLAGS,
         }
     }
+}
+
+/// What an `env` or `sudo` option takes: how many words, or `env -S`'s command string.
+enum WrapperOption {
+    Words(usize),
+    Command(String),
+}
+
+/// T3's `wrapperOption`; `None` for an option it does not know.
+fn wrapper_option(wrapper: Wrapper, token: &str, next: Option<&str>) -> Option<WrapperOption> {
+    // An assignment-only split string leaves the executable in the following words.
+    let split_string = |value: Option<&str>, width: usize| {
+        let value = value.filter(|v| !v.is_empty())?;
+        let assignments =
+            re!(r#"^\s*(?:[A-Za-z_]\w*=(?:"[^"\\]*"|'[^'\\]*'|[^\s"'\\])*(?:\s+|$))+$"#);
+        Some(if is_match(assignments, value) {
+            WrapperOption::Words(width)
+        } else {
+            WrapperOption::Command(value.to_owned())
+        })
+    };
+    if wrapper == Wrapper::Env {
+        if token == "--split-string" {
+            return split_string(next, 2);
+        }
+        if let Some(value) = token.strip_prefix("--split-string=") {
+            return split_string(Some(value), 1);
+        }
+    }
+    if wrapper.flags().contains(&token) {
+        return Some(WrapperOption::Words(1));
+    }
+    let values = wrapper.options_with_value();
+    if token.starts_with("--") {
+        if token.contains('=') {
+            return Some(WrapperOption::Words(1));
+        }
+        return (values.contains(&token) && next.is_some()).then_some(WrapperOption::Words(2));
+    }
+    if token.chars().count() < 2 {
+        return None;
+    }
+    let mut letters = token.chars().skip(1).peekable();
+    while let Some(letter) = letters.next() {
+        let flag = format!("-{letter}");
+        let attached: String = letters.clone().collect();
+        if wrapper == Wrapper::Env && flag == "-S" {
+            return if attached.is_empty() {
+                split_string(next, 2)
+            } else {
+                split_string(Some(&attached), 1)
+            };
+        }
+        if values.contains(&flag.as_str()) {
+            return if attached.is_empty() {
+                next.map(|_| WrapperOption::Words(2))
+            } else {
+                Some(WrapperOption::Words(1))
+            };
+        }
+        if !wrapper.flags().contains(&flag.as_str()) {
+            return None;
+        }
+    }
+    Some(WrapperOption::Words(1))
 }
 
 thread_local! {
@@ -431,30 +497,26 @@ fn is_pwsh_version(shell: &str, parameter: Option<&str>) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Shell option reading
 
-enum ShellArg {
-    Index(usize),
-    Script(usize, String),
-}
-
-fn shell_command_argument(shell: &str, tokens: &[String], start: usize) -> Option<ShellArg> {
+/// T3's `shellInvocation`: the word that holds the script and where in it the script starts.
+fn shell_invocation(shell: &str, tokens: &[String], start: usize) -> Option<(usize, usize)> {
     // Bash reads every option before taking the script, so `-c` only marks command mode.
-    let mut command_mode = false;
+    let (mut inline, mut stdin) = (false, false);
     let mut index = start;
     while index < tokens.len() {
         let option = tokens[index].as_str();
         if option == "--" || option == "-" {
-            return command_mode.then_some(ShellArg::Index(index + 1));
+            return inline.then_some((index + 1, 0));
         }
         if !option.starts_with(['-', '+']) {
-            return command_mode.then_some(ShellArg::Index(index));
+            return inline.then_some((index, 0));
         }
         if shell == "fish" {
             // fish takes the next token as the script even when it is `--`.
             if option == "--command" {
-                return Some(ShellArg::Index(index + 1));
+                return Some((index + 1, 0));
             }
-            if let Some(script) = option.strip_prefix("--command=") {
-                return Some(ShellArg::Script(index, script.to_owned()));
+            if option.starts_with("--command=") {
+                return Some((index, "--command=".len()));
             }
             // A short value option ends the bundle; its value is attached (`-dcomplete`) or the next token.
             let caps = captures(re!(r"(?s)^-[hilnNPv]*([cCdDopf])(.*)$"), option);
@@ -465,9 +527,9 @@ fn shell_command_argument(shell: &str, tokens: &[String], start: usize) -> Optio
                 .map_or("", |m| m.as_str());
             if letter == Some("c") {
                 return Some(if attached.is_empty() {
-                    ShellArg::Index(index + 1)
+                    (index + 1, 0)
                 } else {
-                    ShellArg::Script(index, attached.to_owned())
+                    (index, option.chars().count() - attached.chars().count())
                 });
             }
             if (letter.is_some() && attached.is_empty())
@@ -483,60 +545,56 @@ fn shell_command_argument(shell: &str, tokens: &[String], start: usize) -> Optio
             index += 1;
             continue;
         }
-        // zsh and ksh attach `-o` names (`-onoclobber`), which end the bundle.
-        let attaches_name = shell == "zsh" || shell == "ksh";
-        let takes_value = if attaches_name {
-            is_match(re!(r"^[-+][a-zA-Z]+$"), option) && option.find('o') == Some(option.len() - 1)
-        } else {
-            is_match(re!(r"^[-+][a-zA-Z]*[oO]$"), option)
-        };
-        let flags = if attaches_name {
+        if option.starts_with("--") {
+            if option == "--command" {
+                let dashed = tokens.get(index + 1).is_some_and(|t| t == "--");
+                return Some((index + if dashed { 2 } else { 1 }, 0));
+            }
+            if (inline || stdin) && matches!(shell, "bash" | "sh" | "dash") {
+                return None;
+            }
+            if option == "--rcfile"
+                || option == "--init-file"
+                || (shell == "zsh" && option == "--emulate")
+            {
+                index += 1;
+            }
+            index += 1;
+            continue;
+        }
+        // zsh and ksh can attach an option name to -o. Letters in the name are not flags.
+        let attaches = shell == "zsh" || shell == "ksh";
+        let flags = if attaches {
             option.split('o').next().unwrap_or(option)
         } else {
             option
         };
-        // zsh honors `c` in `+` bundles too (`zsh +bc 'git status'`).
-        let has_short_command = if shell == "zsh" {
-            is_match(re!(r"^[-+][a-zA-Z]*c[a-zA-Z]*$"), flags)
-        } else {
-            is_match(re!(r"^-[a-zA-Z]*c[a-zA-Z]*$"), flags)
-        };
-        if shell == "zsh" && is_match(re!(r"^[-+][a-zA-Z]*b[a-zA-Z]*$"), flags) {
-            return (command_mode || has_short_command)
-                .then_some(ShellArg::Index(index + 1 + usize::from(takes_value)));
-        }
-        if has_short_command {
-            index += if attaches_name {
-                usize::from(takes_value)
-            } else {
-                flags.chars().filter(|c| matches!(c, 'o' | 'O')).count()
-            };
-            command_mode = true;
+        if !is_match(re!(r"^[-+][a-zA-Z]*$"), flags) {
             index += 1;
             continue;
         }
-        // zsh's `-O` is the CORRECT_ALL flag, not Bash's shopt `-O name`.
-        let is_zsh_flag = shell == "zsh" && option == "-O";
-        if (SHELL_OPTIONS_WITH_VALUE.contains(&option) && !is_zsh_flag)
-            || takes_value
-            || (shell == "zsh" && option == "--emulate")
-        {
-            index += 2;
-            continue;
+        if flags.contains('c') && (shell == "zsh" || flags.starts_with('-')) {
+            inline = true;
         }
-        if option == "--command" {
-            return Some(ShellArg::Index(
-                index
-                    + if tokens.get(index + 1).map(String::as_str) == Some("--") {
-                        2
-                    } else {
-                        1
-                    },
-            ));
+        if flags.contains('s') {
+            stdin = flags.starts_with('-');
+        }
+        index += if attaches {
+            usize::from(option.strip_prefix(flags) == Some("o"))
+        } else {
+            flags.chars().filter(|c| matches!(c, 'o' | 'O')).count()
+        };
+        if shell == "zsh" && flags.contains('b') {
+            return inline.then_some((index + 1, 0));
         }
         index += 1;
     }
-    command_mode.then_some(ShellArg::Index(tokens.len()))
+    inline.then_some((tokens.len(), 0))
+}
+
+/// The script an invocation names, from its offset on.
+fn script_at(tokens: &[String], (index, offset): (usize, usize)) -> Option<String> {
+    tokens.get(index).map(|t| t.chars().skip(offset).collect())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1788,91 +1846,189 @@ fn script_wrapped_command(tokens: &[String], index: usize) -> Option<ScriptTarge
     None
 }
 
-fn transparent_wrapper_command_index(
+/// T3's `shellWrapperTarget`: what `builtin`, `command` or `exec` runs.
+enum WrapperTarget {
+    /// `command -v`: nothing runs.
+    Lookup,
+    Index(usize),
+}
+
+fn shell_wrapper_target(
     wrapper: &str,
     tokens: &[String],
-    index: usize,
-) -> Option<usize> {
-    let token = |i: usize| tokens.get(i).map(String::as_str);
-    match wrapper {
-        "bundle" => {
-            (token(index + 1) == Some("exec") && token(index + 2).is_some()).then_some(index + 2)
+    start: usize,
+    skip_redirections: impl Fn(usize) -> Option<usize>,
+) -> Option<WrapperTarget> {
+    let mut lookup = false;
+    let mut index = start;
+    while index < tokens.len() {
+        index = skip_redirections(index)?;
+        let option = tokens.get(index).map(String::as_str).unwrap_or_default();
+        if !option.starts_with('-') || option == "-" {
+            return Some(if lookup {
+                WrapperTarget::Lookup
+            } else {
+                WrapperTarget::Index(index)
+            });
         }
-        "nohup" => {
-            let mut target_index = index + 1;
-            if token(target_index) == Some("--") {
-                target_index += 1;
+        if option == "--" {
+            return if lookup {
+                Some(WrapperTarget::Lookup)
+            } else {
+                skip_redirections(index + 1).map(WrapperTarget::Index)
+            };
+        }
+        match wrapper {
+            "command" => {
+                if !is_match(re!(r"^-[pvV]+$"), option) {
+                    return None;
+                }
+                lookup |= option.contains(['v', 'V']);
             }
-            token(target_index)
-                .filter(|t| !t.is_empty() && !t.starts_with('-'))
-                .map(|_| target_index)
+            "exec" => {
+                if is_match(re!(r"^-[cl]*a$"), option) {
+                    // The next word names the process.
+                    index = skip_redirections(index + 1)?;
+                } else if !is_match(re!(r"(?s)^-[cl]+$|^-[cl]*a.+"), option) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        index += 1;
+    }
+    lookup.then_some(WrapperTarget::Lookup)
+}
+
+/// T3's `wrappedCommand`: the program a launcher such as `timeout` or `/usr/bin/time` runs.
+fn wrapped_command(wrapper: &str, tokens: &[String], index: usize) -> Option<ScriptTarget> {
+    let token = |i: usize| tokens.get(i).map(String::as_str);
+    let word = |i: usize| {
+        token(i)
+            .filter(|t| !t.is_empty())
+            .map(|_| ScriptTarget::Index(i))
+    };
+    match wrapper {
+        "bundle" => (token(index + 1) == Some("exec"))
+            .then(|| word(index + 2))
+            .flatten(),
+        "nohup" => {
+            let mut target = index + 1;
+            if token(target) == Some("--") {
+                target += 1;
+            }
+            (!token(target).unwrap_or("").starts_with('-'))
+                .then(|| word(target))
+                .flatten()
         }
         "nice" => {
-            let mut target_index = index + 1;
+            let mut target = index + 1;
             loop {
-                let option = token(target_index);
+                let option = token(target);
                 if option == Some("--") {
-                    return token(target_index + 1)
-                        .filter(|t| !t.is_empty())
-                        .map(|_| target_index + 1);
+                    return word(target + 1);
                 }
                 let Some(option) = option.filter(|o| o.starts_with('-')) else {
-                    return option.map(|_| target_index);
+                    return word(target);
                 };
                 if option == "-n" || option == "--adjustment" {
-                    if !is_match(re!(r"^[+-]?[0-9]+$"), token(target_index + 1).unwrap_or("")) {
+                    if !is_match(re!(r"^[+-]?[0-9]+$"), token(target + 1).unwrap_or("")) {
                         return None;
                     }
-                    target_index += 2;
+                    target += 2;
                 } else if is_match(re!(r"^(?:(?:-n|--adjustment=)[+-]?|--?)[0-9]+$"), option) {
-                    target_index += 1;
+                    target += 1;
                 } else {
                     return None;
                 }
             }
         }
-        "script" => match script_wrapped_command(tokens, index) {
-            Some(ScriptTarget::Index(i)) => Some(i),
-            _ => None,
-        },
-        "arch" => {
-            if is_match(
-                re!(r"^-(?:arm64|arm64e|i386|x86_64)$"),
-                token(index + 1).unwrap_or(""),
-            ) {
-                return token(index + 2).is_some().then_some(index + 2);
+        // GNU and BSD `/usr/bin/time`; the shell's own `time` takes only `-p`.
+        "time" | "gtime" => {
+            let mut target = index + 1;
+            loop {
+                let option = token(target);
+                if let Some((_, rest)) = redirection_operator(option.unwrap_or("")) {
+                    target += if rest.is_empty() { 2 } else { 1 };
+                    continue;
+                }
+                if option == Some("--") {
+                    return word(target + 1);
+                }
+                let Some(option) = option.filter(|o| o.starts_with('-')) else {
+                    return word(target);
+                };
+                if is_match(re!(r"^(?:-[ahlpqv]*[fo]|--(?:format|output))$"), option) {
+                    target += 2;
+                } else if is_match(
+                    re!(
+                        r"(?s)^(?:-(?:[ahlpqv]+|[ahlpqv]*[fo].+)|--(?:append|portability|quiet|verbose)|--(?:format|output)=.+)$"
+                    ),
+                    option,
+                ) {
+                    target += 1;
+                } else {
+                    return None;
+                }
             }
-            (token(index + 1) == Some("-arch") && token(index + 3).is_some()).then_some(index + 3)
+        }
+        "script" => script_wrapped_command(tokens, index),
+        // macOS has no `timeout`, so agents write `perl -e 'alarm shift; exec @ARGV' 30 CMD`.
+        "perl" => {
+            if token(index + 1) != Some("-e") {
+                return None;
+            }
+            let caps = captures(
+                re!(r"^\s*alarm[\s(]+(shift|[0-9]+)\)?\s*;\s*exec\s+@ARGV[\s;]*$"),
+                token(index + 2).unwrap_or(""),
+            )?;
+            let target = index + if &caps[1] == "shift" { 4 } else { 3 };
+            token(target).map(|_| ScriptTarget::Index(target))
+        }
+        "arch" => {
+            let mut target = index + 1;
+            while let Some(option) = token(target).filter(|o| o.starts_with('-')) {
+                target += 1;
+                if option == "--" {
+                    break;
+                }
+                if matches!(option, "-arch" | "-d" | "-e") {
+                    target += 1;
+                } else if !is_match(re!(r"^-(?:arm64|arm64e|i386|x86_64|c)$"), option) {
+                    return None;
+                }
+            }
+            word(target)
         }
         "timeout" | "gtimeout" => {
-            let mut target_index = index + 1;
+            let mut target = index + 1;
             loop {
-                let option = token(target_index);
+                let option = token(target);
                 if option == Some("--") {
-                    target_index += 1;
+                    target += 1;
                     break;
                 }
                 let Some(option) = option.filter(|o| o.starts_with('-')) else {
                     break;
                 };
                 if is_match(re!(r"^(?:-[fpv]*[ks]|--(?:kill-after|signal))$"), option) {
-                    target_index += 2;
+                    target += 2;
                 } else if is_match(
                     re!(
                         r"^(?:-(?:[fpv]+|[fpv]*[ks].+)|--(?:foreground|preserve-status|verbose)|--(?:kill-after|signal)=.+)$"
                     ),
                     option,
                 ) {
-                    target_index += 1;
+                    target += 1;
                 } else {
                     return None;
                 }
             }
             (is_match(
                 re!(r"^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)[smhd]?$"),
-                token(target_index).unwrap_or(""),
-            ) && token(target_index + 1).is_some())
-            .then_some(target_index + 1)
+                token(target).unwrap_or(""),
+            ) && token(target + 1).is_some())
+            .then_some(ScriptTarget::Index(target + 1))
         }
         _ => None,
     }
@@ -2364,7 +2520,6 @@ fn wrapped_shell_command_program_name(
     segments_remaining: i32,
     after_or_guard: bool,
 ) -> Program {
-    let mut index = start;
     let skip_redirections = |from: usize| -> Option<usize> {
         let mut next = from;
         while next < tokens.len() {
@@ -2379,35 +2534,9 @@ fn wrapped_shell_command_program_name(
         Some(next)
     };
 
-    if wrapper == "command" {
-        let mut is_lookup = false;
-        while index < tokens.len() {
-            let Some(after) = skip_redirections(index) else {
-                return Program::Null;
-            };
-            index = after;
-            let Some(option) = tokens.get(index) else {
-                break;
-            };
-            if option == "--" {
-                index += 1;
-                break;
-            }
-            if !option.starts_with('-') || option == "-" {
-                break;
-            }
-            if !is_match(re!(r"^-[pvV]+$"), option) {
-                return Program::Null;
-            }
-            if option.contains(['v', 'V']) {
-                is_lookup = true;
-            }
-            index += 1;
-        }
-        if is_lookup {
-            if skip_redirections(index).is_none() {
-                return Program::Null;
-            }
+    let target_index = match shell_wrapper_target(wrapper, tokens, start, skip_redirections) {
+        Some(WrapperTarget::Index(i)) => i,
+        Some(WrapperTarget::Lookup) => {
             return remaining_command.map_or(Program::Null, |r| {
                 program_name_internal(
                     r,
@@ -2418,54 +2547,7 @@ fn wrapped_shell_command_program_name(
                 )
             });
         }
-    } else if wrapper == "builtin" {
-        let Some(after) = skip_redirections(index) else {
-            return Program::Null;
-        };
-        index = after;
-        match tokens.get(index).map(String::as_str) {
-            Some("--") => index += 1,
-            Some(t) if t.starts_with('-') => return Program::Null,
-            _ => {}
-        }
-    } else if wrapper == "exec" {
-        let mut needs_name = false;
-        while index < tokens.len() {
-            if let Some(after) = index_after_shell_redirection(tokens, index, redirections) {
-                if after > tokens.len() {
-                    return Program::Null;
-                }
-                index = after;
-                continue;
-            }
-            if needs_name {
-                needs_name = false;
-                index += 1;
-                continue;
-            }
-            let option = tokens[index].as_str();
-            if option == "--" {
-                index += 1;
-                break;
-            }
-            if is_match(re!(r"^-[cl]*a$"), option) {
-                needs_name = true;
-                index += 1;
-                continue;
-            }
-            if is_match(re!(r"(?s)^-[cl]*a.+"), option) || is_match(re!(r"^-[cl]+$"), option) {
-                index += 1;
-                continue;
-            }
-            if option.starts_with('-') && option != "-" {
-                return Program::Null;
-            }
-            break;
-        }
-    }
-
-    let Some(target_index) = skip_redirections(index) else {
-        return Program::Null;
+        None => return Program::Null,
     };
     let Some(target) = tokens.get(target_index) else {
         return Program::Null;
@@ -2683,99 +2765,20 @@ fn parse_command_program_name(
             continue;
         }
         if let (Some(w), true) = (wrapper, token.starts_with('-')) {
-            if w == Wrapper::Env && (token == "-S" || token == "--split-string") {
-                return tokens.get(index + 1).map_or(Program::Null, |s| {
-                    program_name_internal(
-                        s,
+            match wrapper_option(w, token, tokens.get(index + 1).map(String::as_str)) {
+                None => return Program::Null,
+                Some(WrapperOption::Words(words)) => index += words,
+                Some(WrapperOption::Command(command)) => {
+                    return program_name_internal(
+                        &command,
                         depth + 1,
                         execution_context,
                         segments_remaining,
                         false,
-                    )
-                });
-            }
-            if w == Wrapper::Env && token.starts_with("--split-string=") {
-                return program_name_internal(
-                    &token["--split-string=".len()..],
-                    depth + 1,
-                    execution_context,
-                    segments_remaining,
-                    false,
-                );
-            }
-            if w == Wrapper::Sudo
-                && (token == "--preserve-env" || token.starts_with("--preserve-env="))
-            {
-                index += 1;
-                continue;
-            }
-            if w.options_with_value().contains(&token) {
-                if tokens.get(index + 1).is_none() {
-                    return Program::Null;
+                    );
                 }
-                index += 2;
-                continue;
             }
-            if w.flags().contains(&token) {
-                index += 1;
-                continue;
-            }
-            if token.starts_with("--")
-                && let Some(equals) = token.find('=').filter(|&e| e > 2)
-            {
-                if !w.options_with_value().contains(&&token[..equals]) {
-                    return Program::Null;
-                }
-                index += 1;
-                continue;
-            }
-            if is_match(re!(r"(?s)^-[A-Za-z].+"), token) && !token.starts_with("--") {
-                let mut consumes_next = false;
-                let letters: Vec<char> = token.chars().skip(1).collect();
-                let last = token.chars().count() - 2;
-                for (option_index, option) in letters.iter().enumerate() {
-                    let short_option = format!("-{option}");
-                    if w == Wrapper::Env && short_option == "-S" {
-                        if option_index == last {
-                            return tokens.get(index + 1).map_or(Program::Null, |s| {
-                                program_name_internal(
-                                    s,
-                                    depth + 1,
-                                    execution_context,
-                                    segments_remaining,
-                                    false,
-                                )
-                            });
-                        }
-                        // An attached payload such as -S"FOO=1" can be followed by the program itself.
-                        let payload: String = token.chars().skip(option_index + 2).collect();
-                        let payload_program = program_name_internal(
-                            &payload,
-                            depth + 1,
-                            execution_context,
-                            segments_remaining,
-                            false,
-                        );
-                        if !payload_program.is_null() {
-                            return payload_program;
-                        }
-                        break;
-                    }
-                    if w.options_with_value().contains(&short_option.as_str()) {
-                        consumes_next = option_index == last;
-                        break;
-                    }
-                    if !w.flags().contains(&short_option.as_str()) {
-                        return Program::Null;
-                    }
-                }
-                if consumes_next && tokens.get(index + 1).is_none() {
-                    return Program::Null;
-                }
-                index += if consumes_next { 2 } else { 1 };
-                continue;
-            }
-            return Program::Null;
+            continue;
         }
         let lower_token_program = token_program.to_lowercase();
         let shell_program = lower_token_program
@@ -2783,13 +2786,9 @@ fn parse_command_program_name(
             .unwrap_or(&lower_token_program)
             .to_owned();
         if SHELL_PROGRAMS.contains(&shell_program.as_str())
-            && let Some(argument) = shell_command_argument(&shell_program, &tokens, index + 1)
+            && let Some(argument) = shell_invocation(&shell_program, &tokens, index + 1)
         {
-            let script = match argument {
-                ShellArg::Index(i) => tokens.get(i).cloned(),
-                ShellArg::Script(_, script) => Some(script),
-            };
-            let Some(script) = script.filter(|s| !s.is_empty()) else {
+            let Some(script) = script_at(&tokens, argument).filter(|s| !s.is_empty()) else {
                 return Program::Null;
             };
             let program = shell_payload_program(
@@ -2845,30 +2844,32 @@ fn parse_command_program_name(
             }
             continue;
         }
-        if is_unqualified
-            && token_program == "script"
-            && let Some(ScriptTarget::Command(payload)) = script_wrapped_command(&tokens, index)
-        {
-            let program =
-                shell_payload_program(PayloadShell::Posix, &payload, depth, segments_remaining);
-            if !program.is_null() {
-                return program_for_segment(program, remaining);
-            }
-        }
-        if is_unqualified
-            && !token_program.is_empty()
-            && let Some(target_index) =
-                transparent_wrapper_command_index(token_program, &tokens, index)
-        {
-            let wrapped = program_name_internal(
-                &serialize_shell_tokens(&tokens, target_index, &redirections),
-                depth + 1,
-                Context::Exec,
-                segments_remaining,
-                false,
-            );
-            if !wrapped.is_null() {
-                return program_for_segment(wrapped, remaining);
+        if !token_program.is_empty() {
+            match wrapped_command(token_program, &tokens, index) {
+                Some(ScriptTarget::Command(payload)) => {
+                    let program = shell_payload_program(
+                        PayloadShell::Posix,
+                        &payload,
+                        depth,
+                        segments_remaining,
+                    );
+                    if !program.is_null() {
+                        return program_for_segment(program, remaining);
+                    }
+                }
+                Some(ScriptTarget::Index(target_index)) => {
+                    let wrapped = program_name_internal(
+                        &serialize_shell_tokens(&tokens, target_index, &redirections),
+                        depth + 1,
+                        Context::Exec,
+                        segments_remaining,
+                        false,
+                    );
+                    if !wrapped.is_null() {
+                        return program_for_segment(wrapped, remaining);
+                    }
+                }
+                None => {}
             }
         }
         if is_unqualified && SHELL_COMMAND_WRAPPERS.contains(&token_program) {
@@ -2928,6 +2929,17 @@ fn parse_command_program_name(
             || is_match(re!(r"^[A-Za-z_][A-Za-z0-9_]*\(\)\{$"), token_program)
         {
             return Program::Null;
+        }
+        // `echo … > file` writes something, so it keeps its own label.
+        if LEAD_IN_PROGRAMS.contains(&lower_token_program.as_str())
+            && (token_program == "mkdir" || redirections.is_empty())
+            && !separator.is_some_and(|s| s.starts_with('|'))
+            && let Some(r) = remaining
+            && let Program::Name(next) =
+                program_name_internal(r, depth, Context::Shell, segments_remaining - 1, false)
+            && !LEAD_IN_PROGRAMS.contains(&next.to_lowercase().as_str())
+        {
+            return Program::Name(next);
         }
         return program_for_segment(Program::Name(token_program.to_owned()), remaining);
     }
@@ -3098,20 +3110,16 @@ fn without_shell_wrapper(command: &str) -> String {
         }
     }
     let argument = if SHELL_PROGRAMS.contains(&program.as_str()) {
-        shell_command_argument(&program, &tokens, 1)
+        shell_invocation(&program, &tokens, 1)
     } else if WINDOWS_SHELL_PROGRAMS.contains(&executable.as_str()) {
-        windows_shell_script_index(&program, &tokens).map(ShellArg::Index)
+        windows_shell_script_index(&program, &tokens).map(|i| (i, 0))
     } else {
         None
     };
-    let (index, script) = match argument {
-        Some(ShellArg::Index(i)) => (Some(i), tokens.get(i).cloned()),
-        Some(ShellArg::Script(i, script)) => (Some(i), Some(script)),
-        None => (None, None),
-    };
     // Positional arguments can affect the script; keep those invocations intact.
-    if index.is_some_and(|i| i + 1 == tokens.len())
-        && let Some(script) = script
+    if let Some(argument) = argument
+        && argument.0 + 1 == tokens.len()
+        && let Some(script) = script_at(&tokens, argument)
     {
         let script = trim_js(&script);
         if !script.is_empty() {
@@ -3433,6 +3441,43 @@ mod tests {
     }
 
     #[test]
+    fn names_the_program_behind_time_perl_arch_and_path_wrappers() {
+        assert_programs(&[
+            ("/usr/bin/time 2>time.txt -l cargo test", Some("cargo")),
+            (
+                r#"/usr/bin/time -f "%M KB" -o time.txt cargo test"#,
+                Some("cargo"),
+            ),
+            ("/usr/bin/timeout 5 git status", Some("git")),
+            (
+                "perl -e 'alarm shift; exec @ARGV' 30 cargo build",
+                Some("cargo"),
+            ),
+            ("perl -e 'alarm(30); exec @ARGV' cargo build", Some("cargo")),
+            ("perl -e 'print 1'", Some("perl")),
+            ("arch -x86_64 -e A=1 make", Some("make")),
+            ("env -S 'A=1' git status", Some("git")),
+            ("env --split-string='git status'", Some("git")),
+            (
+                "sudo --preserve-env=PATH -nu root cargo test",
+                Some("cargo"),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_small_first_step_gives_way_to_the_next_command() {
+        assert_programs(&[
+            ("echo start && cargo test", Some("cargo")),
+            ("date; git status", Some("git")),
+            ("mkdir -p out > log && vp build", Some("vp")),
+            ("echo x > file && cargo test", Some("echo")),
+            ("echo a | grep a", Some("echo")),
+            ("echo a && echo b", Some("echo")),
+        ]);
+    }
+
+    #[test]
     fn keeps_nice_as_the_program_without_a_valid_wrapped_command() {
         assert_programs(&[
             ("nice -n 10", Some("nice")),
@@ -3536,7 +3581,7 @@ mod tests {
             ("fish --command='git status'", Some("git"), "git status"),
             (
                 "fish -c\"echo a\ngit status\"",
-                Some("echo"),
+                Some("git"),
                 "echo a\ngit status",
             ),
             ("fish -dcomplete -c'git status'", Some("git"), "git status"),
