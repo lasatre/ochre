@@ -29,7 +29,15 @@ pub(crate) struct Reference {
 /// (`gh pr checkout 123`, `gh pr checkout <url>`).
 pub(crate) fn parse_reference(input: &str) -> Option<Reference> {
     let input = input.trim();
-    let token = input.split_whitespace().next_back()?;
+    let mut token = input.split_whitespace().next_back()?;
+    if token != input && input.contains("checkout") {
+        // The quotes a shell would take away.
+        token = ['"', '\'']
+            .iter()
+            .find_map(|q| token.strip_prefix(*q)?.strip_suffix(*q))
+            .filter(|inner| !inner.is_empty())
+            .unwrap_or(token);
+    }
     if let Some(target) = ochre_wire::pr_watch::parse_pull_request_url(token) {
         return Some(Reference {
             number: target.number,
@@ -292,6 +300,16 @@ mod tests {
                 repository: Some(("github.com".into(), "acme/widgets".into()))
             })
         );
+        // A shell takes the quotes away; so does this (T3 #63017).
+        assert_eq!(parse_reference("gh pr checkout \"123\""), number(123));
+        assert_eq!(parse_reference("gh pr checkout '#5'"), number(5));
+        assert_eq!(
+            parse_reference("gh pr checkout \"https://github.com/acme/widgets/pull/9\"")
+                .and_then(|r| r.repository),
+            Some(("github.com".into(), "acme/widgets".into()))
+        );
+        assert_eq!(parse_reference("gh pr checkout \"123'"), None);
+        assert_eq!(parse_reference("\"123\""), None);
         assert_eq!(parse_reference("main"), None);
         assert_eq!(parse_reference("fix bug 12"), None);
         assert_eq!(parse_reference("0"), None);
