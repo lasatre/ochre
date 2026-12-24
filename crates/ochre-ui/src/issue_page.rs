@@ -1601,11 +1601,15 @@ fn row_view(entry: &ListEntry, selected: bool, show_project: bool, now: i64, kit
         .center_y()
         .radius(kit.radius.md)
         .fill(if selected {
-            kit.c.layer_02
+            kit.c.layer_03
         } else {
             Color::TRANSPARENT
         })
-        .hover(kit.c.hover)
+        .hover_fill(if selected {
+            kit.c.layer_03
+        } else {
+            kit.c.layer_03.alpha(0.6 * kit.c.layer_03.a)
+        })
         .on_press(move |state: &mut AppState| {
             let _ = &press_key;
             state.open_issue(r.clone());

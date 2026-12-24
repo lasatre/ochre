@@ -378,7 +378,18 @@ pub(crate) fn compose(l: &Layout, parts: RowParts) -> Vec<El> {
         if folded[i] {
             continue;
         }
-        let mut line = row().w_full().min_h(20.0).gap(6.0).center_y();
+        // T3's line heights and the room above them: `mt-1 h-5`, `mt-0.5 min-h-4`.
+        let above = match i {
+            _ if out.is_empty() => 0.0,
+            1 => 4.0,
+            _ => 2.0,
+        };
+        let height = if i == 2 && title_line != 2 {
+            16.0
+        } else {
+            20.0
+        };
+        let mut line = row().w_full().mt(above).min_h(height).gap(6.0).center_y();
         let mut any = false;
         for e in &l.lines[i] {
             let el_ = match e.id.as_str() {
@@ -394,7 +405,8 @@ pub(crate) fn compose(l: &Layout, parts: RowParts) -> Vec<El> {
                 "branch" => branch
                     .take()
                     .map(|(wide, compact)| if e.form() == "compact" { compact } else { wide }),
-                "spacer" => Some(el().grow(1.0)),
+                // Text keeps its width; a spacer has what is left, and no gap of its own.
+                "spacer" => Some(el().w(0.0).grow(1.0).min_w(0.0).ml(-6.0)),
                 _ => None,
             };
             if let Some(x) = el_ {

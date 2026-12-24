@@ -902,7 +902,7 @@ fn workspace_menu(state: &AppState, kit: &Kit) -> El {
             } else {
                 Color::TRANSPARENT
             })
-            .hover(kit.c.text_base.alpha(0.09))
+            .hover_fill(kit.c.text_base.alpha(0.09))
             .on_press(move |state: &mut AppState| state.set_draft_worktree(worktree))
             .child(glyph(icon, 14.0, kit.c.text_base))
             .child(text(label).font(kit.ty.ui).color(kit.c.text_base))
@@ -1175,7 +1175,7 @@ fn picker_row(kit: &Kit, index: usize, active: bool, blocked: bool, item: Item) 
     if blocked {
         row.opacity(0.64)
     } else {
-        row.hover(kit.c.text_base.alpha(0.09))
+        row.hover_fill(kit.c.text_base.alpha(0.09))
             .on_hover(move |state: &mut AppState| {
                 if let Some(p) = state.branch_picker.as_mut() {
                     p.active = index;

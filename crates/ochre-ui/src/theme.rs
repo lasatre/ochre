@@ -155,6 +155,11 @@ pub(crate) struct Side {
     pub(crate) row_selected: Color,
     pub(crate) border: Color,
     pub(crate) icon: Color,
+    /// The line around the open row, which T3 draws in light themes only.
+    pub(crate) ring: Option<Color>,
+    /// A row that holds an unsent draft, at rest and hovered, and its pen.
+    pub(crate) draft: [Color; 2],
+    pub(crate) draft_pen: Color,
 }
 
 /// Everything the view needs to draw the chosen appearance.
@@ -164,13 +169,13 @@ pub(crate) struct Look {
     pub(crate) side: Side,
     /// T3's `--secondary-label`: project names, times, counts.
     pub(crate) secondary_label: Color,
+    /// `--placeholder`, for [`crate::fields::begin`].
+    pub(crate) placeholder: Color,
 }
 
 pub(crate) fn is_dark(appearance: &Appearance, system_dark: bool) -> bool {
     match appearance.color_scheme {
         ColorScheme::System => system_dark,
-    /// `--placeholder`, for [`crate::fields::begin`].
-    pub(crate) placeholder: Color,
         ColorScheme::Light => false,
         ColorScheme::Dark => true,
     }
@@ -376,19 +381,24 @@ pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
     c.std_icon_strong = text;
     c.std_text = text;
     typography(&mut kit, &appearance.typography);
+    kit.metrics.field = Some(field_metrics(&kit, 32.0));
 
     let side_bg = r.get("sidebar");
     let side_fg = k.text(r.get("sidebarForeground"), side_bg);
     let side_muted = k.text(r.get("sidebarMutedForeground"), side_bg);
+    let side_border = k.line(r.get("sidebarBorder"), side_fg);
+    let warning = r.get("warning");
     let side = Side {
-    kit.metrics.field = Some(field_metrics(&kit, 32.0));
         bg: side_bg,
         fg: side_fg,
         muted: side_muted,
-        row_hover: r.get("sidebarRowHover"),
-        row_active: r.get("sidebarRowActive"),
-        row_selected: r.get("sidebarRowSelected"),
-        border: k.line(r.get("sidebarBorder"), side_fg),
+        row_hover: k.line(r.get("sidebarRowHover"), side_fg),
+        row_active: k.line(r.get("sidebarRowActive"), side_fg),
+        row_selected: k.line(r.get("sidebarRowSelected"), side_fg),
+        border: side_border,
+        ring: (!dark).then(|| side_border.alpha(0.7 * side_border.a)),
+        draft: [warning.alpha(0.04), warning.alpha(0.08)],
+        draft_pen: r.get("warningForeground"),
         // `--sidebar-icon-color`: the muted foreground 85% over the sidebar.
         icon: side_bg.mix(side_muted, 0.85),
     };
@@ -396,16 +406,6 @@ pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
         kit,
         side,
         secondary_label,
-    }
-}
-
-/// A phone's sizes: text two steps bigger (T3's mobile body is 16 where its desktop one is 14) and
-/// controls a finger can hit.
-pub(crate) fn for_touch(kit: &mut Kit, appearance: &Appearance) {
-    let mut t = appearance.typography.clone();
-    t.interface_size = (t.interface_size + 2).min(20);
-    typography(kit, &t);
-    let mut buttons = kit
         placeholder: k.text(r.get("placeholder"), canvas),
     }
 }
@@ -418,6 +418,16 @@ fn field_metrics(kit: &Kit, height: f32) -> rune_kit::FieldMetrics {
         padding_x: 12.0,
         radius: kit.radius.lg,
         ..rune_kit::FieldMetrics::kit(kit)
+    }
+}
+
+/// A phone's sizes: text two steps bigger (T3's mobile body is 16 where its desktop one is 14) and
+/// controls a finger can hit.
+pub(crate) fn for_touch(kit: &mut Kit, appearance: &Appearance) {
+    let mut t = appearance.typography.clone();
+    t.interface_size = (t.interface_size + 2).min(20);
+    typography(kit, &t);
+    let mut buttons = kit
         .metrics
         .button
         .unwrap_or_else(|| rune_kit::ButtonMetrics::kit(kit));
