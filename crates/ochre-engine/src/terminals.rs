@@ -35,8 +35,17 @@ pub(crate) struct NewShell {
     pub(crate) command: Option<String>,
 }
 
+/// A shell that runs.
+pub(crate) struct RunningShell {
+    pub(crate) thread: ThreadId,
+    pub(crate) pid: Option<u32>,
+    /// It was started for one command and ends with it.
+    pub(crate) one_command: bool,
+}
+
 struct Entry {
     terminal: Arc<Terminal>,
+    one_command: bool,
     /// Output arrived since the history was last written.
     dirty: Arc<AtomicBool>,
 }
@@ -136,6 +145,7 @@ impl Terminals {
             key,
             Entry {
                 terminal: terminal.clone(),
+                one_command: command.is_some(),
                 dirty,
             },
         );
@@ -211,6 +221,24 @@ impl Terminals {
             .collect()
     }
 
+    /// The shells that have not exited, in the order of their threads and names.
+    pub(crate) fn running(&self) -> Vec<RunningShell> {
+        let live = self.live();
+        let mut running: Vec<_> = live
+            .iter()
+            .filter(|(_, e)| e.terminal.exit_status().is_none())
+            .collect();
+        running.sort_by_key(|(key, _)| *key);
+        running
+            .into_iter()
+            .map(|((thread, _), e)| RunningShell {
+                thread: thread.clone(),
+                pid: e.terminal.pid(),
+                one_command: e.one_command,
+            })
+            .collect()
+    }
+
     /// The live terminals of a thread, by id.
     pub(crate) fn ids(&self, thread_id: &ThreadId) -> Vec<String> {
         let mut ids: Vec<String> = self
@@ -257,7 +285,12 @@ impl Terminals {
             .map(|(k, e)| (k.clone(), e.terminal.clone(), e.dirty.clone()))
             .collect();
         for ((thread_id, terminal_id), terminal, dirty) in changed {
-            self.save(&thread_id, &terminal_id, &Entry { terminal, dirty });
+            let entry = Entry {
+                terminal,
+                one_command: false,
+                dirty,
+            };
+            self.save(&thread_id, &terminal_id, &entry);
         }
     }
 

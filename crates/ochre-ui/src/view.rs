@@ -531,6 +531,13 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             .browser
             .track(&mut overlays, from, "crate::recent_threads::overlay", true);
     }
+    {
+        let from = overlays.len();
+        crate::close_ui::dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "close-window", true);
+    }
     state.note_overlay(state.browser.shows_overlay());
     if !compact {
         crate::connection_ui::band(state, &kit, &mut overlays);

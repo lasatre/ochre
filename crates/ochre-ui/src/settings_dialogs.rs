@@ -37,10 +37,19 @@ pub(crate) struct QuitPress {
     next_check: f64,
 }
 
+#[cfg(test)]
+impl QuitPress {
+    pub(crate) fn hints(&self) -> bool {
+        self.hint.is_some()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Extra {
     pub(crate) thread_confirm: Option<ThreadConfirm>,
     pub(crate) quit: QuitPress,
+    /// The question before closing while work runs.
+    pub(crate) closing: Option<crate::close_ui::Asking>,
     pub(crate) snooze: crate::snooze_ui::SnoozeEdits,
     pub(crate) proactive: crate::proactive_ui::Proactive,
     pub(crate) a11y: crate::a11y_ui::Announcer,
@@ -86,7 +95,8 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
 
 impl AppState {
     /// Ctrl+Q (T3's quit shortcut): quits at once, after two presses, or after a hold,
-    /// as "Quit shortcut" in Settings says. `true` when the press was Ctrl+Q.
+    /// as "Quit shortcut" in Settings says, or asks first while work runs. `true` when the press
+    /// was Ctrl+Q.
     pub(crate) fn quit_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if !event.mods.ctrl || event.mods.alt || event.mods.shift || !event.is_command('q') {
             return false;
@@ -97,6 +107,15 @@ impl AppState {
         if quit.held_since.is_some() && self.platform.key_down(VK_Q) == Some(true) {
             return true;
         }
+        if self.extra.closing.is_some() {
+            return true;
+        }
+        // While work would stop, that question is the only one: no hold or second press before it.
+        if self.ask_before_close(tx) {
+            self.extra.quit = QuitPress::default();
+            return true;
+        }
+        let quit = &mut self.extra.quit;
         let double = quit
             .last_press
             .is_some_and(|at| now.duration_since(at) <= DOUBLE_PRESS);
@@ -131,7 +150,9 @@ impl AppState {
                 quit.hint = None;
                 changed = true;
             } else if now.duration_since(since) >= HOLD {
-                tx.quit();
+                // Work may have started since the press.
+                *quit = QuitPress::default();
+                self.quit_or_ask(tx);
                 return true;
             }
         }

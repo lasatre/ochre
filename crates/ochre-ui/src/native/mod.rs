@@ -23,12 +23,27 @@ use crate::platform::{
 pub struct NativePlatform {
     data_dir: PathBuf,
     rt: Handle,
+    closing: ClosingStops,
 }
+
+/// Answers [`Platform::closing_stops`] for the process that opened the window.
+pub type ClosingStops =
+    std::sync::Arc<dyn Fn() -> Option<Vec<ochre_wire::closing::Work>> + Send + Sync>;
 
 impl NativePlatform {
     /// `rt` runs the window's background jobs; it must outlive the window.
     pub fn new(data_dir: PathBuf, rt: Handle) -> Self {
-        Self { data_dir, rt }
+        Self {
+            data_dir,
+            rt,
+            closing: std::sync::Arc::new(|| None),
+        }
+    }
+
+    /// Says what ends with this process, when it may hold the engine.
+    pub fn with_closing(mut self, stops: ClosingStops) -> Self {
+        self.closing = stops;
+        self
     }
 }
 
@@ -75,6 +90,10 @@ impl Platform for NativePlatform {
 
     fn focus_own_window(&self) {
         ochre_os::focus_own_window();
+    }
+
+    fn closing_stops(&self) -> Option<Vec<ochre_wire::closing::Work>> {
+        (self.closing)()
     }
 
     fn virtual_key(&self, name: &str) -> Option<u32> {

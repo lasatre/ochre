@@ -234,6 +234,12 @@ pub trait Platform: MaybeSend + MaybeSync {
     /// Brings this app's window to the front.
     fn focus_own_window(&self);
 
+    /// What ends when this window closes; `None` when that stops nothing, because the host is
+    /// another process.
+    fn closing_stops(&self) -> Option<Vec<ochre_wire::closing::Work>> {
+        None
+    }
+
     /// Where the host keeps attachments, when this window can read the folder itself (it runs
     /// beside the host).
     fn attachments_dir(&self) -> std::path::PathBuf {

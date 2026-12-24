@@ -16,6 +16,7 @@ pub mod background;
 pub mod browser_profile;
 pub mod cdp;
 pub mod cleanup;
+pub mod closing;
 mod dto;
 pub mod editors;
 pub mod forge;

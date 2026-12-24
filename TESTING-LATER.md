@@ -854,3 +854,16 @@ Also worth a look: change to Plan and back while a background command runs (`run
 - **Auto-settle**: merge a thread's pull request while a real agent's background command runs: the thread stays, and settles within five minutes of the command's report, or half an hour after the last activity.
 - **Provider updates**: turn automatic updates on with an old Claude Code, close Ochre each evening: it is updated on the second day. With Codex turned off, Settings > Providers offers no update for it.
 - Machine load in the thread details during a build: it follows Task Manager's average, without dropping to near zero between compiler starts.
+
+## Asking before the window closes (branch `feat/close`)
+In a real window that owns its engine (no background service, no `ochre serve`), with an agent at work unless it says otherwise:
+- The X, Alt+F4, and Close in the taskbar's menu and on its preview: each asks "Close Ochre?" and names the thread. Enter and Escape keep the window open, "Close anyway" closes it and the agent's processes are gone from Task Manager.
+- Minimize the window and close it from the taskbar: it comes back to the front with the question. Again with a browser page popped out: the main window comes forward, not the popout. Closing the popout itself never asks.
+- Press X again, and Alt+F4, while the question shows: nothing closes.
+- With a browser page shown in the panel and the keyboard in it: the question is not hidden behind the page, and Enter goes to the question.
+- Ctrl+Q in each mode of the quit shortcut: the question at once, one time. Keep Ctrl+Q held: nothing closes. With nothing running, the hold or second press works as before.
+- Terminals: an idle PowerShell and an idle Git Bash do not ask; `ping -t 127.0.0.1` or a dev server in one does.
+- Let the agent finish while the question shows: within about a second it says that the work has finished.
+- With the background service installed and running: closing never asks, and the agent goes on.
+- **Shut down, restart and sign out of Windows** while an agent works, also with the question on screen: Windows never lists Ochre as an app that prevents it, and never waits for it.
+- Install a newer MSI over a running Ochre with an agent at work: when the installer closes Ochre, no question holds it up.

@@ -174,6 +174,7 @@
     "terminal_height": 0
   },
   "confirm_terminal_close": true,
+  "confirm_close_while_working": true,
   "confirm_thread_delete": true,
   "keep_awake_while_agents_work": true,
   "prompt_suggestions": false,

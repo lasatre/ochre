@@ -5632,6 +5632,10 @@ impl Ochre {
         self.inner.files.invalidate(root);
     }
 
+    pub(crate) fn running_shells(&self) -> Vec<crate::terminals::RunningShell> {
+        self.inner.terminals.running()
+    }
+
     /// The thread's running terminals, by id.
     pub fn terminal_ids(&self, thread_id: &ThreadId) -> Vec<String> {
         self.inner.terminals.ids(thread_id)

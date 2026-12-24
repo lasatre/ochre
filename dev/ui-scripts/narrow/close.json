@@ -1,0 +1,7 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY","wait_s":10},
+{"t":0.8,"type":"tap","key":"composer","wait_s":10},
+{"t":0.9,"type":"type","text":"hang","every":0.01},
+{"t":1.4,"type":"key","name":"Enter"},
+{"t":2.4,"type":"mark","name":"running","key":"composer-stop","wait_s":20},
+{"t":2.6,"close_request":true},
+{"t":3.4,"type":"mark","name":"asks"}]}

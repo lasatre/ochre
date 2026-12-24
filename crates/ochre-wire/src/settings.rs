@@ -201,6 +201,8 @@ pub struct Settings {
     pub panel_widths: PanelWidths,
     /// T3's `confirmTerminalClose`: ask before closing a terminal and stopping its process.
     pub confirm_terminal_close: bool,
+    /// Ask before closing the window stops agents, commands or workflow runs (Ochre only).
+    pub confirm_close_while_working: bool,
     /// T3's `confirmThreadDelete` (on by default): ask before deleting a thread or side chat.
     pub confirm_thread_delete: bool,
     /// T3's `keepAwakeWhileAgentsWork` (on by default): the computer does not sleep while
@@ -1398,6 +1400,7 @@ impl Default for Settings {
             diffs: Diffs::default(),
             panel_widths: PanelWidths::default(),
             confirm_terminal_close: true,
+            confirm_close_while_working: true,
             confirm_thread_delete: true,
             keep_awake_while_agents_work: true,
             prompt_suggestions: false,
