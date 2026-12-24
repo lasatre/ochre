@@ -24,6 +24,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
+use ochre_core::ProviderKind;
+use serde::{Deserialize, Serialize};
+
 /// T3's `NPM_REGISTRY_PROBE_TIMEOUT` / its release channel timeout.
 pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
 /// How long a found version is kept, and a missing one (T3's one hour and one minute).
@@ -34,6 +37,7 @@ pub const NPM_PACKAGE: &str = "@anthropic-ai/claude-code";
 pub const CODEX_NPM_PACKAGE: &str = "@openai/codex";
 /// `codex update` installs this channel's release, which can lag npm's latest tag.
 pub const CODEX_NATIVE_CHANNEL: &str = "https://releases.openai.com/codex/channels/latest";
+const SEEN_FILE: &str = "provider-updates.json";
 const NATIVE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -345,11 +349,34 @@ pub(crate) const DAY_MS: u64 = 86_400_000;
 
 /// A provider's latest release as automatic updates see it: when it may be installed and how many
 /// installs were tried.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeenRelease {
     pub version: String,
     pub install_at: u64,
     pub attempts: u32,
+}
+
+/// The releases automatic updates wait on, in `<home>/provider-updates.json`: Ochre may never
+/// run for a whole day at a time.
+pub type SeenReleases = HashMap<ProviderKind, SeenRelease>;
+
+pub fn load_seen(home: &Path) -> SeenReleases {
+    std::fs::read(home.join(SEEN_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_seen(home: &Path, seen: &SeenReleases) {
+    let path = home.join(SEEN_FILE);
+    let tmp = path.with_extension("json.tmp");
+    let written = serde_json::to_vec_pretty(seen)
+        .map_err(std::io::Error::other)
+        .and_then(|b| std::fs::write(&tmp, b))
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if let Err(e) = written {
+        tracing::warn!(error = %e, "could not save when providers may be updated");
+    }
 }
 
 #[cfg(test)]

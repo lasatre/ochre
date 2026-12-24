@@ -333,8 +333,6 @@ struct Inner {
     prompt_suggestions: Mutex<Vec<(ThreadId, PromptSuggestion)>>,
     /// The latest provider CLI versions found, by the URL they came from.
     latest_versions: Mutex<crate::provider_updates::LatestCache>,
-    /// Per provider, the release automatic updates are waiting out and its attempts.
-    auto_updates: Mutex<HashMap<ProviderKind, crate::provider_updates::SeenRelease>>,
     catalog_probing: std::sync::atomic::AtomicBool,
     /// OpenCode's model display names, once probed.
     /// What each ACP agent's `session/new` offered: its models and session options.
@@ -544,7 +542,6 @@ impl Ochre {
                 catalog: Mutex::new(None),
                 prompt_suggestions: Mutex::new(Vec::new()),
                 latest_versions: Mutex::new(Default::default()),
-                auto_updates: Mutex::new(HashMap::new()),
                 catalog_probing: std::sync::atomic::AtomicBool::new(false),
                 acp_registry: Mutex::new(crate::acp_registry::Source::from_env()),
                 acp_auth: Default::default(),
@@ -6543,26 +6540,23 @@ impl Ochre {
             if update.command.is_empty() {
                 continue;
             }
-            let go = {
-                let mut seen = self
-                    .inner
-                    .auto_updates
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                if seen.get(&kind).is_none_or(|r| r.version != update.latest) {
-                    // Whenever the latest release changes, or comes back, its day starts again.
-                    seen.insert(
-                        kind,
-                        crate::provider_updates::SeenRelease {
-                            version: update.latest.clone(),
-                            install_at: now + crate::provider_updates::DAY_MS,
-                            attempts: 0,
-                        },
-                    );
-                }
-                seen.get(&kind)
-                    .is_some_and(|r| now >= r.install_at && r.attempts < 2)
-            };
+            let home = &self.inner.config.home;
+            let mut seen = crate::provider_updates::load_seen(home);
+            if seen.get(&kind).is_none_or(|r| r.version != update.latest) {
+                // Whenever the latest release changes, or comes back, its day starts again.
+                seen.insert(
+                    kind,
+                    crate::provider_updates::SeenRelease {
+                        version: update.latest.clone(),
+                        install_at: now + crate::provider_updates::DAY_MS,
+                        attempts: 0,
+                    },
+                );
+                crate::provider_updates::save_seen(home, &seen);
+            }
+            let go = seen
+                .get(&kind)
+                .is_some_and(|r| now >= r.install_at && r.attempts < 2);
             if !go {
                 continue;
             }
@@ -6578,15 +6572,10 @@ impl Ochre {
                     tracing::warn!(provider = ?kind, error = %e, "automatic provider update failed")
                 }
             }
-            if let Some(r) = self
-                .inner
-                .auto_updates
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_mut(&kind)
-            {
+            if let Some(r) = seen.get_mut(&kind) {
                 r.attempts += 1;
                 r.install_at = now + crate::provider_updates::DAY_MS;
+                crate::provider_updates::save_seen(home, &seen);
             }
         }
     }

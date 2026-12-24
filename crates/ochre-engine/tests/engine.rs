@@ -6234,7 +6234,18 @@ async fn a_new_provider_release_is_installed_a_day_later_when_no_agent_works() {
         Some("2.9.0 (Claude Code, fake)")
     );
     e.ochre.interrupt(&thread).await.unwrap();
-    e.ochre.provider_auto_update_sweep(start + DAY).await;
+    // Ochre was closed and opened again since it saw the release.
+    let again = Ochre::open(Config {
+        home: e._dirs.0.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        glab_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    again.provider_auto_update_sweep(start + DAY).await;
     assert_eq!(
         version().await.as_deref(),
         Some("99.0.0 (Claude Code, fake)")
