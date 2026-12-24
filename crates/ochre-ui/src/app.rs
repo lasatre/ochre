@@ -4729,6 +4729,10 @@ impl AppState {
     pub(crate) fn toggle_provider_enabled(&mut self, kind: ProviderKind) {
         let mut p = self.settings.provider(kind);
         p.enabled = !p.enabled;
+        if !p.enabled {
+            // "Update all" leaves it alone from here on.
+            self.bg.updates.remove(&kind);
+        }
         self.settings.providers.insert(kind, p);
         self.save_settings();
         self.check_providers(true);
