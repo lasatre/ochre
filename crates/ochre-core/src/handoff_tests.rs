@@ -1188,3 +1188,40 @@ fn an_interrupt_is_recorded_for_the_handoff_with_t3s_reasons() {
     );
     assert_eq!(m.text, "Stopped by user");
 }
+
+#[test]
+fn a_handoff_keeps_the_start_of_a_long_command_and_the_end_of_its_output() {
+    let mut s = setup();
+    exchange(&mut s, 1, "Fix the parser", "Fixed it.", "claude-1");
+    run(
+        &mut s,
+        Command::RecordItem {
+            item: Item {
+                id: iid(150),
+                thread_id: thread_id(),
+                turn_id: tid(1),
+                kind: ItemKind::ToolCall {
+                    call_id: "c".into(),
+                    name: "Bash".into(),
+                    // The character at the cut takes two UTF-16 units and does not fit whole.
+                    input: serde_json::json!({ "command": format!("cat <<E{}\u{1f980}{}", "x".repeat(1_992), "y".repeat(90_000)) }),
+                    output: Some(format!(
+                        "{}\u{1f980}{} passed",
+                        "z".repeat(90_000),
+                        "w".repeat(1_992)
+                    )),
+                    is_error: false,
+                },
+                created_at: 1,
+            },
+        },
+    );
+    send_to(&mut s, 2, "Now add tests", Some(opencode()));
+    let text = delivered_text(&s, 2, "Now add tests");
+    assert!(text.contains("Fix the parser") && text.contains("Fixed it."));
+    let start = format!("Command: cat <<E{}\\n[truncated]", "x".repeat(1_992));
+    let end = format!("[truncated]\\n{} passed", "w".repeat(1_992));
+    let plain = text.replace('\n', "\\n");
+    assert!(plain.contains(&start), "{}", text.len());
+    assert!(plain.contains(&end), "{}", text.len());
+}

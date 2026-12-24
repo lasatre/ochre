@@ -360,9 +360,43 @@ fn run_status_text(status: &TurnStatus) -> Option<String> {
     }
 }
 
+/// How much of a command, and of what it printed, a handoff carries, in UTF-16 units: whole
+/// scripts and logs would push the conversation out of its budget.
+const COMMAND_CHARS: usize = 2_000;
+
+fn command_start(command: &str) -> String {
+    let mut units = 0;
+    let end = command.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > COMMAND_CHARS
+    });
+    match end {
+        Some((at, _)) => format!("{}\n[truncated]", &command[..at]),
+        None => command.to_owned(),
+    }
+}
+
+/// The end, where the verdict is.
+fn output_end(output: &str) -> String {
+    let mut units = 0;
+    let before = output.char_indices().rev().find(|(_, c)| {
+        units += c.len_utf16();
+        units > COMMAND_CHARS
+    });
+    match before {
+        Some((at, c)) => format!("[truncated]\n{}", &output[at + c.len_utf8()..]),
+        None => output.to_owned(),
+    }
+}
+
 /// T3's `historicalMessage`: user, assistant, command, error, file change and proposed plan
 /// items as text; reasoning, compactions and secret cards are not history.
 pub fn historical_message(item: &Item, turn: &Turn) -> Option<HistoricalMessage> {
+    message(item, turn, false)
+}
+
+/// [`historical_message`], with `whole` commands and outputs as the provider that ran them has them.
+fn message(item: &Item, turn: &Turn, whole: bool) -> Option<HistoricalMessage> {
     let (role, kind, status, text) = match &item.kind {
         ItemKind::NoticeMessage { text, .. } => {
             (MessageRole::User, "user_message", "completed", text.clone())
@@ -400,9 +434,15 @@ pub fn historical_message(item: &Item, turn: &Turn) -> Option<HistoricalMessage>
                 "command_execution",
                 status,
                 [
-                    format!("Command: {command}"),
+                    match whole {
+                        true => format!("Command: {command}"),
+                        false => format!("Command: {}", command_start(command)),
+                    },
                     "Exit code: unknown".to_owned(),
-                    output.clone().unwrap_or_default(),
+                    match (whole, output.as_deref()) {
+                        (true, output) => output.unwrap_or_default().to_owned(),
+                        (false, output) => output_end(output.unwrap_or_default()),
+                    },
                 ]
                 .join("\n"),
             )
@@ -980,7 +1020,7 @@ fn native_estimate(state: &State, thread: &Thread) -> u64 {
         .items_of(&thread.id)
         .filter_map(|i| {
             let turn = turns.iter().find(|t| t.id == i.turn_id)?;
-            historical_message(i, turn)
+            message(i, turn, true)
         })
         .map(|m| estimate_text_tokens(&m.text))
         .sum()
