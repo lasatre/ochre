@@ -2900,6 +2900,7 @@
   "c1751c0d62ccacb0": "{count, plural, one {Abrió {count} pull request} other {Abrió {count} pull requests}}",
   "c1844a6d9443df20": "Añade este chat lateral al próximo mensaje del hilo principal.",
   "c186a804cc67f057": "Abrir aprobación",
+  "c1968621dc365115": "No se pudieron sincronizar los mensajes",
   "c1b57cc5dab1123e": "{used} tokens",
   "c1c9ebabaa960f8c": "Revertir y conservar los cambios",
   "c1e03a860c856245": "Detenido",

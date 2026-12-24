@@ -625,3 +625,77 @@ mod groups {
         );
     }
 }
+
+fn turn_of(thread: &ThreadId) -> Turn {
+    serde_json::from_value(serde_json::json!({
+        "id": TurnId::new(), "thread_id": thread, "status": { "state": "completed" },
+        "created_at": 1, "started_at": 1, "ended_at": 2,
+    }))
+    .unwrap()
+}
+
+fn note(turn: &Turn) -> Item {
+    Item {
+        id: ItemId::new(),
+        turn_id: turn.id.clone(),
+        thread_id: turn.thread_id.clone(),
+        created_at: 1,
+        kind: ItemKind::AssistantText { text: "x".into() },
+    }
+}
+
+#[test]
+fn a_thread_opened_after_another_one_streamed_shows_its_history() {
+    // The other thread's live events and this one's snapshot hold equally many turns and items,
+    // which once made the replica read this thread from an index that did not know it.
+    let (mut state, busy) = sample();
+    let mut second = state.threads[&busy].clone();
+    second.id = ThreadId::new();
+    let opened = second.id.clone();
+    state.threads.insert(opened.clone(), second);
+    let mut replica = Replica::default();
+    replica.apply(&ServerMessage::Snapshot {
+        seq: 1,
+        shell: ShellState {
+            projects: state.projects.values().cloned().collect(),
+            threads: vec![summary(&state, &busy), summary(&state, &opened)],
+        },
+    });
+    let snapshot =
+        |id: &ThreadId, turns: Vec<Turn>, items: Vec<Item>| ServerMessage::ThreadSnapshot {
+            seq: 1,
+            thread: Box::new(ThreadView {
+                summary: summary(&state, id),
+                turns,
+                items,
+                requests: Vec::new(),
+            }),
+        };
+    replica.apply(&snapshot(&busy, Vec::new(), Vec::new()));
+    let live = turn_of(&busy);
+    let item = note(&live);
+    replica.apply(&ServerMessage::Events {
+        seq: 3,
+        events: vec![
+            Event::TurnUpserted { turn: live },
+            Event::ItemUpserted { item },
+        ],
+    });
+    assert_eq!(replica.thread_view(&busy).unwrap().items.len(), 1);
+
+    let turn = turn_of(&opened);
+    let item = note(&turn);
+    let snapshot = snapshot(&opened, vec![turn], vec![item]);
+    // While the other thread is still held, and once it has been left.
+    replica.apply(&snapshot);
+    assert_eq!(replica.thread_view(&opened).unwrap().turns.len(), 1);
+    replica.forget_thread(&busy);
+    let view = replica.thread_view(&opened).unwrap();
+    assert_eq!((view.turns.len(), view.items.len()), (1, 1));
+    // Left and opened again.
+    replica.forget_thread(&opened);
+    assert!(replica.thread_view(&opened).is_none());
+    replica.apply(&snapshot);
+    let view = replica.thread_view(&opened).unwrap();
+    assert_eq!((view.turns.len(), view.items.len()), (1, 1));
+}

@@ -182,6 +182,7 @@ mod theme_collections;
 mod theme_editor;
 mod theme_search;
 mod thread_find;
+mod thread_loading;
 mod thread_menu;
 mod thread_select;
 mod thread_source;

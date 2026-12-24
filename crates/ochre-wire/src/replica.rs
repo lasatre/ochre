@@ -37,7 +37,9 @@ impl Replica {
                 seq,
                 events,
             } => {
-                if self.thread_seqs.get(thread_id).is_some_and(|at| seq <= at) {
+                // What followed a history that has been let go is no history: taken as one, the
+                // thread would show only that.
+                if self.thread_seqs.get(thread_id).is_none_or(|at| seq <= at) {
                     return;
                 }
                 for event in events {
@@ -47,20 +49,8 @@ impl Replica {
             }
             ServerMessage::ThreadSnapshot { seq, thread } => {
                 let id = thread.summary.thread.id.clone();
-                self.state.turns.retain(|_, t| t.thread_id != id);
-                self.state.items.retain(|_, i| i.thread_id != id);
-                self.state.requests.retain(|_, r| r.thread_id != id);
-                for turn in &thread.turns {
-                    self.state.turns.insert(turn.id.clone(), turn.clone());
-                }
-                for item in &thread.items {
-                    self.state.items.insert(item.id.clone(), item.clone());
-                }
-                for request in &thread.requests {
-                    self.state
-                        .requests
-                        .insert(request.id.clone(), request.clone());
-                }
+                self.state
+                    .put_thread_rows(&id, &thread.turns, &thread.items, &thread.requests);
                 self.state
                     .threads
                     .insert(id.clone(), thread.summary.thread.clone());
@@ -106,6 +96,12 @@ impl Replica {
     }
 
     fn apply_event(&mut self, event: &Event) {
+        // An event of a thread that was left while it was on its way.
+        if !crate::is_shell_event(event)
+            && crate::event_thread(event).is_some_and(|id| !self.thread_seqs.contains_key(id))
+        {
+            return;
+        }
         self.state.apply(event);
         if let Event::ThreadDeleted { thread_id } = event {
             self.summaries.remove(thread_id);
@@ -115,9 +111,7 @@ impl Replica {
 
     /// The thread's stream was cancelled or it was left; its items are dropped to save memory.
     pub fn forget_thread(&mut self, thread_id: &ThreadId) {
-        self.state.turns.retain(|_, t| &t.thread_id != thread_id);
-        self.state.items.retain(|_, i| &i.thread_id != thread_id);
-        self.state.requests.retain(|_, r| &r.thread_id != thread_id);
+        self.state.drop_thread_rows(thread_id);
         self.thread_seqs.remove(thread_id);
     }
 }

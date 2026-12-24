@@ -1005,20 +1005,8 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
 
     let body = if state.thread.is_some() {
         timeline(state, kit)
-    } else if state.selected.is_some() {
-        // The thread's history is on its way (a host that is not in this process takes a moment).
-        col()
-            .key("thread-loading")
-            .w_full()
-            .grow(1.0)
-            .center()
-            .gap(8.0)
-            .child(Spinner::new().size(16.0).color(kit.c.icon_muted).build(kit))
-            .child(
-                text(t!("Loading messages..."))
-                    .font(kit.ty.ui)
-                    .color(kit.c.text_muted),
-            )
+    } else if let Some(id) = &state.selected {
+        crate::thread_loading::placeholder(state, id, kit)
     } else if state.draft_project.is_some() {
         crate::scratch_ui::draft_hero(state, kit, draft_project)
     } else {
@@ -1447,6 +1435,9 @@ pub(crate) fn timeline_in(
     let now = now_millis();
     let rows = timeline_rows(thread, state);
     if rows.is_empty() {
+        if crate::thread_loading::lacks_history(thread) {
+            return crate::thread_loading::placeholder(state, &thread.summary.thread.id, kit);
+        }
         let running = thread.summary.activity != ThreadActivity::Idle;
         if running {
             return col().w_full().grow(1.0).center().padding(24.0).child(

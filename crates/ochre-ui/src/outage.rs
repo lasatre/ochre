@@ -530,6 +530,68 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_whose_history_does_not_come_says_so_and_can_be_asked_for_again() {
+        let mut page = Page::new();
+        let mut summary = thread(serde_json::json!([])).summary;
+        summary.thread.id = ThreadId::from("t2");
+        summary.has_user_message = true;
+        let shell = ochre_wire::ShellState {
+            projects: vec![],
+            threads: vec![summary.clone()],
+        };
+        page.say(ServerMessage::Snapshot { seq: 2, shell });
+        page.poll();
+        let id = ThreadId::from("t2");
+        page.state.selected = Some(id.clone());
+        page.state.refresh();
+        page.take("bootstrap");
+        let Page {
+            rt, state, mut end, ..
+        } = page;
+        let env = rune::Env::new(false, 1.0);
+        let mut ui = rune::Runtime::new(state, crate::view::view, (1000.0, 700.0), env);
+        let shows = |ui: &mut rune::Runtime<AppState>, clock: f64, key: &str| {
+            ui.update(|state, tx| {
+                state.poll(clock, tx);
+            });
+            for _ in 0..30 {
+                ui.frame(1.0 / 60.0);
+            }
+            assert!(ui.presented(key).is_some(), "{key} at {clock}");
+        };
+        shows(&mut ui, 1.0, "thread-loading");
+        shows(&mut ui, 10.0, "thread-loading");
+        shows(&mut ui, 11.5, "thread-load-failed");
+        let ([x, y, w, h], _) = ui.presented("thread-load-retry").unwrap();
+        ui.pointer_down(x + w / 2.0, y + h / 2.0);
+        ui.pointer_up(x + w / 2.0, y + h / 2.0);
+        shows(&mut ui, 12.0, "thread-loading");
+        let mut asked = 0;
+        while let Ok(message) = end.incoming.try_recv() {
+            let again = ClientMessage::SubscribeThread {
+                thread_id: id.clone(),
+                since: None,
+            };
+            asked += usize::from(message == again);
+        }
+        assert_eq!(asked, 1);
+        // A history that lacks what the lists know of is no empty thread either.
+        let short = ochre_wire::ThreadView {
+            summary,
+            turns: vec![],
+            items: vec![],
+            requests: vec![],
+        };
+        rt.block_on(end.outgoing.send(ServerMessage::ThreadSnapshot {
+            seq: 2,
+            thread: Box::new(short),
+        }))
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        shows(&mut ui, 13.0, "thread-loading");
+    }
+
+    #[test]
     fn a_message_sent_during_a_short_break_waits_and_leaves_once() {
         let mut page = Page::new();
         page.drop_link();
