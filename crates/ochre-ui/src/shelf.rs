@@ -278,6 +278,18 @@ pub(crate) fn set_working_shelf(on: bool) {
     WORKING_SHELF.set(on);
 }
 
+/// Where a thread lists that `waits` for its subagents or not: one that waits still works, until
+/// it has a plan to show (T3's `isThreadWorking`).
+pub(crate) fn place_waiting(summary: &ThreadSummary, waits: bool, now: Millis) -> Place {
+    let place = place(summary, now);
+    let works = waits && !summary.plan_ready && WORKING_SHELF.get();
+    if works && place != Place::Pinned {
+        Place::Working
+    } else {
+        place
+    }
+}
+
 pub(crate) fn place(summary: &ThreadSummary, now: Millis) -> Place {
     let thread = &summary.thread;
     let shelf = &thread.shelf;

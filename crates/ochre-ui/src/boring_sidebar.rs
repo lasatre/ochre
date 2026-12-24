@@ -97,7 +97,7 @@ pub(crate) enum RowStatus {
         unseen: bool,
     },
     Working,
-    /// Nothing to say, or waiting on a child thread: quiet like its row.
+    /// Nothing to say.
     Quiet,
 }
 
@@ -124,17 +124,17 @@ pub(crate) fn folder_dot(statuses: &[RowStatus]) -> Option<Dot> {
     if has(|s| *s == RowStatus::Failed) {
         return Some(Dot::Failed);
     }
-    // Rows show Done only for ready threads, so the dot follows the same rule.
-    if has(|s| *s == RowStatus::Ready { unseen: true }) {
-        return Some(Dot::Unread);
+    if has(|s| *s == RowStatus::Working) {
+        return Some(Dot::Working);
     }
-    has(|s| *s == RowStatus::Working).then_some(Dot::Working)
+    // Rows show Done only for ready threads, so the dot follows the same rule.
+    has(|s| *s == RowStatus::Ready { unseen: true }).then_some(Dot::Unread)
 }
 
 /// What the folder dot reads for a thread. A thread whose latest turn finished since the user
 /// last opened it (the row's "Done") is unread; one whose latest turn failed since then is
-/// failed.
-pub(crate) fn row_status(summary: &ThreadSummary, rolled_need: bool) -> RowStatus {
+/// failed; one that `waits` for its subagents still works.
+pub(crate) fn row_status(summary: &ThreadSummary, rolled_need: bool, waits: bool) -> RowStatus {
     use ochre_core::ThreadActivity;
     if rolled_need {
         return RowStatus::Request;
@@ -145,6 +145,7 @@ pub(crate) fn row_status(summary: &ThreadSummary, rolled_need: bool) -> RowStatu
         _ if summary.thread.usage_limit.is_some() => RowStatus::Limited,
         ThreadActivity::Running => RowStatus::Working,
         ThreadActivity::Idle if summary.failed && !summary.plan_ready => RowStatus::Failed,
+        ThreadActivity::Idle if waits => RowStatus::Working,
         ThreadActivity::Idle if summary.unread && !summary.plan_ready => {
             RowStatus::Ready { unseen: true }
         }
@@ -254,7 +255,7 @@ mod tests {
         assert_eq!(folder_dot(&[Quiet, Working]), Some(Dot::Working));
         assert_eq!(
             folder_dot(&[Working, Ready { unseen: true }]),
-            Some(Dot::Unread)
+            Some(Dot::Working)
         );
         assert_eq!(folder_dot(&[Ready { unseen: false }]), None);
         assert_eq!(
@@ -291,23 +292,23 @@ mod tests {
             last_reply: None,
             workspace_missing: None,
         };
-        assert_eq!(row_status(&summary, false), RowStatus::Quiet);
+        assert_eq!(row_status(&summary, false, false), RowStatus::Quiet);
         summary.unread = true;
         assert_eq!(
-            folder_dot(&[row_status(&summary, false)]),
+            folder_dot(&[row_status(&summary, false, false)]),
             Some(Dot::Unread)
         );
         summary.plan_ready = true;
-        assert_eq!(row_status(&summary, false), RowStatus::Quiet);
+        assert_eq!(row_status(&summary, false, false), RowStatus::Quiet);
         summary.plan_ready = false;
         summary.activity = ThreadActivity::Running;
-        assert_eq!(row_status(&summary, false), RowStatus::Working);
+        assert_eq!(row_status(&summary, false, false), RowStatus::Working);
         // A failure since the last visit outranks the unread dot.
         summary.activity = ThreadActivity::Idle;
         summary.failed = true;
-        assert_eq!(row_status(&summary, false), RowStatus::Failed);
+        assert_eq!(row_status(&summary, false, false), RowStatus::Failed);
         assert_eq!(
-            folder_dot(&[row_status(&summary, false)]),
+            folder_dot(&[row_status(&summary, false, false)]),
             Some(Dot::Failed)
         );
     }

@@ -401,15 +401,33 @@ pub(crate) fn listed_ancestor(state: &AppState, mut id: ThreadId) -> ThreadId {
     id
 }
 
+/// A subagent that has work left: it runs, asks something, or waits its turn.
+pub(crate) fn subagent_works(summary: &ThreadSummary) -> bool {
+    summary.activity != ThreadActivity::Idle || summary.child_status.is_some_and(|s| s.is_live())
+}
+
 /// How many of a thread's delegated tasks are working now.
 pub(crate) fn running_subagents(state: &AppState, parent: &ThreadId) -> usize {
     state
         .threads
         .iter()
-        .filter(|s| {
-            parent_of(&s.thread).as_ref() == Some(parent) && s.activity != ThreadActivity::Idle
-        })
+        .filter(|s| parent_of(&s.thread).as_ref() == Some(parent) && subagent_works(s))
         .count()
+}
+
+/// The thread's own turn is over and it waits for its subagents (T3's "Waiting").
+pub(crate) fn waits(state: &AppState, summary: &ThreadSummary) -> bool {
+    summary.activity == ThreadActivity::Idle && running_subagents(state, &summary.thread.id) > 0
+}
+
+/// Every thread that has a subagent at work.
+fn parents_of_work(state: &AppState) -> HashSet<ThreadId> {
+    state
+        .threads
+        .iter()
+        .filter(|s| subagent_works(s))
+        .filter_map(|s| parent_of(&s.thread))
+        .collect()
 }
 
 /// The threads of each section in list order: Pinned, Active, Working, Snoozed, Settled. Group
@@ -425,8 +443,10 @@ fn sections<'a>(
     // Folders already separate the work, so the Working section goes (T3's boring mode); a
     // grouped thread stays with its group.
     let boring = state.settings.boring_sidebar;
+    let working = parents_of_work(state);
     for summary in threads {
-        let index = match crate::shelf::place(summary, now) {
+        let waits = working.contains(&summary.thread.id);
+        let index = match crate::shelf::place_waiting(summary, waits, now) {
             Place::Pinned => 0,
             Place::Working if boring || (groups.on() && summary.thread.group.is_some()) => 1,
             Place::Active => 1,
@@ -602,7 +622,7 @@ fn folder_rows(
             .iter()
             .map(|s| {
                 let rolled = crate::side_chat_ui::rolled_need(state, &s.thread.id).is_some();
-                boring_sidebar::row_status(s, rolled)
+                boring_sidebar::row_status(s, rolled, waits(state, s))
             })
             .collect();
         let hidden = folder.listing.hidden.len();
@@ -623,6 +643,7 @@ fn folder_rows(
                 in_pinned: false,
                 group: None,
                 meta: false,
+                waits: false,
                 folder: Some(multiline),
                 found: None,
             })));
@@ -863,7 +884,13 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         }
     }
 
+    let working = parents_of_work(state);
     for row in &mut rows {
+        if let SidebarRow::Thread(thread) = row {
+            let summary = &thread.summary;
+            thread.waits =
+                summary.activity == ThreadActivity::Idle && working.contains(&summary.thread.id);
+        }
         if let SidebarRow::Thread(thread) = row
             && !thread.slim
             && thread.folder != Some(false)
@@ -872,22 +899,10 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         }
     }
     // T3 docks the shelves at the bottom of the sidebar when the list is short.
-    if let Some(first_shelf) = rows
+    let first_shelf = rows
         .iter()
         .position(|r| matches!(r, SidebarRow::Section { .. }))
-    {
-        let viewport = state.row_rects.get("sidebar-scroll").map_or(0.0, |r| {
-            if state.compact() {
-                r[3] - crate::compact::COMPOSE_ROOM
-            } else {
-                r[3]
-            }
-        });
-        let used: f32 = rows.iter().map(SidebarRow::height).sum();
-        if viewport > used {
-            rows.insert(first_shelf, SidebarRow::Spacer(viewport - used));
-        }
-    }
+        .unwrap_or(rows.len());
     let rows_empty = rows.is_empty();
     *state.sidebar_hits.borrow_mut() = hits(&rows, now);
     let drop = state.drag.as_ref().and_then(|d| drop_target(state, d));
@@ -896,34 +911,58 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     let key_rows = rows.clone();
     let expanded = state.expanded.clone();
     let row_look = look.clone();
-    let list = col().w_full().growth(GrowthSpec::default()).virtual_rows(
-        rows.len(),
-        64.0,
-        move |_: &AppState, index| key_rows[index].key().into(),
-        move |state: &AppState, index| {
-            let key = rows[index].key();
-            let row = rows[index].render(
-                state,
-                selected.as_ref(),
-                &expanded,
-                now,
-                drop.as_ref(),
-                &row_look,
-            );
-            let mut row =
-                crate::broadcast::hide(row).offset(0.0, shifts.get(&key).copied().unwrap_or(0.0));
-            if state.drag.is_some() {
-                row = crate::motion::following(row);
-            }
-            if follow.contains(&key) {
-                row = row.offset_motion(rune::Anim::INSTANT).raise();
-            }
-            row.on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
-                state.row_rects.insert(key.clone(), rect);
-                tx.live_only();
-            })
-        },
-    );
+    let count = rows.len();
+    let draw = Rc::new(move |state: &AppState, index: usize| {
+        let key = rows[index].key();
+        let row = rows[index].render(
+            state,
+            selected.as_ref(),
+            &expanded,
+            now,
+            drop.as_ref(),
+            &row_look,
+        );
+        let mut row =
+            crate::broadcast::hide(row).offset(0.0, shifts.get(&key).copied().unwrap_or(0.0));
+        if state.drag.is_some() {
+            row = crate::motion::following(row);
+        }
+        if follow.contains(&key) {
+            row = row.offset_motion(rune::Anim::INSTANT).raise();
+        }
+        row.on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
+            state.row_rects.insert(key.clone(), rect);
+            tx.live_only();
+        })
+    });
+    let part = |name: &'static str, from: usize, to: usize| {
+        let (keys, draw) = (key_rows.clone(), draw.clone());
+        col()
+            .key(name)
+            .w_full()
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                to - from,
+                64.0,
+                move |_: &AppState, index| keys[from + index].key().into(),
+                move |state: &AppState, index| draw(state, from + index),
+            )
+    };
+    // The layout, not a sum of guessed row heights, gives the room between threads and shelves.
+    let room = state.row_rects.get("sidebar-scroll").map_or(0.0, |r| {
+        if state.compact() {
+            r[3] - crate::compact::COMPOSE_ROOM
+        } else {
+            r[3]
+        }
+    });
+    let list = col()
+        .key("sidebar-list")
+        .w_full()
+        .min_h(room.max(0.0))
+        .child(part("sidebar-threads", 0, first_shelf))
+        .children((first_shelf < count).then(|| el().grow(1.0)))
+        .children((first_shelf < count).then(|| part("sidebar-shelves", first_shelf, count)));
     if query.is_empty()
         && (state.search_focused || state.recent_hover)
         && !state.memory.searches().is_empty()
@@ -1379,6 +1418,8 @@ struct SidebarThread {
     pin_index: Option<usize>,
     /// A "+12 −3" line under the title (the latest run changed files).
     meta: bool,
+    /// Its own turn is over and it waits for its subagents.
+    waits: bool,
     /// A boring-sidebar folder row: `Some(multiline)`.
     folder: Option<bool>,
     /// Why a search found the thread, shown under its row.
@@ -1415,8 +1456,6 @@ enum SidebarRow {
         count: usize,
     },
     Marker(Marker),
-    /// Empty space that keeps the shelves at the bottom of a short list.
-    Spacer(f32),
     Thread(Box<SidebarThread>),
     /// A thread group's heading.
     Group(Box<GroupHead>),
@@ -1581,6 +1620,7 @@ impl SidebarRow {
             in_pinned: false,
             group: None,
             meta: false,
+            waits: false,
             folder: None,
             found: None,
         }))
@@ -1595,6 +1635,7 @@ impl SidebarRow {
             in_pinned: false,
             group: None,
             meta: false,
+            waits: false,
             folder: None,
             found: None,
         }))
@@ -1608,7 +1649,6 @@ impl SidebarRow {
                 SectionKind::Settled => "sidebar-settled".into(),
                 SectionKind::Archived => "sidebar-archived".into(),
             },
-            Self::Spacer(_) => "sidebar-spacer".into(),
             Self::Marker(Marker::Pinned) => "sidebar-marker-pinned".into(),
             Self::Marker(Marker::Active) => "sidebar-marker-active".into(),
             Self::Folder(head) => format!("folder-{}", head.project.id),
@@ -1624,7 +1664,6 @@ impl SidebarRow {
         match self {
             Self::Section { .. } => tap(32.0),
             Self::Marker(_) => MARKER_HEIGHT,
-            Self::Spacer(height) => *height,
             Self::Folder(head) => tap(FOLDER_HEIGHT) + if head.first { 0.0 } else { FOLDER_GAP },
             Self::More { .. } => tap(FOLDER_ROW_HEIGHT),
             Self::Draft(_) => touch_or(62.0, 73.0),
@@ -1645,9 +1684,7 @@ impl SidebarRow {
                 kind: SectionKind::Settled,
                 ..
             } => Hit::Settled,
-            Self::Section { .. } | Self::Spacer(_) | Self::More { .. } | Self::Draft(_) => {
-                Hit::Nothing
-            }
+            Self::Section { .. } | Self::More { .. } | Self::Draft(_) => Hit::Nothing,
             Self::Folder(head) if head.project.archived_at.is_none() => {
                 Hit::Folder(head.project.id.clone())
             }
@@ -1665,12 +1702,14 @@ impl SidebarRow {
                 Hit::Nothing
             }
             Self::Thread(thread) if thread.in_pinned => Hit::PinnedRow(thread.pin_index),
-            Self::Thread(thread) => match crate::shelf::place(&thread.summary, now) {
-                Place::Active => Hit::Active,
-                Place::Working if thread.group.is_some() => Hit::Active,
-                Place::Settled => Hit::Settled,
-                _ => Hit::Nothing,
-            },
+            Self::Thread(thread) => {
+                match crate::shelf::place_waiting(&thread.summary, thread.waits, now) {
+                    Place::Active => Hit::Active,
+                    Place::Working if thread.group.is_some() => Hit::Active,
+                    Place::Settled => Hit::Settled,
+                    _ => Hit::Nothing,
+                }
+            }
         }
     }
 
@@ -1702,7 +1741,6 @@ impl SidebarRow {
                 look,
             ),
             Self::Marker(marker) => marker_row(*marker, drop, look),
-            Self::Spacer(height) => el().w_full().h(*height),
             Self::Thread(thread) => thread_row(state, thread, selected, now, look),
             Self::Folder(head) => {
                 let lit = drop == Some(&Drop::Project(head.project.id.clone()));
@@ -1804,6 +1842,7 @@ fn status(
     now: Millis,
     look: &Look,
     rolled: Option<crate::side_chat_ui::Need>,
+    waits: bool,
 ) -> (String, Color, Option<StatusIcon>) {
     use crate::side_chat_ui::Need;
     let c = &look.kit.c;
@@ -1873,6 +1912,22 @@ fn status(
                 Some(StatusIcon::Failed),
             )
         }
+        // T3's "Waiting", with the time since the thread's own turn ended.
+        ThreadActivity::Idle
+            if waits && summary.thread.usage_limit.is_none() && !summary.plan_ready =>
+        {
+            let since = summary.timing.and_then(|t| t.end);
+            let since = since.unwrap_or(summary.thread.updated_at);
+            (
+                format!(
+                    "{} {}",
+                    t!("Waiting", context = "thread status"),
+                    compact_elapsed(now.saturating_sub(since))
+                ),
+                look.secondary_label,
+                None,
+            )
+        }
         // T3's violet "Plan Ready" (`text-violet-300/90` dark, `text-violet-600` light).
         ThreadActivity::Idle if crate::shelf::woke(summary, now) => (
             t!("Woke", context = "thread status: woke from snooze"),
@@ -1931,6 +1986,7 @@ pub(crate) fn preview_rows(state: &AppState) -> Vec<El> {
                 in_pinned: false,
                 group: None,
                 meta: true,
+                waits: false,
                 folder: None,
                 found: None,
             })
@@ -1961,10 +2017,13 @@ fn thread_row(
         && summary.activity != ThreadActivity::WaitingOnRequest
         && !summary.plan_ready
         && rolled.is_none();
-    let (mut status_text, status_color, status_icon) = status(summary, now, look, rolled);
+    let waits = thread.waits && summary.thread.usage_limit.is_none() && !summary.plan_ready;
+    let (mut status_text, status_color, status_icon) =
+        status(summary, now, look, rolled, thread.waits);
     // T3's rows under a heading name a status, never a plain time.
     if thread.group.is_some()
         && status_color == look.secondary_label
+        && !waits
         && !summary.thread.shelf.sleeping(now)
     {
         status_text.clear();
@@ -1989,6 +2048,7 @@ fn thread_row(
                 }
                 _ => false,
             })
+            .plain()
             .build(kit)
             .key("rename-input")
             .grow(1.0)
@@ -2037,7 +2097,7 @@ fn thread_row(
 
     // T3's hover actions (`SidebarThreadRow.tsx`): snooze and settle replace the time, and a
     // pin button joins the project line.
-    let place = crate::shelf::place(summary, now);
+    let place = crate::shelf::place_waiting(summary, thread.waits, now);
     let card = !thread.slim && thread.folder.is_none() && thread.group.is_none();
     let hover_button = |label: String, icon: &'static Icon, size: f32, word: Option<String>| {
         row_button(label, icon, size, kit)
@@ -2147,6 +2207,10 @@ fn thread_row(
             ThreadActivity::Running => {
                 let working = crate::projects::lucide_icon("circle-dashed");
                 slot = slot.child(glyph(working.unwrap_or(&icons::CLOCK), 14.0, status_color))
+            }
+            ThreadActivity::Idle if waits => {
+                let waiting = crate::projects::lucide_icon("circle-dot-dashed");
+                slot = slot.child(glyph(waiting.unwrap_or(&icons::CLOCK), 14.0, status_color))
             }
             ThreadActivity::Idle if summary.thread.shelf.sleeping(now) => {
                 slot = slot.child(glyph(&icons::CLOCK, 12.0, status_color))
@@ -2510,9 +2574,7 @@ fn thread_row(
     let can_drag = if state.settings.boring_sidebar {
         summary.activity == ThreadActivity::Idle && crate::workspace_ui::can_move(summary)
     } else {
-        !summary.thread.archived
-            && thread.folder.is_none()
-            && crate::shelf::place(summary, now) != crate::shelf::Place::Working
+        !summary.thread.archived && thread.folder.is_none() && place != crate::shelf::Place::Working
     };
     if can_drag && thread.found.is_none() {
         let key = format!("thread-{thread_id}");
@@ -2522,7 +2584,7 @@ fn thread_row(
         surface = surface.hover_fill(side.row_hover);
     }
     // Receded working rows sit at 70% until hovered.
-    if receded && !lit && summary.activity == ThreadActivity::Running {
+    if receded && !lit && (summary.activity == ThreadActivity::Running || waits) {
         surface = surface.opacity(0.7);
     }
     let surface = crate::compact::swipeable(surface, state, summary, side, kit);
@@ -3030,6 +3092,9 @@ impl AppState {
     }
 }
 
+#[cfg(test)]
+#[path = "sidebar_list_tests.rs"]
+mod list_tests;
 #[cfg(test)]
 #[path = "sidebar_row_tests.rs"]
 mod row_tests;
