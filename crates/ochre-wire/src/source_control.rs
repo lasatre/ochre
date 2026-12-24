@@ -73,6 +73,9 @@ pub struct StackedRequest {
     pub feature_branch: bool,
     /// Only these files; every change when `None`.
     pub files: Option<Vec<String>>,
+    /// The branch the user was shown; nothing is done when another is checked out by now.
+    #[serde(default)]
+    pub expected_branch: Option<String>,
 }
 
 /// What a completed action did, and T3's summary of it.

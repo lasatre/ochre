@@ -250,6 +250,46 @@ async fn creating_opens_a_merge_request_and_links_it_in_gitlab_terms() {
     assert_eq!(again["created"], false);
 }
 
+/// A merge request from a fork is made in the fork, into the project it came from (T3 #23439), and
+/// another fork's branch of the same name is not it.
+#[tokio::test]
+async fn a_merge_request_from_a_fork_goes_to_the_project_it_came_from() {
+    let e = env("https://gitlab.com/me/r.git", Cli::Missing, Cli::Fake).await;
+    git(
+        &e.repo,
+        &[
+            "remote",
+            "add",
+            "upstream",
+            "https://gitlab.com/group/sub/r.git",
+        ],
+    );
+    let mut state = gitlab_state("group/sub/r");
+    state["projects"]["me/r"] = json!({ "id": 8, "default_branch": "main", "access_level": 40 });
+    state["merge_requests"][0]["source_project_id"] = json!(9);
+    e.set_glab(state);
+    let status = e.ochre.vcs_status(e.repo.clone(), true).await;
+    assert_eq!(status.pr, None, "from someone else's fork");
+    let args = CreateArgs {
+        title: "Mine".into(),
+        ..Default::default()
+    };
+    let created = e.ochre.pr_create(&e.thread, &args).await.unwrap();
+    assert_eq!(created["created"], true, "{created}");
+    assert_eq!(created["repository"], "group/sub/r");
+    let mr = e.read_glab()["merge_requests"][1].clone();
+    assert_eq!(
+        (
+            &mr["project"],
+            &mr["source_project_id"],
+            &mr["source_branch"]
+        ),
+        (&json!("group/sub/r"), &json!(8), &json!("feat"))
+    );
+    let again = e.ochre.pr_create(&e.thread, &args).await.unwrap();
+    assert_eq!(again["created"], false);
+}
+
 #[tokio::test]
 async fn a_self_hosted_host_is_found_by_the_cli_signed_in_to_it() {
     let host = "git.corp.example";

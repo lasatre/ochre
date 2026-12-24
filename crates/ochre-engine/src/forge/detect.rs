@@ -203,8 +203,22 @@ impl ForgeEnv {
         })
     }
 
-    /// The host and repository the branch's pull request lives on, else the primary remote's.
+    /// The host and repository the branch's pull request lives on. GitHub and GitLab open requests
+    /// from a fork in the repository it came from, as their own tools do (T3's
+    /// `createsChangeRequestsIn`).
     pub fn target(&self, cwd: &Path) -> Option<ForgeTarget> {
+        let own = self.push_target(cwd)?;
+        if matches!(own.kind, ForgeKind::GitHub | ForgeKind::GitLab)
+            && let Ok(Some((remote, repo))) = vcs::base_repository(cwd, &own.host)
+            && let Some(t) = self.accept(remote, own.host.clone(), repo)
+        {
+            return Some(t);
+        }
+        Some(own)
+    }
+
+    /// The host and repository the branch is pushed to, else the primary remote's.
+    pub fn push_target(&self, cwd: &Path) -> Option<ForgeTarget> {
         if let Ok(Some((remote, host, repo))) = vcs::pr_remote(cwd)
             && let Some(t) = self.accept(remote, host, repo)
         {

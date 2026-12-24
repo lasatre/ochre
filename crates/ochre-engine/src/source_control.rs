@@ -16,7 +16,7 @@ pub use ochre_wire::source_control::{
 };
 
 use super::{Ochre, OchreError};
-use crate::forge::{ForgeEnv, ForgeKind};
+use crate::forge::{ForgeEnv, ForgeKind, ForgeTarget};
 use crate::github::{PrState, PullRequest};
 use crate::scm_text::{self, Policy, PrInput, Producer, WritingStyle};
 
@@ -77,6 +77,54 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.expect("blocking task")
 }
 
+/// A local branch as the head of a pull request in some repository.
+pub(crate) struct Head {
+    /// Its name on the host.
+    pub branch: String,
+    /// What the host looks requests up by, with the owner.
+    selector: String,
+    /// It is in another repository, as a fork's is.
+    pub cross: bool,
+}
+
+impl Head {
+    pub(crate) fn of(cwd: &Path, branch: &str, target: &ForgeTarget) -> Self {
+        let pushed = vcs::push_destination(cwd, branch).ok().flatten();
+        let repo = pushed
+            .as_ref()
+            .and_then(|(remote, _)| vcs::github_repo(cwd, remote).ok().flatten())
+            .filter(|(host, _)| host.eq_ignore_ascii_case(&target.host))
+            .map(|(_, repo)| repo);
+        let branch = pushed.map_or_else(|| branch.to_owned(), |(_, name)| name);
+        let cross = matches!(target.kind, ForgeKind::GitHub | ForgeKind::GitLab)
+            && repo
+                .as_ref()
+                .is_some_and(|r| !r.eq_ignore_ascii_case(&target.repo));
+        let repo = repo
+            .filter(|_| cross)
+            .unwrap_or_else(|| target.repo.clone());
+        // GitLab's groups nest, so its forks are named by their whole path.
+        let owner = match target.kind {
+            ForgeKind::GitLab if cross => repo.as_str(),
+            _ => repo.split('/').next().unwrap_or_default(),
+        };
+        Self {
+            selector: format!("{owner}:{branch}"),
+            branch,
+            cross,
+        }
+    }
+
+    /// How a new request names it.
+    pub(crate) fn name(&self) -> &str {
+        if self.cross {
+            &self.selector
+        } else {
+            &self.branch
+        }
+    }
+}
+
 /// The open pull request from the checkout's branch, or the newest one in any state.
 pub(crate) fn lookup_pr(
     env: &ForgeEnv,
@@ -84,7 +132,21 @@ pub(crate) fn lookup_pr(
     branch: &str,
     open_only: bool,
 ) -> Result<Option<PullRequest>, String> {
-    find_pr(env, cwd, branch, open_only, None)
+    find_pr(env, env.target(cwd), cwd, branch, open_only, None)
+}
+
+/// The newest pull request within the repository the branch is pushed to: one can be merged inside
+/// a fork (T3 #40110).
+pub(crate) fn lookup_pr_in_fork(
+    env: &ForgeEnv,
+    cwd: &Path,
+    branch: &str,
+) -> Result<Option<PullRequest>, String> {
+    let fork = env.push_target(cwd);
+    if fork.as_ref().map(|t| &t.repo) == env.target(cwd).as_ref().map(|t| &t.repo) {
+        return Ok(None);
+    }
+    find_pr(env, fork, cwd, branch, false, None)
 }
 
 /// The open pull request from the checkout's branch into `base`: a branch can have several open
@@ -95,29 +157,30 @@ pub(crate) fn open_pr_into(
     branch: &str,
     base: &str,
 ) -> Result<Option<PullRequest>, String> {
-    find_pr(env, cwd, branch, true, Some(base))
+    find_pr(env, env.target(cwd), cwd, branch, true, Some(base))
 }
 
 fn find_pr(
     env: &ForgeEnv,
+    target: Option<ForgeTarget>,
     cwd: &Path,
     branch: &str,
     open_only: bool,
     base: Option<&str>,
 ) -> Result<Option<PullRequest>, String> {
-    let Some(target) = env.target(cwd) else {
+    let Some(target) = target else {
         return Ok(None);
     };
-    let owner = target.repo.split('/').next().unwrap_or_default();
+    let head = Head::of(cwd, branch, &target);
     let prs = env.forge_of(target.kind, cwd).pull_requests(
         &target.host,
         &target.repo,
-        &format!("{owner}:{branch}"),
+        &head.selector,
         open_only,
     )?;
     Ok(prs
         .into_iter()
-        .find(|p| p.head_ref == branch && base.is_none_or(|b| p.base_ref == b)))
+        .find(|p| p.head_ref == head.branch && base.is_none_or(|b| p.base_ref == b)))
 }
 
 /// Pull request `number` of the checkout's repository.
@@ -701,13 +764,26 @@ impl Ochre {
             ));
         }
         let env = self.forge_env(&cwd);
-        let status = {
+        let (status, elsewhere) = {
             let (c, e) = (cwd.clone(), env.clone());
-            blocking(move || status(&e, &c, true)).await
+            blocking(move || {
+                let status = status(&e, &c, true);
+                let branch = status.local.ref_name.as_deref();
+                let elsewhere =
+                    branch.is_some_and(|b| vcs::pushes_elsewhere(&c, b).unwrap_or(false));
+                (status, elsewhere)
+            })
+            .await
         };
         let kind = status.forge.unwrap_or(ForgeKind::GitHub);
         let terms = kind.change_request();
         let branch = status.local.ref_name.clone();
+        // What the user saw and confirmed was this branch (T3 #47392).
+        if let Some(expected) = &request.expected_branch
+            && branch.as_ref() != Some(expected)
+        {
+            return Err(fail(None, moved(expected, &cwd, "Nothing was changed.")));
+        }
         if branch.is_none() && action != StackedAction::Commit {
             return Err(fail(
                 None,
@@ -722,17 +798,21 @@ impl Ochre {
             action,
             StackedAction::Push | StackedAction::CommitPush | StackedAction::CommitPushPr
         ) || (action == StackedAction::CreatePr
-            && (!status.has_upstream || status.ahead > 0));
+            && (!status.has_upstream || status.ahead > 0 || elsewhere));
         // T3 refuses a pull request from the base branch before committing or pushing.
         if wants_pr
             && !request.feature_branch
             && status.pr.as_ref().is_none_or(|p| p.state != PrState::Open)
         {
-            let (c, b) = (cwd.clone(), branch.clone().unwrap_or_default());
-            let base = blocking(move || vcs::pr_base(&c, &b, None))
-                .await
-                .unwrap_or_default();
-            if Some(&base) == branch.as_ref() {
+            let (c, b, e) = (cwd.clone(), branch.clone().unwrap_or_default(), env.clone());
+            let (base, is_base) = blocking(move || {
+                let base = vcs::pr_base(&c, &b, None).unwrap_or_default();
+                let head = e.target(&c).map(|t| Head::of(&c, &b, &t));
+                let is_base = head.map_or(base == b, |h| !h.cross && h.branch == base);
+                (base, is_base)
+            })
+            .await;
+            if is_base {
                 return Err(fail(
                     None,
                     format!(
@@ -826,9 +906,12 @@ impl Ochre {
             }
             // Before the model writes a message for nothing; again when it is time to switch.
             let (ochre, c) = (self.clone(), cwd.clone());
-            blocking(move || ochre.assert_checkout_idle(&c))
-                .await
-                .map_err(|e| fail(Some(Phase::Branch), e))?;
+            let head = blocking(move || {
+                ochre.assert_checkout_idle(&c)?;
+                Ok::<_, String>(ochre_git::head_commit(&c))
+            })
+            .await
+            .map_err(|e| fail(Some(Phase::Branch), e))?;
             if message.is_none() {
                 phase(Phase::Branch, "Generating commit message...");
                 message = Some(
@@ -841,8 +924,15 @@ impl Ochre {
             let name = vcs::sanitize_feature_branch_name(suggested.as_deref().unwrap_or(&subject));
             let c = cwd.clone();
             let ochre = self.clone();
+            let from = branch.clone();
             let created = blocking(move || {
                 ochre.assert_checkout_idle(&c).map_err(VcsError)?;
+                // Writing the message takes a while, and the new branch starts from what is
+                // checked out (T3 #47617).
+                if vcs::current_branch(&c)? != from || ochre_git::head_commit(&c) != head {
+                    let from = from.as_deref().unwrap_or("The starting commit");
+                    return Err(VcsError(moved(from, &c, "Nothing was changed.")));
+                }
                 let name = vcs::resolve_feature_branch_name(&c, &name)?;
                 ochre_git::create_ref(&c, &name).map_err(|e| VcsError(e.to_string()))?;
                 Ok::<_, VcsError>(name)
@@ -988,7 +1078,8 @@ impl Ochre {
             Some(t) => t,
             None => return Err(no_forge_reason(cwd)),
         };
-        let (host, repo, kind) = (target.host.clone(), target.repo.clone(), target.kind);
+        let kind = target.kind;
+        let (host, repo) = (target.host.clone(), target.repo.clone());
         let terms = kind.change_request();
         let forge = env.forge_of(kind, cwd);
         let (g, h) = (forge.clone(), host.clone());
@@ -1008,9 +1099,15 @@ impl Ochre {
         if let Some(existing) = blocking(move || lookup_pr(&e, &c, &b, true)).await? {
             return Ok((existing, "opened_existing"));
         }
-        if local.upstream.is_none() {
+        let (c, b) = (cwd.to_owned(), branch.clone());
+        let (head, elsewhere) = blocking(move || {
+            let elsewhere = vcs::pushes_elsewhere(&c, &b).unwrap_or(false);
+            (Head::of(&c, &b, &target), elsewhere)
+        })
+        .await;
+        if local.upstream.is_none() || elsewhere {
             // A clone that fetches only some branches has no upstream to read for one it pushed,
-            // so the remote says whether the branch is there.
+            // and one pushed to a fork follows another; so the remote says whether it is there.
             let (c, b) = (cwd.to_owned(), branch.clone());
             blocking(move || vcs::check_published(&c, &b))
                 .await
@@ -1031,7 +1128,7 @@ impl Ochre {
         let base = blocking(move || vcs::pr_base(&c, &b, d.as_deref()))
             .await
             .map_err(|e| e.0)?;
-        if base == branch {
+        if !head.cross && base == head.branch {
             return Err(format!(
                 "{base} is the base branch. Check out a feature branch to create {}.",
                 terms.with_article()
@@ -1052,7 +1149,7 @@ impl Ochre {
         .map_err(|e| e.0)?;
         let input = PrInput {
             base: base.clone(),
-            head: branch.clone(),
+            head: head.branch.clone(),
             commits: scm_text::limit(&commits, 20_000),
             stat: scm_text::limit(&stat, 20_000),
             patch: scm_text::limit(&patch, 60_000),
@@ -1072,7 +1169,7 @@ impl Ochre {
         let title = scm_text::clean_title(v["title"].as_str().unwrap_or_default());
         let body = v["body"].as_str().unwrap_or_default().trim().to_owned();
         phase(&format!("Creating {}...", terms.singular));
-        let (h, r, bs, hd) = (host, repo, base, branch);
+        let (h, r, bs, hd) = (host, repo, base, head.name().to_owned());
         let pr =
             blocking(move || forge.create_pull_request(&h, &r, &bs, &hd, &title, &body)).await?;
         Ok((pr, "created"))
@@ -1185,7 +1282,8 @@ impl Ochre {
             if !has_commits {
                 return Ok(None);
             }
-            match vcs::push(&cwd) {
+            // Not where the branch goes by itself: the project can have a remote already.
+            match vcs::push_to(&cwd, &remote) {
                 Ok(PushOutcome::Pushed { branch, .. }) => Ok(Some(branch)),
                 Ok(PushOutcome::UpToDate { branch }) => Ok(Some(branch)),
                 Err(e) if ssh => {
@@ -1194,7 +1292,7 @@ impl Ochre {
                         .current_dir(&cwd)
                         .args(["remote", "set-url", &remote, &repo.clone_url])
                         .output();
-                    vcs::push(&cwd)
+                    vcs::push_to(&cwd, &remote)
                         .map(|p| match p {
                             PushOutcome::Pushed { branch, .. }
                             | PushOutcome::UpToDate { branch } => Some(branch),

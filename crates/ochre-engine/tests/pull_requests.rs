@@ -1156,3 +1156,223 @@ async fn a_commit_or_push_stops_when_the_checkout_moved() {
         .unwrap();
     assert!(sent.stdout.is_empty(), "nothing reached the remote");
 }
+
+impl Env {
+    /// Adds the remote `name` at `github.com/<repo>`, served by a local bare repository.
+    fn add_remote(&mut self, name: &str, repo: &str) -> PathBuf {
+        let bare = ochre_testdir::tempdir().unwrap();
+        git(bare.path(), &["init", "-q", "--bare"]);
+        let url = format!("https://github.com/{repo}.git");
+        let at = bare.path().to_string_lossy().replace('\\', "/");
+        git(
+            &self.repo,
+            &["config", &format!("url.{at}.insteadOf"), &url],
+        );
+        git(&self.repo, &["remote", "add", name, &url]);
+        let path = bare.path().to_path_buf();
+        self._dirs.push(bare);
+        path
+    }
+}
+
+fn has_branch(dir: &Path, branch: &str) -> bool {
+    std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "-q"])
+        .arg(format!("refs/heads/{branch}"))
+        .current_dir(dir)
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+/// The usual fork workflow: branches go to the fork, requests to the repository it came from
+/// (T3 #24047, #35055).
+#[tokio::test]
+async fn a_branch_pushed_to_a_fork_opens_its_request_upstream() {
+    use ochre_engine::source_control::{StackedAction, StackedRequest};
+    let mut e = env().await;
+    let fork = e.add_remote("fork", "me/r");
+    git(&e.repo, &["config", "remote.pushDefault", "fork"]);
+    let done = e
+        .ochre
+        .run_git_action(
+            e.repo.clone(),
+            None,
+            StackedAction::CreatePr,
+            StackedRequest::default(),
+            |_| {},
+        )
+        .await
+        .expect("opened");
+    assert!(has_branch(&fork, "feat"), "pushed to the fork");
+    assert_eq!(done.pr.unwrap().url, "https://github.com/o/r/pull/1");
+    let pr = e.state()["pulls"][0].clone();
+    assert_eq!(pr["head"]["label"], "me:feat");
+    // The tools find the same one.
+    let again = e
+        .ochre
+        .pr_create(&e.thread, &CreateArgs::default())
+        .await
+        .unwrap();
+    assert_eq!(again["created"], false, "{again}");
+}
+
+/// With the fork as `origin`, `upstream` is where requests go, as `gh` does, unless
+/// `gh repo set-default` says otherwise.
+#[tokio::test]
+async fn a_request_from_a_fork_goes_to_the_remote_named_upstream() {
+    let mut e = env().await;
+    e.add_remote("upstream", "team/r");
+    let created = e.open_pr().await;
+    assert_eq!(created["url"], "https://github.com/team/r/pull/1");
+    assert_eq!(e.state()["pulls"][0]["head"]["label"], "o:feat");
+    git(&e.repo, &["config", "remote.origin.gh-resolved", "base"]);
+    e.set_state(json!({ "pulls": [] }));
+    let created = e.open_pr().await;
+    assert_eq!(created["url"], "https://github.com/o/r/pull/1");
+}
+
+/// A branch named after its remote one is on the host under the remote's name.
+#[tokio::test]
+async fn a_request_names_the_branch_as_the_host_has_it() {
+    let e = env().await;
+    git(&e.repo, &["push", "-q", "origin", "feat:fix"]);
+    git(&e.repo, &["fetch", "-q", "origin"]);
+    git(
+        &e.repo,
+        &[
+            "checkout",
+            "-q",
+            "-b",
+            "origin/fix",
+            "--track",
+            "refs/remotes/origin/fix",
+        ],
+    );
+    e.open_pr().await;
+    assert_eq!(e.state()["pulls"][0]["head"]["ref"], "fix");
+}
+
+/// Publishing to a new repository pushes there and not to the one the project already has.
+#[tokio::test]
+async fn publishing_pushes_to_the_remote_it_made() {
+    let e = env().await;
+    let name = format!("ochre-publish-{}", std::process::id());
+    let (_, pushed) = e
+        .ochre
+        .vcs_publish(
+            e.repo.clone(),
+            ochre_engine::forge::ForgeKind::GitHub,
+            "tester".into(),
+            name.clone(),
+            true,
+            "mine".into(),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(pushed.as_deref(), Some("feat"));
+    let made = std::env::temp_dir().join(format!("{name}.git"));
+    let there = has_branch(&made, "feat");
+    let _ = std::fs::remove_dir_all(&made);
+    assert!(there, "the new repository has the branch");
+    let old = std::process::Command::new("git")
+        .args(["ls-remote", "origin"])
+        .current_dir(&e.repo)
+        .output()
+        .unwrap();
+    assert!(old.stdout.is_empty(), "nothing went to the old one");
+}
+
+/// Writing the message takes a while; a branch picked meanwhile is not what the new one starts
+/// from (T3 #47617).
+#[tokio::test]
+async fn a_new_branch_is_not_cut_from_a_checkout_that_moved() {
+    use ochre_engine::source_control::{ActionProgress, StackedAction, StackedRequest};
+    let e = env().await;
+    git(&e.repo, &["branch", "other", "main"]);
+    std::fs::write(e.repo.join("more.txt"), "x\n").unwrap();
+    let repo = e.repo.clone();
+    let err = e
+        .ochre
+        .run_git_action(
+            e.repo.clone(),
+            None,
+            StackedAction::Commit,
+            StackedRequest {
+                feature_branch: true,
+                ..Default::default()
+            },
+            move |p| {
+                if matches!(&p, ActionProgress::Phase { label, .. } if label.starts_with("Generating")) {
+                    git(&repo, &["switch", "-q", "other"]);
+                }
+            },
+        )
+        .await
+        .map(|r| r.created_branch)
+        .unwrap_err();
+    assert!(
+        err.message.contains("feat is no longer checked out"),
+        "{}",
+        err.message
+    );
+    let branch = std::process::Command::new("git")
+        .args(["branch", "--show-current"])
+        .current_dir(&e.repo)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&branch.stdout).trim(), "other");
+}
+
+/// Auto pull keeps the default branch current; a branch cut from it is the thread's own.
+#[tokio::test]
+async fn auto_pull_leaves_other_branches_alone() {
+    let e = env().await;
+    let rev = |name: &str| {
+        let out = std::process::Command::new("git")
+            .args(["rev-parse", name])
+            .current_dir(&e.repo)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    // `main` on the remote is a commit ahead of `next`, which was cut from it.
+    git(&e.repo, &["push", "-q", "origin", "feat:main"]);
+    git(&e.repo, &["fetch", "-q", "origin"]);
+    git(&e.repo, &["checkout", "-q", "-b", "next", "main"]);
+    git(&e.repo, &["branch", "-q", "--set-upstream-to=origin/main"]);
+    let mut settings = e.ochre.settings();
+    settings.auto_pull = true;
+    e.ochre.update_settings(settings).unwrap();
+    let before = rev("next");
+    let status = e.ochre.vcs_status(e.repo.clone(), true).await;
+    assert_eq!((status.behind, rev("next")), (1, before));
+    git(&e.repo, &["checkout", "-q", "main"]);
+    git(&e.repo, &["branch", "-q", "--set-upstream-to=origin/main"]);
+    let status = e.ochre.vcs_status(e.repo.clone(), true).await;
+    assert_eq!((status.behind, rev("main")), (0, rev("origin/main")));
+}
+
+/// A question about `main` can stay open while the checkout moves (T3 #47392).
+#[tokio::test]
+async fn an_action_only_touches_the_branch_that_was_shown() {
+    use ochre_engine::source_control::{StackedAction, StackedRequest};
+    let e = env().await;
+    let request = StackedRequest {
+        expected_branch: Some("main".into()),
+        ..Default::default()
+    };
+    let err = e
+        .ochre
+        .run_git_action(e.repo.clone(), None, StackedAction::Push, request, |_| {})
+        .await
+        .map(|r| r.title)
+        .unwrap_err();
+    assert!(
+        err.message.contains("main is no longer checked out"),
+        "{}",
+        err.message
+    );
+}

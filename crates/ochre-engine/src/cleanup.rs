@@ -561,7 +561,12 @@ impl Ochre {
                         .flatten(),
                     None => super::source_control::lookup_pr(&env, path, &c.branch, false)
                         .ok()
-                        .flatten(),
+                        .flatten()
+                        .or_else(|| {
+                            super::source_control::lookup_pr_in_fork(&env, path, &c.branch)
+                                .ok()
+                                .flatten()
+                        }),
                 };
                 eligible = pr.is_some_and(|pr| {
                     has_landed(&pr, &c.branch, &default_branch, &head, integrated)

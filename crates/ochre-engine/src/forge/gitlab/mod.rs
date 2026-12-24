@@ -112,6 +112,13 @@ fn award_path(repo: &str, number: u64, subject: Option<&str>) -> Result<String, 
 }
 
 impl GitLabForge {
+    fn project_id(&self, host: &str, repo: &str) -> Result<u64, String> {
+        self.glab()
+            .get(host, &format!("projects/{}", project(repo)))?["id"]
+            .as_u64()
+            .ok_or_else(|| format!("GitLab returned no project for {repo}."))
+    }
+
     fn mr(&self, host: &str, repo: &str, number: u64) -> Result<Value, ForgeError> {
         let v = self.glab().get(
             host,
@@ -309,7 +316,13 @@ impl Forge for GitLabForge {
         head: &str,
         open_only: bool,
     ) -> Result<Vec<PullRequest>, String> {
-        let branch = head.split_once(':').map_or(head, |(_, b)| b);
+        let (source, branch) = head.split_once(':').unwrap_or(("", head));
+        // A fork is named by its path, the project's own branch by its owner. Other forks can have
+        // a branch of the same name.
+        let source = match source.contains('/') {
+            true => Some(self.project_id(host, source)?),
+            false => None,
+        };
         let path = format!(
             "projects/{}/merge_requests?source_branch={}&state={}&order_by=updated_at&sort=desc&per_page=10",
             project(repo),
@@ -320,6 +333,11 @@ impl Forge for GitLabForge {
         Ok(v.as_array()
             .into_iter()
             .flatten()
+            .filter(|mr| {
+                let from = mr["source_project_id"].as_u64();
+                let into = mr["project_id"].as_u64();
+                from.is_none() || from == source.or(into)
+            })
             .filter_map(json::pull_request)
             .collect())
     }
@@ -1354,14 +1372,22 @@ impl Forge for GitLabForge {
         } else {
             title.to_owned()
         };
+        let mut body = json!({
+            "source_branch": head, "target_branch": base, "title": title,
+            "description": body, "allow_collaboration": true
+        });
+        // A request from a fork is made in the fork (T3 #23439).
+        let mut from = repo;
+        if let Some((fork, branch)) = head.split_once(':') {
+            from = fork;
+            body["source_branch"] = json!(branch);
+            body["target_project_id"] = json!(self.project_id(host, repo)?);
+        }
         let v = self.glab().send(
             host,
             "POST",
-            &format!("projects/{}/merge_requests", project(repo)),
-            &json!({
-                "source_branch": head, "target_branch": base, "title": title,
-                "description": body, "allow_collaboration": true
-            }),
+            &format!("projects/{}/merge_requests", project(from)),
+            &body,
         )?;
         json::pull_request(&v).ok_or_else(|| "GitLab returned no merge request.".to_owned())
     }

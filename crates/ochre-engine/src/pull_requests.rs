@@ -1204,7 +1204,7 @@ fn create_pull_request(
         .env
         .target(&cwd)
         .ok_or_else(|| crate::source_control::no_forge_reason(&cwd))?;
-    let (host, repo) = (target.host, target.repo);
+    let (host, repo) = (target.host.clone(), target.repo.clone());
     gh.check_auth(&host)?;
     let local = vcs::local_status(&cwd).map_err(|e| e.0)?;
     let branch = local
@@ -1216,13 +1216,15 @@ fn create_pull_request(
         Some(b) => b.clone(),
         None => vcs::pr_base(&cwd, &branch, provider_default.as_deref()).map_err(|e| e.0)?,
     };
-    if base == branch {
+    let head = crate::source_control::Head::of(&cwd, &branch, &target);
+    if !head.cross && base == head.branch {
         return Err(format!(
             "{base} is the base branch. Check out a feature branch to create a pull request."
         ));
     }
-    if local.upstream.is_none() || local.ahead > 0 {
-        vcs::push(&cwd).map_err(|e| e.0)?;
+    let elsewhere = vcs::pushes_elsewhere(&cwd, &branch).map_err(|e| e.0)?;
+    if local.upstream.is_none() || local.ahead > 0 || elsewhere {
+        vcs::push_branch(&cwd, Some(&branch)).map_err(|e| e.0)?;
     }
     let target_of = |number: u64| Target {
         url: change_request_url(gh.forge.kind(), &host, &repo, number),
@@ -1237,7 +1239,7 @@ fn create_pull_request(
                 &host,
                 &repo,
                 &base,
-                &branch,
+                head.name(),
                 &args.title,
                 &args.body,
                 args.draft,

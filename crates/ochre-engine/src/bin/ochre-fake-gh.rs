@@ -273,6 +273,13 @@ fn rest(call: &Call) -> Value {
             .trim_start_matches("repos/")
             .trim_end_matches("/pulls")
             .to_owned();
+        // `owner:branch`, or a branch of the repository itself.
+        let head = call.get("head");
+        let label = match head.contains(':') {
+            true => head,
+            false => format!("{}:{head}", repo.split('/').next().unwrap_or_default()),
+        };
+        let head_ref = label.split_once(':').map_or("", |(_, b)| b);
         let mut state = state;
         let pulls = state["pulls"].as_array_mut().expect("pulls");
         let number = pulls.len() as u64 + 1;
@@ -282,7 +289,7 @@ fn rest(call: &Call) -> Value {
             "body": call.get("body"),
             "html_url": format!("https://github.com/{repo}/pull/{number}"),
             "base": { "ref": call.get("base") },
-            "head": { "ref": call.get("head") },
+            "head": { "ref": head_ref, "label": label },
             "state": "open",
             "merged_at": null,
             "draft": call.flag("draft"),

@@ -634,6 +634,12 @@ pub fn push_destination(cwd: &Path, branch: &str) -> Result<Option<(String, Stri
     Ok(push_target(cwd, branch)?.map(|t| (t.remote, t.branch)))
 }
 
+/// Whether a branch is pushed to another remote than the one it is pulled from, so that being level
+/// with its upstream says nothing of what was pushed.
+pub fn pushes_elsewhere(cwd: &Path, branch: &str) -> Result<bool> {
+    Ok(push_target(cwd, branch)?.is_some_and(|t| t.elsewhere))
+}
+
 /// What the remote itself says a branch is at: `Some(None)` when it has no such branch, `None`
 /// when it did not answer.
 fn on_remote(cwd: &Path, remote: &str, branch: &str) -> Result<Option<Option<String>>> {
@@ -742,6 +748,28 @@ pub fn push_branch(cwd: &Path, expected: Option<&str>) -> Result<PushOutcome> {
     if let Some(base) = &base {
         record_base(cwd, &branch, base)?;
     }
+    send(cwd, branch, remote, target, publishes)
+}
+
+/// Pushes the current branch to `remote`, which becomes its upstream (T3's publish flow).
+pub fn push_to(cwd: &Path, remote: &str) -> Result<PushOutcome> {
+    let Some(branch) = current_branch(cwd)? else {
+        return Err(VcsError("Cannot push from detached HEAD.".into()));
+    };
+    let target = branch
+        .strip_prefix(&format!("{remote}/"))
+        .unwrap_or(&branch)
+        .to_owned();
+    send(cwd, branch, remote.to_owned(), target, true)
+}
+
+fn send(
+    cwd: &Path,
+    branch: String,
+    remote: String,
+    target: String,
+    publishes: bool,
+) -> Result<PushOutcome> {
     // By its own ref: a checkout that moves meanwhile cannot send another branch's commits.
     let refspec = format!("refs/heads/{branch}:refs/heads/{target}");
     let args = ["push", "--", remote.as_str(), refspec.as_str()].map(String::from);
@@ -1167,6 +1195,35 @@ pub fn remote_for_repo(cwd: &Path, host: &str, repository: &str) -> Result<Optio
     Ok(None)
 }
 
+/// The remote of `host` whose repository change requests are opened in, with that repository, as
+/// `gh` and `glab` choose it (T3's `selectGitHubBaseRepository`): the one `gh repo set-default`
+/// marked, else the first of `upstream`, `github` and `origin`. `None` when no name tells.
+pub fn base_repository(cwd: &Path, host: &str) -> Result<Option<(String, String)>> {
+    let mut ranked: Vec<(usize, String, String)> = Vec::new();
+    for remote in run(cwd, &["remote"])?.lines().filter(|r| !r.is_empty()) {
+        let Some((_, repo)) =
+            github_repo(cwd, remote)?.filter(|(h, _)| h.eq_ignore_ascii_case(host))
+        else {
+            continue;
+        };
+        match config(cwd, &format!("remote.{remote}.gh-resolved"))?.as_deref() {
+            Some("base") => return Ok(Some((remote.to_owned(), repo))),
+            Some(named) if named.split('/').count() == 2 => {
+                return Ok(Some((remote.to_owned(), named.to_owned())));
+            }
+            _ => {}
+        }
+        let rank = ["upstream", "github", "origin"]
+            .iter()
+            .position(|n| remote.eq_ignore_ascii_case(n));
+        if let Some(rank) = rank {
+            ranked.push((rank, remote.to_owned(), repo));
+        }
+    }
+    ranked.sort();
+    Ok(ranked.into_iter().next().map(|(_, r, repo)| (r, repo)))
+}
+
 /// `(host, path)` of a remote URL: `https://github.com/o/r.git`, `git@gitlab.com:g/s/p.git`,
 /// `ssh://git@host:2222/g/p`. GitLab nests projects in groups, so the path has two or more
 /// segments. GitLab.com's SSH-over-443 host (`altssh.gitlab.com`) names every project on
@@ -1254,6 +1311,8 @@ pub fn pr_base(cwd: &Path, branch: &str, provider_default: Option<&str>) -> Resu
         && let Some(m) = config(cwd, &format!("branch.{branch}.merge"))?
         && let Some(b) = m.strip_prefix("refs/heads/")
         && b != branch
+        // Its own branch there, not one it was cut from.
+        && branch != format!("{remote}/{b}")
         && ref_exists(
             cwd,
             &match remote.as_str() {
@@ -1682,6 +1741,13 @@ pub fn checkout_branch_at(cwd: &Path, branch: &str, sha: &str) -> Result<()> {
     }
     run(cwd, &["switch", "--quiet", "-c", branch, sha])?;
     Ok(())
+}
+
+/// Moves a checkout's branch forward to `sha`, or leaves it where it is when it has changes or
+/// commits of its own.
+pub fn follow(cwd: &Path, sha: &str) -> Result<bool> {
+    Ok(!has_tracked_changes(cwd)?
+        && run_ok(cwd, &["merge", "--ff-only", "--quiet", sha])?.is_some())
 }
 
 #[cfg(test)]

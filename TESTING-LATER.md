@@ -887,3 +887,8 @@ Seen working, from the command line and in headless pictures of the pull request
 Still open from those sections: a pull request from a fork, another person's reviews and approvals, GitHub's own stacks, auto-merge where the repository allows it, merge queues, rate limits, and everything that needs a mouse or a real window.
 - A thread's linked pull request keeps the state "open" after a merge when nothing watches it (`ochre pr list`); the page itself reads it fresh.
 - `ochre pr create` on a branch without commits of its own says only "head: invalid".
+
+## Pull requests from a fork (branch `fix/git-gaps`)
+- GitHub, a clone of a fork with the original as the remote `upstream`: commit, push and open a pull request. Expect the branch on the fork and the request in the original, from `<you>:<branch>`, and the thread's pull request badge. After `gh repo set-default <fork>` a new one opens inside the fork.
+- GitLab, the same with a forked project. Expect the merge request in the original project.
+- Push in a repository whose remote branch was deleted after a merge: it is published again.

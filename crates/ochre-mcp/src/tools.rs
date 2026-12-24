@@ -3704,6 +3704,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         .filter_map(|v| v.as_str().map(str::to_owned))
                         .collect()
                 }),
+                expected_branch: None,
             };
             let thread = args["thread_id"].as_str().map(ThreadId::from);
             let result = ochre

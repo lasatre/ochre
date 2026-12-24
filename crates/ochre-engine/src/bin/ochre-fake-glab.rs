@@ -453,13 +453,23 @@ fn repository(call: &Call, mut state: Value, proj: &str, sub: &str) -> Value {
 
 fn merge_requests(call: &Call, mut state: Value, proj: &str, me: &str) -> Value {
     if call.method == "POST" {
+        let source = project_of(&state, proj).map(|p| p["id"].clone());
+        let into = call.b("target_project_id").and_then(Value::as_u64);
+        let into = state["projects"]
+            .as_object()
+            .and_then(|all| {
+                all.iter()
+                    .find(|(_, p)| into.is_some() && p["id"].as_u64() == into)
+            })
+            .map(|(path, _)| path.clone());
+        let proj = into.as_deref().unwrap_or(proj);
         let iid = state["merge_requests"]
             .as_array()
             .map_or(0, |m| m.iter().filter(|m| m["project"] == proj).count())
             as u64
             + 1;
         let mr = json!({
-            "project": proj, "iid": iid,
+            "project": proj, "iid": iid, "source_project_id": source,
             "title": call.b("title"), "description": call.b("description"),
             "source_branch": call.b("source_branch"), "target_branch": call.b("target_branch"),
             "state": "opened", "sha": "feed0001",

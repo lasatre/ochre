@@ -798,7 +798,13 @@ impl AppState {
     }
 
     /// An action, after T3's default-branch confirmation where it asks for one.
-    pub(crate) fn request_git_action(&mut self, action: StackedAction, request: StackedRequest) {
+    pub(crate) fn request_git_action(
+        &mut self,
+        action: StackedAction,
+        mut request: StackedRequest,
+    ) {
+        // Before the question, which can stay open while the checkout moves.
+        request.expected_branch = self.shown_branch();
         let is_default = self
             .git
             .status
@@ -809,6 +815,10 @@ impl AppState {
             return;
         }
         self.start_git_action(action, request);
+    }
+
+    fn shown_branch(&self) -> Option<String> {
+        self.git.status.as_ref()?.local.ref_name.clone()
     }
 
     fn start_git_action(&mut self, action: StackedAction, request: StackedRequest) {
@@ -892,6 +902,15 @@ impl AppState {
         message: Option<String>,
     ) {
         self.git.running = None;
+        // The next action names the branch shown, and reading the status again takes a moment.
+        let created = match &result {
+            Ok(r) => r.created_branch.clone(),
+            Err(e) => e.created_branch.clone(),
+        };
+        if let (Some(branch), Some(status)) = (created, &mut self.git.status) {
+            status.local.ref_name = Some(branch);
+            status.local.is_default_ref = false;
+        }
         match result {
             Ok(r) => {
                 // T3 shows the result in place of the quick action, a new PR as "Created PR".
@@ -1028,6 +1047,7 @@ impl AppState {
                 commit_message: (!message.is_empty()).then_some(message),
                 feature_branch,
                 files: selected,
+                expected_branch: self.shown_branch(),
             },
         );
     }

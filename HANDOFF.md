@@ -1961,7 +1961,7 @@ Done:
 - `project_update`: `workspace_root`, `default_model_selection` (provider and model; a project's options are not kept),
   `auto_pull`, `default_thread_env_mode`; the last three are project overrides (`ProjectOverrides`). New settings:
   `default_thread_env_mode` (the new-thread draft starts in a worktree when it says so) and `auto_pull` (after a remote status read a
-  branch that is only behind, with a clean tree, is fast-forwarded: `auto_pull.rs`). `project_list` pages; `theme_set` and the
+  default branch that is only behind, with a clean tree, is fast-forwarded: `auto_pull.rs`). `project_list` pages; `theme_set` and the
   preferences tool need a full-access thread.
 - Texts: thread/orchestration instructions follow T3's (worktree base guidance, "mention a thread by its link", Workflow only when
   asked, the Monitor/ScheduleWakeup polling ban, native subagent text with Codex, the browser section when the thread has the browser
@@ -2767,3 +2767,17 @@ Ochre only: T3 asks about its quit shortcut and nothing else. Closing the main w
 **Shutdown, sign-out, installers.** rune answers `WM_QUERYENDSESSION` and `WM_ENDSESSION` in a hidden window of its own (`rune/src/quit/win32.rs`), also for the Restart Manager (`ENDSESSION_CLOSEAPP`, what the MSI uses): it always agrees and quits without `on_close_request`. The hook also lets every close through once `rune::quitting()` holds. No `ochre` command closes a window. A plain `WM_CLOSE` from another program (`taskkill` without `/F`) looks the same as the taskbar's Close and is asked about.
 
 **Popped-out pages** close as before. **Browser client**: nothing to do, since closing a tab stops nothing; the leave warning would be untrue.
+
+## Git compared with T3, operation by operation (branch `fix/git-gaps`)
+What the comparison with T3's Git layer found is fixed, each with a test. What changes for a reader of the code:
+- **Where a pull request is opened** (`ForgeEnv::target`): on GitHub and GitLab in the repository `gh` and `glab` would choose, which is the remote marked by `gh repo set-default` (GitHub), else `upstream`, `github`, `origin`. A branch pushed to a fork is named with its owner (`source_control::Head`). `ForgeEnv::push_target` is where the branch itself goes. The pull request page and lookups follow the same choice.
+- **`StackedRequest::expected_branch`** is the branch the window showed; an action on another one is refused.
+- **A base that no longer exists** is skipped (`vcs::pr_base`), so a stacked branch whose parent was merged and deleted targets the default branch.
+- Submodules have checkpoints of their own under the same ref.
+
+Left as they are:
+- Forgejo, Azure DevOps, Bitbucket and the other hosts still open a request in the repository the branch is pushed to, also from a fork. `glab`'s own choice of a default project is not read.
+- A pull request's worktree that is opened again moves forward only. After a force push it stays where it was, where T3 resets a checkout that has no commits of its own.
+- A pull request from a fork is checked out without following the fork's branch (T3 sets it as the upstream), so a push makes a new branch in this repository, as in T3.
+- A launch whose recorded base is gone fails and names it; T3 falls back to the default branch.
+- A pull stopped by a lock on an unrelated branch's ref is not tried again for its own branch alone (T3 #22107).
