@@ -209,7 +209,8 @@ async function main() {
     const shellLog = () => {
         const logs = join(home, 'logs', 'terminals');
         if (!existsSync(logs)) return '';
-        const files = readdirSync(logs, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+        const files = readdirSync(logs, { recursive: true, withFileTypes: true })
+            .filter((entry) => entry.isFile() && !entry.name.endsWith('.tmp'));
         return files.map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8')).join('\n');
     };
     const onPhone = () => {
