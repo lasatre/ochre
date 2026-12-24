@@ -322,10 +322,12 @@ async function main() {
     const said = async () => (await aria()).replace(/\s+/g, ' ');
     // The picker: the page's own file input, answered by the test instead of a dialog.
     await tap(page.getByRole('button', { name: 'Attach', exact: true }));
-    await until('the attach menu', () => seen('Files…'), 10000);
+    // Exact: a loading "changed files…" row in the chat matches the loose search too.
+    const filesItem = page.getByText('Files…', { exact: true });
+    await until('the attach menu', async () => (await filesItem.count()) > 0, 10000);
     const [chooser] = await Promise.all([
         page.waitForEvent('filechooser', { timeout: 20000 }),
-        tap(text('Files…')),
+        tap(filesItem),
     ]);
     await chooser.setFiles([
         { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('picked by hand') },
