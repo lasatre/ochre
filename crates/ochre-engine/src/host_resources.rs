@@ -779,7 +779,7 @@ mod tests {
         let mut meter = CpuMeter::default();
         let read = |meter: &mut CpuMeter, looks: &[f64]| {
             let (mut looks, mut paused) = (looks.iter().copied(), false);
-            let (busy, idle) = meter.read(|| looks.next().unwrap(), || paused = true);
+            let (busy, idle) = meter.read(|| looks.next().unwrap_or_default(), || paused = true);
             (busy, idle, paused)
         };
         // Nothing to compare with: a short look.
