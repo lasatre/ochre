@@ -663,6 +663,7 @@ impl Ochre {
                 Some(reason)
             } else {
                 git::local_changes_reason_beside(&checkout.worktree_path, keep_when, &nested)
+                    .or_else(|| git::unreachable_commits_reason(&checkout.worktree_path))
             };
             crate::task_folders::Verdict {
                 keep,

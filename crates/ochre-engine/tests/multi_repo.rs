@@ -765,3 +765,25 @@ async fn a_failed_launch_keeps_a_project_branch_that_differs_only_in_case() {
         "{branches} after {launched:?}"
     );
 }
+
+/// Commits made on a detached HEAD are on no branch, and go with their worktree.
+#[tokio::test]
+async fn commits_on_no_branch_keep_their_repository_in_the_folder() {
+    let e = env().await;
+    let swept = worktree_thread(&e, NewWorktree::default()).await;
+    let web = Path::new(&worktree(&e, &swept).path).join("web");
+    git(&web, &["checkout", "-q", "--detach"]);
+    std::fs::write(web.join("work.txt"), "work").unwrap();
+    git(&web, &["add", "."]);
+    git(&web, &["commit", "-qm", "work"]);
+    let mut settings = e.ochre.settings();
+    settings.worktree_cleanup.settled_after_days = Some(0);
+    e.ochre.update_settings(settings).unwrap();
+    let shelf = ochre_core::Shelf {
+        settled_at: Some(1),
+        ..Default::default()
+    };
+    e.ochre.set_shelf(&swept, shelf).await.unwrap();
+    let report = e.ochre.run_cleanup().await;
+    assert!(web.join("work.txt").exists(), "{:?}", report.entries);
+}
