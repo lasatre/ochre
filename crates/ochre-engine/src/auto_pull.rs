@@ -1,6 +1,7 @@
 //! T3's project `autoPull` (`VcsStatusBroadcaster`, `VcsAutoPullPolicy`): after a remote status
 //! read finds a branch that is only behind its upstream, with nothing uncommitted, the branch is
-//! fast-forwarded. Off unless a project asks for it, because it moves the checkout.
+//! fast-forwarded. Off unless a project asks for it, because it moves the checkout; and only the
+//! default branch, because any other is what someone, or an agent, is working on.
 
 use std::path::Path;
 
@@ -36,7 +37,7 @@ impl Ochre {
             && status.ahead == 0
             && status.behind > 0
             && !status.local.has_working_tree_changes
-            && status.local.ref_name.is_some()
+            && status.local.is_default_ref
             && self.auto_pull_enabled(cwd);
         if !due {
             return status;
@@ -51,6 +52,7 @@ impl Ochre {
                 let local = crate::source_control::status(&env, &path, false);
                 local.is_repo
                     && local.local.ref_name == expected
+                    && local.local.is_default_ref
                     && local.has_upstream
                     && local.ahead == 0
                     && local.behind > 0
