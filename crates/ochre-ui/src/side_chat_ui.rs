@@ -1130,6 +1130,7 @@ pub(crate) mod tests {
             provider_resume_at: None,
             provider_fork: false,
             parked_sessions: Vec::new(),
+            set_aside: None,
             context_boundary: None,
             recover_context: false,
             pending_context: None,

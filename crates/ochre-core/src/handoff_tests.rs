@@ -656,7 +656,6 @@ fn clear_keeps_earlier_turns_out_of_every_handoff() {
         Command::ResetProviderSession {
             thread_id: thread_id(),
             clear: true,
-            scheduled: false,
         },
     );
     let t = thread(&s);
@@ -684,7 +683,6 @@ fn a_lost_session_without_clear_recovers_the_thread() {
         Command::ResetProviderSession {
             thread_id: thread_id(),
             clear: false,
-            scheduled: false,
         },
     );
     assert_eq!(thread(&s).context_boundary, None);
@@ -958,7 +956,6 @@ fn a_fresh_session_cannot_start_while_a_fork_waits_to_branch() {
         Command::ResetProviderSession {
             thread_id: f.clone(),
             clear: true,
-            scheduled: false,
         },
     );
     assert_eq!(
@@ -986,19 +983,23 @@ fn a_scheduled_fresh_session_keeps_a_side_chats_context_and_a_clear_retires_it()
     s.threads.get_mut(&side).unwrap().pending_context = None;
     run(
         &mut s,
-        Command::ResetProviderSession {
+        Command::QueueFreshRun {
             thread_id: side.clone(),
-            clear: true,
-            scheduled: true,
+            turn_id: tid(50),
+            item_id: iid(5000),
+            marker_id: iid(5001),
+            text: "check".into(),
+            scheduled_task_id: "task".into(),
         },
     );
+    start(&mut s, 50);
+    finish(&mut s, 50);
     assert!(s.threads[&side].side_chat.as_ref().unwrap().context_pending);
     run(
         &mut s,
         Command::ResetProviderSession {
             thread_id: side.clone(),
             clear: true,
-            scheduled: false,
         },
     );
     assert!(!s.threads[&side].side_chat.as_ref().unwrap().context_pending);
@@ -1186,4 +1187,41 @@ fn an_interrupt_is_recorded_for_the_handoff_with_t3s_reasons() {
         ("run_interrupt_result", "interrupted")
     );
     assert_eq!(m.text, "Stopped by user");
+}
+
+#[test]
+fn a_handoff_keeps_the_start_of_a_long_command_and_the_end_of_its_output() {
+    let mut s = setup();
+    exchange(&mut s, 1, "Fix the parser", "Fixed it.", "claude-1");
+    run(
+        &mut s,
+        Command::RecordItem {
+            item: Item {
+                id: iid(150),
+                thread_id: thread_id(),
+                turn_id: tid(1),
+                kind: ItemKind::ToolCall {
+                    call_id: "c".into(),
+                    name: "Bash".into(),
+                    // The character at the cut takes two UTF-16 units and does not fit whole.
+                    input: serde_json::json!({ "command": format!("cat <<E{}\u{1f980}{}", "x".repeat(1_992), "y".repeat(90_000)) }),
+                    output: Some(format!(
+                        "{}\u{1f980}{} passed",
+                        "z".repeat(90_000),
+                        "w".repeat(1_992)
+                    )),
+                    is_error: false,
+                },
+                created_at: 1,
+            },
+        },
+    );
+    send_to(&mut s, 2, "Now add tests", Some(opencode()));
+    let text = delivered_text(&s, 2, "Now add tests");
+    assert!(text.contains("Fix the parser") && text.contains("Fixed it."));
+    let start = format!("Command: cat <<E{}\\n[truncated]", "x".repeat(1_992));
+    let end = format!("[truncated]\\n{} passed", "w".repeat(1_992));
+    let plain = text.replace('\n', "\\n");
+    assert!(plain.contains(&start), "{}", text.len());
+    assert!(plain.contains(&end), "{}", text.len());
 }

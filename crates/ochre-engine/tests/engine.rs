@@ -6095,6 +6095,18 @@ async fn a_scheduled_check_that_says_nothing_settles_its_thread_and_a_reply_does
         .read(|s| ochre_engine::thread_notify::see(s, &quiet_thread, 0));
     assert!(notice.is_some_and(|n| n.options.quiet));
 
+    // A command it left running may still have something to report.
+    let working = e.ochre.upsert_scheduled_task(make("quiet-task")).unwrap();
+    let thread = e
+        .ochre
+        .run_scheduled_task_now(&working.id)
+        .await
+        .unwrap()
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!settled(&thread), "its background work keeps the thread");
+
     let talkative = e
         .ochre
         .upsert_scheduled_task(make("say something"))
@@ -6110,13 +6122,16 @@ async fn a_scheduled_check_that_says_nothing_settles_its_thread_and_a_reply_does
     assert!(!settled(&thread), "a reply keeps the thread where it is");
 }
 
-#[tokio::test]
-async fn a_new_provider_release_is_installed_a_day_later_when_no_agent_works() {
+/// A release channel that says 99.0.0 is the latest, and how often it was asked.
+fn latest_release() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     use std::io::{Read, Write};
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/latest", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let mut stream = stream;
             let mut buf = [0u8; 1024];
             let _ = stream.read(&mut buf);
@@ -6128,6 +6143,50 @@ async fn a_new_provider_release_is_installed_a_day_later_when_no_agent_works() {
             );
         }
     });
+    (url, asked)
+}
+
+#[tokio::test]
+async fn a_provider_that_is_turned_off_is_neither_checked_nor_updated() {
+    const DAY: u64 = 86_400_000;
+    let (url, asked) = latest_release();
+    let e = env().await;
+    let version_file = e._dirs.0.path().join("claude-version.txt");
+    let mut settings = e.ochre.settings();
+    settings.auto_update_providers = true;
+    let mut claude = settings.provider(ProviderKind::ClaudeCode);
+    claude.enabled = false;
+    claude.env.extend([
+        ("OCHRE_CLAUDE_INSTALL".to_owned(), "native".to_owned()),
+        ("OCHRE_CLAUDE_LATEST_URL".to_owned(), url),
+        (
+            "OCHRE_FAKE_CLAUDE_VERSION_FILE".to_owned(),
+            version_file.display().to_string(),
+        ),
+    ]);
+    settings
+        .providers
+        .insert(ProviderKind::ClaudeCode, claude.clone());
+    e.ochre.update_settings(settings.clone()).unwrap();
+    let check = |e: &Env| {
+        let ochre = e.ochre.clone();
+        async move { ochre.provider_update(ProviderKind::ClaudeCode, true).await }
+    };
+    assert_eq!(check(&e).await, Ok(None));
+    e.ochre.provider_auto_update_sweep(0).await;
+    e.ochre.provider_auto_update_sweep(DAY).await;
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(!version_file.exists(), "not updated");
+    // Turned on again, it is.
+    claude.enabled = true;
+    settings.providers.insert(ProviderKind::ClaudeCode, claude);
+    e.ochre.update_settings(settings).unwrap();
+    assert!(check(&e).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_new_provider_release_is_installed_a_day_later_when_no_agent_works() {
+    let (url, _) = latest_release();
     let e = env().await;
     let version_file = e._dirs.0.path().join("claude-version.txt");
     let mut settings = e.ochre.settings();
@@ -6175,7 +6234,18 @@ async fn a_new_provider_release_is_installed_a_day_later_when_no_agent_works() {
         Some("2.9.0 (Claude Code, fake)")
     );
     e.ochre.interrupt(&thread).await.unwrap();
-    e.ochre.provider_auto_update_sweep(start + DAY).await;
+    // Ochre was closed and opened again since it saw the release.
+    let again = Ochre::open(Config {
+        home: e._dirs.0.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        glab_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    again.provider_auto_update_sweep(start + DAY).await;
     assert_eq!(
         version().await.as_deref(),
         Some("99.0.0 (Claude Code, fake)")

@@ -1,7 +1,7 @@
 //! Messages that enter a thread's queue in other ways than a person sending one: a steer its
 //! agent never read, a scheduled task's run of its own, an automatic compaction.
 
-use crate::decide::decide;
+use crate::decide::{SentAs, decide, send_message};
 use crate::model::*;
 use crate::state::State;
 use crate::{Command, CommandError, Decision, Event};
@@ -97,7 +97,7 @@ pub(crate) fn requeue_steer(
     Ok(d)
 }
 
-/// A scheduled task's run in a session of its own, behind the turn that runs now. It does not
+/// A scheduled task's run in a session of its own, behind the turn that runs now, if any. It does not
 /// join the hold another message is under while a run of the same schedule works: that one's
 /// failure would otherwise skip every later one.
 #[allow(clippy::too_many_arguments)]
@@ -111,13 +111,10 @@ pub(crate) fn queue_fresh_run(
     scheduled_task_id: &str,
     now: Millis,
 ) -> Result<Decision, CommandError> {
-    let Some(running) = state.open_turn(thread_id) else {
-        return Err(CommandError::Conflict(
-            "no turn is running to queue behind".into(),
-        ));
-    };
-    let same_task = running.scheduled_task_id.as_deref() == Some(scheduled_task_id);
-    let mut d = decide(
+    let same_task = state
+        .open_turn(thread_id)
+        .is_some_and(|t| t.scheduled_task_id.as_deref() == Some(scheduled_task_id));
+    let mut d = send_message(
         state,
         &Command::SendMessage {
             thread_id: thread_id.clone(),
@@ -130,6 +127,7 @@ pub(crate) fn queue_fresh_run(
             output_schema: None,
         },
         now,
+        SentAs::FreshRun { marker: marker_id },
     )?;
     if same_task {
         for e in &mut d.events {
@@ -138,15 +136,6 @@ pub(crate) fn queue_fresh_run(
             }
         }
     }
-    d.events.push(Event::ItemUpserted {
-        item: Item {
-            id: marker_id.clone(),
-            thread_id: thread_id.clone(),
-            turn_id: turn_id.clone(),
-            kind: ItemKind::NewSession,
-            created_at: now,
-        },
-    });
     Ok(d)
 }
 
@@ -175,6 +164,8 @@ pub fn idle_compaction_due(
         .is_none_or(|s| s.provider == t.provider && s.model == t.model);
     !t.archived
         && t.is_listed()
+        // The next message leaves a scheduled run's own session.
+        && t.conversation_aside().is_none()
         && t.shelf.settled_at.is_none()
         && !t.shelf.sleeping(now)
         && t.context.as_ref().is_some_and(|c| {

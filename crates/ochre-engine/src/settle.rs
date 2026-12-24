@@ -11,6 +11,10 @@ use crate::github::PrState;
 
 const DAY_MS: Millis = 86_400_000;
 const SWEEP_EVERY: Duration = Duration::from_secs(300);
+/// How long background work that has not reported holds settlement after the thread's last
+/// activity (the idle interval T3 gives a process it keeps for such work). A command that waits
+/// for input never ends, so nothing renews it.
+const BACKGROUND_HOLD_MS: Millis = 30 * 60_000;
 
 impl Ochre {
     /// Starts the settlement sweep: every five minutes, and on demand after settings change.
@@ -110,12 +114,35 @@ impl Ochre {
                         .shelf
                         .sleeping(now)
                         .then(|| thread.shelf.snooze.as_ref().and_then(|z| z.at).unwrap_or(0)),
+                    background: self.works_in_background(&thread.id),
                     now,
                 },
             );
             if settle && self.unchanged_since(&thread.id, thread.updated_at) {
                 let _ = self.shelve(&thread.id, ShelfAction::Settle).await;
             }
+        }
+    }
+
+    /// Whether the thread's agent process has work that goes on without a turn.
+    pub(crate) fn works_in_background(&self, id: &ThreadId) -> bool {
+        self.inner
+            .background_work
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
+    }
+
+    pub(crate) fn note_background_work(&self, id: ThreadId, going: bool) {
+        let mut all = self
+            .inner
+            .background_work
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if going {
+            all.insert(id);
+        } else {
+            all.remove(&id);
         }
     }
 
@@ -141,6 +168,8 @@ struct Timing {
     anchor: Millis,
     /// Set while the thread is snoozed: when the snooze began.
     snoozed_at: Option<Millis>,
+    /// The agent left something running that may still report.
+    background: bool,
     now: Millis,
 }
 
@@ -152,6 +181,9 @@ fn settles(
     pr: Option<(PrState, Option<Millis>)>,
     t: Timing,
 ) -> bool {
+    if t.background && t.now < t.activity + BACKGROUND_HOLD_MS {
+        return false;
+    }
     let sleeping = t.snoozed_at.is_some();
     let inactive_now = !sleeping && inactive(settings, t.anchor, t.now);
     let pr_anchor = t.activity.max(t.snoozed_at.unwrap_or(0));
@@ -178,6 +210,7 @@ mod tests {
             activity: 1_000,
             anchor: 1_000,
             snoozed_at,
+            background: false,
             now: 100 * DAY_MS,
         }
     }
@@ -214,5 +247,24 @@ mod tests {
             !settles(&s, None, timing(Some(3_000))),
             "inactivity waits for the snooze to end"
         );
+    }
+
+    #[test]
+    fn background_work_holds_settlement_for_one_idle_interval() {
+        let s = Settings::default();
+        let at = |now, background| {
+            let t = Timing {
+                activity: 1_000,
+                anchor: 1_000,
+                snoozed_at: None,
+                background,
+                now,
+            };
+            settles(&s, Some((PrState::Merged, Some(2_000))), t)
+        };
+        assert!(at(3_000, false));
+        assert!(!at(3_000, true), "a command may still report");
+        // One that waits for input never ends: the thread does not wait with it.
+        assert!(at(1_000 + BACKGROUND_HOLD_MS, true));
     }
 }

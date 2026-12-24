@@ -14,10 +14,6 @@ pub enum Command {
         thread_id: ThreadId,
         #[serde(default = "clear_default")]
         clear: bool,
-        /// A scheduled run's fresh session is a side conversation: a side chat keeps the
-        /// parent's context for its next turn.
-        #[serde(default)]
-        scheduled: bool,
     },
     /// T3's native fork failed to start (the source's session is gone): the turn starts a
     /// fresh session handed the source's history ("Fork context"), with a notice.
@@ -100,7 +96,8 @@ pub enum Command {
     CancelSteer {
         item_id: ItemId,
     },
-    /// Queues a scheduled task's run that starts a fresh session, behind the running turn.
+    /// Sends a scheduled task's run that starts a session of its own, behind the running turn if
+    /// there is one. The thread's conversation is set aside for the next message.
     QueueFreshRun {
         thread_id: ThreadId,
         turn_id: TurnId,

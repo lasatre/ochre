@@ -9,6 +9,7 @@ pub mod marker;
 pub mod merge;
 mod model;
 pub mod queue;
+mod scheduled_session;
 pub mod side_chat;
 mod state;
 mod thread_group;
@@ -27,6 +28,8 @@ pub use thread_group::{GROUP_NAME_MAX, ThreadGroup, group_name};
 mod group_workspace_tests;
 #[cfg(test)]
 mod handoff_tests;
+#[cfg(test)]
+mod scheduled_session_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

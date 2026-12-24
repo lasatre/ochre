@@ -108,7 +108,8 @@ export async function phone({ playwright, executablePath, args, profile, out, or
         await shot('04-swipe');
         r = await row();
         await tapAt(60, y);
-        check('phone: a tap closes them again', (await button('Snooze', false).count()) === 0 && (await atHome()));
+        await until('the swipe\'s buttons to close', async () => (await button('Snooze', false).count()) === 0, 5000);
+        check('phone: a tap closes them again', await atHome());
         await drag([370, y], [60, y], 20);
         await until('the undo notice', () => button('Undo').count(), 5000);
         check('phone: a full swipe settles the thread and offers Undo', true);

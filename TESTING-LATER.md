@@ -846,3 +846,11 @@ Also worth a look: change to Plan and back while a background command runs (`run
 - With a Russian or Greek keyboard layout in a real window: J and K move on the Workflows page, and B, T, D, F, A, S open surfaces from the empty panel.
 - A real GitHub, GitLab or Forgejo pull request with `:rocket:` in its text shows the emoji; ticking a checkbox in such a description still ticks the right box.
 
+## Turns, waits and updates (branch `t3delta3/v2`)
+- **Scheduled runs beside a conversation.** With a real Claude Code (then Codex): tell a thread "remember 7319", bind a task to it that starts a new session for each run, and run it twice. Ask "what was the number?": it knows, and knows nothing of the runs' work. Again with Ochre closed in between, with the question queued while a run works, and after switching to the other provider. `/clear`, one more run, then ask: it no longer knows.
+- A thread from before this change whose last turn is such a run: the next message shows "Recovered context" and the agent knows the earlier conversation.
+- Revert and fork that thread at a turn before and after a run: the agent's memory matches what the timeline still shows.
+- **Waiting on a queued message**: let one agent `thread_send` with `mode=queue` to a busy thread and `thread_wait` on the run; press "Send now" on the message. The wait returns the running turn's answer.
+- **Auto-settle**: merge a thread's pull request while a real agent's background command runs: the thread stays, and settles within five minutes of the command's report, or half an hour after the last activity.
+- **Provider updates**: turn automatic updates on with an old Claude Code, close Ochre each evening: it is updated on the second day. With Codex turned off, Settings > Providers offers no update for it.
+- Machine load in the thread details during a build: it follows Task Manager's average, without dropping to near zero between compiler starts.

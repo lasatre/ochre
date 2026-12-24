@@ -11,7 +11,7 @@
 //! - `stream:<chunks>[:<ms>]`: streams a reply of that many text deltas (a word each, `ms` apart,
 //!   2 by default) and ends the turn, for watching a long reply arrive.
 //! - `bulk:<n>`: shows `n` tool calls with 200 bytes of output each in one turn, a long thread in one send.
-//! - `quiet`: ends the turn with no reply at all.
+//! - `quiet`: ends the turn with no reply at all; `quiet-task` leaves a background task running.
 //! - `fail`: ends the turn with an error result.
 //! - `OCHRE_FAKE_CLAUDE_FAIL_FORK=1`: `--fork-session` exits at once, the way a missing session does.
 //! - `die`: the process exits in the middle of the turn, as a crash does.
@@ -874,7 +874,13 @@ impl Fake {
             }
             self.text(&format!("did {count} calls"));
             self.result(None);
-        } else if prompt.trim() == "quiet" {
+        } else if matches!(prompt.trim(), "quiet" | "quiet-task") {
+            if prompt.trim() == "quiet-task" {
+                emit(
+                    &json!({ "type": "system", "subtype": "task_started", "task_id": "bg1",
+                    "description": "cargo test" }),
+                );
+            }
             // A check that found nothing to say: the turn ends with no reply.
             self.result(None);
         } else if let Some(spec) = prompt.trim().strip_prefix("retry:") {

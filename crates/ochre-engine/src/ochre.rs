@@ -333,8 +333,6 @@ struct Inner {
     prompt_suggestions: Mutex<Vec<(ThreadId, PromptSuggestion)>>,
     /// The latest provider CLI versions found, by the URL they came from.
     latest_versions: Mutex<crate::provider_updates::LatestCache>,
-    /// Per provider, the release automatic updates are waiting out and its attempts.
-    auto_updates: Mutex<HashMap<ProviderKind, crate::provider_updates::SeenRelease>>,
     catalog_probing: std::sync::atomic::AtomicBool,
     /// OpenCode's model display names, once probed.
     /// What each ACP agent's `session/new` offered: its models and session options.
@@ -369,6 +367,8 @@ struct Inner {
     /// Settled threads whose settle action waits for the last open thread in their worktree, by
     /// the worktree's path.
     held_settle_actions: Mutex<HashMap<ThreadId, String>>,
+    /// Threads whose agent process has background work, as its session last said.
+    background_work: Mutex<std::collections::HashSet<ThreadId>>,
     /// Threads without a project: the availability probe's answer.
     scratch: scratch::State,
     /// The `provider.turn` trace span of each open turn, closed when the turn finishes.
@@ -542,7 +542,6 @@ impl Ochre {
                 catalog: Mutex::new(None),
                 prompt_suggestions: Mutex::new(Vec::new()),
                 latest_versions: Mutex::new(Default::default()),
-                auto_updates: Mutex::new(HashMap::new()),
                 catalog_probing: std::sync::atomic::AtomicBool::new(false),
                 acp_registry: Mutex::new(crate::acp_registry::Source::from_env()),
                 acp_auth: Default::default(),
@@ -563,6 +562,7 @@ impl Ochre {
                 stop_on_settle: Mutex::new(HashMap::new()),
                 settle_slot: tokio::sync::Mutex::new(()),
                 held_settle_actions: Default::default(),
+                background_work: Default::default(),
                 scratch: Default::default(),
                 turn_spans: Mutex::new(HashMap::new()),
                 stops_asked: Mutex::new(HashMap::new()),
@@ -1296,7 +1296,6 @@ impl Ochre {
         let reset = Command::ResetProviderSession {
             thread_id,
             clear: false,
-            scheduled: false,
         };
         // Held to the end: that message's turn must not start in the session about to be stopped.
         let mut store = self.inner.store.lock().await;
@@ -1544,16 +1543,23 @@ impl Ochre {
                 text,
             } => {
                 let typed = self.typed_by_a_person(&item_id);
-                let sent = sessions.get(&thread_id).is_some_and(|tx| {
-                    tx.send(SessionInput::Steer {
-                        turn_id: turn_id.clone(),
+                let steer = SessionInput::Steer {
+                    turn_id: turn_id.clone(),
+                    item_id: item_id.clone(),
+                    text,
+                    typed,
+                    receipt: provider::SteerReceipt {
+                        out: self.inner.outputs.clone(),
+                        thread_id: thread_id.clone(),
                         item_id: item_id.clone(),
-                        text,
-                        typed,
-                    })
-                    .is_ok()
-                });
-                if !sent {
+                    },
+                };
+                // What comes back unsent still holds the receipt, which goes last.
+                let unsent = match sessions.get(&thread_id) {
+                    Some(tx) => tx.send(steer).err().map(|e| e.0),
+                    None => Some(steer),
+                };
+                if unsent.is_some() {
                     let _ = self.inner.outputs.send((
                         thread_id,
                         SessionOutput::SteersUnread {
@@ -2051,7 +2057,6 @@ impl Ochre {
                     Command::ResetProviderSession {
                         thread_id,
                         clear: false,
-                        scheduled: false,
                     }
                 }
                 SessionOutput::TurnStarted(turn_id) => {
@@ -2184,6 +2189,14 @@ impl Ochre {
                 SessionOutput::Subagent { tool_use_id, event } => {
                     self.on_provider_subagent(&thread_id, &tool_use_id, event)
                         .await;
+                    continue;
+                }
+                SessionOutput::BackgroundWork(going) => {
+                    self.note_background_work(thread_id, going);
+                    continue;
+                }
+                SessionOutput::SteerSettled(item_id) => {
+                    self.steer_settled(&item_id);
                     continue;
                 }
                 SessionOutput::SteersUnread {
@@ -3594,14 +3607,17 @@ impl Ochre {
             .ok_or_else(|| CommandError::NotFound(format!("turn {turn_id}")))?;
         let turn_id = turn_id.clone();
         self.note_queued_steer(&turn_id);
-        self.dispatch(
-            if running && crate::provider::capabilities(provider).steer {
-                Command::SteerQueuedTurn { turn_id }
-            } else {
-                Command::StartQueuedTurn { turn_id }
-            },
-        )
-        .await
+        if !(running && crate::provider::capabilities(provider).steer) {
+            return self.dispatch(Command::StartQueuedTurn { turn_id }).await;
+        }
+        let item = self.note_promoted(&turn_id);
+        let sent = self.dispatch(Command::SteerQueuedTurn { turn_id }).await;
+        if sent.is_err()
+            && let Some(item) = item
+        {
+            self.steer_settled(&item);
+        }
+        sent
     }
 
     pub async fn cancel_queued(&self, turn_id: &TurnId) -> Result<(), OchreError> {
@@ -4642,7 +4658,6 @@ impl Ochre {
         self.dispatch(Command::ResetProviderSession {
             thread_id: thread_id.clone(),
             clear: true,
-            scheduled: false,
         })
         .await?;
         self.inner.mcp_app_context.clear_thread(thread_id.as_str());
@@ -6398,7 +6413,7 @@ impl Ochre {
     }
 
     /// Whether a newer Claude Code is out (T3's provider update checks). `Ok(None)` when the check
-    /// is off, Claude Code is not installed, or it is current. An error is a lookup that failed
+    /// or the provider is off, Claude Code is not installed, or it is current. An error is a lookup that failed
     /// just now (a recent failure is kept a minute and answers `Ok(None)`); `force` looks again.
     pub async fn provider_update(
         &self,
@@ -6406,6 +6421,10 @@ impl Ochre {
         force: bool,
     ) -> Result<Option<crate::provider_updates::Update>, String> {
         use crate::provider_updates as updates;
+        // A check can ask the vendor or run its CLI, which one that is turned off must not do.
+        if !self.settings().provider(kind).enabled {
+            return Ok(None);
+        }
         if kind == ProviderKind::Muse {
             return self.muse_update(force).await;
         }
@@ -6521,26 +6540,23 @@ impl Ochre {
             if update.command.is_empty() {
                 continue;
             }
-            let go = {
-                let mut seen = self
-                    .inner
-                    .auto_updates
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                if seen.get(&kind).is_none_or(|r| r.version != update.latest) {
-                    // Whenever the latest release changes, or comes back, its day starts again.
-                    seen.insert(
-                        kind,
-                        crate::provider_updates::SeenRelease {
-                            version: update.latest.clone(),
-                            install_at: now + crate::provider_updates::DAY_MS,
-                            attempts: 0,
-                        },
-                    );
-                }
-                seen.get(&kind)
-                    .is_some_and(|r| now >= r.install_at && r.attempts < 2)
-            };
+            let home = &self.inner.config.home;
+            let mut seen = crate::provider_updates::load_seen(home);
+            if seen.get(&kind).is_none_or(|r| r.version != update.latest) {
+                // Whenever the latest release changes, or comes back, its day starts again.
+                seen.insert(
+                    kind,
+                    crate::provider_updates::SeenRelease {
+                        version: update.latest.clone(),
+                        install_at: now + crate::provider_updates::DAY_MS,
+                        attempts: 0,
+                    },
+                );
+                crate::provider_updates::save_seen(home, &seen);
+            }
+            let go = seen
+                .get(&kind)
+                .is_some_and(|r| now >= r.install_at && r.attempts < 2);
             if !go {
                 continue;
             }
@@ -6556,15 +6572,10 @@ impl Ochre {
                     tracing::warn!(provider = ?kind, error = %e, "automatic provider update failed")
                 }
             }
-            if let Some(r) = self
-                .inner
-                .auto_updates
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_mut(&kind)
-            {
+            if let Some(r) = seen.get_mut(&kind) {
                 r.attempts += 1;
                 r.install_at = now + crate::provider_updates::DAY_MS;
+                crate::provider_updates::save_seen(home, &seen);
             }
         }
     }

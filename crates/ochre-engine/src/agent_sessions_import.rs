@@ -957,6 +957,7 @@ fn history_of(
                     selection: None,
                     folder_checkpoints: Default::default(),
                     checkpoint_root: None,
+                    own_session: false,
                 });
                 turns.len() - 1
             }
@@ -1005,6 +1006,7 @@ fn history_of(
         provider_resume_at: None,
         provider_fork: false,
         parked_sessions: Vec::new(),
+        set_aside: None,
         context_boundary: None,
         recover_context: false,
         pending_context: None,
@@ -1077,17 +1079,8 @@ impl Ochre {
         let own: HashSet<(ProviderKind, String)> = self.read(|s| {
             s.threads
                 .values()
-                .flat_map(|t| {
-                    let parked = t
-                        .parked_sessions
-                        .iter()
-                        .filter_map(|p| Some((p.provider, p.session_id.clone()?)));
-                    t.provider_session_id
-                        .clone()
-                        .map(|id| (t.provider, id))
-                        .into_iter()
-                        .chain(parked)
-                })
+                .flat_map(|t| t.native_sessions())
+                .map(|(provider, _, id)| (provider, id.to_owned()))
                 .collect()
         });
         let root = project.root.clone();

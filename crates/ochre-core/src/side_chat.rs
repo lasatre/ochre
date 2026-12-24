@@ -129,6 +129,10 @@ pub fn delivers_context(message: &str) -> bool {
 /// The context block a side chat that has not had it yet puts ahead of `message`.
 pub fn prompt_context(state: &State, thread: &Thread, message: &str) -> Option<String> {
     let side = thread.side_chat.as_ref()?;
+    // A scheduled run in a session of its own leaves it for the conversation.
+    if thread.conversation_aside().is_some() {
+        return None;
+    }
     if !side.context_pending || !delivers_context(message) {
         return None;
     }

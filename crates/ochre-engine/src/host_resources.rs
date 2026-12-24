@@ -27,7 +27,7 @@ const EPISODE_GAP_MS: u64 = 30_000;
 const MAX_UNREAD_SAMPLES: u32 = 6;
 /// T3's `CPU_SAMPLE_MAX_AGE_MS`.
 const CPU_SAMPLE_MAX_AGE: Duration = Duration::from_secs(30);
-/// The pause between the two CPU readings of one snapshot (T3 sleeps 200 ms).
+/// The pause between two looks at the CPU when there is no recent reading (T3 sleeps 200 ms).
 const CPU_WINDOW: Duration = Duration::from_millis(200);
 /// A level is left only well below where it was entered, so it does not flicker.
 const EXIT_RATIO: f64 = 0.4;
@@ -357,9 +357,33 @@ fn debug_pressure(mut s: PressureSample) -> PressureSample {
 struct Sampler {
     system: System,
     disks: Disks,
-    /// When the CPU counters were last read: the base of the next sample's idle share.
-    last_cpu: Option<Instant>,
+    cpu: CpuMeter,
     tracker: Tracker,
+}
+
+/// How busy the CPUs were, from counters that say so since they were last looked at.
+#[derive(Default)]
+struct CpuMeter {
+    last: Option<Instant>,
+}
+
+impl CpuMeter {
+    /// The busy share and, when the previous reading is recent, the idle share since it. A look
+    /// of 200 ms misses the bursts in between, so only a reading with nothing to compare takes one.
+    fn read(&mut self, mut look: impl FnMut() -> f64, pause: impl FnOnce()) -> (f64, Option<f64>) {
+        let since_last = look();
+        let recent = self
+            .last
+            .is_some_and(|at| (CPU_WINDOW..=CPU_SAMPLE_MAX_AGE).contains(&at.elapsed()));
+        let busy = if recent {
+            since_last
+        } else {
+            pause();
+            look()
+        };
+        self.last = Some(Instant::now());
+        (busy, recent.then_some(1.0 - busy))
+    }
 }
 
 impl Sampler {
@@ -367,25 +391,21 @@ impl Sampler {
         Self {
             system: System::new(),
             disks: Disks::new(),
-            last_cpu: None,
+            cpu: CpuMeter::default(),
             tracker: Tracker::default(),
         }
     }
 
-    /// One reading of everything: the idle share since the previous sample, then a 200 ms window
-    /// for the snapshot's use (T3's `sample` does the same).
+    /// One reading of everything.
     fn read(&mut self, dirs: &[PathBuf]) -> Reading {
-        self.system.refresh_cpu_usage();
-        let idle = self
-            .last_cpu
-            .filter(|at| at.elapsed() <= CPU_SAMPLE_MAX_AGE)
-            .map(|_| 1.0 - f64::from(self.system.global_cpu_usage()).clamp(0.0, 100.0) / 100.0);
-        std::thread::sleep(CPU_WINDOW);
-        self.system.refresh_cpu_usage();
-        self.last_cpu = Some(Instant::now());
+        let system = &mut self.system;
+        let look = || {
+            system.refresh_cpu_usage();
+            f64::from(system.global_cpu_usage()).clamp(0.0, 100.0) / 100.0
+        };
+        let (busy, idle) = self.cpu.read(look, || std::thread::sleep(CPU_WINDOW));
         let cpu_count = self.system.cpus().len();
-        let utilization = (cpu_count > 0)
-            .then(|| f64::from(self.system.global_cpu_usage()).clamp(0.0, 100.0) / 100.0);
+        let utilization = (cpu_count > 0).then_some(busy);
         self.system.refresh_memory();
         let total = self.system.total_memory();
         let available = self.system.available_memory().min(total);
@@ -752,6 +772,27 @@ mod tests {
             next_levels(elevated, &load(1.0, Some(0.3))).cpu,
             Level::None
         );
+    }
+
+    #[test]
+    fn machine_load_counts_the_work_done_since_the_last_reading() {
+        let mut meter = CpuMeter::default();
+        let read = |meter: &mut CpuMeter, looks: &[f64]| {
+            let (mut looks, mut paused) = (looks.iter().copied(), false);
+            let (busy, idle) = meter.read(|| looks.next().unwrap_or_default(), || paused = true);
+            (busy, idle, paused)
+        };
+        // Nothing to compare with: a short look.
+        assert_eq!(read(&mut meter, &[0.0, 0.25]), (0.25, None, true));
+        // A burst that was over before this reading began.
+        meter.last = Instant::now().checked_sub(Duration::from_secs(5));
+        assert_eq!(read(&mut meter, &[0.75, 0.0]), (0.75, Some(0.25), false));
+        // Nobody looked for a while: how busy it is now.
+        meter.last = Instant::now().checked_sub(CPU_SAMPLE_MAX_AGE * 2);
+        assert_eq!(read(&mut meter, &[0.75, 0.5]), (0.5, None, true));
+        // Right after a reading the counters hardly moved.
+        meter.last = Some(Instant::now());
+        assert_eq!(read(&mut meter, &[0.0, 0.5]).0, 0.5);
     }
 
     #[test]

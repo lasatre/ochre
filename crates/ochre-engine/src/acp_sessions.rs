@@ -60,6 +60,12 @@ fn invalid(m: impl Into<String>) -> OchreError {
     CommandError::Invalid(m.into()).into()
 }
 
+/// The thread goes on in the agent's session, or can go back to it.
+fn holds(t: &ochre_core::Thread, instance: &str, session: &str) -> bool {
+    t.native_sessions()
+        .any(|(_, on, id)| on == Some(instance) && id == session)
+}
+
 /// The thread id an imported session gets: the same one every time (T3's `importedThreadId`).
 fn imported_thread_id(instance: &str, session: &str) -> ThreadId {
     let h = crate::acp_registry::sha256_hex(format!("acp\0{instance}\0{session}").as_bytes());
@@ -144,8 +150,9 @@ impl Ochre {
         let imported: Vec<(String, ThreadId)> = self.read(|s| {
             s.threads
                 .values()
-                .filter(|t| t.provider_instance.as_deref() == Some(id))
-                .filter_map(|t| Some((t.provider_session_id.clone()?, t.id.clone())))
+                .flat_map(|t| t.native_sessions().map(move |s| (s, t)))
+                .filter(|((_, instance, _), _)| *instance == Some(id))
+                .map(|((_, _, session), t)| (session.to_owned(), t.id.clone()))
                 .collect()
         });
         Ok(SessionPage {
@@ -185,10 +192,7 @@ impl Ochre {
         if let Some(existing) = self.read(|s| {
             s.threads
                 .values()
-                .find(|t| {
-                    t.provider_instance.as_deref() == Some(id)
-                        && t.provider_session_id.as_deref() == Some(session.session_id.as_str())
-                })
+                .find(|t| holds(t, id, &session.session_id))
                 .map(|t| t.id.clone())
         }) {
             return Ok((existing, false));
@@ -245,6 +249,7 @@ impl Ochre {
                 selection: None,
                 folder_checkpoints: Default::default(),
                 checkpoint_root: None,
+                own_session: false,
             });
             turn
         };
@@ -322,6 +327,7 @@ impl Ochre {
             provider_resume_at: None,
             provider_fork: false,
             parked_sessions: Vec::new(),
+            set_aside: None,
             context_boundary: None,
             recover_context: false,
             pending_context: None,
@@ -366,12 +372,7 @@ impl Ochre {
         project: &ProjectId,
         session_id: &str,
     ) -> Result<(), OchreError> {
-        let imported = self.read(|s| {
-            s.threads.values().any(|t| {
-                t.provider_instance.as_deref() == Some(id)
-                    && t.provider_session_id.as_deref() == Some(session_id)
-            })
-        });
+        let imported = self.read(|s| s.threads.values().any(|t| holds(t, id, session_id)));
         if imported {
             return Err(invalid(
                 "Delete the imported thread before deleting its native ACP session.",

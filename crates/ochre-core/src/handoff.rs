@@ -5,6 +5,7 @@
 //! it was delivered.
 
 use crate::model::*;
+use crate::scheduled_session::{conversation, in_session};
 use crate::state::State;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -359,9 +360,43 @@ fn run_status_text(status: &TurnStatus) -> Option<String> {
     }
 }
 
+/// How much of a command, and of what it printed, a handoff carries, in UTF-16 units: whole
+/// scripts and logs would push the conversation out of its budget.
+const COMMAND_CHARS: usize = 2_000;
+
+fn command_start(command: &str) -> String {
+    let mut units = 0;
+    let end = command.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > COMMAND_CHARS
+    });
+    match end {
+        Some((at, _)) => format!("{}\n[truncated]", &command[..at]),
+        None => command.to_owned(),
+    }
+}
+
+/// The end, where the verdict is.
+fn output_end(output: &str) -> String {
+    let mut units = 0;
+    let before = output.char_indices().rev().find(|(_, c)| {
+        units += c.len_utf16();
+        units > COMMAND_CHARS
+    });
+    match before {
+        Some((at, c)) => format!("[truncated]\n{}", &output[at + c.len_utf8()..]),
+        None => output.to_owned(),
+    }
+}
+
 /// T3's `historicalMessage`: user, assistant, command, error, file change and proposed plan
 /// items as text; reasoning, compactions and secret cards are not history.
 pub fn historical_message(item: &Item, turn: &Turn) -> Option<HistoricalMessage> {
+    message(item, turn, false)
+}
+
+/// [`historical_message`], with `whole` commands and outputs as the provider that ran them has them.
+fn message(item: &Item, turn: &Turn, whole: bool) -> Option<HistoricalMessage> {
     let (role, kind, status, text) = match &item.kind {
         ItemKind::NoticeMessage { text, .. } => {
             (MessageRole::User, "user_message", "completed", text.clone())
@@ -399,9 +434,15 @@ pub fn historical_message(item: &Item, turn: &Turn) -> Option<HistoricalMessage>
                 "command_execution",
                 status,
                 [
-                    format!("Command: {command}"),
+                    match whole {
+                        true => format!("Command: {command}"),
+                        false => format!("Command: {}", command_start(command)),
+                    },
                     "Exit code: unknown".to_owned(),
-                    output.clone().unwrap_or_default(),
+                    match (whole, output.as_deref()) {
+                        (true, output) => output.unwrap_or_default().to_owned(),
+                        (false, output) => output_end(output.unwrap_or_default()),
+                    },
                 ]
                 .join("\n"),
             )
@@ -872,7 +913,7 @@ fn same_provider(thread: &Thread, turn: &Turn) -> bool {
         .is_none_or(|p| p == thread.provider && turn.provider_instance == thread.provider_instance)
 }
 
-fn in_context(thread: &Thread, id: &TurnId) -> bool {
+pub(crate) fn in_context(thread: &Thread, id: &TurnId) -> bool {
     thread.context_boundary.as_ref().is_none_or(|b| id > b)
 }
 
@@ -896,6 +937,11 @@ fn status_of<'a>(turn: &'a Turn, ended: Option<(&'a TurnId, &'a TurnStatus)>) ->
         Some((id, status)) if *id == turn.id => status,
         _ => &turn.status,
     }
+}
+
+/// [`in_session`] for the turn an item is in.
+fn item_in_session(state: &State, thread: &Thread, turn: &TurnId) -> bool {
+    state.turns.get(turn).is_none_or(|t| in_session(thread, t))
 }
 
 fn turn_message(state: &State, turn: &TurnId) -> Option<(ItemId, String)> {
@@ -929,6 +975,7 @@ pub fn pending<'s>(
                     && h.delivery.is_none()
                     && h.to.provider == thread.provider
                     && h.to.instance == thread.provider_instance
+                    && item_in_session(state, thread, &i.turn_id)
                     && in_context(thread, &i.turn_id) =>
             {
                 let source = state.turns.get(&i.turn_id)?;
@@ -963,14 +1010,17 @@ fn native_estimate(state: &State, thread: &Thread) -> u64 {
     let turns: Vec<&Turn> = state
         .turns_of(&thread.id)
         .filter(|t| {
-            in_context(thread, &t.id) && same_provider(thread, t) && was_delivered(t, &t.status)
+            in_context(thread, &t.id)
+                && in_session(thread, t)
+                && same_provider(thread, t)
+                && was_delivered(t, &t.status)
         })
         .collect();
     state
         .items_of(&thread.id)
         .filter_map(|i| {
             let turn = turns.iter().find(|t| t.id == i.turn_id)?;
-            historical_message(i, turn)
+            message(i, turn, true)
         })
         .map(|m| estimate_text_tokens(&m.text))
         .sum()
@@ -985,6 +1035,7 @@ fn delivered_item_ids(state: &State, thread: &Thread) -> HashSet<String> {
                 if !h.superseded
                     && h.to.provider == thread.provider
                     && h.to.instance == thread.provider_instance
+                    && item_in_session(state, thread, &i.turn_id)
                     && in_context(thread, &i.turn_id) =>
             {
                 h.delivery.as_ref().map(|d| d.item_ids.clone())
@@ -1042,7 +1093,11 @@ pub fn prepare(
         .iter()
         .copied()
         .filter(|t| {
-            &t.id < turn_id && in_context(thread, &t.id) && is_source(t, status_of(t, ended))
+            &t.id < turn_id
+                && in_context(thread, &t.id)
+                // A scheduled run's own session knows only itself; the conversation is told of it.
+                && (thread.set_aside.is_none() || t.own_session)
+                && is_source(t, status_of(t, ended))
         })
         .collect();
     let switched = source.iter().any(|t| !same_provider(thread, t));
@@ -1052,10 +1107,11 @@ pub fn prepare(
         return None;
     }
     let last_seen = if native {
-        source
-            .iter()
-            .rev()
-            .find(|t| was_delivered(t, status_of(t, ended)) && same_provider(thread, t))
+        source.iter().rev().find(|t| {
+            was_delivered(t, status_of(t, ended))
+                && same_provider(thread, t)
+                && in_session(thread, t)
+        })
     } else {
         None
     };
@@ -1188,7 +1244,7 @@ fn prepare_side_chat(
 ) -> Option<Item> {
     let side = thread.side_chat.as_ref()?;
     let through = side.source_turn_id.as_ref()?;
-    let parent = state.threads.get(&side.parent_thread_id)?;
+    let parent = &conversation(state, state.threads.get(&side.parent_thread_id)?);
     let turns: Vec<&Turn> = state.turns_of(&parent.id).collect();
     let covered: Vec<&Turn> = turns
         .iter()
@@ -1336,6 +1392,7 @@ pub fn live_for_active(state: &State, thread: &Thread) -> Vec<Item> {
         .filter(|i| {
             matches!(&i.kind, ItemKind::Handoff { handoff: h }
                 if !h.superseded && h.to.provider == thread.provider && h.to.instance == thread.provider_instance)
+                && item_in_session(state, thread, &i.turn_id)
         })
         .cloned()
         .collect()

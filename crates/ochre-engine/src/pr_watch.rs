@@ -1018,10 +1018,13 @@ pub(crate) fn stopped_watches_note(
     turn_id: &TurnId,
 ) -> Option<String> {
     let thread = s.threads.get(thread_id)?;
+    // A scheduled run in a session of its own and the conversation do not hear of each other.
+    let here = s.turns.get(turn_id).is_some_and(|t| t.own_session);
     let told_at = s
         .turns_of(thread_id)
         .filter(|t| {
             t.id != *turn_id
+                && t.own_session == here
                 && t.status == ochre_core::TurnStatus::Completed
                 && !s.items_of(thread_id).any(|i| {
                     i.turn_id == t.id
@@ -1035,7 +1038,7 @@ pub(crate) fn stopped_watches_note(
     // A session started since knows nothing of the watches.
     let known_since = s
         .turns_of(thread_id)
-        .filter(|t| t.id != *turn_id)
+        .filter(|t| t.id != *turn_id && t.own_session == here)
         .filter(|t| thread.context_boundary.as_ref().is_none_or(|b| t.id > *b))
         .map(|t| t.created_at)
         .min()?;
