@@ -106,12 +106,11 @@ fn to_site(operation: &'static str, c: &Credential) -> TResult<Site> {
 /// Jira writes `+0000` where ISO 8601 has `+00:00`.
 fn iso(value: &str) -> String {
     let mut s = value.to_owned();
-    if let Some(tail) = s.len().checked_sub(5).and_then(|at| s.get(at..)) {
-        if (tail.starts_with('+') || tail.starts_with('-'))
-            && tail[1..].bytes().all(|c| c.is_ascii_digit())
-        {
-            s = format!("{}:{}", &s[..s.len() - 2], &s[s.len() - 2..]);
-        }
+    if let Some(tail) = s.len().checked_sub(5).and_then(|at| s.get(at..))
+        && (tail.starts_with('+') || tail.starts_with('-'))
+        && tail[1..].bytes().all(|c| c.is_ascii_digit())
+    {
+        s = format!("{}:{}", &s[..s.len() - 2], &s[s.len() - 2..]);
     }
     chrono::DateTime::parse_from_rfc3339(&s)
         .map(|d| {
