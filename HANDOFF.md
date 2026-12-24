@@ -2654,3 +2654,4 @@ The save that no longer overwrites an agent's change is under 5.8.
 - **`pull_request_list` with a query** on a host without search: T3 returns every row and says so. Ochre matches the rows itself, so it never returned unrelated ones; what it says now is that a page is not the whole list.
 - **An ACP registry agent** without npm or uv stays listed, and adding it names the runner. Where an agent comes both ways, the one that runs here is taken first (T3 takes npm and fails).
 - **Azure DevOps** offers what the branch policy allows. T3's Rebase stands for both of Azure's (with and without a merge commit).
+- **Harness:** six trees change with the file order and need recording: `pr-page@files`, `@review`, `pr-line-voice@done`, `pr-line-voice-clean@done`, and `pulls@pull-code` at both narrow sizes.
