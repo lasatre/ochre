@@ -146,6 +146,8 @@ struct ToolState {
     input: Value,
     created_at: Millis,
     output: Option<String>,
+    /// The pictures its content carried last ([`crate::tool_images`]).
+    images: String,
     is_error: bool,
 }
 
@@ -875,6 +877,7 @@ impl Translator {
                 input: json!({}),
                 created_at: now,
                 output: None,
+                images: String::new(),
                 is_error: false,
             });
         if let Some(name) = update["name"].as_str().filter(|s| !s.is_empty()) {
@@ -897,6 +900,7 @@ impl Translator {
         }
         if update["content"].is_array() {
             tool.output = Some(content_text(&update["content"], self.terminals.as_ref()));
+            tool.images = crate::tool_images::hung_on(&update["content"]);
         }
         if self.profile.flavor == Flavor::Antigravity {
             antigravity_tool(tool, update);
@@ -909,7 +913,10 @@ impl Translator {
                 call_id: call_id.to_owned(),
                 name: tool.name.clone(),
                 input: tool.input.clone(),
-                output: tool.output.clone(),
+                output: tool
+                    .output
+                    .as_ref()
+                    .map(|text| format!("{text}{}", tool.images)),
                 is_error: tool.is_error,
             },
             created_at: tool.created_at,

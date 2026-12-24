@@ -13,6 +13,7 @@ mod answers;
 mod auth;
 mod files;
 pub mod local;
+mod media_files;
 mod methods;
 mod named;
 pub mod network;

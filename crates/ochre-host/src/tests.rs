@@ -1636,13 +1636,17 @@ async fn workspace_methods_resolve_the_root_on_the_host_and_stay_inside_it() {
     }
     let absolute = home.path().join("outside.txt");
     std::fs::write(&absolute, "secret").unwrap();
-    let refused = call(
-        &ctx,
-        "workspace_read",
-        json!({ "root": by_project, "path": absolute.to_string_lossy() }),
-    )
-    .await;
-    assert!(refused.is_err(), "{refused:?}");
+    let by_whole_path =
+        json!({ "root": by_project, "path": absolute.to_string_lossy(), "contents": "x" });
+    // The owner's window may look at a file a reply links to, never change it. What a paired
+    // session may read is in `sec_a_session_sees_files_outside_the_workspace_only_in_known_folders`.
+    let read = call(&ctx, "workspace_read", by_whole_path.clone()).await;
+    assert_eq!(read.unwrap()["contents"], "secret");
+    for method in ["workspace_write", "workspace_create"] {
+        let refused = call(&ctx, method, by_whole_path.clone()).await;
+        assert!(refused.is_err(), "{method}: {refused:?}");
+    }
+    assert_eq!(std::fs::read_to_string(&absolute).unwrap(), "secret");
     assert!(!root.join("..").join("secret").exists());
     let unknown = call(&ctx, "workspace_tree", json!({ "thread": ThreadId::new() }))
         .await

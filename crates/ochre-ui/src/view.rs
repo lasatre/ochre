@@ -11,9 +11,7 @@ use ochre_i18n::{jsx, t};
 use ochre_wire::ChildStatus;
 use ochre_wire::{ThreadSummary, ThreadView};
 use rune::{Color, Cx, El, GrowthSpec, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Kit, Markdown, Menu, MenuItem, ScrollBar as _, Spinner,
-};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, ScrollBar as _, Spinner};
 
 use crate::app::AppState;
 use crate::composer::{Pane, act, act_key, act_tx};
@@ -525,6 +523,13 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         state
             .browser
             .track(&mut overlays, from, "crate::attachments::lightbox", true);
+    }
+    {
+        let from = overlays.len();
+        crate::media_player::dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "video-dialog", true);
     }
     {
         let from = overlays.len();
@@ -2537,20 +2542,11 @@ fn assistant_markdown(
             state.assistant_selection(&message_id, change)
         })
         .child({
-            let prepared = crate::md::prepare(source, state.settings.appearance.render_math);
-            let marks = crate::broadcast::marks(&prepared.text, prepared.map_marks(marks));
-            crate::md::with_fence_titles(
-                Markdown::new(prepared.text.as_ref()),
-                prepared.text.as_ref(),
-                state,
-                &item_id.to_string(),
-                kit,
-            )
-            .streaming(streaming)
-            .highlights(marks)
-            .selectable(true)
-            .wrap_anywhere(true)
-            .build(kit)
+            crate::chat_media::markdown(source, marks, &item_id.to_string(), state, kit)
+                .streaming(streaming)
+                .selectable(true)
+                .wrap_anywhere(true)
+                .build(kit)
         })
         // T3's assistant meta row: copy, fork, reply and the time, on hover, once the message has
         // finished.
@@ -2658,14 +2654,10 @@ fn render_fold(key: &str, label: &str, expanded: bool, kit: &Kit) -> El {
 /// into one row each.
 fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
     let expanded = &state.expanded;
+    let pictures = crate::viewed_images::row(items, state, kit);
     if let [only] = items {
-        return render_work_entry(
-            only,
-            live,
-            expanded.contains(&only.id.to_string()),
-            state,
-            kit,
-        );
+        let open = expanded.contains(&only.id.to_string());
+        return render_work_entry(only, live, open, state, kit).children(pictures);
     }
     let key = format!("group-{}", items[0].id);
     let is_open = expanded.contains(&key);
@@ -2720,7 +2712,7 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
             ));
         }
     }
-    group
+    group.children(pictures)
 }
 
 /// T3's live thought above the running line: a brain and up to four lines of what the agent is
@@ -2826,6 +2818,9 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
     } else {
         crate::work_log::label(item)
     };
+    let pictures = expanded
+        .then(|| crate::viewed_images::opened(item, state, kit))
+        .flatten();
     let detail = match &item.kind {
         ItemKind::Reasoning { text: source } => source.clone(),
         ItemKind::ToolCall {
@@ -2835,10 +2830,16 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
             ..
         } => {
             let command = input.get("command").and_then(serde_json::Value::as_str);
-            let mut detail = command.map_or_else(
-                || pretty_json(input),
-                |c| crate::command_label::with_visible_control_characters(c.trim()),
-            );
+            // The picture says what a read of it was given.
+            let read = pictures.is_some() && crate::viewed_images::path(item).is_some();
+            let mut detail = match command {
+                _ if read => String::new(),
+                Some(c) => crate::command_label::with_visible_control_characters(c.trim()),
+                None => pretty_json(input),
+            };
+            let output = output
+                .as_deref()
+                .map(|output| ochre_wire::media::split_tool_images(output).0);
             match output {
                 Some(output) if !output.trim().is_empty() => {
                     detail.push_str("\n\n");
@@ -2848,6 +2849,7 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
                     }
                     detail.push_str(output);
                 }
+                Some(_) if pictures.is_some() => {}
                 Some(_) => {
                     detail.push_str("\n\n");
                     detail.push_str(&jsx!("No output."));
@@ -2921,7 +2923,12 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
                 .pl(32.0)
                 .pt(2.0)
                 .pb(6.0)
-                .child(code_block(&detail, kit).max_h(256.0))
+                .gap(6.0)
+                .children(pictures)
+                .children(
+                    (!detail.trim().is_empty())
+                        .then(|| code_block(detail.trim_start_matches('\n'), kit).max_h(256.0)),
+                )
                 .children(crate::tool_diff::open_button(item, kit))
         }))
 }

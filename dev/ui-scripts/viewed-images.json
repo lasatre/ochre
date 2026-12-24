@@ -1,0 +1,1 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":2.5,"type":"tap","x":371,"y":166},{"t":8,"type":"mark","name":"strip"},{"t":8.2,"type":"tap","x":440,"y":205},{"t":11,"type":"mark","name":"full"},{"t":11.2,"type":"tap","x":1240,"y":80},{"t":12.5,"type":"tap","x":440,"y":103},{"t":15,"type":"mark","name":"open"}]}

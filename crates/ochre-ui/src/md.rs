@@ -19,7 +19,7 @@ use crate::app::AppState;
 struct Change {
     at: usize,
     len: usize,
-    with: &'static str,
+    with: Cow<'static, str>,
 }
 
 /// The source with math made literal, and how to move positions into it.
@@ -28,7 +28,20 @@ pub(crate) struct Prepared<'a> {
     changes: Vec<Change>,
 }
 
-impl Prepared<'_> {
+impl<'a> Prepared<'a> {
+    /// `src` with each range replaced, in order.
+    pub(crate) fn replaced(src: &'a str, parts: Vec<(std::ops::Range<usize>, String)>) -> Self {
+        let changes = parts
+            .into_iter()
+            .map(|(range, with)| Change {
+                at: range.start,
+                len: range.len(),
+                with: with.into(),
+            })
+            .collect();
+        applied(src, changes)
+    }
+
     /// Where an original byte position lands.
     pub(crate) fn map(&self, pos: usize) -> usize {
         let mut shift: isize = 0;
@@ -127,7 +140,7 @@ pub(crate) fn prepare(src: &str, math: bool) -> Prepared<'_> {
                 changes.push(Change {
                     at: info_at,
                     len: info.len(),
-                    with: "tex",
+                    with: "tex".into(),
                 });
             }
             continue;
@@ -153,19 +166,19 @@ pub(crate) fn prepare(src: &str, math: bool) -> Prepared<'_> {
                 changes.push(Change {
                     at: i,
                     len: 1,
-                    with: "\\$",
+                    with: "\\$".into(),
                 });
             } else if b == b'\\' && !escaped(bytes, i) && i + 1 < end {
                 match bytes[i + 1] {
                     b'(' => changes.push(Change {
                         at: i,
                         len: 2,
-                        with: "&#40;",
+                        with: "&#40;".into(),
                     }),
                     b'[' => changes.push(Change {
                         at: i,
                         len: 2,
-                        with: "&#91;",
+                        with: "&#91;".into(),
                     }),
                     _ => {}
                 }
@@ -175,6 +188,10 @@ pub(crate) fn prepare(src: &str, math: bool) -> Prepared<'_> {
             i += 1;
         }
     }
+    applied(src, changes)
+}
+
+fn applied(src: &str, changes: Vec<Change>) -> Prepared<'_> {
     if changes.is_empty() {
         return Prepared {
             text: Cow::Borrowed(src),
@@ -185,7 +202,7 @@ pub(crate) fn prepare(src: &str, math: bool) -> Prepared<'_> {
     let mut at = 0;
     for c in &changes {
         out.push_str(&src[at..c.at]);
-        out.push_str(c.with);
+        out.push_str(&c.with);
         at = c.at + c.len;
     }
     out.push_str(&src[at..]);
@@ -498,6 +515,7 @@ pub(crate) fn style(kit: &Kit) -> MarkdownStyle {
         .code_margin(block, block)
         .table_margin(block, block)
         .rule_margin(0.0, 0.0)
+        .image_margin(0.0, 0.0)
         .list(1.25 * rem, 0.25 * rem)
         .list_markers_outside(true)
         .quote(prose.alpha(0.35 * prose.a), 2.0, 0.8 * rem, prose)

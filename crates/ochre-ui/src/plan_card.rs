@@ -3,7 +3,7 @@
 
 use ochre_i18n::{jsx, t};
 use rune::{Color, El, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::icons;
@@ -180,19 +180,10 @@ pub(crate) fn card(
 
     let collapsed = fold && !expanded;
     let body = if collapsed { preview(&shown) } else { shown };
-    let prepared = crate::md::prepare(&body, state.settings.appearance.render_math);
-    let marks = crate::broadcast::marks(&prepared.text, prepared.map_marks(marks));
-    let markdown_el = crate::md::with_fence_titles(
-        Markdown::new(prepared.text.as_ref()),
-        prepared.text.as_ref(),
-        state,
-        &key,
-        kit,
-    )
-    .highlights(marks)
-    .selectable(true)
-    .wrap_anywhere(true)
-    .build(kit);
+    let markdown_el = crate::chat_media::markdown(&body, marks, &key, state, kit)
+        .selectable(true)
+        .wrap_anywhere(true)
+        .build(kit);
     let mut content = col().w_full().mt(16.0).child(markdown_el);
     if collapsed {
         content = content.max_h(416.0).child(

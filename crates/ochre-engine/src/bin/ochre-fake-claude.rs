@@ -51,6 +51,8 @@
 //!   `preview_snapshot` tree that contains `text`. An `html_render` call is also shown on the thread as a tool call.
 //! - `replay-tools:<file>`: shows the calls of a JSON list (`{name, input, output, is_error}`) on the
 //!   thread as tool calls, without running anything, for checking how the timeline words them.
+//!   `output` may be a list of content blocks (a picture), and is left out for a call that goes
+//!   on. `{say}` in the list is a reply of that text and `{sleep_ms}` waits.
 //! - `mcp-app:<server>/<tool>`: calls that tool of the scenario in `OCHRE_FAKE_CLAUDE_MCP_APPS`
 //!   (a JSON file, below), then answers the host's control requests for a moment so it can read the
 //!   tool's app, and ends the turn.
@@ -410,6 +412,26 @@ impl Fake {
         }));
     }
 
+    /// One call of a `replay-tools` list.
+    fn replay(&self, call: &Value) {
+        let id = uuid();
+        self.assistant(json!({
+            "type": "tool_use", "id": id, "name": call["name"].as_str().unwrap_or("tool"),
+            "input": call["input"],
+        }));
+        if call["output"].is_null() {
+            return;
+        }
+        emit(&json!({
+            "type": "user",
+            "parent_tool_use_id": null,
+            "message": { "role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": id, "content": call["output"],
+                "is_error": call["is_error"] == true,
+            }] },
+        }));
+    }
+
     /// Answers the host's control requests until none comes for `quiet_ms`.
     fn serve_controls(&mut self, quiet_ms: u64) {
         while let Some(line) = self.lines.next_within(quiet_ms) {
@@ -736,12 +758,13 @@ impl Fake {
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or_default();
             for call in &calls {
-                self.tool_round(
-                    call["name"].as_str().unwrap_or("tool"),
-                    call["input"].clone(),
-                    call["output"].as_str().unwrap_or_default(),
-                    call["is_error"] == true,
-                );
+                if let Some(text) = call["say"].as_str() {
+                    self.text(text);
+                } else if let Some(ms) = call["sleep_ms"].as_u64() {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                } else {
+                    self.replay(call);
+                }
             }
             self.text(&format!("replayed {} calls", calls.len()));
             self.result(None);

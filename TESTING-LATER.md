@@ -909,3 +909,11 @@ Checked on a real window by asking Windows, without input: what each point of th
 - Narrator on the three buttons: "Minimize", "Maximize" or "Restore", "Close", also in German.
 - A browser tab in a window of its own (More menu): one bar with the page's title and a close button, drag and resize work, the page starts under the bar, and closing brings the page back to the tab.
 - With a dialog open the window cannot be dragged by its bar (as in T3); Alt+Space, Move still can.
+
+## Pictures, video and links in replies (branch `fix/media`)
+- In a real window with sound: a reply with a video and an audio file. Play, pause, seek, mute, the full-screen view; scroll the playing clip out of sight: it pauses. MP4 (H.264), WebM, MP3, M4A and WAV; a format Windows has no codec for reads "Video unavailable" and a press opens it in the system's player.
+- Right-click a picture in a reply: Copy image and paste it elsewhere, Save image, Copy full path. The same on a web picture and on a tool's screenshot.
+- A reply with a picture from the web, online: it loads; offline: "Image unavailable".
+- The browser client, paired from another device: pictures of the project show, one outside every project reads "Image unavailable", a video is a card whose press saves it.
+- A real Claude Code thread that reads a screenshot and one that uses a browser tool: thumbnails under the group while it runs and after.
+- A long thread with fifty screenshots: scroll through it twice and watch the memory in Task Manager.

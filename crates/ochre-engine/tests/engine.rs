@@ -6577,3 +6577,36 @@ async fn a_restored_folder_lets_the_thread_go_on_and_a_lost_worktree_can_be_repl
     ));
     assert!(own.is_dir());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_a_tool_answers_with_is_stored_and_one_it_read_is_not() {
+    use base64::Engine as _;
+    let e = env().await;
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend([7; 40]);
+    let block = serde_json::json!([{ "type": "image", "source": {
+        "type": "base64", "media_type": "image/png",
+        "data": base64::engine::general_purpose::STANDARD.encode(&png) } }]);
+    let calls = serde_json::json!([
+        { "name": "mcp__web__shot", "input": {}, "output": block },
+        { "name": "Read", "input": { "file_path": "a.png" }, "output": block },
+    ]);
+    let list = e.repo.join("calls.json");
+    std::fs::write(&list, calls.to_string()).unwrap();
+    let (thread, activity) = e.launch(&format!("replay-tools:{}", list.display())).await;
+    assert_eq!(activity, ThreadActivity::Idle);
+    let detail = e.ochre.read_thread(&thread).unwrap();
+    let outputs: Vec<String> = detail
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::ToolCall { output, .. } => output.clone(),
+            _ => None,
+        })
+        .collect();
+    let (text, files) = ochre_wire::media::split_tool_images(&outputs[0]);
+    assert_eq!((text, files.len()), ("", 1));
+    let stored = std::fs::read(e.ochre.attachments_dir().join(files[0])).unwrap();
+    assert_eq!(stored, png);
+    assert_eq!(outputs[1], "", "the file itself is shown");
+}

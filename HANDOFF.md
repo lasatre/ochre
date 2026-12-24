@@ -25,6 +25,19 @@ newest). Codex is built against a fake (see "Codex" below).
 - Before a T3 Code import the screen says what is copied, not how much: counting would copy the whole database first.
 - Motion: ADR-035.
 
+## Pictures, video, audio and file links in replies
+- `chat_media.rs` draws them (T3's `MarkdownImage`), `media_cache.rs` decodes and bounds the pictures, `media_player.rs` plays clips
+  with rune's player, `reply_html.rs` turns `<img>`, `<picture>` and Windows paths into Markdown the renderer reads. rune calls an
+  image hook per image and stacks them, so the first image of a paragraph draws the whole row and the rest draw nothing.
+- What may be read: the owner's window reads any file on this machine's own disks by its whole path (`AssetRef::Media`, by extension;
+  `workspace_read` and `file_list` for a link's text or folder), never a network share outside the workspace. A paired session reads
+  only folders Ochre knows, also after links are followed (`media_files.rs`). A web picture is fetched by the host, with nothing but
+  its address sent; for a paired session only one a reply of the thread shows, from a public address.
+- A picture a tool answers with is stored as an attachment (`tool_images.rs`; 8 a call, 10 MB each) and marked in the call's output;
+  a call that read a picture file shows the file. Attachments are not deleted with their thread.
+- Left out: AVIF, TIFF and HEIC; pictures inside links, tables and headings, and `<img>` in an HTML block with text (they stay text);
+  clips in the browser client and from the web are a card that saves or opens the file. A picture in a sentence stands on its own line.
+
 ## Next
 Phase 0 and Phase 1 of [ROADMAP.md](ROADMAP.md) are done; each item was compared with a live T3
 (see [dev/t3-compare](dev/t3-compare/README.md)). Phase 2 has started: work one item at a time,

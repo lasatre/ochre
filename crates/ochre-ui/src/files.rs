@@ -4,10 +4,11 @@
 
 use ochre_i18n::{jsx, t};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::broadcast::TextInput;
+use ochre_wire::media::is_host_path;
 use ochre_wire::{EntryKind, ReadFile};
 use rune::{Color, El, GrowthSpec, ScrollSpec, Span, SurfaceFit, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::Markdown;
@@ -83,6 +84,10 @@ pub(crate) enum FileLoad {
     Loading,
     Text(Rc<ReadFile>),
     Image(ochre_wire::workspace::AssetRef),
+    /// A video or audio file.
+    Player(crate::chat_media::Media),
+    /// A folder outside the workspace a link named.
+    Folder(Vec<ochre_wire::Entry>),
     Failed(String),
 }
 
@@ -674,20 +679,28 @@ impl AppState {
             return;
         }
         let path = path.trim_start_matches("./").to_owned();
+        let outside = is_host_path(&path);
+        let path = if outside {
+            path.replace('\\', "/")
+        } else {
+            path
+        };
         self.show_tab(Tab::File(path.clone()));
         if let Some(view) = self.files.views.get_mut(&path) {
             view.reveal = line;
             return;
         }
-        let image = IMAGE_EXTENSIONS.contains(&extension(&path).as_str());
+        let folder = outside && self.host_fs.is_dir(Path::new(&path));
+        let image = !folder && IMAGE_EXTENSIONS.contains(&extension(&path).as_str());
+        let player = (!folder).then(|| self.playable(&path)).flatten();
+        let settled = image || player.is_some();
         self.files.views.insert(
             path.clone(),
             FileView {
-                load: if image {
-                    FileLoad::Image(ochre_wire::workspace::AssetRef::Workspace {
-                        root: self.root_ref(),
-                        path: path.clone(),
-                    })
+                load: if let Some(media) = player {
+                    FileLoad::Player(media)
+                } else if image {
+                    FileLoad::Image(self.file_asset(&path))
                 } else {
                     FileLoad::Loading
                 },
@@ -700,15 +713,54 @@ impl AppState {
                 plain: String::new(),
             },
         );
-        if image {
-            return;
+        if folder {
+            self.list_host_folder(path);
+        } else if !settled {
+            self.spawn_read(path, false);
         }
-        self.spawn_read(path, false);
+    }
+
+    /// The bytes of a file a tab shows; one outside the workspace has its whole path.
+    pub(crate) fn file_asset(&self, path: &str) -> ochre_wire::workspace::AssetRef {
+        use ochre_wire::workspace::AssetRef;
+        if is_host_path(path) {
+            AssetRef::Media {
+                path: path.to_owned(),
+            }
+        } else {
+            AssetRef::Workspace {
+                root: self.root_ref(),
+                path: path.to_owned(),
+            }
+        }
+    }
+
+    pub(crate) fn list_host_folder(&mut self, path: String) {
+        let (client, root) = (self.client.clone(), self.root_ref());
+        let asked = path.clone();
+        self.ask_then(
+            async move {
+                let params = ochre_wire::FilePathParams { root, path: asked };
+                client
+                    .call::<ochre_wire::method::FileList>(params)
+                    .await
+                    .map_err(|e| crate::client_calls::read_failure(&e))
+            },
+            move |state, listed| {
+                if let Some(view) = state.files.views.get_mut(&path) {
+                    view.load = match listed {
+                        Ok(entries) => FileLoad::Folder(entries),
+                        Err(error) => FileLoad::Failed(error),
+                    };
+                }
+            },
+        );
     }
 
     pub(crate) fn file_read(&mut self, path: String, result: Result<ReadFile, String>) {
         if let Some(view) = self.files.views.get_mut(&path) {
             if let Ok(file) = &result
+                && !is_host_path(&path)
                 && !file.truncated
                 && file.byte_length <= EDIT_MAX_BYTES
             {
@@ -1566,6 +1618,7 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
     let Some(view) = state.files.views.get(path) else {
         return el();
     };
+    let outside = is_host_path(path);
     let project = state
         .thread
         .as_ref()
@@ -1586,14 +1639,17 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         .min_w(0.0)
         .gap(2.0)
         .center_y();
-    let parts: Vec<&str> = std::iter::once(project.as_str())
+    let parts: Vec<&str> = std::iter::once(if outside { "" } else { project.as_str() })
         .chain(path.split('/'))
         .filter(|p| !p.is_empty())
         .collect();
     for (i, part) in parts.iter().enumerate() {
         let last = i + 1 == parts.len();
         // The folder this crumb stands for: the project root, or the path down to it.
-        let folder = if i == 0 {
+        let folder = if outside {
+            let up = parts.len() - 1 - i;
+            path.rsplitn(up + 1, '/').last().unwrap_or(path).to_owned()
+        } else if i == 0 {
             String::new()
         } else {
             path.split('/').take(i).collect::<Vec<_>>().join("/")
@@ -1621,9 +1677,17 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
                     folder.clone()
                 })
                 .cursor(rune::Cursor::Pointer)
-                .on_press(move |state: &mut AppState| state.reveal_folder(&target))
+                .on_press(move |state: &mut AppState| {
+                    if !is_host_path(&target) {
+                        state.reveal_folder(&target);
+                    } else if target.contains('/') {
+                        state.open_file(&target, None);
+                    }
+                })
         });
-        if !last {
+        if !last && outside {
+            crumbs = crumbs.child(glyph(&icons::CHEVRON_RIGHT, 14.0, kit.c.text_faint));
+        } else if !last {
             // T3's chevron between crumbs lists what is in the folder before it.
             let (root, project_name, anchor) =
                 (folder.clone(), project.clone(), format!("crumb-menu-{i}"));
@@ -1747,22 +1811,24 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
             .as_ref()
             .map_or_else(|| file.contents.clone(), |_| view.plain.clone());
         let copied = state.files.copied.as_deref() == Some(path);
-        header = header.child(action(
-            "file-explorer-toggle".into(),
-            &icons::FOLDER_TREE,
-            if state.files.explorer {
-                t!("Hide file explorer")
-            } else {
-                t!("Show file explorer")
-            },
-            kit,
-            |state, _| {
-                state.files.explorer = !state.files.explorer;
-                if state.files.explorer && state.files.tree.is_none() {
-                    state.load_tree();
-                }
-            },
-        ));
+        header = header.children((!outside).then(|| {
+            action(
+                "file-explorer-toggle".into(),
+                &icons::FOLDER_TREE,
+                if state.files.explorer {
+                    t!("Hide file explorer")
+                } else {
+                    t!("Show file explorer")
+                },
+                kit,
+                |state, _| {
+                    state.files.explorer = !state.files.explorer;
+                    if state.files.explorer && state.files.tree.is_none() {
+                        state.load_tree();
+                    }
+                },
+            )
+        }));
         header = header.child(action(
             "file-copy".into(),
             if copied { &icons::CHECK } else { &icons::COPY },
@@ -1778,7 +1844,10 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
             },
         ));
     }
-    if matches!(view.load, FileLoad::Text(_) | FileLoad::Image(_)) {
+    if matches!(
+        view.load,
+        FileLoad::Text(_) | FileLoad::Image(_) | FileLoad::Player(_)
+    ) {
         let save_path = path.to_owned();
         header = header.child(action(
             "file-save".into(),
@@ -1796,6 +1865,14 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
     let body = match &view.load {
         FileLoad::Loading => centered(t!("Loading file"), kit),
         FileLoad::Failed(error) => centered(error.clone(), kit),
+        FileLoad::Player(media) => col()
+            .key("file-player")
+            .w_full()
+            .grow(1.0)
+            .padding(16.0)
+            .center()
+            .child(crate::chat_media::player(state, media, kit)),
+        FileLoad::Folder(entries) => host_folder(path, entries, kit),
         FileLoad::Image(full) => {
             let pixels = state.thumb(full.clone(), 2000);
             col()
@@ -1895,22 +1972,73 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         .min_h(0.0)
         .child(content)
         // A compact window's tree is the Files tab, a step back.
-        .children((state.files.explorer && !state.compact()).then(|| {
-            col()
-                .key("file-explorer")
-                .w(state.panel_width(crate::resize::Panel::Explorer))
-                .h_full()
-                .shrink()
-                .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
-                .child(tree_view(state, kit))
-                .child(crate::resize::handle(crate::resize::Panel::Explorer, kit))
-        }));
+        .children(
+            (state.files.explorer && !outside && !state.compact()).then(|| {
+                col()
+                    .key("file-explorer")
+                    .w(state.panel_width(crate::resize::Panel::Explorer))
+                    .h_full()
+                    .shrink()
+                    .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
+                    .child(tree_view(state, kit))
+                    .child(crate::resize::handle(crate::resize::Panel::Explorer, kit))
+            }),
+        );
     col()
         .key(format!("file-surface-{path}"))
         .w_full()
         .h_full()
         .child(header)
         .child(main)
+}
+
+/// What is in a folder outside the workspace: folders first, each opening in a tab.
+fn host_folder(path: &str, entries: &[ochre_wire::Entry], kit: &Kit) -> El {
+    if entries.is_empty() {
+        return centered(t!("This folder is empty."), kit);
+    }
+    let mut sorted: Vec<(bool, &str)> = entries
+        .iter()
+        .map(|e| (e.kind == EntryKind::Directory, e.path.as_str()))
+        .collect();
+    sorted.sort_by_key(|(folder, name)| (!folder, name.to_lowercase()));
+    col()
+        .key("host-folder")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .padding(8.0)
+        .scroll(ScrollSpec::default())
+        .children(sorted.into_iter().map(|(folder, name)| {
+            let target = format!("{}/{name}", path.trim_end_matches('/'));
+            row()
+                .key(format!("host-entry-{name}"))
+                .role("button")
+                .label(name.to_owned())
+                .focusable(true)
+                .w_full()
+                .h(tap(28.0))
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(move |state: &mut AppState| state.open_file(&target, None))
+                .child(if folder {
+                    glyph(&icons::FOLDER, 14.0, kit.c.icon_muted)
+                } else {
+                    glyph(&icons::FILE_TEXT, 14.0, kit.c.icon_muted)
+                })
+                .child(
+                    text(name.to_owned())
+                        .font(kit.ty.ui)
+                        .color(kit.c.text_base)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+        }))
 }
 
 /// A line's number: pressing it opens a comment on the line (Shift stretches the open one),
@@ -1920,6 +2048,19 @@ fn line_number(state: &AppState, path: &str, n: usize, current: bool, kit: &Kit)
         crate::file_comments::marked_lines(state, path).is_some_and(|(a, b)| (a..=b).contains(&n));
     let (p, drag_path) = (path.to_owned(), path.to_owned());
     let line_h = kit.ty.mono.line_px();
+    if is_host_path(path) {
+        // Comments go to the agent with paths of its workspace.
+        return row()
+            .key(format!("line-number-{n}"))
+            .pr(12.0)
+            .pl(4.0)
+            .justify_end()
+            .child(text(n.to_string()).font(kit.ty.mono).color(if current {
+                kit.c.text_base
+            } else {
+                kit.c.text_faint
+            }));
+    }
     row()
         .key(format!("line-number-{n}"))
         .role("button")

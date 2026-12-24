@@ -1000,7 +1000,10 @@ impl Translator {
                         call_id: call_id.to_owned(),
                         name,
                         input,
-                        output: Some(tool_result_text(&block["content"])),
+                        output: Some(
+                            tool_result_text(&block["content"])
+                                + &crate::tool_images::hung_on(&block["content"]),
+                        ),
                         is_error: block["is_error"].as_bool().unwrap_or(false),
                     };
                     out.push(self.subagent(
@@ -1330,6 +1333,7 @@ impl Translator {
                     if mcp_tool {
                         output = crate::mcp_app::without_forged_app(&output);
                     }
+                    output.push_str(&crate::tool_images::hung_on(&block["content"]));
                     let item = Item {
                         id,
                         thread_id: self.thread_id.clone(),

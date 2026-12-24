@@ -3,7 +3,7 @@
 //! rows, sent images above the message, and a lightbox.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use std::rc::Rc;
 
@@ -77,7 +77,26 @@ pub(crate) fn human_size(bytes: u64) -> String {
     }
 }
 
+/// Begins a lightbox entry that is no attachment but any [`AssetRef`], as JSON after it.
+const ASSET_KEY: &str = "asset:";
+
+/// How `asset` is named in the lightbox's gallery.
+pub(crate) fn gallery_key(asset: &AssetRef) -> String {
+    match asset {
+        AssetRef::Attachment { file } => file.clone(),
+        asset => serde_json::to_string(asset)
+            .map(|json| format!("{ASSET_KEY}{json}"))
+            .unwrap_or_default(),
+    }
+}
+
 pub(crate) fn attachment(file: &str) -> AssetRef {
+    if let Some(asset) = file
+        .strip_prefix(ASSET_KEY)
+        .and_then(|json| serde_json::from_str(json).ok())
+    {
+        return asset;
+    }
     AssetRef::Attachment {
         file: file.to_owned(),
     }
@@ -88,7 +107,13 @@ pub(crate) fn attachment(file: &str) -> AssetRef {
 pub(crate) struct Thumbnails {
     images: Rc<RefCell<HashMap<(AssetRef, u32), Pixels>>>,
     icons: Rc<RefCell<HashMap<String, Pixels>>>,
+    /// The full-size ones, oldest first: a picture looked at once does not stay for good.
+    full: Rc<RefCell<VecDeque<(AssetRef, u32)>>>,
 }
+
+/// From this edge on a picture fills the window; each takes up to 16 MB.
+const FULL_SIZE: u32 = 2000;
+const FULL_KEPT: usize = 8;
 
 /// Reads an asset from the host and decodes it, at most `edge` pixels on the longer side.
 async fn load(
@@ -96,19 +121,12 @@ async fn load(
     asset: &AssetRef,
     edge: u32,
 ) -> Option<image::RgbaImage> {
-    use base64::Engine as _;
-    let got = client
-        .call::<ochre_wire::method::AssetGet>(asset.clone())
-        .await
-        .ok()?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(got.data)
-        .ok()?;
+    let (name, bytes) = crate::media_cache::read(client, asset).await?;
     #[cfg(target_arch = "wasm32")]
     if let Some((w, h, rgba)) = crate::page::decode_image(&bytes, edge).await {
         return image::RgbaImage::from_raw(w, h, rgba);
     }
-    let img = decode(&got.name, &bytes, edge)?;
+    let img = decode(&name, &bytes, edge)?;
     let img = if img.width().max(img.height()) > edge {
         img.thumbnail(edge, edge)
     } else {
@@ -125,6 +143,15 @@ impl Thumbnails {
             return p.clone();
         }
         let pixels = Pixels::new();
+        if edge >= FULL_SIZE {
+            let mut full = self.full.borrow_mut();
+            full.push_back(key.clone());
+            if full.len() > FULL_KEPT
+                && let Some(oldest) = full.pop_front()
+            {
+                self.images.borrow_mut().remove(&oldest);
+            }
+        }
         self.images.borrow_mut().insert(key, pixels.clone());
         let (reader, asset, target) = (client.clone(), asset.clone(), pixels.clone());
         client.spawn(async move {
@@ -532,7 +559,15 @@ fn decode(name: &str, data: &[u8], edge: u32) -> Option<image::DynamicImage> {
         .unwrap_or_default();
     match ext.as_str() {
         "svg" => {
-            let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
+            // A drawing's own pictures only: an address in it could name any file, or a share.
+            let options = resvg::usvg::Options {
+                image_href_resolver: resvg::usvg::ImageHrefResolver {
+                    resolve_string: Box::new(|_, _| None),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let tree = resvg::usvg::Tree::from_data(data, &options).ok()?;
             let size = tree.size();
             let scale = edge as f32 / size.width().max(size.height()).max(1.0);
             let (w, h) = (

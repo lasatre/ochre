@@ -2173,7 +2173,10 @@ impl Ochre {
                     }
                     continue;
                 }
-                SessionOutput::Item(item) => Command::RecordItem { item },
+                SessionOutput::Item(mut item) => {
+                    item.kind = crate::tool_images::kept(item.kind, &self.attachments_dir()).await;
+                    Command::RecordItem { item }
+                }
                 SessionOutput::Request(request) => Command::OpenRequest { request },
                 SessionOutput::BackgroundResult { text, notification } => {
                     let listed =
