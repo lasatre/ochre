@@ -1,0 +1,1 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":4,"type":"tap","x":325,"y":162},{"t":7,"type":"mark","name":"picture"},{"t":7.2,"type":"key","name":"Escape"},{"t":8,"type":"tap","x":325,"y":228},{"t":10,"type":"mark","name":"text"},{"t":10.2,"type":"tap","x":325,"y":294},{"t":12,"type":"mark","name":"folder"}]}

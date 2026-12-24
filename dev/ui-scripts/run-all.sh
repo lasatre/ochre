@@ -297,6 +297,18 @@ done
 on11 thread shelve "$settled11" settle >/dev/null
 on11 thread shelve "$pinned11" pin >/dev/null
 settle_home "$home11"
+
+# A twelfth home for pictures, clips and links: threads whose replayed replies and tool calls name
+# files of the workspace and of a folder outside it (seed/media.py).
+home12="$run/home12"; mkdir -p "$home12" "$run/repo-md" "$run/outside" "$run/media-lists"
+printf 'fn main() {}\n' > "$run/repo-md/main.rs"
+python3 -I "$here/seed/media.py" "$(winpath "$run/repo-md")" "$(winpath "$run/outside")" "$(winpath "$run/media-lists")"
+(cd "$run/repo-md" && git init -q -b main . && git add . && git -c user.name=t -c user.email=t@t commit -qm init)
+on12() { OCHRE_HOME="$(winpath "$home12")" env "${iso[@]}" "$exe" "$@" 2>/dev/null; }
+project12="$(on12 project create "$(winpath "$run/repo-md")" | field project_id)"
+media_thread() { on12 thread launch --project "$project12" --wait "replay-tools:$(winpath "$run/media-lists/$1.json")" | field thread_id; }
+reply12="$(media_thread reply)"; tools12="$(media_thread tools)"; links12="$(media_thread links)"
+settle_home "$home12"
 mv "$run/repo-gone" "$run/repo-gone-away"
 
 fail=0
@@ -405,7 +417,7 @@ for script in "$here"/*.json; do
   # These need a home or a stand-in of their own, below.
   case "$name" in add-project|start-screen|start-import|start-sessions|forge-azure|forge-forgejo|network-access|palette-views|theme-search) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|broadcast|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches|close-work|close-ended) continue ;; esac
+  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|broadcast|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|reply-media|viewed-images|file-links|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches|close-work|close-ended) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -467,6 +479,14 @@ for name in html-rows mcp-app; do
   for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
     fresh_copy "$home6" "$run/home6x"
     run_script "$here/$name.json" "$run/home6x" "$project6" "$thread6" "$mark"
+  done
+done
+# Pictures in replies and tool calls, and file links, run against the twelfth home.
+for name in reply-media viewed-images file-links; do
+  case "$name" in reply-media) t="$reply12" ;; viewed-images) t="$tools12" ;; *) t="$links12" ;; esac
+  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    fresh_copy "$home12" "$run/home12x"
+    run_script "$here/$name.json" "$run/home12x" "$project12" "$t" "$mark"
   done
 done
 # Approvals, a revert from a message and a fork run against the seventh home, each mark from a fresh copy (they change the thread).
