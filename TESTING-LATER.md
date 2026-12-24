@@ -922,3 +922,13 @@ Checked on a real window by asking Windows, without input: what each point of th
 - Click a thread and type at once, also after Ctrl+K, back and forward, and a Windows notification: the words land in the message box. With the caret in a terminal, a click on another thread follows T3's rule.
 - A thread whose Codex or Claude Code subagents still run after its own turn: "Waiting" with a running time in both sidebar modes, then "Done" once they are over.
 - On a phone: a tall and a wide picture in a sent message, the full-screen view (tap to zoom, the arrows to page), and every field in Settings.
+## The benchmark against T3 Code (branch `feat/bench`)
+Tested without a window: the made-up data, the process sampler, the local API with the real `claude`, the change detector on drawn frames, the runner and report on stand-in programs. Needs a quiet PC, both apps installed and closed, and a plain terminal:
+- `bench.py smoke --windows`: each app starts once in its own folder. Expect no line about the registry's PATH, no new folder of either app in the profile, no process left, and every process in a sensible group.
+- The `map.json` of each app names settings, search, panel, diff, files, file, composer and a dozen threads, and the rectangles lie on those controls. Look at 100 % and 150 % display scale.
+- T3 Code opens the made-up database: 40 threads, the long one readable to its start.
+- Clicks and letters sent as window messages arrive in both apps. Escape leaves the settings in both.
+- One round with and one without `--real-input`: the times agree within the noise floor.
+- Window capture: no yellow frame, more than 60 pictures a second on a faster display, and the "done" times agree with a screen recording.
+- Ten agents: ten threads in view in both apps, and the report has no line about unequal work.
+- A 4-hour run that is stopped with Ctrl+C in the middle goes on with the same command.
