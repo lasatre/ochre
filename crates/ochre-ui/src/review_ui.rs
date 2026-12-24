@@ -303,6 +303,7 @@ impl AppState {
             .as_ref()
             .is_some_and(|t| t.summary.thread.id.to_string() == citation.thread_id)
         {
+            self.follow.jump("timeline");
             tx.scroll_into_view(citation.message_id.clone());
         }
         self.open_cite_editor(id.to_owned(), (press.x, press.y - 8.0), false, tx);

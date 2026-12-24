@@ -1031,6 +1031,8 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
     };
 
     let mut main = col()
+        // Its place in the window would change with the sidebar, and its scroll positions with it.
+        .key("chat-page")
         .w_full()
         .h_full()
         .grow(1.0)
@@ -1253,8 +1255,8 @@ impl TimelineRow {
                 key,
                 label,
                 expanded,
-                ..
-            } => render_fold(key, label, *expanded, kit),
+                turn_id,
+            } => render_fold(key, label, *expanded, turn_id, kit),
             Self::Group { items, live } => render_group(items, *live, state, kit),
             Self::Diff(turn_id) => state.turn_diff(turn_id).map_or_else(el, |cache| {
                 let empty = matches!(&cache.load, crate::diff_sources::DiffLoad::Loaded(files) if files.is_empty());
@@ -1529,13 +1531,12 @@ pub(crate) fn timeline_in(
     };
     let rect_key = key.to_owned();
     let far_key = key.to_owned();
-    let scroller = col()
+    let scroller = crate::timeline_follow::viewport(col(), state, key)
         .key(key.to_owned())
         .w_full()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .scroll(ScrollSpec::stick_bottom())
         .on_far_from_bottom(SCROLL_TO_END_MIN, move |state: &mut AppState, far| {
             state.chat.set_scrolled_up(&far_key, far)
         })
@@ -1556,27 +1557,20 @@ pub(crate) fn timeline_in(
         .scrolled_up
         .contains(key)
         .then(|| crate::message_actions::scroll_to_end(state, key, kit));
-    let Some(items) = minimap else {
-        return match jump {
-            None => scroller,
-            Some(button) => col()
-                .w_full()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .min_h(0.0)
-                .child(scroller)
-                .child(button),
-        };
-    };
-    let rail = state.row_rects.get(key).map(|rect| {
+    let rail = minimap.and_then(|items| {
+        let rect = state.row_rects.get(key)?;
         // The lane is the chat column centred between the timeline's paddings.
         let available = rect[2] - 2.0 * side_pad - inset;
         let lane = available.min(chat_width(state));
         let lane_left = side_pad + (available - lane) / 2.0;
-        crate::timeline_minimap::overlay(state, kit, &items, *rect, lane_left)
+        Some(crate::timeline_minimap::overlay(
+            state, kit, &items, *rect, lane_left,
+        ))
     });
+    // Always in the same place of the view, whatever comes over or above it: a viewport that
+    // moves in the tree, as for "Scroll to end", is a new one and forgets where the reader was.
     col()
+        .key(format!("{key}-pane"))
         .w_full()
         .grow(1.0)
         .shrink()
@@ -2569,8 +2563,8 @@ fn group_rows(entries: impl Iterator<Item = TimelineEntry>, open: bool) -> Vec<T
     rows
 }
 
-fn render_fold(key: &str, label: &str, expanded: bool, kit: &Kit) -> El {
-    let toggle = key.to_owned();
+fn render_fold(key: &str, label: &str, expanded: bool, turn: &TurnId, kit: &Kit) -> El {
+    let (toggle, turn) = (key.to_owned(), turn.clone());
     row()
         .key(key.to_owned())
         .role("button")
@@ -2584,7 +2578,9 @@ fn render_fold(key: &str, label: &str, expanded: bool, kit: &Kit) -> El {
             [0.0, 0.0, 1.0, 0.0],
             kit.c.border_base.alpha(0.6 * kit.c.border_base.a),
         )
-        .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+            state.toggle_fold(toggle.clone(), &turn, tx)
+        })
         .child(
             row()
                 .h(26.0)
@@ -2625,7 +2621,7 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
     }
     let key = format!("group-{}", items[0].id);
     let is_open = expanded.contains(&key);
-    let toggle = key.clone();
+    let (toggle, turn) = (key.clone(), items[0].turn_id.clone());
     let label = if live {
         crate::work_log::live_item(items)
             .map(crate::work_log::live_label)
@@ -2642,7 +2638,7 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
             (live && !is_open)
                 .then(|| crate::work_log::thought(items))
                 .flatten()
-                .and_then(|t| thought_preview(t, toggle.clone(), kit)),
+                .and_then(|t| thought_preview(t, toggle.clone(), &turn, kit)),
         )
         .child(
             work_line(
@@ -2654,7 +2650,9 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
             .role("button")
             .focusable(true)
             .expanded(is_open)
-            .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.toggle_row(toggle.clone(), &turn, tx)
+            })
             .child(glyph(
                 if is_open {
                     &icons::CHEVRON_DOWN
@@ -2681,7 +2679,8 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
 
 /// T3's live thought above the running line: a brain and up to four lines of what the agent is
 /// thinking about.
-fn thought_preview(thought: &str, toggle: String, kit: &Kit) -> Option<El> {
+fn thought_preview(thought: &str, toggle: String, turn: &TurnId, kit: &Kit) -> Option<El> {
+    let turn = turn.clone();
     let line = crate::work_log::thought_line(thought);
     (!line.is_empty()).then(|| {
         row()
@@ -2693,7 +2692,9 @@ fn thought_preview(thought: &str, toggle: String, kit: &Kit) -> Option<El> {
             .gap(6.0)
             .radius(kit.radius.md)
             .hover(kit.c.hover)
-            .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.toggle_row(toggle.clone(), &turn, tx)
+            })
             .child(el().size(24.0, 20.0).center().child(glyph(
                 &icons::BRAIN,
                 16.0,
@@ -2773,7 +2774,7 @@ pub(crate) fn sent_message_of(item: &Item) -> Option<String> {
 /// One call or thought: its line, and its input and output when opened.
 fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, kit: &Kit) -> El {
     let key = item.id.to_string();
-    let toggle = key.clone();
+    let (toggle, turn) = (key.clone(), item.turn_id.clone());
     let Some(kind) = crate::work_log::kind(item) else {
         return el();
     };
@@ -2841,14 +2842,16 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
             (live && !expanded)
                 .then(|| crate::work_log::thought(std::slice::from_ref(item)))
                 .flatten()
-                .and_then(|t| thought_preview(t, toggle.clone(), kit)),
+                .and_then(|t| thought_preview(t, toggle.clone(), &turn, kit)),
         )
         .child(
             work_line(lead, label, crate::work_log::failed(item), kit)
                 .role("button")
                 .focusable(true)
                 .expanded(expanded)
-                .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.toggle_row(toggle.clone(), &turn, tx)
+                })
                 .children(created_thread(item).map(|thread| {
                     // T3's "Open chat" on a row whose tool made a thread.
                     let label = state
@@ -4495,21 +4498,26 @@ fn composer_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bo
 
 /// T3's composer keys that scroll the timeline: Page Up and Page Down from the first or last line,
 /// Home and End with the caret at the start or the end of the draft.
-fn scroll_timeline_key(state: &AppState, key: &Key, tx: &mut Tx) -> bool {
+fn scroll_timeline_key(state: &mut AppState, key: &Key, tx: &mut Tx) -> bool {
     let (text, caret) = (&state.cs().edit.text, state.cs().edit.focus);
-    let timeline = match state.subject_pane() {
-        Some(id) => format!("side-timeline-{id}"),
-        None => "timeline".to_owned(),
-    };
+    let timeline = crate::timeline_follow::timeline_of(&state.subject_pane());
     match key {
         Key::PageUp if crate::composer_memory::caret_on_edge(text, caret, true) => {
+            state.follow.jump(&timeline);
             tx.scroll_page(timeline, -1);
         }
         Key::PageDown if crate::composer_memory::caret_on_edge(text, caret, false) => {
+            state.follow.jump(&timeline);
             tx.scroll_page(timeline, 1);
         }
-        Key::Home if caret == 0 => tx.scroll_to_y(timeline, 0.0),
-        Key::End if caret >= text.len() => tx.scroll_to_bottom(timeline),
+        Key::Home if caret == 0 => {
+            state.follow.jump(&timeline);
+            tx.scroll_to_y(timeline, 0.0)
+        }
+        Key::End if caret >= text.len() => {
+            state.follow.follow(&timeline);
+            tx.scroll_to_bottom(timeline)
+        }
         _ => return false,
     }
     true

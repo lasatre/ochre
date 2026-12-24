@@ -865,6 +865,7 @@ pub(crate) struct AppState {
     pub(crate) plan_save: Option<Box<crate::plan_card::PlanSave>>,
     /// The chat view's own controls (copy ticks, folds, forks).
     pub(crate) chat: Box<crate::message_actions::ChatState>,
+    pub(crate) follow: crate::timeline_follow::TimelineFollow,
     /// Each added agent's Native sessions row and custom model field.
     pub(crate) acp_sessions: std::collections::HashMap<String, crate::acp_ui::SessionsView>,
     pub(crate) acp_custom_model_edits: std::collections::HashMap<String, TextEdit>,
@@ -1296,6 +1297,7 @@ impl AppState {
             diagram_expanded: None,
             plan_save: None,
             chat: Default::default(),
+            follow: Default::default(),
             acp_sessions: Default::default(),
             acp_custom_model_edits: Default::default(),
             schedule_editor: None,
@@ -1470,6 +1472,7 @@ impl AppState {
         changed |= self.quit_tick(clock, tx);
         self.closing_tick(clock, tx);
         changed |= self.proactive_tick(tx);
+        changed |= self.timeline_follow_tick(tx);
         changed |= self.stream_filter_tick(tx);
         changed |= self.broadcast_tick();
         changed |= self.a11y_tick(tx);
@@ -2877,8 +2880,14 @@ impl AppState {
             }
         }
         match self.opening_row() {
-            Some(key) => tx.scroll_key_to(key, crate::view::OPENING_ANCHOR_OFFSET),
-            None => tx.scroll_to_bottom_instant("timeline"),
+            Some(key) => {
+                self.follow.open_at_row("timeline");
+                tx.scroll_key_to(key, crate::view::OPENING_ANCHOR_OFFSET)
+            }
+            None => {
+                self.follow.follow("timeline");
+                tx.scroll_to_bottom_instant("timeline")
+            }
         }
     }
 
@@ -4090,6 +4099,9 @@ impl AppState {
                 self.fresh_armed.insert(thread_id);
                 return;
             }
+            // T3 shows the end again on a send, wherever the reader was.
+            let timeline = crate::timeline_follow::timeline_of(&pane);
+            self.follow.come_to_end(&timeline);
             let ticket = self.hold_message(&typed, &pending);
             let client = self.client.clone();
             // A provider picked for this message: the thread switches with it.
@@ -6759,6 +6771,7 @@ impl AppState {
         {
             self.expanded.insert(fold);
         }
+        self.follow.jump("timeline");
         tx.scroll_into_view(item.to_string());
     }
 

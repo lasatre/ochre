@@ -340,6 +340,7 @@ pub(crate) fn reply_banner(state: &AppState, kit: &Kit) -> Option<El> {
                             .as_ref()
                             .is_some_and(|t| t.summary.thread.id.to_string() == link_thread(&link))
                         {
+                            state.follow.jump("timeline");
                             tx.scroll_into_view(message_id.clone());
                         }
                     }),
@@ -638,7 +639,8 @@ pub(crate) fn scroll_to_end(state: &AppState, key: &str, kit: &Kit) -> El {
                 .fill(kit.c.layer_02)
                 .border(1.0, kit.c.border_muted)
                 .hover(kit.c.hover)
-                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.follow.follow(&scroller);
                     tx.scroll_to_bottom(scroller.clone())
                 })
                 .child(glyph(&icons::CHEVRON_DOWN, 14.0, kit.c.icon_muted))

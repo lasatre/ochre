@@ -390,14 +390,17 @@ impl AppState {
         let Some(key) = target.and_then(|t| live.turns.get(t)) else {
             return false;
         };
-        tx.scroll_key_to(key.clone(), TARGET_OFFSET);
+        let key = key.clone();
+        self.follow.jump("timeline");
+        tx.scroll_key_to(key, TARGET_OFFSET);
         true
     }
 }
 
 /// The jump a click, Enter or a turn button makes: the message's row `TARGET_OFFSET` below the
 /// timeline's top.
-fn jump(tx: &mut Tx, item: &Item) {
+fn jump(state: &mut AppState, tx: &mut Tx, item: &Item) {
+    state.follow.jump("timeline");
     tx.scroll_key_to(item.key.clone(), TARGET_OFFSET);
 }
 
@@ -485,7 +488,7 @@ pub(crate) fn overlay(
                 let at = tx.press_point();
                 let picked = at.and_then(|p| index_from_pointer(items.len(), p.h, p.y));
                 if let Some(item) = picked.and_then(|i| items.get(i)) {
-                    jump(tx, item);
+                    jump(state, tx, item);
                 }
                 state.minimap.active = None;
             }
@@ -502,12 +505,12 @@ pub(crate) fn overlay(
                     Key::End => live.active = Some(last),
                     Key::Enter => {
                         if let Some(item) = live.active.and_then(|a| items.get(a)) {
-                            jump(tx, item);
+                            jump(state, tx, item);
                         }
                     }
                     Key::Text(space) if space == " " => {
                         if let Some(item) = live.active.and_then(|a| items.get(a)) {
-                            jump(tx, item);
+                            jump(state, tx, item);
                         }
                     }
                     _ => return false,
@@ -578,9 +581,9 @@ pub(crate) fn overlay(
                 );
             if let Some(target) = target {
                 b = b.focusable(true).hover(kit.c.hover).on_press_tx(
-                    move |_: &mut AppState, tx: &mut Tx| {
+                    move |state: &mut AppState, tx: &mut Tx| {
                         if let Some(item) = items.get(target) {
-                            jump(tx, item);
+                            jump(state, tx, item);
                         }
                     },
                 );

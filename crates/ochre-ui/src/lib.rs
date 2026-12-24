@@ -149,6 +149,8 @@ mod scm_hosts_ui;
 
 mod scope_picker;
 mod scratch_ui;
+#[cfg(test)]
+mod scroll_tests;
 mod search;
 mod secret_card;
 mod secrets_ui;
@@ -186,6 +188,7 @@ mod thread_loading;
 mod thread_menu;
 mod thread_select;
 mod thread_source;
+mod timeline_follow;
 mod timeline_minimap;
 mod tool_diff;
 mod tool_sentences;
