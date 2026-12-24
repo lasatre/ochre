@@ -66,6 +66,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
             .label(t!("Search archived threads"))
             .placeholder(t!("Search archived threads"))
             .width(None)
+            .search(16.0)
             .on_edit(|state: &mut AppState| &mut state.extra.archive_search)
             .on_key(|state: &mut AppState, event, _| {
                 let search = &mut state.extra.archive_search;

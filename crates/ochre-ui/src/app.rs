@@ -4604,16 +4604,6 @@ impl AppState {
         event: &KeyEvent,
         tx: &mut Tx,
     ) -> bool {
-        // T3: `/` jumps to the Settings search while nothing has focus.
-        if self.settings_open
-            && !self.palette_open
-            && tx.focused().is_none()
-            && !(event.mods.ctrl || event.mods.cmd || event.mods.alt)
-            && matches!(&event.key, RuneKey::Text(text) if text == "/")
-        {
-            tx.focus("settings-search", false);
-            return true;
-        }
         let backtick = matches!(&event.key, RuneKey::Text(text) if text == "`")
             || matches!(&event.key, RuneKey::Command('`'));
         if backtick && (event.mods.ctrl || event.mods.cmd) {
@@ -5926,6 +5916,9 @@ impl AppState {
         });
         if !self.palette_open && !self.cs().picker.open && self.usage_key(event, typing) {
             return true;
+        if self.settings_search_opens(event, tx) {
+            return true;
+        }
         }
         if !self.palette_open
             && !self.cs().picker.open

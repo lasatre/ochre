@@ -2,6 +2,7 @@
 //! glass opacity, effort display, and the Advanced fold with panel animations and composer
 //! context; each row's reset button shows only while its value differs from the default.
 
+use crate::fields::SelectBox as _;
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::settings::{Appearance, EffortDisplay, HtmlPreviewWidth};
 use rune::{Color, El, Tx, col, el, row, text};
@@ -111,10 +112,7 @@ pub(crate) fn effort_row(state: &AppState, kit: &Kit) -> El {
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_strong)
-        .hover(kit.c.hover)
+        .select_box(kit)
         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
             tx.popup_menu(
                 rune::PopupMenu::picker(items.clone(), selected),
@@ -173,10 +171,7 @@ pub(crate) fn html_preview_width_row(state: &AppState, kit: &Kit) -> El {
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_strong)
-        .hover(kit.c.hover)
+        .select_box(kit)
         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
             tx.popup_menu(
                 rune::PopupMenu::picker(items.clone(), selected),
@@ -638,10 +633,7 @@ fn font_row(state: &AppState, kit: &Kit, f: FontRow, overlays: &mut Vec<El>) -> 
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_strong)
-        .hover(kit.c.hover)
+        .select_box(kit)
         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
             tx.popup_menu(
                 rune::PopupMenu::picker(items.clone(), &current),

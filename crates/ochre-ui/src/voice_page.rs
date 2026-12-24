@@ -2102,7 +2102,6 @@ fn dictionary_editor(state: &AppState, kit: &Kit, project: bool) -> El {
             label = label.as_str()
         ))
         .placeholder(t!("Add words, separated by commas"))
-        .plain()
         .width(None)
         .auto_grow(1, 4)
         .on_edit(move |s: &mut AppState| {
@@ -2301,7 +2300,6 @@ fn cleanup_rows(state: &AppState, kit: &Kit) -> Vec<El> {
             col().w_full().px(16.0).pb(12.0).child(
                 TextArea::new(&state.voice.page.instructions)
                     .label(t!("Custom cleanup instructions"))
-                    .plain()
                     .width(None)
                     .auto_grow(4, 12)
                     .on_edit(|s: &mut AppState| &mut s.voice.page.instructions)

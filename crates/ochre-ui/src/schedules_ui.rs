@@ -4,6 +4,7 @@
 
 use crate::broadcast::{TextArea, TextInput};
 use crate::dialog::Dialog;
+use crate::fields::SelectBox as _;
 use crate::motion::Switch;
 use ochre_core::{Millis, ProjectId, ProviderKind, ThreadId};
 use ochre_i18n::{Msg, jsx, msg, t};
@@ -829,9 +830,7 @@ fn thread_picker(state: &AppState, kit: &Kit, e: &ScheduleEditor, current: Optio
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(kit.radius.md)
-        .border(1.0, kit.c.border_strong)
-        .hover(kit.c.hover)
+        .select_box(kit)
         .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
             let e = editor(state);
             e.thread_open = !e.thread_open;
@@ -1018,9 +1017,7 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(kit.radius.md)
-        .border(1.0, kit.c.border_strong)
-        .hover(kit.c.hover)
+        .select_box(kit)
         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
             let items: Vec<(String, String)> = projects.clone();
             tx.popup_menu(
@@ -1059,9 +1056,7 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(kit.radius.md)
-        .border(1.0, kit.c.border_strong)
-        .hover(kit.c.hover)
+        .select_box(kit)
         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
             let mut items: Vec<(String, String)> = vec![("default".into(), t!("Default model"))];
             for kind in ProviderKind::SUPPORTED {

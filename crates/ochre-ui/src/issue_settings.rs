@@ -3,6 +3,7 @@
 //! the tracker's teams or projects that put its issues beside the git host's. Shown under
 //! Settings > Source control.
 
+use crate::fields::SelectBox as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::broadcast::TextInput;
@@ -635,10 +636,7 @@ fn bindings_rows(
             .px(10.0)
             .gap(6.0)
             .center_y()
-            .radius(kit.radius.md)
-            .fill(kit.c.layer_01)
-            .border(1.0, kit.c.border_strong)
-            .hover(kit.c.hover)
+            .select_box(kit)
             .child(
                 text(label)
                     .font(kit.ty.ui)

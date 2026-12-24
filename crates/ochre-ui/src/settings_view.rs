@@ -1,6 +1,7 @@
 //! The settings route (T3's settings page): thread defaults, the notification webhook and the
 //! read-only MCP connection info. Every change saves at once, with errors shown inline.
 
+use crate::fields::SelectBox as _;
 use std::time::Duration;
 
 use crate::broadcast::TextInput;
@@ -770,7 +771,7 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
                 state.set_default_permission(*mode);
             }
         })
-        .build(kit, overlays);
+        .build(&crate::fields::select_kit(kit), overlays);
 
     let model = crate::settings_models::controls(
         state,
@@ -1875,10 +1876,7 @@ pub(crate) fn owned_select(
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_strong)
-        .hover(kit.c.hover)
+        .select_box(kit)
         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
             let pick = pick.clone();
             tx.popup_menu(
@@ -3940,10 +3938,7 @@ fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_strong)
-        .hover(kit.c.hover)
+        .select_box(kit)
         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
             tx.popup_menu(
                 rune::PopupMenu::picker(width_items.clone(), &selected_width),

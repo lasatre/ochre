@@ -402,6 +402,8 @@ pub(crate) fn section(state: &AppState, search: &ThemeSearch, kit: &Kit) -> El {
                 .label(t!("Search Open VSX themes"))
                 .placeholder(t!("Search themes..."))
                 .width(None)
+                .height(crate::layout::tap(36.0))
+                .search(16.0)
                 .on_edit(|state: &mut AppState| {
                     &mut state.theme_import.get_or_insert_default().search.query
                 })

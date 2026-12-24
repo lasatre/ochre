@@ -116,6 +116,8 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
             .label(t!("Search open-source licenses"))
             .placeholder(t!("Search licenses"))
             .width(Some(176.0))
+            .small()
+            .search(12.0)
             .on_edit(|state: &mut AppState| &mut state.extra.licenses.query)
             .on_submit(|_: &mut AppState, _| {})
             .build(kit)

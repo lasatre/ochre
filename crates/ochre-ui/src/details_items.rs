@@ -2,6 +2,7 @@
 //! `threadDetailsOrder`): a checklist in Settings and on the card's right-click, and a grip on
 //! each block to drag it elsewhere.
 
+use crate::fields::SelectBox as _;
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::settings::Appearance;
 use rune::{El, Phase, Tx, col, el, row, text};
@@ -221,10 +222,7 @@ pub(crate) fn settings_control(state: &AppState, kit: &Kit) -> El {
                 .px(10.0)
                 .gap(6.0)
                 .center_y()
-                .radius(kit.radius.md)
-                .fill(kit.c.layer_01)
-                .border(1.0, kit.c.border_strong)
-                .hover(kit.c.hover)
+                .select_box(kit)
                 .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
                     tx.popup_menu(
                         menu.clone(),

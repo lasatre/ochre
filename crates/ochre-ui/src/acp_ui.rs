@@ -361,6 +361,8 @@ pub(crate) fn add_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .label(t!("Search ACP Registry"))
         .placeholder(t!("Search agents…"))
         .width(None)
+        .small()
+        .search(16.0)
         .on_edit(|state: &mut AppState| {
             &mut state.acp_add.get_or_insert_with(Default::default).query
         })

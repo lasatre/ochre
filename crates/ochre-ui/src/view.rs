@@ -73,6 +73,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         theme::for_touch(&mut look.kit, &state.settings.appearance);
     }
     let kit = look.kit.clone();
+    crate::fields::begin(look.placeholder);
     crate::broadcast::begin_frame(state, cx, kit.dark);
     crate::frame::begin(state, cx, &look);
     crate::motion::begin_frame();

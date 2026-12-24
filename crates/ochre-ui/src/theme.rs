@@ -169,6 +169,8 @@ pub(crate) struct Look {
 pub(crate) fn is_dark(appearance: &Appearance, system_dark: bool) -> bool {
     match appearance.color_scheme {
         ColorScheme::System => system_dark,
+    /// `--placeholder`, for [`crate::fields::begin`].
+    pub(crate) placeholder: Color,
         ColorScheme::Light => false,
         ColorScheme::Dark => true,
     }
@@ -379,6 +381,7 @@ pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
     let side_fg = k.text(r.get("sidebarForeground"), side_bg);
     let side_muted = k.text(r.get("sidebarMutedForeground"), side_bg);
     let side = Side {
+    kit.metrics.field = Some(field_metrics(&kit, 32.0));
         bg: side_bg,
         fg: side_fg,
         muted: side_muted,
@@ -403,6 +406,18 @@ pub(crate) fn for_touch(kit: &mut Kit, appearance: &Appearance) {
     t.interface_size = (t.interface_size + 2).min(20);
     typography(kit, &t);
     let mut buttons = kit
+        placeholder: k.text(r.get("placeholder"), canvas),
+    }
+}
+
+/// T3's `Input`: 32 points tall with its border, 12 in. `fields.rs` draws the box.
+fn field_metrics(kit: &Kit, height: f32) -> rune_kit::FieldMetrics {
+    rune_kit::FieldMetrics {
+        height,
+        large_height: height.max(36.0),
+        padding_x: 12.0,
+        radius: kit.radius.lg,
+        ..rune_kit::FieldMetrics::kit(kit)
         .metrics
         .button
         .unwrap_or_else(|| rune_kit::ButtonMetrics::kit(kit));
@@ -411,10 +426,7 @@ pub(crate) fn for_touch(kit: &mut Kit, appearance: &Appearance) {
         size.padding_x = size.padding_x.max(14.0);
     }
     kit.metrics.button = Some(buttons);
-    kit.metrics.field = Some(rune_kit::FieldMetrics {
-        height: 44.0,
-        ..rune_kit::FieldMetrics::kit(kit)
-    });
+    kit.metrics.field = Some(field_metrics(kit, 44.0));
     kit.metrics.segmented = Some(rune_kit::SegmentedMetrics {
         height: 36.0,
         ..rune_kit::SegmentedMetrics::kit(kit)

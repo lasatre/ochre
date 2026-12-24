@@ -53,6 +53,7 @@ mod diff_view;
 mod emoji_aliases;
 mod empty_page;
 mod fanout;
+mod fields;
 mod file_comments;
 mod file_drafts;
 mod file_menus;

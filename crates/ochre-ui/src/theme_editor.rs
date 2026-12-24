@@ -1119,6 +1119,7 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             TextInput::new(&d.filter)
                 .label(t!("Filter colors"))
                 .placeholder(t!("Filter colors"))
+                .small()
                 .width(Some(120.0))
                 .on_edit(|state: &mut AppState| {
                     &mut state
