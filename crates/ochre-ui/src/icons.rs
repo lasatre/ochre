@@ -79,6 +79,7 @@ icon!(
     r#"<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>"#
 );
 icon!(CHEVRON_DOWN, r#"<path d="m6 9 6 6 6-6"/>"#);
+icon!(CHEVRON_LEFT, r#"<path d="m15 18-6-6 6-6"/>"#);
 icon!(CHEVRON_RIGHT, r#"<path d="m9 18 6-6-6-6"/>"#);
 icon!(
     SUBAGENT,
@@ -302,6 +303,14 @@ icon!(PLAY, r#"<path d="M6 4l14 8-14 8Z" fill="currentColor"/>"#);
 icon!(
     BOOKMARK,
     r#"<path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z"/>"#
+);
+icon!(
+    IMAGE,
+    r#"<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>"#
+);
+icon!(
+    UNDO_2,
+    r#"<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#
 );
 icon!(
     FILE_TEXT,

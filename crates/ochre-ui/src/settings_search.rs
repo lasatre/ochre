@@ -9,11 +9,12 @@ use std::rc::Rc;
 
 use crate::broadcast::TextInput;
 use ochre_i18n::t;
-use rune::{Color, El, Key, TextEdit, Tx, col, row, text};
-use rune_kit::{IconButton, IconButtonVariant, Kit};
+use rune::{Color, El, Key, TextEdit, Tx, col, el, row, text};
+use rune_kit::Kit;
 
 use crate::app::AppState;
 use crate::icons;
+use crate::layout::tap;
 use crate::settings_view::{PAGES, page_label};
 
 #[derive(Clone, Debug)]
@@ -23,6 +24,8 @@ pub(crate) struct Entry {
     pub(crate) description: String,
     pub(crate) section: String,
 }
+
+const INPUT: &str = "settings-search";
 
 #[derive(Default)]
 pub(crate) struct SettingsSearch {
@@ -180,6 +183,21 @@ impl AppState {
         true
     }
 
+    /// T3's `/` in Settings: to its search, while nothing takes the key.
+    pub(crate) fn settings_search_opens(&self, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        let free = tx
+            .focused()
+            .is_none_or(|key| key.starts_with("settings-nav-"));
+        let slash = matches!(&event.key, Key::Text(text) if text == "/")
+            && !(event.mods.ctrl || event.mods.cmd || event.mods.alt);
+        let opens = self.settings_open && !self.palette_open && free && slash;
+        if opens {
+            tx.focus(INPUT, false);
+            tx.select_all_text(INPUT);
+        }
+        opens
+    }
+
     fn settings_search_key(&mut self, event: &rune::KeyEvent) -> bool {
         let found = search(self, &self.extra.settings_search.edit.text.clone());
         let n = found.len();
@@ -210,50 +228,81 @@ impl AppState {
     }
 }
 
-/// The search box at the top of the Settings sidebar.
+/// The search row at the top of the Settings sidebar. T3 gives it no box, only the magnifier, the
+/// key that opens it and the hover of the rows below it.
 pub(crate) fn input(state: &AppState, kit: &Kit) -> El {
     let s = &state.extra.settings_search;
+    let side = crate::theme::look(&state.settings.appearance, kit.dark).side;
+    let mut own = kit.clone();
+    own.ty.ui_compact = kit.ty.ui_medium;
     let field = TextInput::new(&s.edit)
         .label(t!("Search settings"))
-        .placeholder(t!("Search settings"))
+        .placeholder(t!("Search", context = "search field placeholder"))
+        .plain()
         .width(None)
         .on_edit(|state: &mut AppState| &mut state.extra.settings_search.edit)
         .on_change(|state: &mut AppState, _| state.extra.settings_search.active = 0)
         .on_key(|state: &mut AppState, event, _| state.settings_search_key(event))
-        .build(kit)
-        .key("settings-search");
-    let mut line = row()
+        .build(&own)
+        .key(INPUT)
+        .ml(-crate::fields::PLAIN_PAD);
+    let end = if s.edit.text.trim().is_empty() {
+        crate::model_picker::kbd(kit, "/").a11y_hidden()
+    } else {
+        el().key("settings-search-clear")
+            .role("button")
+            .label(t!("Clear settings search"))
+            .help(t!("Clear settings search"))
+            .focusable(true)
+            .size(tap(20.0), tap(20.0))
+            .center()
+            .radius(kit.radius.sm)
+            .hover_fill(kit.c.hover)
+            .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+                state.extra.settings_search = SettingsSearch::default();
+                tx.focus(INPUT, false);
+            })
+            .child(crate::view::glyph(&icons::CLOSE, 12.0, kit.c.icon_muted))
+    };
+    row()
+        .key("settings-search-row")
         .w_full()
-        .gap(4.0)
+        .h(tap(32.0))
+        .px(8.0)
+        .gap(8.0)
         .center_y()
-        .child(col().grow(1.0).min_w(0.0).child(field));
-    if !s.edit.text.is_empty() {
-        line = line.child(
-            IconButton::new(&icons::CLOSE)
-                .label(t!("Clear search"))
-                .variant(IconButtonVariant::Ghost)
-                .on_press(|state: &mut AppState| {
-                    state.extra.settings_search = SettingsSearch::default()
-                })
-                .build(kit)
-                .key("settings-search-clear"),
-        );
-    }
-    line
+        .radius(kit.radius.md)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(side.row_hover)
+        .on_press_tx(|_: &mut AppState, tx: &mut Tx| tx.focus(INPUT, false))
+        .child(crate::view::glyph(
+            &icons::SEARCH,
+            16.0,
+            side.muted.alpha(0.8 * side.muted.a),
+        ))
+        .child(col().grow(1.0).shrink().min_w(0.0).child(field))
+        .child(end)
 }
 
 /// The results list that replaces the page list while searching.
 pub(crate) fn results(state: &AppState, kit: &Kit) -> El {
     let s = &state.extra.settings_search;
     let found = search(state, &s.edit.text);
+    let side = crate::theme::look(&state.settings.appearance, kit.dark).side;
     let mut list = col().w_full().gap(2.0);
     if found.is_empty() {
         return list.child(
-            text(t!("No settings found"))
-                .font(kit.ty.small)
-                .color(kit.c.text_muted)
-                .px(10.0)
-                .py(6.0),
+            row()
+                .role("status")
+                .w_full()
+                .px(8.0)
+                .py(24.0)
+                .center()
+                .child(
+                    text(t!("No settings found"))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                ),
         );
     }
     for (i, entry) in found.iter().take(40).enumerate() {
@@ -268,13 +317,17 @@ pub(crate) fn results(state: &AppState, kit: &Kit) -> El {
                 .w_full()
                 .px(10.0)
                 .py(5.0)
-                .radius(kit.radius.md)
+                .radius(kit.radius.lg)
                 .fill(if on {
-                    kit.c.layer_03
+                    side.row_selected
                 } else {
                     Color::TRANSPARENT
                 })
-                .hover(kit.c.hover)
+                .hover_fill(if on {
+                    side.row_selected
+                } else {
+                    side.row_hover
+                })
                 .on_press(move |state: &mut AppState| {
                     state.extra.settings_search = SettingsSearch::default();
                     state.open_setting(&e);

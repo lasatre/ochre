@@ -126,14 +126,14 @@ fn spans(text: &str) -> Vec<rune::Span> {
         .collect()
 }
 
-/// `rune_kit::TextInput`, whose text is covered like any other. Every field of the app is made
-/// here or by [`TextArea`].
+/// [`crate::fields::TextInput`], whose text is covered like any other. Every field of the app is
+/// made here or by [`TextArea`].
 pub(crate) struct TextInput;
 
 impl TextInput {
-    #[expect(clippy::new_ret_no_self, reason = "stands in for the kit's")]
-    pub(crate) fn new(edit: &TextEdit) -> rune_kit::TextInput {
-        let field = rune_kit::TextInput::new(edit);
+    #[expect(clippy::new_ret_no_self, reason = "stands in for the field")]
+    pub(crate) fn new(edit: &TextEdit) -> crate::fields::TextInput {
+        let field = crate::fields::TextInput::new(edit);
         match on() {
             true => field.spans(spans(&edit.text)),
             false => field,
@@ -141,8 +141,8 @@ impl TextInput {
     }
 
     /// A field that holds nothing but something private (T3's `data-broadcast-field`).
-    pub(crate) fn private(edit: &TextEdit) -> rune_kit::TextInput {
-        let field = rune_kit::TextInput::new(edit);
+    pub(crate) fn private(edit: &TextEdit) -> crate::fields::TextInput {
+        let field = crate::fields::TextInput::new(edit);
         match on() && !edit.text.is_empty() {
             true => field.spans(vec![
                 rune::Span::new(0, edit.text.len())
@@ -154,13 +154,13 @@ impl TextInput {
     }
 }
 
-/// `rune_kit::TextArea`; see [`TextInput`].
+/// [`crate::fields::TextArea`]; see [`TextInput`].
 pub(crate) struct TextArea;
 
 impl TextArea {
-    #[expect(clippy::new_ret_no_self, reason = "stands in for the kit's")]
-    pub(crate) fn new(edit: &TextEdit) -> rune_kit::TextArea {
-        let field = rune_kit::TextArea::new(edit);
+    #[expect(clippy::new_ret_no_self, reason = "stands in for the field")]
+    pub(crate) fn new(edit: &TextEdit) -> crate::fields::TextArea {
+        let field = crate::fields::TextArea::new(edit);
         match on() {
             true => field.spans(spans(&edit.text)),
             false => field,

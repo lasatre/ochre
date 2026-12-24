@@ -54,6 +54,7 @@ mod diff_view;
 mod emoji_aliases;
 mod empty_page;
 mod fanout;
+mod fields;
 mod file_comments;
 mod file_drafts;
 mod file_menus;
@@ -72,6 +73,7 @@ mod html_capture;
 mod html_dialog;
 mod html_row;
 mod icons;
+mod inline_attachments;
 mod issue_api;
 mod issue_detail;
 mod issue_page;
@@ -84,6 +86,7 @@ mod licenses_ui;
 
 mod cli_path;
 mod close_ui;
+mod lightbox;
 mod link_pr_ui;
 mod linked_search;
 mod links_ui;
@@ -186,6 +189,7 @@ mod theme_collections;
 mod theme_editor;
 mod theme_search;
 mod thread_find;
+mod thread_focus;
 mod thread_menu;
 mod thread_select;
 mod thread_source;
@@ -262,12 +266,15 @@ fn app(
         .env("OCHRE_UI_PHONE")
         .is_none_or(|pinned| !layout::parse_pinned(&pinned).0);
     let app = rune::App::new(spec)
-        .on_focus(|state, focused, _| {
+        .on_focus(|state, focused, tx| {
             if !focused {
                 state.recent_cancel();
             }
             state.window_focus_changed(focused);
             state.notify_focus_changed(focused);
+            if focused {
+                state.refocus_composer(tx);
+            }
         })
         .on_modifiers(|state, mods, tx| {
             if state.recent.is_open() && !mods.ctrl {

@@ -1119,6 +1119,8 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                 .label(t!("Search keybindings"))
                 .placeholder(t!("Search keybindings"))
                 .width(None)
+                .small()
+                .search(14.0)
                 .on_edit(|state: &mut AppState| &mut state.keybindings_page.search)
                 .build(kit)
                 .key("kb-search")

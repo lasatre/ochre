@@ -357,9 +357,12 @@ impl AppState {
         let pane = message.pane.clone();
         self.as_pane(&pane, |state| {
             if state.draft_key().as_ref() != Some(&message.key) {
-                let whole = crate::attachments::message_with(&message.typed, &message.pending);
-                let draft = ahead(&whole, &state.memory.draft(&message.key));
-                state.memory.set_draft(&message.key, &draft);
+                let mut kept = crate::composer::ComposerState::default();
+                kept.fill(&state.memory.draft(&message.key));
+                let since = crate::commands::serialize(&kept.edit);
+                crate::commands::restore(&mut kept.edit, &ahead(&message.typed, &since));
+                kept.pending.splice(0..0, message.pending);
+                state.memory.set_draft(&message.key, &kept.draft_text());
                 return;
             }
             let since = crate::commands::serialize(&state.cs().edit);

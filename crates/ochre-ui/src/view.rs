@@ -71,6 +71,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         theme::for_touch(&mut look.kit, &state.settings.appearance);
     }
     let kit = look.kit.clone();
+    crate::fields::begin(look.placeholder);
     crate::broadcast::begin_frame(state, cx, kit.dark);
     crate::frame::begin(state, cx, &look);
     crate::motion::begin_frame();
@@ -96,13 +97,15 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             state.recent.ctrl = event.mods.ctrl;
             state.recent_preview(event, tx)
         })
-        .on_paste(|state: &mut AppState, source, tx| {
-            if state.terminal_open
+        .on_paste_content(|state: &mut AppState, content, tx| {
+            let terminal = state.terminal_open
                 && tx
                     .focused()
-                    .is_some_and(|key| key.ends_with("terminal-input"))
-            {
-                state.paste_terminal(source);
+                    .is_some_and(|key| key.ends_with("terminal-input"));
+            if !terminal {
+                state.paste_to_focus(content, tx);
+            } else if !content.text().is_empty() {
+                state.paste_terminal(content.text());
             }
         })
         .children(crate::frame::strip())
@@ -519,10 +522,10 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     {
         let from = overlays.len();
-        crate::attachments::lightbox(state, &kit, &mut overlays);
+        crate::lightbox::overlay(state, &kit, &mut overlays);
         state
             .browser
-            .track(&mut overlays, from, "crate::attachments::lightbox", true);
+            .track(&mut overlays, from, "crate::lightbox::overlay", true);
     }
     {
         let from = overlays.len();
@@ -2175,6 +2178,18 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
         ItemKind::UserMessage { text: source } => {
             let (body, refs) = inline_refs(source);
             let copy_text = body.clone();
+            // Pictures and files sent without words are media, not a bubble around them.
+            let words = !body.trim().is_empty();
+            let media = crate::attachments::message_media(state, source, words, kit);
+            let corners = {
+                use crate::attachments::{CORNER, TIGHT_CORNER};
+                let top = if media.is_some() {
+                    TIGHT_CORNER
+                } else {
+                    CORNER
+                };
+                [CORNER, top, CORNER, CORNER]
+            };
             // T3's "Copy prompt link" on a sent message.
             let message_link = ochre_wire::prompt_link::link_for(&body, None);
             let turn_id = item.turn_id.clone();
@@ -2187,21 +2202,22 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                 .hover_group()
                 .children(crate::message_actions::steer_marker(state, item, kit))
                 .children(crate::annotation_card::cards(state, source, kit))
-                .children(crate::attachments::message_media(state, source, kit))
-                .child(
+                .children(media.map(|m| if words { m.pb(2.0) } else { m }))
+                .children(words.then(|| {
                     col()
+                        .key(format!("bubble-{}", item.id))
                         .w_fit()
                         .max_w(700.0)
                         .shrink()
                         .min_w(0.0)
                         .padding(12.0)
-                        .radius(16.0)
+                        .corners(corners)
                         .fill(kit.c.layer_02)
                         .gap(8.0)
                         .child(crate::message_actions::user_body(
                             state, item, &body, &refs, kit,
-                        )),
-                )
+                        ))
+                }))
                 .child({
                     // T3's message actions: the time (its date in words on hover), then buttons.
                     row()
@@ -4274,7 +4290,8 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 ),
         );
     }
-    let (edit_pane, change_pane, paste_pane, press_pane, key_pane) = (
+    let (edit_pane, change_pane, paste_pane, press_pane, key_pane, focus_pane) = (
+        pane.clone(),
         pane.clone(),
         pane.clone(),
         pane.clone(),
@@ -4331,9 +4348,17 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         .on_change(move |state: &mut AppState, _| {
             state.as_pane(&change_pane, |state| state.composer_changed())
         })
+        .on_focus_change(move |state: &mut AppState, focused, _| {
+            if focused && focus_pane.is_none() {
+                state.note_focus(crate::thread_focus::Owner::Composer);
+            }
+        })
         .on_input_paste(move |state: &mut AppState, content, tx: &mut Tx| {
             state.as_pane(&paste_pane, |state| {
-                state.paste_keys(content, false, tx) || state.composer_paste(content)
+                state.extra.paste_plain = tx.mods().shift;
+                let taken = state.paste_keys(content, false, tx) || state.composer_paste(content);
+                state.extra.paste_plain = false;
+                taken
             })
         })
         .on_key(move |state: &mut AppState, event, tx| {
@@ -4634,7 +4659,9 @@ fn stash_menu(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             row()
                 .key(state.ckey(&format!("stash-{}", entry.id)))
                 .role("button")
-                .label(crate::composer_memory::snippet(&entry.prompt))
+                .label(crate::composer_memory::snippet(
+                    &crate::inline_attachments::words_of(&entry.prompt),
+                ))
                 .focusable(true)
                 .w_full()
                 .h(tap(30.0))
@@ -4648,13 +4675,15 @@ fn stash_menu(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 }))
                 .child(glyph(&icons::FILE_TEXT, 13.0, kit.c.icon_muted))
                 .child(
-                    text(crate::composer_memory::snippet(&entry.prompt))
-                        .font(kit.ty.ui)
-                        .color(kit.c.text_base)
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate(),
+                    text(crate::composer_memory::snippet(
+                        &crate::inline_attachments::words_of(&entry.prompt),
+                    ))
+                    .font(kit.ty.ui)
+                    .color(kit.c.text_base)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
                 )
                 .child(
                     text(compact_elapsed(now.saturating_sub(entry.created_at)))
@@ -5339,14 +5368,18 @@ pub(crate) struct InlineRef {
 /// Replaces composer references (`![image.png](attachment:<file>)`, an unresolved
 /// `t3-context://` one, and the chips the composer sends: file links, terminal context, review
 /// comments and assistant quotes) with their label, as T3 shows them inline, and says where
-/// each landed.
+/// each landed. The attachments that close the message show above it only.
 pub(crate) fn inline_refs(source: &str) -> (String, Vec<InlineRef>) {
+    let (source, _) = crate::attachments::split_tail(source);
     const SCHEMES: [&str; 2] = ["](attachment:", "](t3-context://"];
     let (text, chips) = crate::commands::chips(source);
     // Every replacement: its range in `text`, its label and the attachment it opens.
     let mut swaps: Vec<(std::ops::Range<usize>, String, Option<String>)> = chips
         .into_iter()
         .map(|(range, id, label)| {
+            if let Some(link) = crate::inline_attachments::of_chip(&id) {
+                return (range, label, Some(link.file));
+            }
             let thread = match crate::review::chip_kind(&id) {
                 Some(crate::review::ChipKind::Thread(t)) => {
                     Some(format!("{THREAD_CHIP}{}", t.thread_id))
@@ -5532,7 +5565,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn view_of(items: Vec<Item>, status: TurnStatus) -> ThreadView {
+    pub(crate) fn view_of(items: Vec<Item>, status: TurnStatus) -> ThreadView {
         ThreadView {
             summary: ThreadSummary {
                 thread: crate::side_chat_ui::tests::fixture("thread-a"),

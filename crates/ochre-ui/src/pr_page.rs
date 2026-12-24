@@ -1244,14 +1244,14 @@ fn row_view(
         .gap(10.0)
         .radius(kit.radius.md)
         .fill(if selected {
-            kit.c.layer_02
+            kit.c.layer_03
         } else {
             Color::TRANSPARENT
         })
-        .hover(if selected {
-            kit.c.layer_02
+        .hover_fill(if selected {
+            kit.c.layer_03
         } else {
-            kit.c.hover
+            kit.c.layer_03.alpha(0.6 * kit.c.layer_03.a)
         })
         .on_press(move |state: &mut AppState| {
             state.open_pr(target.clone(), crate::pr_detail::DetailTab::Summary)

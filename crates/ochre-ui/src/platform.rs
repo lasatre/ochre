@@ -198,6 +198,13 @@ pub trait Platform: MaybeSend + MaybeSync {
     /// The size of a file; `None` when it is not there.
     fn file_len(&self, path: &Path) -> Option<u64>;
 
+    /// The first `limit` bytes of a file.
+    fn read_head(&self, path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+        let mut bytes = self.read(path)?;
+        bytes.truncate(limit as usize);
+        Ok(bytes)
+    }
+
     fn list_dir(&self, path: &Path) -> std::io::Result<Vec<DirEntryInfo>>;
 
     /// The speakers, when there are any.

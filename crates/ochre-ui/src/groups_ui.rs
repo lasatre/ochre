@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::broadcast::TextInput;
 use crate::dialog::Dialog;
-use ochre_core::{Project, ProjectIcon, ProjectId, ThreadActivity, ThreadGroup, ThreadId};
+use ochre_core::{Project, ProjectIcon, ProjectId, ThreadGroup, ThreadId};
 use ochre_i18n::{jsx, t};
 use ochre_wire::ThreadSummary;
 use ochre_wire::source_control::Cta;
@@ -100,7 +100,7 @@ impl<'a> Lists<'a> {
             let (mut requests, mut waiting) = (HashSet::new(), HashSet::new());
             for s in &self.state.threads {
                 let asks = crate::side_chat_ui::need_of(s).is_some();
-                let works = s.activity != ThreadActivity::Idle && s.thread.side_chat.is_none();
+                let works = crate::sidebar::subagent_works(s) && s.thread.side_chat.is_none();
                 if !asks && !works {
                     continue;
                 }

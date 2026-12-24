@@ -2,6 +2,7 @@
 //! chose, an image found in its files, or its monogram), the icon pickers, the Projects
 //! settings page, and the "Applying settings for" scope.
 
+use crate::fields::SelectBox as _;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -1030,9 +1031,7 @@ pub(crate) fn scope_sentence(state: &AppState, kit: &Kit) -> El {
         .px(8.0)
         .gap(6.0)
         .center_y()
-        .radius(kit.radius.md)
-        .border(1.0, kit.c.border_strong)
-        .hover(kit.c.hover)
+        .select_box(kit)
         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
             tx.popup_menu(
                 rune::PopupMenu::picker(items.clone(), &current),

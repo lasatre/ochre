@@ -10,7 +10,7 @@ use ochre_core::{Millis, Project, ProjectId, ThreadActivity, ThreadGroup, Thread
 use ochre_wire::ThreadSummary;
 use ochre_wire::thread_groups::{self, Row, Section};
 use rune::{Color, El, GrowthSpec, Icon, Key, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{ScrollBar as _, Spinner};
+use rune_kit::{Kit, ScrollBar as _};
 
 use crate::app::AppState;
 use crate::boring_sidebar::{self, Dot, Listing};
@@ -401,15 +401,33 @@ pub(crate) fn listed_ancestor(state: &AppState, mut id: ThreadId) -> ThreadId {
     id
 }
 
+/// A subagent that has work left: it runs, asks something, or waits its turn.
+pub(crate) fn subagent_works(summary: &ThreadSummary) -> bool {
+    summary.activity != ThreadActivity::Idle || summary.child_status.is_some_and(|s| s.is_live())
+}
+
 /// How many of a thread's delegated tasks are working now.
 pub(crate) fn running_subagents(state: &AppState, parent: &ThreadId) -> usize {
     state
         .threads
         .iter()
-        .filter(|s| {
-            parent_of(&s.thread).as_ref() == Some(parent) && s.activity != ThreadActivity::Idle
-        })
+        .filter(|s| parent_of(&s.thread).as_ref() == Some(parent) && subagent_works(s))
         .count()
+}
+
+/// The thread's own turn is over and it waits for its subagents (T3's "Waiting").
+pub(crate) fn waits(state: &AppState, summary: &ThreadSummary) -> bool {
+    summary.activity == ThreadActivity::Idle && running_subagents(state, &summary.thread.id) > 0
+}
+
+/// Every thread that has a subagent at work.
+fn parents_of_work(state: &AppState) -> HashSet<ThreadId> {
+    state
+        .threads
+        .iter()
+        .filter(|s| subagent_works(s))
+        .filter_map(|s| parent_of(&s.thread))
+        .collect()
 }
 
 /// The threads of each section in list order: Pinned, Active, Working, Snoozed, Settled. Group
@@ -425,8 +443,10 @@ fn sections<'a>(
     // Folders already separate the work, so the Working section goes (T3's boring mode); a
     // grouped thread stays with its group.
     let boring = state.settings.boring_sidebar;
+    let working = parents_of_work(state);
     for summary in threads {
-        let index = match crate::shelf::place(summary, now) {
+        let waits = working.contains(&summary.thread.id);
+        let index = match crate::shelf::place_waiting(summary, waits, now) {
             Place::Pinned => 0,
             Place::Working if boring || (groups.on() && summary.thread.group.is_some()) => 1,
             Place::Active => 1,
@@ -602,7 +622,7 @@ fn folder_rows(
             .iter()
             .map(|s| {
                 let rolled = crate::side_chat_ui::rolled_need(state, &s.thread.id).is_some();
-                boring_sidebar::row_status(s, rolled)
+                boring_sidebar::row_status(s, rolled, waits(state, s))
             })
             .collect();
         let hidden = folder.listing.hidden.len();
@@ -623,6 +643,7 @@ fn folder_rows(
                 in_pinned: false,
                 group: None,
                 meta: false,
+                waits: false,
                 folder: Some(multiline),
                 found: None,
             })));
@@ -863,7 +884,13 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         }
     }
 
+    let working = parents_of_work(state);
     for row in &mut rows {
+        if let SidebarRow::Thread(thread) = row {
+            let summary = &thread.summary;
+            thread.waits =
+                summary.activity == ThreadActivity::Idle && working.contains(&summary.thread.id);
+        }
         if let SidebarRow::Thread(thread) = row
             && !thread.slim
             && thread.folder != Some(false)
@@ -872,22 +899,10 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         }
     }
     // T3 docks the shelves at the bottom of the sidebar when the list is short.
-    if let Some(first_shelf) = rows
+    let first_shelf = rows
         .iter()
         .position(|r| matches!(r, SidebarRow::Section { .. }))
-    {
-        let viewport = state.row_rects.get("sidebar-scroll").map_or(0.0, |r| {
-            if state.compact() {
-                r[3] - crate::compact::COMPOSE_ROOM
-            } else {
-                r[3]
-            }
-        });
-        let used: f32 = rows.iter().map(SidebarRow::height).sum();
-        if viewport > used {
-            rows.insert(first_shelf, SidebarRow::Spacer(viewport - used));
-        }
-    }
+        .unwrap_or(rows.len());
     let rows_empty = rows.is_empty();
     *state.sidebar_hits.borrow_mut() = hits(&rows, now);
     let drop = state.drag.as_ref().and_then(|d| drop_target(state, d));
@@ -896,34 +911,58 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     let key_rows = rows.clone();
     let expanded = state.expanded.clone();
     let row_look = look.clone();
-    let list = col().w_full().growth(GrowthSpec::default()).virtual_rows(
-        rows.len(),
-        64.0,
-        move |_: &AppState, index| key_rows[index].key().into(),
-        move |state: &AppState, index| {
-            let key = rows[index].key();
-            let row = rows[index].render(
-                state,
-                selected.as_ref(),
-                &expanded,
-                now,
-                drop.as_ref(),
-                &row_look,
-            );
-            let mut row =
-                crate::broadcast::hide(row).offset(0.0, shifts.get(&key).copied().unwrap_or(0.0));
-            if state.drag.is_some() {
-                row = crate::motion::following(row);
-            }
-            if follow.contains(&key) {
-                row = row.offset_motion(rune::Anim::INSTANT).raise();
-            }
-            row.on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
-                state.row_rects.insert(key.clone(), rect);
-                tx.live_only();
-            })
-        },
-    );
+    let count = rows.len();
+    let draw = Rc::new(move |state: &AppState, index: usize| {
+        let key = rows[index].key();
+        let row = rows[index].render(
+            state,
+            selected.as_ref(),
+            &expanded,
+            now,
+            drop.as_ref(),
+            &row_look,
+        );
+        let mut row =
+            crate::broadcast::hide(row).offset(0.0, shifts.get(&key).copied().unwrap_or(0.0));
+        if state.drag.is_some() {
+            row = crate::motion::following(row);
+        }
+        if follow.contains(&key) {
+            row = row.offset_motion(rune::Anim::INSTANT).raise();
+        }
+        row.on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
+            state.row_rects.insert(key.clone(), rect);
+            tx.live_only();
+        })
+    });
+    let part = |name: &'static str, from: usize, to: usize| {
+        let (keys, draw) = (key_rows.clone(), draw.clone());
+        col()
+            .key(name)
+            .w_full()
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                to - from,
+                64.0,
+                move |_: &AppState, index| keys[from + index].key().into(),
+                move |state: &AppState, index| draw(state, from + index),
+            )
+    };
+    // The layout, not a sum of guessed row heights, gives the room between threads and shelves.
+    let room = state.row_rects.get("sidebar-scroll").map_or(0.0, |r| {
+        if state.compact() {
+            r[3] - crate::compact::COMPOSE_ROOM
+        } else {
+            r[3]
+        }
+    });
+    let list = col()
+        .key("sidebar-list")
+        .w_full()
+        .min_h(room.max(0.0))
+        .child(part("sidebar-threads", 0, first_shelf))
+        .children((first_shelf < count).then(|| el().grow(1.0)))
+        .children((first_shelf < count).then(|| part("sidebar-shelves", first_shelf, count)));
     if query.is_empty()
         && (state.search_focused || state.recent_hover)
         && !state.memory.searches().is_empty()
@@ -1100,6 +1139,7 @@ fn search_row(state: &AppState, look: &Look) -> El {
                         })
                         .build(kit)
                         .key("sidebar-search")
+                        .px(0.0)
                         .on_focus_within_change(|state: &mut AppState, on: bool, _: &mut Tx| {
                             state.search_focused = on;
                             state.recent_search = None;
@@ -1378,6 +1418,8 @@ struct SidebarThread {
     pin_index: Option<usize>,
     /// A "+12 −3" line under the title (the latest run changed files).
     meta: bool,
+    /// Its own turn is over and it waits for its subagents.
+    waits: bool,
     /// A boring-sidebar folder row: `Some(multiline)`.
     folder: Option<bool>,
     /// Why a search found the thread, shown under its row.
@@ -1414,8 +1456,6 @@ enum SidebarRow {
         count: usize,
     },
     Marker(Marker),
-    /// Empty space that keeps the shelves at the bottom of a short list.
-    Spacer(f32),
     Thread(Box<SidebarThread>),
     /// A thread group's heading.
     Group(Box<GroupHead>),
@@ -1487,7 +1527,7 @@ fn draft_rows(state: &AppState, scope: &[ProjectId]) -> Vec<SidebarRow> {
                 active: false,
             };
             let key = draft.memory_key();
-            let text = state.memory.draft(&key);
+            let text = crate::inline_attachments::words_of(&state.memory.draft(&key));
             let Some(preview) = text.lines().map(str::trim).find(|l| !l.is_empty()) else {
                 continue;
             };
@@ -1580,6 +1620,7 @@ impl SidebarRow {
             in_pinned: false,
             group: None,
             meta: false,
+            waits: false,
             folder: None,
             found: None,
         }))
@@ -1594,6 +1635,7 @@ impl SidebarRow {
             in_pinned: false,
             group: None,
             meta: false,
+            waits: false,
             folder: None,
             found: None,
         }))
@@ -1607,7 +1649,6 @@ impl SidebarRow {
                 SectionKind::Settled => "sidebar-settled".into(),
                 SectionKind::Archived => "sidebar-archived".into(),
             },
-            Self::Spacer(_) => "sidebar-spacer".into(),
             Self::Marker(Marker::Pinned) => "sidebar-marker-pinned".into(),
             Self::Marker(Marker::Active) => "sidebar-marker-active".into(),
             Self::Folder(head) => format!("folder-{}", head.project.id),
@@ -1623,7 +1664,6 @@ impl SidebarRow {
         match self {
             Self::Section { .. } => tap(32.0),
             Self::Marker(_) => MARKER_HEIGHT,
-            Self::Spacer(height) => *height,
             Self::Folder(head) => tap(FOLDER_HEIGHT) + if head.first { 0.0 } else { FOLDER_GAP },
             Self::More { .. } => tap(FOLDER_ROW_HEIGHT),
             Self::Draft(_) => touch_or(62.0, 73.0),
@@ -1644,9 +1684,7 @@ impl SidebarRow {
                 kind: SectionKind::Settled,
                 ..
             } => Hit::Settled,
-            Self::Section { .. } | Self::Spacer(_) | Self::More { .. } | Self::Draft(_) => {
-                Hit::Nothing
-            }
+            Self::Section { .. } | Self::More { .. } | Self::Draft(_) => Hit::Nothing,
             Self::Folder(head) if head.project.archived_at.is_none() => {
                 Hit::Folder(head.project.id.clone())
             }
@@ -1664,12 +1702,14 @@ impl SidebarRow {
                 Hit::Nothing
             }
             Self::Thread(thread) if thread.in_pinned => Hit::PinnedRow(thread.pin_index),
-            Self::Thread(thread) => match crate::shelf::place(&thread.summary, now) {
-                Place::Active => Hit::Active,
-                Place::Working if thread.group.is_some() => Hit::Active,
-                Place::Settled => Hit::Settled,
-                _ => Hit::Nothing,
-            },
+            Self::Thread(thread) => {
+                match crate::shelf::place_waiting(&thread.summary, thread.waits, now) {
+                    Place::Active => Hit::Active,
+                    Place::Working if thread.group.is_some() => Hit::Active,
+                    Place::Settled => Hit::Settled,
+                    _ => Hit::Nothing,
+                }
+            }
         }
     }
 
@@ -1701,7 +1741,6 @@ impl SidebarRow {
                 look,
             ),
             Self::Marker(marker) => marker_row(*marker, drop, look),
-            Self::Spacer(height) => el().w_full().h(*height),
             Self::Thread(thread) => thread_row(state, thread, selected, now, look),
             Self::Folder(head) => {
                 let lit = drop == Some(&Drop::Project(head.project.id.clone()));
@@ -1803,6 +1842,7 @@ fn status(
     now: Millis,
     look: &Look,
     rolled: Option<crate::side_chat_ui::Need>,
+    waits: bool,
 ) -> (String, Color, Option<StatusIcon>) {
     use crate::side_chat_ui::Need;
     let c = &look.kit.c;
@@ -1872,6 +1912,22 @@ fn status(
                 Some(StatusIcon::Failed),
             )
         }
+        // T3's "Waiting", with the time since the thread's own turn ended.
+        ThreadActivity::Idle
+            if waits && summary.thread.usage_limit.is_none() && !summary.plan_ready =>
+        {
+            let since = summary.timing.and_then(|t| t.end);
+            let since = since.unwrap_or(summary.thread.updated_at);
+            (
+                format!(
+                    "{} {}",
+                    t!("Waiting", context = "thread status"),
+                    compact_elapsed(now.saturating_sub(since))
+                ),
+                look.secondary_label,
+                None,
+            )
+        }
         // T3's violet "Plan Ready" (`text-violet-300/90` dark, `text-violet-600` light).
         ThreadActivity::Idle if crate::shelf::woke(summary, now) => (
             t!("Woke", context = "thread status: woke from snooze"),
@@ -1930,6 +1986,7 @@ pub(crate) fn preview_rows(state: &AppState) -> Vec<El> {
                 in_pinned: false,
                 group: None,
                 meta: true,
+                waits: false,
                 folder: None,
                 found: None,
             })
@@ -1954,19 +2011,25 @@ fn thread_row(
     let is_selected = selected == Some(&thread_id);
     // `shouldRecedeSidebarThread`: rows that need nothing from the user step back.
     let rolled = crate::side_chat_ui::rolled_need(state, &thread_id);
-    let receded = !is_selected
+    // The open row and rows picked with Ctrl or Shift look the same hovered or not.
+    let picked = is_selected || state.is_selected(&thread_id);
+    let receded = !picked
         && summary.activity != ThreadActivity::WaitingOnRequest
         && !summary.plan_ready
         && rolled.is_none();
-    let (mut status_text, status_color, status_icon) = status(summary, now, look, rolled);
+    let waits = thread.waits && summary.thread.usage_limit.is_none() && !summary.plan_ready;
+    let (mut status_text, status_color, status_icon) =
+        status(summary, now, look, rolled, thread.waits);
     // T3's rows under a heading name a status, never a plain time.
     if thread.group.is_some()
         && status_color == look.secondary_label
+        && !waits
         && !summary.thread.shelf.sleeping(now)
     {
         status_text.clear();
     }
     let title = non_empty_title(summary);
+    let lit = state.hovered_row.as_ref() == Some(&thread_id) && state.drag.is_none();
 
     let renaming = state.rename.as_ref() == Some(&thread_id);
     let title_el = if renaming {
@@ -1985,28 +2048,37 @@ fn thread_row(
                 }
                 _ => false,
             })
+            .plain()
             .build(kit)
             .key("rename-input")
             .grow(1.0)
     } else {
         let (font, color) = if thread.slim {
-            let color = if is_selected || !receded {
+            let color = if is_selected || !receded || lit {
                 side.fg
             } else {
                 look.secondary_label.alpha(0.7 * look.secondary_label.a)
             };
             (kit.ty.ui, color)
         } else if receded {
-            (kit.ty.ui, side.fg.alpha(0.75 * side.fg.a))
+            let rest = if lit { 1.0 } else { 0.75 };
+            (kit.ty.ui, side.fg.alpha(rest * side.fg.a))
         } else {
             (kit.ty.ui_medium, side.fg)
         };
+        // Beside a spacer the title takes the width it needs, and the spacer the rest.
+        let stretches = thread.slim
+            || thread.folder.is_some()
+            || thread.group.is_some()
+            || !state.row_layout().lines.iter().any(|line| {
+                line.iter().any(|e| e.id == "title") && line.iter().any(|e| e.id == "spacer")
+            });
         let t = text(title)
             .font(font)
             .color(color)
-            .grow(1.0)
+            .grow(if stretches { 1.0 } else { 0.0 })
             .shrink()
-            .min_w(0.0);
+            .min_w(if stretches { 0.0 } else { 48.0 });
         let wraps = !thread.slim
             && thread.folder.is_none()
             && thread.group.is_none()
@@ -2025,46 +2097,52 @@ fn thread_row(
 
     // T3's hover actions (`SidebarThreadRow.tsx`): snooze and settle replace the time, and a
     // pin button joins the project line.
-    let place = crate::shelf::place(summary, now);
-    let hovered = state.hovered_row.as_ref() == Some(&thread_id) && state.drag.is_none();
-    let hover_button = |label: String, icon: &'static Icon, word: Option<String>| {
-        row()
-            .role("button")
-            .label(label.clone())
-            .help(label)
-            .h(20.0)
+    let place = crate::shelf::place_waiting(summary, thread.waits, now);
+    let card = !thread.slim && thread.folder.is_none() && thread.group.is_none();
+    let hover_button = |label: String, icon: &'static Icon, size: f32, word: Option<String>| {
+        row_button(label, icon, size, kit)
+            .h(if card { 20.0 } else { 24.0 })
             .px(6.0)
             .gap(4.0)
-            .center_y()
-            .radius(6.0)
-            .focusable(true)
-            .hover(side.row_hover)
-            .child(glyph(icon, 12.0, side.muted))
-            .children(word.map(|w| text(w).font(kit.ty.small).color(side.muted)))
+            .children(word.map(|w| {
+                text(w)
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .group_color(kit.c.text_base)
+            }))
     };
     let hover_actions = || -> Option<El> {
         let id = thread_id.clone();
         let actions = match place {
-            crate::shelf::Place::Working => return None,
             crate::shelf::Place::Snoozed => row().child(
-                hover_button(t!("Wake thread now"), &icons::ALARM_OFF, None)
+                hover_button(t!("Wake thread now"), &icons::ALARM_OFF, 12.0, None)
                     .key(format!("wake-{id}"))
                     .on_press(move |state: &mut AppState| {
                         state.shelve(id.clone(), ochre_wire::threads::ShelfAction::Wake)
                     }),
             ),
             crate::shelf::Place::Settled => row().child(
-                hover_button(t!("Un-settle thread"), &icons::UNDO, None)
+                hover_button(t!("Un-settle thread"), &icons::UNDO, 14.0, None)
                     .key(format!("unsettle-{id}"))
                     .on_press(move |state: &mut AppState| {
                         state.shelve(id.clone(), ochre_wire::threads::ShelfAction::Unsettle)
                     }),
             ),
-            crate::shelf::Place::Pinned | crate::shelf::Place::Active => {
+            crate::shelf::Place::Pinned
+            | crate::shelf::Place::Active
+            | crate::shelf::Place::Working => {
                 let snooze_id = id.clone();
+                // An approval would wake it at once (T3's `canSnooze`).
+                let snooze = rolled.is_none()
+                    && (summary.activity != ThreadActivity::WaitingOnRequest
+                        || summary.pending_questions > 0);
+                let (settle_icon, settle_word) = match card {
+                    true => (14.0, Some(jsx!("Settle"))),
+                    false => (12.0, None),
+                };
                 row()
-                    .child(
-                        hover_button(t!("Snooze thread"), &icons::CLOCK, None)
+                    .children(snooze.then(|| {
+                        hover_button(t!("Snooze thread"), &icons::CLOCK, 12.0, None)
                             .key(format!("snooze-{id}"))
                             .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
                                 let id = snooze_id.clone();
@@ -2075,10 +2153,11 @@ fn thread_row(
                                         state.thread_menu_pick(id.clone(), picked, tx)
                                     },
                                 );
-                            }),
-                    )
+                            })
+                    }))
                     .child(
-                        hover_button(t!("Settle thread"), &icons::CHECK, Some(jsx!("Settle")))
+                        hover_button(t!("Settle thread"), &icons::CHECK, settle_icon, settle_word)
+                            .px(if card { 6.0 } else { 8.0 })
                             .key(format!("settle-{id}"))
                             .on_press(move |state: &mut AppState| {
                                 state.shelve(id.clone(), ochre_wire::threads::ShelfAction::Settle)
@@ -2086,30 +2165,52 @@ fn thread_row(
                     )
             }
         };
-        Some(actions.center_y().mr(-4.0))
+        let settles = !matches!(
+            place,
+            crate::shelf::Place::Snoozed | crate::shelf::Place::Settled
+        );
+        let over = if settles && !card { -8.0 } else { -4.0 };
+        Some(actions.center_y().mr(over))
     };
-    let hovered = hovered && !state.offline();
-    let hover_slot = hovered.then(hover_actions).flatten();
-    let pin_button = (hovered && summary.thread.shelf.pin.is_none() && !thread.slim).then(|| {
-        let id = thread_id.clone();
-        el().role("button")
-            .label(t!("Pin thread"))
-            .help(t!("Pin thread"))
-            .key(format!("pin-{id}"))
-            .size(12.0, 12.0)
-            .center()
-            .focusable(true)
-            .on_press(move |state: &mut AppState| {
-                state.shelve(id.clone(), ochre_wire::threads::ShelfAction::Pin)
-            })
-            .child(glyph(&icons::PIN, 12.0, side.muted))
-    });
+    let hover_slot = (lit && !state.offline()).then(hover_actions).flatten();
+    // T3's pin stands after the project's icon, on pinned rows only, and unpins.
+    let pin_mark = || {
+        summary.thread.shelf.pin.is_some().then(|| {
+            let id = thread_id.clone();
+            let faint = kit.c.text_muted.alpha(0.65 * kit.c.text_muted.a);
+            let mark = |icon, from: f32| glyph(icon, 12.0, faint).group_opacity(from, 1.0 - from);
+            el().key(format!("unpin-{id}"))
+                .role("button")
+                .label(t!("Unpin thread"))
+                .help(t!("Unpin thread"))
+                .size(12.0, 12.0)
+                .hover_group()
+                .focusable(true)
+                .on_press(move |state: &mut AppState| {
+                    state.shelve(id.clone(), ochre_wire::threads::ShelfAction::Unpin)
+                })
+                .child(mark(&icons::PIN, 1.0).absolute(0.0, 0.0))
+                .child(
+                    mark(
+                        crate::projects::lucide_icon("pin-off").unwrap_or(&icons::PIN),
+                        0.0,
+                    )
+                    .group_color(kit.c.text_base)
+                    .absolute(0.0, 0.0),
+                )
+        })
+    };
     let status_el = || -> El {
         let mut slot = row().gap(4.0).center_y();
         match summary.activity {
             _ if status_icon.is_some() => {}
             ThreadActivity::Running => {
-                slot = slot.child(Spinner::new().size(12.0).color(kit.c.info.icon).build(kit))
+                let working = crate::projects::lucide_icon("circle-dashed");
+                slot = slot.child(glyph(working.unwrap_or(&icons::CLOCK), 14.0, status_color))
+            }
+            ThreadActivity::Idle if waits => {
+                let waiting = crate::projects::lucide_icon("circle-dot-dashed");
+                slot = slot.child(glyph(waiting.unwrap_or(&icons::CLOCK), 14.0, status_color))
             }
             ThreadActivity::Idle if summary.thread.shelf.sleeping(now) => {
                 slot = slot.child(glyph(&icons::CLOCK, 12.0, status_color))
@@ -2141,13 +2242,6 @@ fn thread_row(
                             .font(kit.ty.small)
                             .color(look.secondary_label),
                     ),
-            );
-        }
-        if summary.thread.shelf.pin.is_some() && !thread.slim {
-            slot = slot.child(
-                glyph(&icons::PIN, 12.0, look.secondary_label)
-                    .label(t!("Pinned", context = "sidebar section"))
-                    .role("img"),
             );
         }
         let weight = if summary.activity == ThreadActivity::Idle {
@@ -2206,8 +2300,13 @@ fn thread_row(
             .px(ROW_INSET)
             .gap(10.0)
             .center_y()
-            .child(if is_selected { chip } else { chip.opacity(0.4) })
+            .child(if is_selected || lit {
+                chip
+            } else {
+                chip.opacity(0.4)
+            })
             .child(title_el)
+            .children(pin_mark())
             .child(match hover_slot {
                 Some(actions) => actions,
                 None => status_el(),
@@ -2314,11 +2413,11 @@ fn thread_row(
                 .gap(6.0)
                 .center_y()
                 .child(project_chip(state, kit, project, 16.0))
-                .children(pin_button),
+                .children(pin_mark()),
             project_name: text(project.name.clone())
+                .key(format!("row-project-{thread_id}"))
                 .font(kit.ty.small)
                 .color(look.secondary_label)
-                .grow(1.0)
                 .shrink()
                 .min_w(0.0)
                 .truncate(),
@@ -2350,7 +2449,6 @@ fn thread_row(
                             .grow(1.0)
                             .shrink()
                             .min_w(0.0)
-                            .gap(2.0)
                             .children(crate::row_layout::compose(&layout, parts)),
                     )
             }
@@ -2367,14 +2465,12 @@ fn thread_row(
                     .pl(12.0)
                     .pr(ROW_INSET)
                     .py(6.0)
-                    .gap(2.0)
                     .children(crate::row_layout::compose(&layout, parts))
             }
             None => col()
                 .w_full()
                 .px(ROW_INSET)
                 .py(touch_or(INSET, 12.0))
-                .gap(4.0)
                 .children(crate::row_layout::compose(&state.row_layout(), parts))
                 .children(found_line(state, thread, look)),
         }
@@ -2392,18 +2488,15 @@ fn thread_row(
         })
         .key(format!("thread-{}", summary.thread.id))
         .radius(kit.radius.md)
-        .fill(if is_selected {
-            side.row_active
-        } else if state.is_selected(&thread_id) {
-            side.row_selected
-        } else {
-            Color::TRANSPARENT
+        .fill(match picked {
+            true if is_selected => side.row_active,
+            true => side.row_selected,
+            false => Color::TRANSPARENT,
         })
-        .hover(if is_selected {
-            side.row_active
-        } else {
-            side.row_hover
-        })
+        .border(
+            1.0,
+            side.ring.filter(|_| picked).unwrap_or(Color::TRANSPARENT),
+        )
         .focusable(true)
         .on_press_tx({
             let thread_id = thread_id.clone();
@@ -2481,22 +2574,24 @@ fn thread_row(
     let can_drag = if state.settings.boring_sidebar {
         summary.activity == ThreadActivity::Idle && crate::workspace_ui::can_move(summary)
     } else {
-        !summary.thread.archived
-            && thread.folder.is_none()
-            && crate::shelf::place(summary, now) != crate::shelf::Place::Working
+        !summary.thread.archived && thread.folder.is_none() && place != crate::shelf::Place::Working
     };
     if can_drag && thread.found.is_none() {
         let key = format!("thread-{thread_id}");
         surface = draggable(surface, state, &key, &thread_id, None, look);
     }
-    // Receded working rows sit at 70% until hovered (T3 lifts them on hover; rune has no
-    // hover opacity, so they stay at 70%).
-    if receded && summary.activity == ThreadActivity::Running {
+    if !picked {
+        surface = surface.hover_fill(side.row_hover);
+    }
+    // Receded working rows sit at 70% until hovered.
+    if receded && !lit && (summary.activity == ThreadActivity::Running || waits) {
         surface = surface.opacity(0.7);
     }
     let surface = crate::compact::swipeable(surface, state, summary, side, kit);
     let Some(group) = &thread.group else {
-        return col().w_full().py(1.0).child(surface);
+        // T3's cards have 2 points of their own above and below, on top of the list's gap.
+        let room = if card { 2.5 } else { 0.5 };
+        return col().w_full().py(room).child(surface);
     };
     let radius = if group.last { kit.radius.md } else { 0.0 };
     col()
@@ -2514,6 +2609,20 @@ fn thread_row(
                 .child(crate::groups_ui::connector(group.last, group.active, look)),
         )
         .child(surface)
+}
+
+/// T3's controls in a row: no ground of their own, only the ink answers the pointer.
+fn row_button(label: String, icon: &'static Icon, size: f32, kit: &Kit) -> El {
+    row()
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .center_y()
+        .radius(kit.radius.md)
+        .focusable(true)
+        .hover_group()
+        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .child(glyph(icon, size, kit.c.text_muted).group_color(kit.c.text_base))
 }
 
 /// The line that says why a search found the row: "You:" or "Agent:" and the message's words,
@@ -2561,17 +2670,17 @@ fn draft_row(state: &AppState, draft: &DraftRow, look: &Look) -> El {
         .w_full()
         .px(ROW_INSET)
         .py(INSET)
-        .gap(4.0)
+        .gap(2.0)
         .radius(kit.radius.md)
         .fill(if draft.active {
             side.row_active
         } else {
-            side.row_hover.alpha(0.5 * side.row_hover.a)
+            side.draft[0]
         })
-        .hover(if draft.active {
+        .hover_fill(if draft.active {
             side.row_active
         } else {
-            side.row_hover
+            side.draft[1]
         })
         .on_hover_change({
             let id = id.clone();
@@ -2607,7 +2716,7 @@ fn draft_row(state: &AppState, draft: &DraftRow, look: &Look) -> El {
                 .h(20.0)
                 .gap(6.0)
                 .center_y()
-                .child(glyph(&icons::COMPOSE, 12.0, side.muted))
+                .child(glyph(&icons::COMPOSE, 12.0, side.draft_pen))
                 .child(project_chip(state, kit, project, 16.0))
                 .child(
                     text(name.clone())
@@ -2620,20 +2729,14 @@ fn draft_row(state: &AppState, draft: &DraftRow, look: &Look) -> El {
                 )
                 .children(hovered.then(|| {
                     let memory = draft.memory_key();
-                    el().key(match &draft.group {
-                        Some(group) => format!("draft-discard-{}-{}", project.id, group.id),
-                        None => format!("draft-discard-{}", project.id),
-                    })
-                    .role("button")
-                    .label(discard.clone())
-                    .help(discard.clone())
-                    .size(20.0, 20.0)
-                    .center()
-                    .radius(6.0)
-                    .focusable(true)
-                    .hover(side.row_hover)
-                    .on_press(move |state: &mut AppState| state.discard_draft(&memory))
-                    .child(glyph(&icons::CLOSE, 12.0, side.muted))
+                    row_button(discard.clone(), &icons::CLOSE, 12.0, kit)
+                        .key(match &draft.group {
+                            Some(group) => format!("draft-discard-{}-{}", project.id, group.id),
+                            None => format!("draft-discard-{}", project.id),
+                        })
+                        .h(20.0)
+                        .px(4.0)
+                        .on_press(move |state: &mut AppState| state.discard_draft(&memory))
                 })),
         )
         .child(
@@ -2642,7 +2745,7 @@ fn draft_row(state: &AppState, draft: &DraftRow, look: &Look) -> El {
                 .color(side.fg.alpha(0.9 * side.fg.a))
                 .truncate(),
         );
-    col().w_full().py(1.0).child(surface)
+    col().w_full().py(2.5).child(surface)
 }
 
 // ---- Boring-sidebar folders ----
@@ -2713,7 +2816,7 @@ fn folder_header(state: &AppState, head: &FolderHead, lit: bool, look: &Look) ->
         .px(ROW_INSET)
         .gap(10.0)
         .center_y()
-        .radius(kit.radius.md)
+        .radius(kit.radius.lg)
         .hover(side.row_hover)
         .on_press_tx({
             let id = id.clone();
@@ -2797,7 +2900,7 @@ fn folder_header(state: &AppState, head: &FolderHead, lit: bool, look: &Look) ->
                         .hover(side.row_hover)
                         .group_opacity(crate::layout::at_rest(), 1.0)
                         .on_press(move |state: &mut AppState| state.new_thread(id.clone()))
-                        .child(glyph(&icons::COMPOSE, 14.0, side.muted)),
+                        .child(glyph(&icons::PLUS, 14.0, side.muted)),
                 ),
         )
 }
@@ -2826,6 +2929,7 @@ fn more_row(project: &ProjectId, hidden: usize, look: &Look) -> El {
         .gap(10.0)
         .center_y()
         .radius(kit.radius.md)
+        .hover_group()
         .hover(side.row_hover)
         .on_press(move |state: &mut AppState| state.toggle_folder_show_all(&id))
         .child(glyph(
@@ -2837,7 +2941,12 @@ fn more_row(project: &ProjectId, hidden: usize, look: &Look) -> El {
             16.0,
             side.muted,
         ))
-        .child(text(label).font(kit.ty.ui).color(side.muted))
+        .child(
+            text(label)
+                .font(kit.ty.ui)
+                .color(side.muted)
+                .group_color(side.fg),
+        )
 }
 
 impl AppState {
@@ -2883,7 +2992,7 @@ impl AppState {
         self.memory.set_draft(key, "");
         self.hovered_draft = None;
         if self.selected.is_none() && self.draft_key().as_deref() == Some(key) {
-            crate::commands::restore(&mut self.cs_mut().edit, "");
+            self.cs_mut().fill("");
         }
     }
 
@@ -2982,6 +3091,13 @@ impl AppState {
         self.set_settings_project(Some(project));
     }
 }
+
+#[cfg(test)]
+#[path = "sidebar_list_tests.rs"]
+mod list_tests;
+#[cfg(test)]
+#[path = "sidebar_row_tests.rs"]
+mod row_tests;
 
 #[cfg(test)]
 mod tests {

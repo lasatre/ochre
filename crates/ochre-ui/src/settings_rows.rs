@@ -2,6 +2,7 @@
 //! button, and the sections they make up (Sidebar, Confirmations, Composer extras, Screen
 //! reader, Pull requests). The model selection control lives in `settings_models.rs`.
 
+use crate::fields::SelectBox as _;
 use ochre_wire::settings::{
     ConfirmQuit, DiffColorScheme, ProjectSortOrder, ScreenReaderAnnouncements, Settings,
 };
@@ -190,10 +191,7 @@ fn navigation_row(state: &AppState, kit: &Kit) -> El {
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_strong)
-        .hover(kit.c.hover)
+        .select_box(kit)
         .on_press_tx(move |_: &mut AppState, tx: &mut rune::Tx| {
             tx.popup_menu(menu.clone(), key, |state: &mut AppState, picked, _| {
                 let Some(id) = picked else { return };

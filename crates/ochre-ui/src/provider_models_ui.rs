@@ -147,6 +147,7 @@ pub(crate) fn section(state: &AppState, kit: &Kit, kind: ProviderKind) -> El {
     let filter = TextInput::new(ui.filters.get(&kind).unwrap_or(&fallback))
         .label(t!("Filter models"))
         .placeholder(t!("Filter models"))
+        .small()
         .width(Some(200.0))
         .on_edit(move |state: &mut AppState| state.extra.models.filters.entry(kind).or_default())
         .on_submit(|_: &mut AppState, _| {})

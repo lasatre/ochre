@@ -578,6 +578,20 @@ pub fn file_info(root: &Path, relative: &str) -> Result<(PathBuf, u64), ReadErro
     Ok((path, meta.len()))
 }
 
+/// The width and height an image file declares, from its first bytes.
+pub fn image_size(path: &Path) -> Option<(u32, u32)> {
+    use ochre_wire::attachments::{IMAGE_HEAD_BYTES, image_size, image_type};
+    use std::io::Read;
+    image_type(path.file_name()?.to_str()?)?;
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(IMAGE_HEAD_BYTES)
+        .read_to_end(&mut head)
+        .ok()?;
+    image_size(&head)
+}
+
 /// Reads a workspace file as text: at most [`MAX_READ_BYTES`], refused when binary.
 pub fn read_file(root: &Path, relative: &str) -> Result<ReadFile, ReadError> {
     use std::io::Read;

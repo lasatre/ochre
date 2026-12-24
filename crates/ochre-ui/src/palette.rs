@@ -1354,13 +1354,13 @@ fn palette_row(state: &AppState, kit: &Kit, r: &Row, index: usize, active: bool)
         .py(6.0)
         .gap(10.0)
         .center_y()
-        .radius(kit.radius.md)
-        .fill(if active {
-            kit.c.text_base.alpha(0.09)
-        } else {
-            Color::TRANSPARENT
+        .radius(kit.radius.lg)
+        // The pointer moves the one highlight, so hovering adds no second one.
+        .fill(match (active, kit.dark) {
+            (false, _) => Color::TRANSPARENT,
+            (true, true) => kit.c.text_base.alpha(0.08),
+            (true, false) => kit.c.layer_03,
         })
-        .hover(kit.c.text_base.alpha(0.06))
         .on_hover(move |state: &mut AppState| state.palette_active = index)
         .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
             state.palette_active = index;

@@ -592,6 +592,16 @@ impl AppState {
     }
 }
 
+/// Remembers that the keyboard was in this terminal, for when its thread opens again.
+fn note_focus(terminal_id: &str) -> impl Fn(&mut AppState, bool, &mut Tx) + 'static {
+    let id = terminal_id.to_owned();
+    move |state, focused, _| {
+        if focused {
+            state.note_focus(crate::thread_focus::Owner::Terminal(id.clone()));
+        }
+    }
+}
+
 pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) -> El {
     let Some(screen) = state.terminal_panes.screen(terminal_id) else {
         // Holds the pane's focus key until the shell draws, so a new terminal has focus (and its
@@ -600,6 +610,7 @@ pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) ->
         let placeholder = col()
             .key(input_key(terminal_id))
             .focusable(true)
+            .on_focus_change(note_focus(terminal_id))
             .on_key(move |state: &mut AppState, event, tx| state.terminal_key(&key_id, event, tx))
             .w_full()
             .h_full()
@@ -685,6 +696,7 @@ pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) ->
     .h(screen.rows_cells.len() as f32 * cell_h)
     .focusable(true)
     .focus_ring(1.0, 0.0, kit.c.border_focus)
+    .on_focus_change(note_focus(terminal_id))
     .on_key(move |state: &mut AppState, event, tx| state.terminal_key(&key_id, event, tx))
     .on_drag(move |state: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
         if state.touch() {

@@ -68,8 +68,7 @@ fn card(
                 .fill(kit.c.layer_02)
                 .pixels_fit(&pixels, SurfaceFit::Fit)
                 .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-                    state.lightbox = Some((vec![(file.clone(), label.clone())], 0));
-                    tx.focus_when_shown("lightbox", true);
+                    state.open_lightbox(vec![(file.clone(), label.clone())], 0, tx);
                 })
         }
         None => row().w_full().px(12.0).py(8.0).fill(kit.c.layer_01).child(

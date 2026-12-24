@@ -91,7 +91,7 @@ fn picker<T: Clone + 'static>(
                 on_pick(state, value.clone());
             }
         })
-        .build(kit, overlays)
+        .build(&crate::fields::select_kit(kit), overlays)
 }
 
 impl AppState {

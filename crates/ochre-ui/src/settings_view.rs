@@ -1,6 +1,7 @@
 //! The settings route (T3's settings page): thread defaults, the notification webhook and the
 //! read-only MCP connection info. Every change saves at once, with errors shown inline.
 
+use crate::fields::SelectBox as _;
 use std::time::Duration;
 
 use crate::broadcast::TextInput;
@@ -62,13 +63,15 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     PROJECT_SCOPE.set(scoped_page && state.settings_project.is_some() && page != "Projects");
     let section = page_content(state, kit, overlays, page, diagnostics_shown);
     crate::background_ui::advanced_dialog(state, kit, overlays);
-    let mut nav = col().w_full().gap(2.0);
+    let side = theme::look(&state.settings.appearance, kit.dark).side;
+    let mut nav = col().w_full().gap(4.0);
     for (index, name) in PAGES.iter().enumerate() {
         // T3 shows Secrets only where its feature flag is on.
         if *name == "Secrets" && !ochre_wire::secret_providers::feature_enabled() {
             continue;
         }
         let selected = index == state.settings_page;
+        let lit = selected && !state.compact();
         nav = nav.child(
             row()
                 .key(format!("settings-nav-{name}"))
@@ -76,26 +79,32 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .label(page_label(name))
                 .focusable(true)
                 .w_full()
-                .min_h(crate::layout::tap(30.0))
+                .min_h(crate::layout::tap(32.0))
                 .py(4.0)
                 .px(10.0)
                 .center_y()
-                .radius(kit.radius.md)
-                .fill(if selected && !state.compact() {
-                    kit.c.layer_03
+                .radius(kit.radius.lg)
+                .hover_group()
+                .fill(if lit {
+                    side.row_selected
                 } else {
                     Color::TRANSPARENT
                 })
-                .hover(kit.c.hover)
+                .hover_fill(if lit {
+                    side.row_selected
+                } else {
+                    side.row_hover
+                })
                 .on_press(move |state: &mut AppState| state.select_settings_page(index))
                 .child(
                     text(page_label(name))
-                        .font(kit.ty.ui)
+                        .font(kit.ty.ui_medium)
                         .color(if selected {
-                            kit.c.text_base
+                            side.fg
                         } else {
-                            kit.c.text_muted
+                            side.muted.alpha(0.8 * side.muted.a)
                         })
+                        .group_color(side.fg)
                         .wrap()
                         .grow(1.0)
                         .shrink()
@@ -770,7 +779,7 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
                 state.set_default_permission(*mode);
             }
         })
-        .build(kit, overlays);
+        .build(&crate::fields::select_kit(kit), overlays);
 
     let model = crate::settings_models::controls(
         state,
@@ -1875,10 +1884,7 @@ pub(crate) fn owned_select(
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_strong)
-        .hover(kit.c.hover)
+        .select_box(kit)
         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
             let pick = pick.clone();
             tx.popup_menu(
@@ -3940,10 +3946,7 @@ fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El
         .px(10.0)
         .gap(6.0)
         .center_y()
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_strong)
-        .hover(kit.c.hover)
+        .select_box(kit)
         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
             tx.popup_menu(
                 rune::PopupMenu::picker(width_items.clone(), &selected_width),

@@ -6,5 +6,5 @@
 {"t":2.0,"type":"type","text":"describe these","every":0.01},
 {"t":2.8,"type":"key","name":"Enter"},
 {"t":4.3,"type":"mark","name":"sent"},
-{"t":4.4,"type":"tap","x":860,"y":115},
+{"t":4.4,"type":"tap","x":940,"y":222},
 {"t":5.1,"type":"mark","name":"lightbox"}]}

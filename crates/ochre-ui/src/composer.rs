@@ -57,6 +57,8 @@ pub(crate) struct ComposerState {
     pub(crate) edit: TextEdit,
     /// Files saved for the next message (T3's composer attachments).
     pub(crate) pending: Vec<Pending>,
+    /// Where files that are still being saved go, oldest first.
+    pub(crate) slots: std::collections::VecDeque<crate::inline_attachments::Slot>,
     /// The highlighted row of the command menu.
     pub(crate) command_active: usize,
     /// The menu token Esc dismissed (it stays closed until the token changes).

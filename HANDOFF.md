@@ -1020,6 +1020,8 @@ folders, sorted by `ThreadSummary.latest_user_message_at` (new engine field: new
 and the Working section are off in this mode.
 
 Not ported:
+- A row that waits for its subagents reads "Waiting" with the time since its own turn ended (`sidebar::waits`): it counts
+  delegated and provider subagents that have work left. A background command that holds a thread is not on the wire yet.
 - (The folder dot's "failed" state is built: `ThreadSummary.failed` is T3's `hasUnseenRunFailure`, the latest turn failed
   after the thread was last opened; a thread never opened, as an imported one, stays quiet. The row says "Failed", and
   "Done" (T3's current word) where it said "Completed".)
@@ -1897,7 +1899,7 @@ Skipped, with reasons:
 - Items 21 and 23: approval details are shown whole (nothing is clipped) and a command's output is kept whole, so T3's "Scroll to read all of it" and "Earlier output not shown" have no counterpart.
 - Item 28, code blocks in the composer: needs a rune capability (rich blocks in the editor).
 - Item 29, Expand composer and the collapsed prompt preview: T3 shows them only in its mobile-width layout.
-- Item 30, attachment state chips: Ochre saves attachments as they are added and does not keep them across a restart, so there is no "not saved with this draft" state to flag. (Draft attachments are lost on restart; T3 keeps them.)
+- Item 30, attachment state chips: Ochre saves attachments as they are added and keeps them with the draft, so there is no "not saved with this draft" state to flag.
 - The copy button's clipboard flavour for context chips (`COMPOSER_CONTEXT_CLIPBOARD_MIME`) and the Favorites section inside a provider's list (the Favorites tab is there).
 
 
@@ -1939,7 +1941,7 @@ Skipped, with reasons:
 - Item 44 "Searching workspace skills...": Ochre's `$` skill menu loads at once.
 - Item 47 (Signed-in accounts): needs T3 accounts, out of scope. Item 48 (Verify Google account, Retry on usage-limit rows), 49
   (screen reader announcer) and 50 (right panel tab overflow arrows, Mute tab): not started.
-- Smaller gaps: the project scope is not kept across restarts; draft rows carry text only (Ochre keeps no draft attachments) and are
+- Smaller gaps: the project scope is not kept across restarts; draft rows carry text only and are
   not ordered by recency; "New thread on {branch}" is offered for worktree threads only (a local thread's branch is not kept in the
   thread); a drag of selected rows is not supported; palette message hits have no Branch/Project hint line.
 
@@ -2813,3 +2815,17 @@ On Windows there is no native title bar (`rune::App::titlebar`, 40 points, T3's 
 What rune's API does not offer: the red of the close button and the washes are its own, so a contrast theme's highlight colour is not used for them; the buttons take no Tab stop and have no tooltip (as native ones); a window cannot be dragged while a modal is open (T3 neither); the small icon is always loaded at 32 pixels and the big one at 128, and Windows scales them.
 
 Popped-out pages have a bar of 32 points with the title and one close button. It keeps the theme it was opened with.
+
+## Text boxes, pictures in messages, sidebar rows (branch `fix/side`)
+- **Text fields**: every field and select gets T3's look from `ochre-ui/src/fields.rs`, through the `TextInput` and `TextArea` of `broadcast.rs`. A field that is bare on purpose (inline rename, a search inside a box of its own) says `.plain()`. Do not style one field by hand.
+- **Attachments in the composer** are chips in the text (`inline_attachments.rs`): the chip's place in the text is the attachment's place in the message, and a deleted chip drops its file. A sent message keeps the links, so older messages show as before.
+- **A sent picture's slot** needs its size before it is decoded: the host reads it from the file's head (`asset_stat`). A file whose size cannot be read keeps 192 points.
+- **The sidebar's shelves** stand at the bottom because the layout grows the space above them. Do not add up row heights for it: they are guesses, and a sum a little too high makes a list that fits scroll.
+- **Focus**: `thread_focus.rs` decides when opening a thread puts the caret in the message box.
+
+Left as they are:
+- Pictures inside an agent's reply and `view_image` results do not open the lightbox (T3's do).
+- An inline picture reads as a link in the sent bubble, not as T3's chip, and the agent gets pictures in the order of the text, where T3 sends them in the order they were attached.
+- The settings navigation has no icons or groups and is 180 points wide (T3: 240).
+- Discarding a draft cannot be undone, so T3's "Discarded" hint is missing.
+- Every field is 32 points high; T3 uses its 28-point size for some in Settings. A rune-kit menu behind a select keeps its own row height.

@@ -3701,6 +3701,18 @@ async fn a_remote_window_lists_folders_stats_assets_and_probes_links_on_the_host
     .await
     .unwrap();
     assert_eq!(stat["size"], 5);
+    assert_eq!(stat.get("image"), None);
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend([0, 0, 2, 0xab, 0, 0, 0, 88]);
+    std::fs::write(attachments.join("wide.png"), png).unwrap();
+    let stat = call(
+        &ctx,
+        "asset_stat",
+        json!({ "kind": "attachment", "file": "wide.png" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stat["image"], json!([683, 88]));
     for file in ["../a.bin", "x/a.bin", ".hidden", ""] {
         let refused = call(
             &ctx,

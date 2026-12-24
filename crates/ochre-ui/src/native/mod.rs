@@ -181,6 +181,15 @@ impl Platform for NativePlatform {
         std::fs::metadata(path).ok().map(|m| m.len())
     }
 
+    fn read_head(&self, path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)?
+            .take(limit)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
     fn list_dir(&self, path: &Path) -> std::io::Result<Vec<DirEntryInfo>> {
         Ok(std::fs::read_dir(path)?
             .flatten()

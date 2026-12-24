@@ -442,7 +442,6 @@
   "b4e6c689557f43cf": "Visa webhook-token",
   "b4fc1c7df51bc7cd": "Detta tar bort API-nyckeln som lagras på den här datorn. Allt som använde den här generatorn faller tillbaka på textgenereringsmodellen.",
   "b55e8e2302d89d33": "{description} Kör {command} i en terminal i stället.",
-  "b5611e373dbd6da8": "Bildförhandsvisning",
   "b5834f060b3ba778": "Lägg till markerade",
   "b5ca978880f62026": "Ange dessa igen, värdena stannar i agentens konfiguration: {names}.",
   "b63b6faa0c48a8c4": "Terminalutdata. Skriv för att skicka tangenter till skalet.",

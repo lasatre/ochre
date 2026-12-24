@@ -2205,8 +2205,9 @@ mod handlers {
         ctx: &Ctx,
         asset: ochre_wire::workspace::AssetRef,
     ) -> Result<ochre_wire::host_files::AssetStat, WireError> {
-        let (_, size) = asset_file(ctx, asset).await?;
-        Ok(ochre_wire::host_files::AssetStat { size })
+        let (path, size) = asset_file(ctx, asset).await?;
+        let image = blocking(move || Ok(ochre_engine::workspace::image_size(&path))).await?;
+        Ok(ochre_wire::host_files::AssetStat { size, image })
     }
 
     pub async fn open_asset_on_host(

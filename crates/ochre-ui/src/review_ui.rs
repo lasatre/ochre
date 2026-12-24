@@ -295,6 +295,10 @@ impl AppState {
     /// A press on a composer chip: a quote shows where it came from and opens T3's comment
     /// editor over the chip (T3's chip links to the source and has a pencil for the editor).
     pub(crate) fn press_chip(&mut self, id: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        if let Some(link) = crate::inline_attachments::of_chip(id) {
+            self.open_pending(&link.file, tx);
+            return true;
+        }
         let Some(citation) = Citation::parse(id) else {
             return false;
         };

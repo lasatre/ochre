@@ -442,7 +442,6 @@
   "b4e6c689557f43cf": "Afficher le jeton du webhook",
   "b4fc1c7df51bc7cd": "Cela supprime la clé d'API stockée sur cet ordinateur. Tout ce qui utilisait ce générateur revient au modèle de génération de texte.",
   "b55e8e2302d89d33": "{description} Exécutez plutôt {command} dans un terminal.",
-  "b5611e373dbd6da8": "Aperçu de l’image",
   "b5834f060b3ba778": "Ajouter la sélection",
   "b5ca978880f62026": "Saisissez à nouveau ces valeurs, elles restent dans la configuration de l’agent : {names}.",
   "b63b6faa0c48a8c4": "Sortie du terminal. Tapez pour envoyer des touches au shell.",

@@ -31,6 +31,9 @@ pub struct FolderList {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetStat {
     pub size: u64,
+    /// An image's width and height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<(u32, u32)>,
 }
 
 /// What is at a path of the host.

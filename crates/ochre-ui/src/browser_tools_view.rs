@@ -363,7 +363,7 @@ pub(crate) fn device_toolbar(
                 }
             }
         })
-        .build(kit, overlays);
+        .build(&crate::fields::select_kit(kit), overlays);
     let (width_id, height_id) = (id.clone(), id.clone());
     let field =
         |edit: &rune::TextEdit, label: String, key: &'static str, tab: String, width: bool| {
