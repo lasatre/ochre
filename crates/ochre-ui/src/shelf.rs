@@ -6,7 +6,7 @@ use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone};
 use ochre_core::{Millis, Shelf, ThreadActivity, ThreadId};
 use ochre_i18n::t;
 use ochre_wire::ThreadSummary;
-use rune::{El, row, text};
+use rune::{El, el, row, text};
 
 use crate::app::AppState;
 use crate::theme::Look;
@@ -396,37 +396,98 @@ pub(crate) struct Undo {
     pub(crate) fresh: bool,
 }
 
-/// T3's footer notice: "Settled 3," and "Ctrl+Z to undo".
+/// T3's footer notice: "Settled 3," and "Ctrl+Z to undo" in the space right of the icons, never
+/// over them. Where the sentence does not fit only its button shows, and where the button's
+/// words do not, its icon.
 pub(crate) fn notice(state: &AppState, look: &Look) -> Option<El> {
     let undo = state.undo.as_ref()?;
     let kit = &look.kit;
     let side = &look.side;
     let n = undo.threads.len();
-    let summary = undo.kind.short(n);
+    // T3's `text-2xs`.
+    let sized = |mut style: rune::TextStyle| {
+        style.size *= 11.0 / 12.0;
+        style
+    };
+    let summary = || {
+        text(undo.kind.short(n))
+            .font(sized(kit.ty.small))
+            .color(side.muted)
+    };
+    let said = match state.shortcut_label("thread.undo") {
+        Some(shortcut) => t!("{shortcut} to undo", shortcut = shortcut.as_str()),
+        None => t!("Undo"),
+    };
+    let label = || {
+        text(said.clone())
+            .font(sized(kit.ty.small_medium))
+            .color(side.fg)
+    };
+    let width = |key: &str| rune::memo::layout_size(key).map(|[w, _]| w);
+    let fits = |key: &str| match (width("undo-notice"), width(key)) {
+        (Some(room), Some(needed)) => needed <= room + 0.5,
+        _ => false,
+    };
+    // Laid out for their widths only.
+    let probe = el()
+        .absolute(0.0, 0.0)
+        .size(0.0, 0.0)
+        .opacity(0.0)
+        .a11y_hidden()
+        .child(
+            row()
+                .key("undo-probe-all")
+                .absolute(0.0, 0.0)
+                .gap(4.0)
+                .child(summary())
+                .child(label()),
+        )
+        .child(
+            row()
+                .key("undo-probe-label")
+                .absolute(0.0, 0.0)
+                .child(label()),
+        );
+    let button = el()
+        .key("undo-button")
+        .role("button")
+        .label(said.clone())
+        .focusable(true)
+        .h(24.0)
+        .center()
+        .on_press(|state: &mut AppState| state.undo_last())
+        .child(if fits("undo-probe-label") {
+            label()
+        } else {
+            crate::view::glyph(&crate::icons::UNDO_2, 16.0, side.fg)
+        });
     Some(
         row()
             .key("undo-notice")
             .role("status")
             .label(undo.kind.summary(n))
+            .w(0.0)
             .grow(1.0)
-            .shrink()
             .min_w(0.0)
             .h(24.0)
             .gap(4.0)
             .center_y()
             .justify_end()
-            .child(text(summary).font(kit.ty.small).color(side.muted))
-            .child(
-                text(t!("{shortcut} to undo", shortcut = "Ctrl+Z"))
-                    .key("undo-button")
-                    .role("button")
-                    .focusable(true)
-                    .font(kit.ty.small_medium)
-                    .color(side.fg)
-                    .on_press(|state: &mut AppState| state.undo_last()),
-            ),
+            .clip_rounded(0.0)
+            .transition(rune::Transition::opacity())
+            .transition_motion(
+                rune::Curve::tween(0.2, rune::Easing::EASE_OUT),
+                rune::Curve::tween(0.2, rune::Easing::EASE_OUT),
+            )
+            .child(probe)
+            .children(fits("undo-probe-all").then(summary))
+            .child(button),
     )
 }
+
+#[cfg(test)]
+#[path = "shelf_notice_tests.rs"]
+mod notice_tests;
 
 #[cfg(test)]
 mod tests {
