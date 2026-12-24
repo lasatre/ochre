@@ -151,6 +151,7 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .w_full()
         .padding(16.0)
         .gap(8.0)
+        .flex_wrap()
         .justify_end()
         .child(
             Button::new(t!("Keep open"))
