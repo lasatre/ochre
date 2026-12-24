@@ -587,3 +587,36 @@ async fn auto_compact_and_the_tasks_cache_lifetime_reach_claude_only_when_set() 
     e.idle(&child.child_thread_id).await;
     assert_eq!(ttl(&lines(&vars).pop().unwrap()), "1h");
 }
+
+/// T3 #63422: the Artifact tools cost a delegated task about 8,000 tokens per request.
+#[tokio::test]
+async fn a_delegated_task_runs_without_the_artifact_tools_unless_the_user_chose() {
+    use ochre_engine::delegation::DelegateTask;
+    let e = env().await;
+    let vars = e.log_to("OCHRE_FAKE_CLAUDE_ENV_LOG");
+    let delegate = async || {
+        let before = lines(&vars).len();
+        let thread = e.launch("hello").await;
+        let task = DelegateTask {
+            task: "look around".into(),
+            ..Default::default()
+        };
+        let child = e.ochre.delegate_task(&thread, task).await.unwrap();
+        e.idle(&child.child_thread_id).await;
+        lines(&vars)[before..]
+            .iter()
+            .map(|l| l["CLAUDE_CODE_ARTIFACT"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        delegate().await,
+        [None, Some("0".to_owned())],
+        "the task only"
+    );
+    // Windows reads names in any case, so any spelling is the user's choice.
+    e.claude(|c| {
+        c.env.insert("Claude_Code_Artifact".into(), "1".into());
+    });
+    let chosen = delegate().await;
+    assert!(!chosen.contains(&Some("0".to_owned())), "{chosen:?}");
+}

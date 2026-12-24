@@ -829,3 +829,12 @@ Also worth a look: change to Plan and back while a background command runs (`run
 - Watch a pull request that Codex reviews: no turn for "Review running", one when it finishes or finds something.
 - Generate a guide for a pull request that was merged with a merge commit: it lists the changed files.
 - Add an ACP registry agent that needs `uv` on a PC without it: it is in the list, and adding it says that uv is missing.
+
+## Claude's process (branch `t3delta3/v1`)
+- **VPN or Wi-Fi change.** With a real Claude Code (then Codex): send "hi" and wait for the answer. Connect a VPN, send "hi" again: it answers within the usual few seconds, not after minutes, and the log says "the network changed; starting claude again" once. Disconnect the VPN and repeat; then switch from Wi-Fi to a phone's hotspot and repeat. No Windows firewall question appears at any time. Plug a network cable in while Wi-Fi stays on: no restart.
+- The same while `sleep 600` runs in Claude's background: the process stays and the command survives. That one message may take minutes.
+- **A steer during a command.** Ask a real Claude "Run `sleep 120` in the foreground, then say done." and steer "Say hello first." while it runs: it says hello within seconds, the command's row ends with "manually backgrounded by user", and no extra subagent shows. Ask who moved the command: it says Ochre. A second turn starts when the command is over.
+- The same with a foreground subagent, and with "write a file slowly with a command and read it in the same step": the second stays in the foreground until it is done.
+- Another thread's `thread_send` into a running command: it moves only after the command ran for three seconds.
+- **Messages between Claude sessions**: have a session in another permission mode message a thread's session. The thread shows "Message from another session" with who sent it, and another line when it expires.
+- **Delegated tasks**: `/context` in a delegated Claude task lists no Artifact tools; the parent still has them.

@@ -21,6 +21,13 @@
 //! - `later:<ms>[:<ms>|:hang]`: ends the turn, and `ms` later goes on by itself, as after a background
 //!   command that finished, for the second `ms` or until an interrupt. `later-ask`: a background agent asks for a
 //!   permission after the turn, and the main agent then tells the answer.
+//! - `peer-hold`: a message of another Claude session is held during the turn, and after the turn one
+//!   waits for room in the queue and one expires (`peer_message_hold`, as T3's tests have it).
+//! - `slow-command[:<n>]`: runs a foreground command until it is moved to the background (the control
+//!   request `background_tasks`, refused `n` times first, as while Claude Code has not registered
+//!   the command), and only then reads the steer that waits. `slow-agent`: the same with a subagent.
+//!   `slow-batch`: the command is followed by a call that needs its result. Each request goes to
+//!   `OCHRE_FAKE_CLAUDE_CONTROL_LOG`.
 //! - `task:start` and `task:finish`: a background task starts, or finishes, during the turn.
 //! - `fallback[:local|:other]` and `restricted`: Claude Code switches models, for a safeguard or by the
 //!   organization's rules.
@@ -33,6 +40,9 @@
 //! - `OCHRE_FAKE_CLAUDE_REFUSE=<subtype>`: refuses that request; `OCHRE_FAKE_CLAUDE_CONTROL_DELAY=<ms>`
 //!   answers those three late.
 //! - `OCHRE_FAKE_CLAUDE_ONESHOTS=<file>`: appends the arguments and folder of every one-shot.
+//! - `OCHRE_FAKE_CLAUDE_LINGER=<ms>`: goes on that long after its input ended, as one that saves its
+//!   conversation does. `OCHRE_FAKE_CLAUDE_WRITERS=<file>`: appends the id of a conversation each time
+//!   a process starts on it while another still runs on it (Windows only).
 //! - `OCHRE_FAKE_CLAUDE_LOST=result|stderr`: `--resume` finds no conversation, and says so there.
 //! - `OCHRE_FAKE_CLAUDE_LIMIT_UNTIL=<epoch s>`: every turn is refused by a usage limit with that reset.
 //! - `mcp-script:<file>`: runs the tool calls of a JSON list (`{name, arguments}` or
@@ -127,7 +137,8 @@ fn note_call(file: &str, request: &Value) {
 }
 
 /// What the environment log holds. Named one by one: others can be secrets.
-const LOGGED_ENV: [&str; 3] = [
+const LOGGED_ENV: [&str; 4] = [
+    "CLAUDE_CODE_ARTIFACT",
     "MCP_CONNECTION_NONBLOCKING",
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
     "CLAUDE_CODE_PROMPT_CACHE_TTL",
@@ -146,6 +157,21 @@ fn log_line(variable: &str, line: &Value) {
     {
         let _ = log.write_all(format!("{line}\n").as_bytes());
     }
+}
+
+/// Holds a file of the conversation for as long as this process lives, and logs when another
+/// process has it.
+fn write_alone(session: &str) -> Option<std::fs::File> {
+    let log = std::path::PathBuf::from(std::env::var_os("OCHRE_FAKE_CLAUDE_WRITERS")?);
+    let mut open = std::fs::OpenOptions::new();
+    open.create(true).append(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut open, 0);
+    let held = open.open(log.with_file_name(format!("{session}.held")));
+    if held.is_err() {
+        log_line("OCHRE_FAKE_CLAUDE_WRITERS", &json!(session));
+    }
+    held.ok()
 }
 
 /// The requests that change a running session. The shapes are the Claude Agent SDK's.
@@ -276,6 +302,9 @@ impl Fake {
             }));
         }
         self.assistant(json!({ "type": "text", "text": text }));
+        emit(&json!({
+            "type": "stream_event", "parent_tool_use_id": null, "event": { "type": "message_stop" },
+        }));
     }
 
     /// A reply the CLI makes up itself, as `/goal` does (`model` is `<synthetic>`).
@@ -393,6 +422,99 @@ impl Fake {
         }
     }
 
+    /// A call that blocks until the host moves it to the background. The answers' shape is the
+    /// Agent SDK's; the order of the messages after a move is inferred from its documentation.
+    fn blocking_call(&mut self, name: &str, input: Value, then: Option<Value>, mut refusals: u32) {
+        let (message, call) = (uuid(), uuid());
+        let stream = |event: Value| {
+            emit(&json!({ "type": "stream_event", "parent_tool_use_id": null, "event": event }));
+        };
+        let assistant = |content: Value| {
+            emit(&json!({
+                "type": "assistant", "uuid": uuid(), "parent_tool_use_id": null,
+                "message": { "id": message, "role": "assistant", "content": [content] },
+            }));
+        };
+        stream(json!({ "type": "message_start", "message": { "id": message } }));
+        assistant(json!({ "type": "tool_use", "id": call, "name": name, "input": input }));
+        if let Some(next) = then {
+            assistant(next);
+        }
+        stream(json!({ "type": "message_stop" }));
+        let agent = name == "Agent";
+        emit(&json!({
+            "type": "system", "subtype": "task_started", "task_id": "moved1", "tool_use_id": call,
+            "task_type": if agent { "local_agent" } else { "local_bash" }, "is_backgrounded": false,
+            "description": "the slow one",
+        }));
+        let mut steers = Vec::new();
+        while let Some(Ok(line)) = self.lines.next() {
+            let v: Value = serde_json::from_str(&line).unwrap_or_default();
+            let request = &v["request"];
+            if v["type"] == "user" {
+                steers.push(v);
+                continue;
+            }
+            if v["type"] != "control_request" {
+                continue;
+            }
+            if request["subtype"] == "interrupt" {
+                self.result(Some("interrupted"));
+                return;
+            }
+            if request["subtype"] != "background_tasks" {
+                emit(&control_response(&v["request_id"], request));
+                continue;
+            }
+            log_line(
+                "OCHRE_FAKE_CLAUDE_CONTROL_LOG",
+                &json!({ "pid": std::process::id(), "in_turn": true, "request": request }),
+            );
+            let moved = refusals == 0 && request["tool_use_id"] == call.as_str();
+            refusals = refusals.saturating_sub(1);
+            emit(
+                &json!({ "type": "control_response", "response": { "subtype": "success",
+                "request_id": v["request_id"], "response": { "backgrounded": moved } } }),
+            );
+            if moved {
+                break;
+            }
+        }
+        emit(
+            &json!({ "type": "system", "subtype": "task_updated", "task_id": "moved1",
+            "patch": { "is_backgrounded": true } }),
+        );
+        let (text, raw) = if agent {
+            (
+                "Async agent launched successfully.",
+                json!({ "status": "async_launched", "isAsync": true }),
+            )
+        } else {
+            (
+                "Command was manually backgrounded by user with ID: moved1.",
+                Value::Null,
+            )
+        };
+        emit(
+            &json!({ "type": "user", "parent_tool_use_id": null, "tool_use_result": raw,
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": call, "content": text }
+            ] } }),
+        );
+        for steer in steers {
+            emit(&steer);
+            let said = steer["message"]["content"][0]["text"].clone();
+            self.text(&format!("steered: {}", said.as_str().unwrap_or_default()));
+        }
+        if agent {
+            emit(
+                &json!({ "type": "system", "subtype": "task_notification", "task_id": "moved1",
+                "status": "completed", "summary": "Found config.toml" }),
+            );
+        }
+        self.result(None);
+    }
+
     fn wait_for_interrupt(&mut self) {
         while let Some(Ok(line)) = self.lines.next() {
             let v: Value = serde_json::from_str(&line).unwrap_or_default();
@@ -439,6 +561,34 @@ impl Fake {
                 "the agent was denied"
             });
             self.result(None);
+        } else if prompt.trim() == "peer-hold" {
+            let hold = |id: &str, state: &str, more: Value| {
+                let mut v = json!({
+                    "type": "system", "subtype": "peer_message_hold", "lane": "socket",
+                    "from": "uds:/tmp/sender.sock", "from_name": "Sender thread",
+                    "hold_id": id, "state": state,
+                });
+                if let (Some(v), Some(more)) = (v.as_object_mut(), more.as_object()) {
+                    v.extend(more.clone());
+                }
+                emit(&v);
+            };
+            hold("h1", "held", json!({ "cause": "mode-mismatch" }));
+            self.text("ok");
+            self.result(None);
+            hold("h2", "held", json!({}));
+            hold("h1", "dropped", json!({ "outcome": "expired" }));
+        } else if let Some(refusals) = prompt.trim().strip_prefix("slow-command") {
+            let refusals = refusals.trim_start_matches(':').parse().unwrap_or(0);
+            self.blocking_call("Bash", json!({ "command": "sleep 60" }), None, refusals);
+        } else if prompt.trim() == "slow-agent" {
+            let input = json!({ "description": "Look around", "prompt": "Find the config file" });
+            self.blocking_call("Agent", input, None, 0);
+        } else if prompt.trim() == "slow-batch" {
+            let read = json!({ "type": "tool_use", "id": uuid(), "name": "Read",
+                "input": { "file_path": "result.txt" } });
+            let write = json!({ "command": "slow-writer > result.txt" });
+            self.blocking_call("Bash", write, Some(read), 0);
         } else if let Some(what) = prompt.trim().strip_prefix("task:") {
             emit(&if what == "start" {
                 json!({ "type": "system", "subtype": "task_started", "task_id": "bg1",
@@ -1097,6 +1247,7 @@ fn main() {
     } else {
         arg("--resume").unwrap_or_else(uuid)
     };
+    let _writing = write_alone(&session);
     let mut fake = Fake {
         session,
         lines: Input::spawn(),
@@ -1160,5 +1311,8 @@ fn main() {
             Some("control_request") => emit(&control_response(&v["request_id"], &v["request"])),
             _ => {}
         }
+    }
+    if let Ok(ms) = std::env::var("OCHRE_FAKE_CLAUDE_LINGER") {
+        std::thread::sleep(std::time::Duration::from_millis(ms.parse().unwrap_or(0)));
     }
 }

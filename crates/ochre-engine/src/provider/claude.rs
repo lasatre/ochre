@@ -133,6 +133,7 @@ fn system_prompt_addition(config: &SessionConfig) -> String {
         None,
         None,
     )];
+    parts.push(crate::thread_mcp::CLAUDE_BACKGROUND_MOVE.to_owned());
     if let Some(ochre) = &config.tools.ochre {
         parts.push(ochre.instructions(true));
         parts.push(crate::thread_mcp::CLAUDE_SEND_TO_USER.to_owned());
@@ -156,8 +157,11 @@ pub struct Translator {
     approvals: HashMap<String, Approval>,
     /// The last top-level assistant message of the current turn (`--resume-session-at` target).
     cursor: Option<String>,
-    /// Steering messages written into the turn and not yet echoed back by Claude Code.
-    steers: HashMap<String, ItemId>,
+    /// Steering messages written into the turn and not yet echoed back by Claude Code, and
+    /// whether a person typed each.
+    steers: HashMap<String, (ItemId, bool)>,
+    /// The calls that move to the background so that Claude reads them.
+    moves: super::claude_moves::Moves,
     /// The current message's usage, merged from `message_start` and `message_delta`.
     usage: Value,
     /// Last context size reported, so a window learned later can be sent with it.
@@ -182,6 +186,8 @@ pub struct Translator {
     /// Background tasks (commands, monitors, subagents) the session reported started and has
     /// not reported finished, by task id.
     background: std::collections::HashSet<String>,
+    /// The newest run of each task: one that is resumed keeps its id and gets a new run.
+    task_runs: HashMap<String, String>,
     /// The ones the agent asked to wait on with `background_wait`: the turn stays open until they
     /// finish, as T3 keeps the thread Working.
     awaited: std::collections::HashSet<String>,
@@ -189,6 +195,8 @@ pub struct Translator {
     held_result: Option<String>,
     /// Subagents' own open tool calls: call id to (item, parent tool use id, name, input, time).
     subagent_tools: HashMap<String, (ItemId, String, String, Value, Millis)>,
+    /// A task finished and no request to the model has carried that yet: Claude wakes up for it.
+    owes_wake: bool,
     /// Claude scheduled a job or a wakeup, which lives only in the process.
     scheduled: bool,
     /// The turn is one a background agent's permission request opened: the main agent is idle,
@@ -203,6 +211,10 @@ pub struct Translator {
     continuation: bool,
     /// The turn that finished last and whether it was a continuation: a prediction follows it.
     settled: Option<(TurnId, bool)>,
+    /// The latest turn, also once it is over: what comes between turns is shown there.
+    last_turn: Option<TurnId>,
+    /// The rows of messages from other sessions that Claude Code holds, by hold and state.
+    holds: HashMap<String, ItemId>,
     /// The thread's goal as the CLI's transcript last showed it (T3's `/goal`).
     pub goal: Option<ProviderGoal>,
     /// The CLI replied as the model (not as itself) while the goal was active this turn: its
@@ -340,6 +352,39 @@ fn model_switch(v: &Value) -> Option<(&str, &str)> {
     Some((from.as_str()?, to.as_str()?))
 }
 
+/// What to say of a message from another Claude session that Claude Code parked or let expire
+/// (T3's `claudePeerMessageHoldNotice`). The Agent SDK's types leave the message out.
+fn peer_message_notice(v: &Value) -> Option<String> {
+    if v["type"] != "system" || v["subtype"] != "peer_message_hold" || !v["hold_id"].is_string() {
+        return None;
+    }
+    let sender = [&v["from_name"], &v["from"]]
+        .into_iter()
+        .filter_map(|s| s.as_str().map(str::trim))
+        .find(|s| !s.is_empty())
+        .unwrap_or("an unnamed sender");
+    if v["state"] == "dropped" && v["outcome"] == "expired" {
+        return Some(format!(
+            "Cross-session message from {sender} expired before it was delivered."
+        ));
+    }
+    if v["state"] != "held" {
+        return None;
+    }
+    // Without a cause the message only waits for room in the queue.
+    let why = match v["cause"].as_str()? {
+        "mode-mismatch" => ": the sender runs in a different permission mode",
+        "no-mode-asserted" => ": the sender did not report its permission mode",
+        "explicit-setting" | "invalid-setting" => {
+            ": Claude Code's crossSessionInbound setting holds these messages"
+        }
+        _ => "",
+    };
+    Some(format!(
+        "Cross-session message from {sender} is held and has not been delivered{why}."
+    ))
+}
+
 /// Whether a message is the main agent answering: a turn is running. What Claude Code makes up
 /// itself (`<synthetic>`) does not count.
 fn main_agent_speaks(v: &Value) -> bool {
@@ -438,6 +483,7 @@ impl Translator {
             approvals: HashMap::new(),
             cursor: None,
             steers: Default::default(),
+            moves: Default::default(),
             usage: Value::Null,
             context: 0,
             adopt_model: false,
@@ -450,15 +496,19 @@ impl Translator {
             subagents: Default::default(),
             task_calls: HashMap::new(),
             background: Default::default(),
+            task_runs: HashMap::new(),
             awaited: Default::default(),
             held_result: None,
             subagent_tools: HashMap::new(),
+            owes_wake: false,
             scheduled: false,
             only_asked: false,
             missing: false,
             capabilities: Default::default(),
             continuation: false,
             settled: None,
+            last_turn: None,
+            holds: HashMap::new(),
             goal: None,
             goal_checked: false,
         }
@@ -608,11 +658,13 @@ impl Translator {
         self.writing.clear();
         self.unfinished.clear();
         self.steers.clear();
+        self.moves = Default::default();
         self.awaited.clear();
         self.held_result = None;
         self.only_asked = false;
         self.settled = None;
         self.continuation = false;
+        self.last_turn = Some(turn_id.clone());
         self.turn = Some(turn_id);
         self.text_item = None;
         self.cursor = None;
@@ -665,11 +717,36 @@ impl Translator {
         }))
     }
 
+    /// Whether a task's message is a late one, of a run before its newest. Run ids of one task
+    /// sort as text in the order its runs began.
+    fn of_an_earlier_run(&mut self, v: &Value) -> bool {
+        if v["type"] != "system"
+            || !matches!(
+                v["subtype"].as_str(),
+                Some("task_started" | "task_progress" | "task_notification")
+            )
+        {
+            return false;
+        }
+        let (Some(task), Some(run)) = (v["task_id"].as_str(), v["run_id"].as_str()) else {
+            return false;
+        };
+        let newest = self.task_runs.entry(task.to_owned()).or_default();
+        if run < newest.as_str() {
+            return true;
+        }
+        run.clone_into(newest);
+        false
+    }
+
     pub fn on_line(&mut self, line: &str, now: Millis) -> Vec<Action> {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             tracing::debug!(line, "claude: non-JSON stdout line");
             return vec![];
         };
+        if self.of_an_earlier_run(&v) {
+            return vec![];
+        }
         let mut out = vec![];
         let speaks = main_agent_speaks(&v);
         if self.turn.is_none()
@@ -795,17 +872,15 @@ impl Translator {
                 to: to.to_owned(),
             }));
         }
-        // Tasks start and finish between turns too.
-        if v["type"] == "system"
-            && let Some(task) = v["task_id"].as_str()
+        if let Some(message) = peer_message_notice(&v)
+            && let Some(turn_id) = self.last_turn.clone()
         {
-            if v["subtype"] == "task_started" {
-                self.background.insert(task.to_owned());
-            } else if v["subtype"] == "task_notification" {
-                self.background.remove(task);
-                self.awaited.remove(task);
-            }
+            let key = format!("{}:{}", v["hold_id"], v["state"]);
+            let id = self.holds.entry(key).or_default().clone();
+            let title = "Message from another session".into();
+            out.push(self.item(&turn_id, id, ItemKind::Notice { title, message }, now));
         }
+        self.track_task(&v);
         let Some(turn_id) = self.turn.clone() else {
             return out;
         };
@@ -813,10 +888,10 @@ impl Translator {
             // T3: a subagent's thread starts with `task_started`; its outcome comes with
             // `task_notification` or its `Agent` call's result.
             "system" if v["subtype"] == "task_started" => {
-                if let Some(call) = v["tool_use_id"].as_str() {
-                    if let Some(task) = v["task_id"].as_str() {
-                        self.task_calls.insert(task.to_owned(), call.to_owned());
-                    }
+                self.want_moves(now);
+                if let Some(call) = v["tool_use_id"].as_str()
+                    && !self.is_command_task(&v)
+                {
                     self.start_subagent(
                         call,
                         v["description"].as_str(),
@@ -1042,6 +1117,9 @@ impl Translator {
                 match e["type"].as_str().unwrap_or_default() {
                     "message_start" => {
                         self.drop_unfinished(&turn_id, &mut out);
+                        self.owes_wake = false;
+                        let id = e["message"]["id"].as_str().unwrap_or_default();
+                        self.moves.writes(Some(id));
                         self.usage = Value::Null;
                         let usage = e["message"]["usage"].clone();
                         // T3 reads the prompt cache's life from what this request cached.
@@ -1057,6 +1135,10 @@ impl Translator {
                             out.push(Action::Out(SessionOutput::CacheTtl(ttl_ms)));
                         }
                         self.report_usage(&usage, &mut out);
+                    }
+                    "message_stop" => {
+                        self.moves.writes(None);
+                        self.want_moves(now);
                     }
                     "message_delta" => {
                         let usage = e["usage"].clone();
@@ -1184,6 +1266,8 @@ impl Translator {
                             let call_id = block["id"].as_str().unwrap_or_default().to_owned();
                             let name = block["name"].as_str().unwrap_or_default().to_owned();
                             let input = block["input"].clone();
+                            let message = v["message"]["id"].as_str().unwrap_or_default();
+                            self.moves.called(&call_id, message);
                             // The row that showed the call while it was written, if one did.
                             self.unfinished.remove(&call_id);
                             let (id, created) = match self.tools.get(&call_id) {
@@ -1203,6 +1287,7 @@ impl Translator {
                         _ => {}
                     }
                 }
+                self.want_moves(now);
             }
             "user" if v["parent_tool_use_id"].is_null() => {
                 if let Some(uuid) = v["uuid"].as_str() {
@@ -1213,11 +1298,18 @@ impl Translator {
                         continue;
                     }
                     let call_id = block["tool_use_id"].as_str().unwrap_or_default();
+                    let moved = self.moves.returned(call_id);
                     let Some((id, name, input, created)) = self.tools.remove(call_id) else {
                         continue;
                     };
-                    // The `Agent` call's result is its subagent's final answer.
-                    if is_agent_tool(&name) {
+                    // The `Agent` call's result is its subagent's final answer, unless that goes on
+                    // in the background: its notice brings the answer then.
+                    let raw = &v["tool_use_result"];
+                    let goes_on = block["is_error"] != true
+                        && (raw["isAsync"] == true
+                            || raw["status"] == "async_launched"
+                            || (moved && raw["status"] != "completed"));
+                    if is_agent_tool(&name) && !goes_on {
                         let failed = block["is_error"].as_bool().unwrap_or(false);
                         let text = tool_result_text(&block["content"]);
                         let status = if failed {
@@ -1557,8 +1649,8 @@ pub fn answer(native_id: &str, decision: &RequestDecision, approval: Approval) -
     })
 }
 
-/// T3's steer: `priority: "next"` lands at the next model call; "now" would cancel running
-/// tools and report them as refused.
+/// T3's steer: `priority: "next"` lands at the next model call, which [`super::claude_moves`]
+/// brings about; "now" would cancel running tools and report them as refused.
 pub fn steer_message(
     text: &str,
     uuid: &str,
@@ -1657,12 +1749,15 @@ impl Translator {
         self.tools.clear();
         self.approvals.clear();
         self.steers.clear();
+        self.moves = Default::default();
         self.subagents.clear();
         self.subagent_tools.clear();
         self.background.clear();
+        self.task_runs.clear();
         self.awaited.clear();
         self.held_result = None;
         self.compaction = None;
+        self.owes_wake = false;
         self.scheduled = false;
     }
 
@@ -1674,7 +1769,7 @@ impl Translator {
 
     /// The steers written into the turn that Claude did not read, oldest first.
     fn take_unread(&mut self) -> Vec<ItemId> {
-        let mut items: Vec<ItemId> = self.steers.drain().map(|(_, item)| item).collect();
+        let mut items: Vec<ItemId> = self.steers.drain().map(|(_, (item, _))| item).collect();
         items.sort();
         items
     }
@@ -1692,6 +1787,7 @@ impl Translator {
             })
             .collect();
         writes.push(control_request(json!({ "subtype": "interrupt" })));
+        self.moves.stop();
         let answered = self.held_result.take().is_some();
         let only_asked = std::mem::take(&mut self.only_asked);
         if only_asked {
@@ -1704,13 +1800,110 @@ impl Translator {
         (writes, ended)
     }
 
-    /// Records a steer written into the current turn; `false` when no turn is running.
-    pub fn begin_steer(&mut self, turn_id: &TurnId, uuid: &str, item_id: ItemId) -> bool {
+    /// Records a steer written into the current turn; `false` when no turn is running. `typed`:
+    /// a person wrote it just now.
+    pub fn begin_steer(
+        &mut self,
+        turn_id: &TurnId,
+        uuid: &str,
+        item_id: ItemId,
+        typed: bool,
+        now: Millis,
+    ) -> bool {
         if self.turn.as_ref() != Some(turn_id) {
             return false;
         }
-        self.steers.insert(uuid.to_owned(), item_id);
+        self.steers.insert(uuid.to_owned(), (item_id, typed));
+        self.want_moves(now);
         true
+    }
+
+    /// Has the commands and subagents that keep an unread steer waiting move to the background.
+    fn want_moves(&mut self, now: Millis) {
+        if self.steers.is_empty() {
+            return;
+        }
+        let typed = self.steers.values().any(|(_, typed)| *typed);
+        for (call, (_, name, input, since)) in &self.tools {
+            if (matches!(name.as_str(), "Bash" | "PowerShell") || is_agent_tool(name))
+                && input["run_in_background"] != true
+            {
+                self.moves.want(call, *since, typed, now);
+            }
+        }
+    }
+
+    /// When [`Translator::due_moves`] has something to do next.
+    fn next_move(&self) -> Option<Millis> {
+        self.moves.next()
+    }
+
+    fn due_moves(&mut self, now: Millis) -> Vec<(String, Value)> {
+        self.moves.due(!self.steers.is_empty(), now)
+    }
+
+    /// Tasks start, move and finish between turns too.
+    fn track_task(&mut self, v: &Value) {
+        if v["type"] != "system" {
+            return;
+        }
+        // The whole list, whenever it changes: a notice that was missed cannot leave a task in.
+        if v["subtype"] == "background_tasks_changed" {
+            if let Some(tasks) = v["tasks"].as_array() {
+                self.background = tasks
+                    .iter()
+                    .filter(|t| t["ambient"] != true)
+                    .filter_map(|t| t["task_id"].as_str().map(str::to_owned))
+                    .collect();
+            }
+            return;
+        }
+        let Some(task) = v["task_id"].as_str() else {
+            return;
+        };
+        match v["subtype"].as_str() {
+            Some("task_started") => {
+                if let Some(call) = v["tool_use_id"].as_str() {
+                    self.task_calls.insert(task.to_owned(), call.to_owned());
+                    if v["is_backgrounded"] == true {
+                        self.moves.in_background(call);
+                    }
+                }
+                // Older versions do not say.
+                if v["is_backgrounded"] != false {
+                    self.background.insert(task.to_owned());
+                }
+            }
+            Some("task_updated") if v["patch"]["is_backgrounded"] == true => {
+                self.background.insert(task.to_owned());
+                if let Some(call) = self.task_calls.get(task) {
+                    self.moves.in_background(call);
+                }
+            }
+            Some("task_notification") => {
+                self.owes_wake = true;
+                self.background.remove(task);
+                self.awaited.remove(task);
+                // Its thread ended with the turn that started it.
+                if self.turn.is_none()
+                    && let Some(call) = self.task_calls.get(task)
+                {
+                    self.subagents.remove(call);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether a task is one of the agent's own commands or monitors, which has no thread.
+    fn is_command_task(&self, v: &Value) -> bool {
+        v["task_type"] == "local_bash"
+            || v["tool_use_id"]
+                .as_str()
+                .and_then(|call| self.tools.get(call))
+                .is_some_and(|(_, name, ..)| {
+                    matches!(name.as_str(), "Bash" | "PowerShell" | "Monitor")
+                })
     }
 }
 
@@ -1951,7 +2144,15 @@ async fn close(p: Proc) {
         while let Ok(Some(_)) = lines.next_line().await {}
         let _ = child.wait().await;
     };
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), ended).await;
+    let limit = std::time::Duration::from_secs(5);
+    if tokio::time::timeout(limit, ended).await.is_err() {
+        end(&mut child).await;
+    }
+}
+
+/// Kills a process and waits until it is gone.
+async fn end(child: &mut Child) {
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.kill()).await;
 }
 
 /// Ends a process that no longer reads its input. Its output then ends too, which fails the
@@ -2084,6 +2285,8 @@ async fn run(
     tr.adopt_model = running_model(&config).is_none();
     let mut live = Live::default();
     let mut proc: Option<Proc> = None;
+    let mut writing = super::claude_exit::Writing::new(&config);
+    let mut connection = super::network_watch::Connection::new(config.network.clone());
     let mut controls: Controls = HashMap::new();
     let mut wanted_tools: Option<crate::tools::AgentTools> = None;
     // The app notes the agent has seen, and the ones this turn sent (seen once it completes).
@@ -2163,6 +2366,10 @@ async fn run(
                 }
             }
         }
+        let moves = tr.due_moves(now_ms());
+        if let Some(p) = proc.as_mut() {
+            ask(p, moves).await;
+        }
         if window_of(&config) != window {
             window = window_of(&config);
             tr.window = window;
@@ -2200,7 +2407,19 @@ async fn run(
                     }
                 }
             }
+            if proc.is_some()
+                && connection.lost()
+                && !tr.has_own_work()
+                && !tr.owes_wake
+                && let Some(p) = proc.take()
+            {
+                tracing::info!(thread = %thread_id, "the network changed; starting claude again");
+                close(p).await;
+                tr.process_gone();
+            }
             if proc.is_none() {
+                writing.last_one_gone().await;
+                connection.opened();
                 match start(&config) {
                     Ok(p) => proc = Some(p),
                     Err(e) => {
@@ -2282,8 +2501,20 @@ async fn run(
                 None => std::future::pending().await,
             }
         };
+        let next_move = tr.next_move();
+        let move_due = async {
+            match next_move {
+                Some(at) => {
+                    let wait = u64::try_from(at - now_ms()).unwrap_or(0);
+                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                }
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             () = timeout => live.timed_out(),
+            // The start of the loop sends what is due.
+            () = move_due => {}
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
                 Some(SessionInput::Settings { settings, reply }) => live.want(*settings, reply),
@@ -2330,10 +2561,10 @@ async fn run(
                         ended: None,
                     });
                 }
-                Some(SessionInput::Steer { turn_id, item_id, text }) => {
+                Some(SessionInput::Steer { turn_id, item_id, text, typed }) => {
                     let uuid = uuid::Uuid::new_v4().to_string();
                     let (notes, now_offered) = app_notes(&config, offered.as_ref().unwrap_or(&delivered));
-                    if tr.begin_steer(&turn_id, &uuid, item_id)
+                    if tr.begin_steer(&turn_id, &uuid, item_id, typed, now_ms())
                         && let Some(p) = proc.as_mut()
                         && write(&mut p.stdin, &steer_message(&text, &uuid, &config.attachments, &skills_now(&tr, &config), &notes)).await.is_err()
                     {
@@ -2393,6 +2624,8 @@ async fn run(
                 Ok(Some(line)) => {
                     for action in tr.on_line(&line, now_ms()) {
                         match action {
+                            Action::ControlReply { request_id, result }
+                                if tr.moves.answered(&request_id, &result, now_ms()) => {}
                             Action::ControlReply { request_id, result } => {
                                 if let Err(error) = &result
                                     && live.answered(&request_id, false)
@@ -2453,6 +2686,7 @@ async fn run(
                                 config.resume = Some(id.clone());
                                 config.resume_at = None;
                                 config.fork = false;
+                                writing.conversation(&thread_id, &id);
                                 send(SessionOutput::SessionId(id));
                             }
                             Action::Out(SessionOutput::ModelChanged { from, to }) => {
@@ -2567,6 +2801,10 @@ async fn run(
     }
     let message = "The session stopped.".to_owned();
     fail_all(&mut queue, &mut tr, message);
+    if let Some(mut p) = proc.take() {
+        end(&mut p.child).await;
+    }
+    writing.last_one_gone().await;
 }
 
 #[cfg(test)]
@@ -3000,12 +3238,96 @@ mod tests {
         assert_eq!(tr.current_turn(), Some(&turn));
     }
 
+    /// T3 #53010: an agent resumed under the same task id gets a new run id.
+    #[test]
+    fn a_late_notice_of_an_earlier_run_does_not_end_a_resumed_agent() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        let line = |subtype: &str, call: &str, run: Option<&str>| {
+            json!({ "type": "system", "subtype": subtype, "task_id": "t1", "run_id": run,
+                "tool_use_id": call, "description": "Look around", "prompt": "Find it",
+                "status": "completed", "summary": "done" })
+            .to_string()
+        };
+        let finished = |acts: Vec<Action>| {
+            acts.iter().any(|a| {
+                matches!(a, Action::Out(SessionOutput::Subagent { event, .. })
+                    if matches!(event, crate::provider::SubagentEvent::Finished { .. }))
+            })
+        };
+        tr.on_line(&line("task_started", "c1", Some("run-1")), 1);
+        tr.on_line(&line("task_started", "c2", Some("run-2")), 2);
+        let late = tr.on_line(&line("task_notification", "c1", Some("run-1")), 3);
+        assert!(!finished(late) && tr.has_own_work());
+        let own = tr.on_line(&line("task_notification", "c2", Some("run-2")), 4);
+        assert!(finished(own) && !tr.has_own_work());
+        // Older versions name no run.
+        tr.on_line(&line("task_started", "c3", None), 5);
+        assert!(finished(
+            tr.on_line(&line("task_notification", "c3", None), 6)
+        ));
+    }
+
+    /// Between the notice and Claude's own turn for it nothing else says that it works.
+    #[test]
+    fn a_finished_task_owes_a_wake_until_a_request_carries_it() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        tr.on_line(
+            r#"{"type":"result","subtype":"success","is_error":false}"#,
+            1,
+        );
+        assert!(!tr.owes_wake);
+        tr.on_line(
+            r#"{"type":"system","subtype":"task_notification","task_id":"b1","status":"completed"}"#,
+            2,
+        );
+        assert!(tr.owes_wake);
+        tr.on_line(
+            r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{}}}"#,
+            3,
+        );
+        assert!(!tr.owes_wake);
+    }
+
+    #[test]
+    fn a_command_is_no_subagent_and_background_work_only_once_it_moved() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        let task = |subtype: &str, more: Value| {
+            let mut v = json!({ "type": "system", "subtype": subtype, "task_id": "b1" });
+            v.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            v.to_string()
+        };
+        let started = task(
+            "task_started",
+            json!({ "tool_use_id": "c1", "task_type": "local_bash",
+                "is_backgrounded": false, "description": "sleep 60" }),
+        );
+        assert_eq!(tr.on_line(&started, 1), []);
+        assert!(!tr.has_own_work());
+        let moved = json!({ "patch": { "is_backgrounded": true } });
+        tr.on_line(&task("task_updated", moved), 2);
+        assert!(tr.has_own_work());
+        // The whole list ends what a missed notice would have left, and names what is new.
+        let list = |tasks: Value| {
+            json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks })
+                .to_string()
+        };
+        tr.on_line(&list(json!([{ "task_id": "w", "ambient": true }])), 3);
+        assert!(!tr.has_own_work());
+        tr.on_line(&list(json!([{ "task_id": "b2" }])), 4);
+        assert!(tr.has_own_work());
+    }
+
     #[test]
     fn a_result_waits_for_a_steer_to_land() {
         let mut tr = Translator::new(ThreadId::new());
         let turn = TurnId::new();
         tr.begin_turn(turn.clone());
-        assert!(tr.begin_steer(&turn, "s1", ItemId::new()));
+        assert!(tr.begin_steer(&turn, "s1", ItemId::new(), true, 1));
         let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"done"}"#;
         let finished = |acts: &[Action]| {
             acts.iter()
@@ -3024,7 +3346,7 @@ mod tests {
             "the steer's turn ends the turn"
         );
         assert!(
-            !tr.begin_steer(&turn, "s2", ItemId::new()),
+            !tr.begin_steer(&turn, "s2", ItemId::new(), true, 4),
             "no turn is running"
         );
     }
@@ -3452,6 +3774,7 @@ mod tests {
             prompt_suggestions: false,
             subagents: Default::default(),
             background_compaction: false,
+            network: Default::default(),
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),
@@ -3510,6 +3833,7 @@ mod tests {
             prompt_suggestions: false,
             subagents: Default::default(),
             background_compaction: false,
+            network: Default::default(),
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),
@@ -3603,6 +3927,7 @@ mod tests {
             prompt_suggestions: false,
             subagents: Default::default(),
             background_compaction: false,
+            network: Default::default(),
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),

@@ -9,6 +9,8 @@ use std::time::Duration;
 
 #[path = "claude_session/settings.rs"]
 mod settings;
+#[path = "claude_session/steers.rs"]
+mod steers;
 
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -495,6 +497,118 @@ async fn remove(folder: &std::path::Path) {
         assert!(std::time::Instant::now() < deadline, "{e}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// T3 #62600: the old process may still be writing the conversation the new one resumes.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_new_process_waits_until_the_old_one_of_its_conversation_is_gone() {
+    let e = env().await;
+    let both = e.dirs.0.path().join("both.jsonl");
+    let log = e.log_args();
+    e.claude(|c| {
+        let value = both.to_string_lossy().into_owned();
+        c.env.insert("OCHRE_FAKE_CLAUDE_WRITERS".into(), value);
+        c.env
+            .insert("OCHRE_FAKE_CLAUDE_LINGER".into(), "3000".into());
+    });
+    let thread = e.launch("hello").await;
+    let server = serde_json::json!({ "url": "https://docs.example/mcp" });
+    e.ochre
+        .mcp_server_update(None, "docs", Some(&server))
+        .unwrap();
+    // The session closes its process for this message, and is let go while that one lingers.
+    e.ochre.send(&thread, "again").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    e.ochre.disconnect_session(&thread).await.unwrap();
+    e.idle(&thread).await;
+    let started = std::time::Instant::now();
+    e.send(&thread, "after").await;
+    assert_eq!(e.last_text(&thread), "echo: after [resume-at=none]");
+    assert!(logged(&log).len() >= 2);
+    let overlaps = std::fs::read_to_string(&both).unwrap_or_default();
+    assert_eq!(overlaps, "", "after {:?}", started.elapsed());
+    // Nobody waits for a process that is gone.
+    let started = std::time::Instant::now();
+    e.ochre.disconnect_session(&thread).await.unwrap();
+    e.send(&thread, "once more").await;
+    assert!(started.elapsed() < Duration::from_secs(8));
+    assert_eq!(std::fs::read_to_string(&both).unwrap_or_default(), "");
+}
+
+/// T3 #63367: without a notice nobody learns of it in the thread that was to receive it.
+#[tokio::test]
+async fn a_held_message_of_another_session_shows_also_after_the_turn() {
+    let e = env().await;
+    let thread = e.launch("peer-hold").await;
+    e.until("both notices", |s| {
+        let notices = s.items_of(&thread);
+        (notices
+            .filter(|i| matches!(i.kind, ItemKind::Notice { .. }))
+            .count()
+            >= 2)
+            .then_some(())
+    })
+    .await;
+    assert_eq!(
+        e.notices(&thread),
+        [
+            "Cross-session message from Sender thread is held and has not been delivered: the sender runs in a different permission mode.",
+            "Cross-session message from Sender thread expired before it was delivered.",
+        ]
+    );
+    assert_eq!(e.turns(&thread).len(), 1);
+}
+
+/// T3 #62515, with made-up network tables: a connection dies with its network, so an idle process
+/// starts again. One with work of its own stays, and so does one whose network is the same.
+#[tokio::test]
+async fn an_idle_process_starts_again_after_a_network_change() {
+    use ochre_engine::provider::network_watch::Network;
+    use std::sync::{Arc, Mutex};
+    let at = |last: u8| {
+        let address = std::net::Ipv4Addr::new(10, 0, 0, last);
+        Network {
+            address: Some(address),
+            cards: vec![address],
+        }
+    };
+    let e = env().await;
+    let log = e.log_args();
+    let network = Arc::new(Mutex::new(at(1)));
+    let read = network.clone();
+    e.ochre.watch_network(move || read.lock().unwrap().clone());
+    let thread = e.launch("hello").await;
+    let session = e.thread(&thread).provider_session_id;
+    e.send(&thread, "same network").await;
+    assert_eq!(logged(&log).len(), 1);
+
+    *network.lock().unwrap() = at(2);
+    e.send(&thread, "elsewhere").await;
+    assert_eq!(e.last_text(&thread), "echo: elsewhere [resume-at=none]");
+    let runs = logged(&log);
+    assert_eq!(runs.len(), 2, "a new process");
+    assert_eq!(value_of(&runs[1], "--resume"), session);
+    e.send(&thread, "still there").await;
+    assert_eq!(logged(&log).len(), 2);
+
+    // Never in the middle of a turn: a steer goes to the process that runs it.
+    e.ochre.send(&thread, "slow").await.unwrap();
+    e.until_running(&thread).await;
+    *network.lock().unwrap() = at(3);
+    e.ochre.steer(&thread, "hi").await.unwrap();
+    e.idle(&thread).await;
+    assert_eq!(e.last_text(&thread), "steered: hi");
+    assert_eq!(logged(&log).len(), 2);
+    e.send(&thread, "task:start").await;
+    assert_eq!(logged(&log).len(), 3, "with the next message");
+
+    // A background task would end with its process.
+    *network.lock().unwrap() = at(4);
+    e.send(&thread, "again").await;
+    e.send(&thread, "task:finish").await;
+    e.send(&thread, "again").await;
+    assert_eq!(logged(&log).len(), 3);
 }
 
 /// The agent dies with an unread steer while messages wait, and their folder goes: the waiting

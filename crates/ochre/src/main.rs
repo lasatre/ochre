@@ -1248,6 +1248,7 @@ fn open_link(link: String) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    ochre_engine::compat_layer::keep_detectors_from_children();
     if let Some(link) = ochre::link_arg() {
         return open_link(link);
     }

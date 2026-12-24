@@ -380,6 +380,16 @@ impl Translator {
         std::mem::take(&mut self.reset_after)
     }
 
+    /// Whether the process has work that would end with it: a command or a subagent that goes on
+    /// after its turn, a question, a goal's next step.
+    fn has_own_work(&self) -> bool {
+        !self.commands.is_empty()
+            || !self.requests.is_empty()
+            || self.goal_busy
+            || self.held.is_some()
+            || self.children.values().any(|c| !c.done)
+    }
+
     /// Whether a request waits on the user.
     pub fn waiting_on_user(&self) -> bool {
         !self.requests.is_empty()
@@ -3278,6 +3288,7 @@ struct Session {
     config: SessionConfig,
     tr: Translator,
     proc: Option<Proc>,
+    connection: super::network_watch::Connection,
     queue: VecDeque<(TurnId, String)>,
     controls: HashMap<i64, tokio::sync::oneshot::Sender<Result<Value, String>>>,
     hold: Option<tokio::time::Instant>,
@@ -3432,8 +3443,21 @@ impl Session {
         }
     }
 
+    /// Ends an idle process; the next one resumes the thread.
+    async fn close(&mut self) {
+        for (_, reply) in self.controls.drain() {
+            let _ = reply.send(Err("Codex exited.".to_owned()));
+        }
+        if let Some(mut p) = self.proc.take() {
+            let limit = std::time::Duration::from_secs(5);
+            let _ = tokio::time::timeout(limit, p.child.kill()).await;
+        }
+        self.tr.reset_session();
+    }
+
     /// Starts the process and its handshake.
     async fn open(&mut self) {
+        self.connection.opened();
         match start(&self.config) {
             Ok(p) => {
                 self.proc = Some(p);
@@ -3485,10 +3509,12 @@ async fn run(
     own: mpsc::WeakUnboundedSender<SessionInput>,
     out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
 ) {
+    let connection = super::network_watch::Connection::new(config.network.clone());
     let mut s = Session {
         tr: Translator::new(&config),
         config,
         proc: None,
+        connection,
         queue: VecDeque::new(),
         controls: HashMap::new(),
         hold: None,
@@ -3497,6 +3523,16 @@ async fn run(
         out,
     };
     loop {
+        if s.tr.current_turn().is_none()
+            && !s.queue.is_empty()
+            && s.tr.ready()
+            && s.proc.is_some()
+            && s.connection.lost()
+            && !s.tr.has_own_work()
+        {
+            tracing::info!(thread = %s.config.thread_id, "the network changed; starting codex again");
+            s.close().await;
+        }
         // Start the process (and the handshake) once a turn needs it.
         if s.tr.current_turn().is_none() && !s.queue.is_empty() && s.proc.is_none() {
             s.open().await;
@@ -3556,7 +3592,7 @@ async fn run(
                     let actions = s.tr.interrupt_child(&tool_use_id);
                     s.apply(actions).await;
                 }
-                Some(SessionInput::Steer { turn_id, item_id, text }) => {
+                Some(SessionInput::Steer { turn_id, item_id, text, .. }) => {
                     if s.tr.current_turn() == Some(&turn_id) {
                         let (input, _) = user_input(&s.config, &text);
                         let actions = s.tr.steer(item_id, input);
@@ -3676,6 +3712,7 @@ mod tests {
             prompt_suggestions: true,
             subagents: Default::default(),
             background_compaction: false,
+            network: Default::default(),
         }
     }
 

@@ -35,6 +35,8 @@ pub(crate) struct Book {
     agent_turns: HashMap<TurnId, Option<ThreadId>>,
     /// Turns stopped to make room for another message, whose unread steers go on.
     restarting: HashSet<TurnId>,
+    /// Queued messages nobody typed that are sent into the running turn.
+    unattended: HashSet<ItemId>,
 }
 
 impl Ochre {
@@ -210,6 +212,23 @@ impl Ochre {
         if let Err(e) = told {
             tracing::debug!(error = %e, "could not tell a sender its steer was dropped");
         }
+    }
+
+    /// A queued message is about to be steered, which removes the turn that says who sent it.
+    pub(crate) fn note_queued_steer(&self, turn_id: &TurnId) {
+        let item = self.read(|s| {
+            let item = s.items.values().find(|i| &i.turn_id == turn_id)?;
+            (!self.asked_by_a_person(s, turn_id)).then(|| item.id.clone())
+        });
+        if let Some(item) = item {
+            self.steer_book().unattended.insert(item);
+        }
+    }
+
+    /// Whether a person wrote this steer (T3's `direct`), asked once as it goes to the agent.
+    pub(crate) fn typed_by_a_person(&self, item_id: &ItemId) -> bool {
+        let mut book = self.steer_book();
+        !book.unattended.remove(item_id) && !book.steers.contains_key(item_id)
     }
 
     pub(crate) fn note_restarting(&self, turn_id: &TurnId) {

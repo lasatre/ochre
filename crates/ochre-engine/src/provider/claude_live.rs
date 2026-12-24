@@ -351,6 +351,7 @@ mod tests {
             prompt_suggestions: false,
             subagents: Default::default(),
             background_compaction: false,
+            network: Default::default(),
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),

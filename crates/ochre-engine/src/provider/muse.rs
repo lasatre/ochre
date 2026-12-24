@@ -2111,7 +2111,7 @@ async fn run(
                         }
                     }
                 }
-                Some(SessionInput::Steer { turn_id, item_id, text }) => {
+                Some(SessionInput::Steer { turn_id, item_id, text, .. }) => {
                     if s.tr.current_turn() == Some(&turn_id) {
                         let (message, images) = user_input(&s.config, &text);
                         let actions = s.tr.steer(&message, &images);

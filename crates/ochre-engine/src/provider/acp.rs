@@ -2326,7 +2326,7 @@ async fn run(
                     }
                 }
                 // Only Antigravity steers (its CAPABILITIES); others never get one.
-                Some(SessionInput::Steer { turn_id, item_id, text }) => {
+                Some(SessionInput::Steer { turn_id, item_id, text, .. }) => {
                     if tr.current_turn() == Some(&turn_id) {
                         let text = super::attachments::expand(&text, &config.attachments, false).text;
                         if let Some(msg) = tr.steer(&text)
@@ -2523,6 +2523,7 @@ mod tests {
             prompt_suggestions: false,
             subagents: Default::default(),
             background_compaction: false,
+            network: Default::default(),
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),

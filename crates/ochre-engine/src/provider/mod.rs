@@ -10,12 +10,15 @@ pub mod antigravity_outcome;
 pub mod attachments;
 pub mod claude;
 pub mod claude_chrome;
+mod claude_exit;
 mod claude_live;
+mod claude_moves;
 pub mod claude_shim;
 pub mod codex;
 pub mod codex_wire;
 pub mod muse;
 pub mod muse_wire;
+pub mod network_watch;
 pub mod pi;
 pub mod pi_wire;
 
@@ -73,6 +76,9 @@ pub struct SessionConfig {
     pub subagents: Vec<codex::KnownSubagent>,
     /// Compact beside the turn instead of stopping it (Codex; T3's Labs setting).
     pub background_compaction: bool,
+    /// How the machine reaches the internet, to notice a connection that died with its network
+    /// (Claude Code and Codex, as in T3).
+    pub network: network_watch::NetworkReader,
 }
 
 /// The settings of a thread that a session can take over while it lives.
@@ -195,6 +201,8 @@ pub enum SessionInput {
         turn_id: TurnId,
         item_id: ItemId,
         text: String,
+        /// Whether a person wrote it just now, so that somebody waits for it to be read.
+        typed: bool,
     },
     /// The MCP servers and disabled skills as the settings have them now, sent ahead of a turn
     /// (Claude Code, which reads them only when it starts).
@@ -640,6 +648,7 @@ mod checkpoint_tests {
             skills: Vec::new(),
             subagents: Default::default(),
             background_compaction: false,
+            network: Default::default(),
             tools: Default::default(),
             checkpoints,
             app_context: Default::default(),

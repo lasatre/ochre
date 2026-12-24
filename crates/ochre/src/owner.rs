@@ -36,6 +36,7 @@ pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
     ochre_engine::outside::allow(config.claude_binary.as_deref());
     let manifest = ochre_engine::model_manifest::Source::from_env(config.claude_binary.as_deref());
     let ochre = Ochre::open(config).await?;
+    ochre.watch_network(ochre_engine::provider::network_watch::read);
     ochre.use_model_manifest(manifest);
     ochre.start_keep_awake();
     // The host routes ride on MCP's loopback port and are also served on their own listeners

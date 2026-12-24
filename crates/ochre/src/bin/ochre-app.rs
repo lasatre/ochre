@@ -5,6 +5,7 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    ochre_engine::compat_layer::keep_detectors_from_children();
     let link = ochre::link_arg();
     let _trace = ochre::init_tracing(true);
     let result = tokio::runtime::Builder::new_multi_thread()
