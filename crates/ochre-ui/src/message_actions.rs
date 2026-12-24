@@ -454,7 +454,9 @@ impl AppState {
             // T3's `t3-thread://` links open the thread, as a thread chip does.
             self.open_thread_chip(ochre_core::ThreadId::from(id), tx.mods().cmd, tx);
         } else if let Some(target) = self.file_link(url) {
-            self.open_file_link(&target, force_system);
+            self.open_file_link(&target, force_system, tx);
+        } else if let Some(media) = self.linked_web_media(url).filter(|_| !force_system) {
+            self.open_media(media, tx);
         } else {
             self.open_link(url, force_system, tx);
         }

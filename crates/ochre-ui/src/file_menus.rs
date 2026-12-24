@@ -93,7 +93,7 @@ pub(crate) fn save_text(options: rune::FileDialogOptions, text: String, tx: &mut
 
 /// The browser asks where (or just downloads) while the click still counts; the bytes follow.
 #[cfg(target_arch = "wasm32")]
-fn save_in_page(
+pub(crate) fn save_in_page(
     options: rune::FileDialogOptions,
     tx: &mut Tx,
     bytes: impl std::future::Future<Output = Result<Vec<u8>, String>> + 'static,
@@ -213,10 +213,7 @@ impl AppState {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = root;
-            let asset = ochre_wire::workspace::AssetRef::Workspace {
-                root: self.root_ref(),
-                path: path.to_owned(),
-            };
+            let asset = self.file_asset(path);
             let client = self.client.clone();
             save_in_page(options, tx, async move {
                 use base64::Engine as _;

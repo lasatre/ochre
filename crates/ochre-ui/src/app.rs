@@ -501,6 +501,10 @@ pub(crate) struct AppState {
     /// Skill descriptions for the open project, read from `SKILL.md` files.
     pub(crate) skill_descriptions: Option<(String, std::collections::HashMap<String, String>)>,
     pub(crate) thumbs: crate::attachments::Thumbnails,
+    pub(crate) media: crate::media_cache::MediaCache,
+    pub(crate) players: crate::media_player::Players,
+    /// The picture "Copy image" waits for while it decodes.
+    pub(crate) media_copy: Option<rune::image::Image>,
     /// The timeline's HTML replies: their pictures and where their rows sit.
     pub(crate) html_rows: Box<crate::html_row::HtmlRows>,
     /// An HTML reply open full screen.
@@ -1028,6 +1032,9 @@ impl AppState {
             keep_history: BTreeSet::new(),
             skill_descriptions: None,
             thumbs: Default::default(),
+            media: Default::default(),
+            players: Default::default(),
+            media_copy: None,
             html_rows: Default::default(),
             html_dialog: None,
             html_dialog_generation: 0,
@@ -1472,6 +1479,8 @@ impl AppState {
         changed |= self.proactive_tick(tx);
         changed |= self.stream_filter_tick(tx);
         changed |= self.broadcast_tick();
+        changed |= self.players_tick(clock, tx);
+        self.media_copy_tick(tx);
         changed |= self.a11y_tick(tx);
         changed |= self.access_tick(tx);
         changed |= self.browser_tick(tx);

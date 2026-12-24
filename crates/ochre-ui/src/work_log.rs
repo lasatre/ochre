@@ -52,6 +52,7 @@ impl Kind {
 pub(crate) fn kind(item: &Item) -> Option<Kind> {
     match &item.kind {
         ItemKind::Reasoning { .. } => Some(Kind::Reasoning),
+        ItemKind::ToolCall { .. } if crate::viewed_images::path(item).is_some() => Some(Kind::Read),
         ItemKind::ToolCall { name, .. } => Some(match name.as_str() {
             // Claude Code's names, and T3's own kinds for imported history.
             "Bash" | "BashOutput" | "PowerShell" | "command" | "command_execution" => Kind::Command,
@@ -80,6 +81,9 @@ fn file_name(path: &str) -> &str {
 
 /// The file a read or edit touches, for counting distinct files.
 fn file_of(item: &Item) -> Option<String> {
+    if let Some(picture) = crate::viewed_images::path(item) {
+        return Some(picture.to_owned());
+    }
     match &item.kind {
         ItemKind::ToolCall { input, .. } => input_str(input, "file_path")
             .or_else(|| input_str(input, "notebook_path"))
@@ -576,12 +580,12 @@ fn hides_kind(name: &str, kinds: &HiddenTools) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ochre_core::{ItemId, ThreadId, TurnId};
     use serde_json::json;
 
-    fn tool(name: &str, input: Value, output: Option<&str>, is_error: bool) -> Item {
+    pub(crate) fn tool(name: &str, input: Value, output: Option<&str>, is_error: bool) -> Item {
         Item {
             id: ItemId::new(),
             thread_id: ThreadId::from("t"),

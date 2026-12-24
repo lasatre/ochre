@@ -86,10 +86,11 @@ impl AppState {
         }
         let paths: Vec<String> = self.files.views.keys().cloned().collect();
         for path in paths {
-            if let Some(FileLoad::Image(asset)) = self.files.views.get(&path).map(|v| &v.load) {
-                self.thumbs.reload(&self.client, asset);
-            } else {
-                self.spawn_read(path, true);
+            match self.files.views.get(&path).map(|v| &v.load) {
+                Some(FileLoad::Image(asset)) => self.thumbs.reload(&self.client, asset),
+                Some(FileLoad::Player(_)) => {}
+                Some(FileLoad::Folder(_)) => self.list_host_folder(path),
+                _ => self.spawn_read(path, true),
             }
         }
         if self.files.tree.is_some() || manual {
@@ -157,7 +158,10 @@ impl AppState {
                 if same {
                     return;
                 }
-                if !file.truncated && file.byte_length <= crate::files::EDIT_MAX_BYTES {
+                if !file.truncated
+                    && !ochre_wire::media::is_host_path(&path)
+                    && file.byte_length <= crate::files::EDIT_MAX_BYTES
+                {
                     old_text = view.editor.is_some().then(|| view.plain.clone());
                     view.show(file.contents.clone());
                     view.saved = file.contents.clone();
