@@ -847,10 +847,7 @@ fn map_item_kind(
                 .unwrap_or("tool")
                 .to_owned(),
             input: payload_str(&payload["input"]),
-            output: payload
-                .get("output")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            output: payload_output(payload),
             is_error: failed,
         }),
         "file_change" => Some(ItemKind::ToolCall {
@@ -969,7 +966,22 @@ fn payload_str(value: &Value) -> Value {
             Ok(json @ (Value::Object(_) | Value::Array(_))) => json,
             _ => Value::String(s.to_owned()),
         },
-        None => Value::Null,
+        None => value.clone(),
+    }
+}
+
+/// A tool's output as text: T3 stores whatever the tool answered, often a list of text blocks.
+fn payload_output(payload: &Value) -> Option<String> {
+    let output = payload.get("output").filter(|v| !v.is_null())?;
+    if let Some(text) = output.as_str() {
+        return Some(text.to_owned());
+    }
+    let blocks = output.get("content").unwrap_or(output).as_array();
+    let texts: Option<Vec<&str>> =
+        blocks.and_then(|blocks| blocks.iter().map(|b| b.get("text")?.as_str()).collect());
+    match texts {
+        Some(texts) if !texts.is_empty() => Some(texts.join("\n")),
+        _ => serde_json::to_string_pretty(output).ok(),
     }
 }
 

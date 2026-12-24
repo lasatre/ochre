@@ -3,7 +3,7 @@
 //! counts only.
 
 use rusqlite::Connection;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{parse_millis, read_t3, t3_shelf};
 use ochre_core::ItemKind;
@@ -791,4 +791,17 @@ fn handoff_rows_come_across_and_a_thread_without_a_session_gets_imported_context
     assert_eq!(h.to.provider, ProviderKind::ClaudeCode);
     assert!(h.delivery.is_some(), "it went to T3's session, not Ochre's");
     assert_eq!(plan.stats.skipped["item:type-handoff"], 1);
+}
+
+#[test]
+fn a_tools_structured_input_and_output_come_over() {
+    let input = json!({ "path": "src/lib.rs" });
+    assert_eq!(crate::payload_str(&input), input);
+    let out = |output: Value| crate::payload_output(&json!({ "output": output }));
+    assert_eq!(out(json!("ok")).as_deref(), Some("ok"));
+    assert_eq!(out(Value::Null), None);
+    let blocks = json!([{ "type": "text", "text": "a" }, { "type": "text", "text": "b" }]);
+    assert_eq!(out(blocks.clone()).as_deref(), Some("a\nb"));
+    assert_eq!(out(json!({ "content": blocks })).as_deref(), Some("a\nb"));
+    assert_eq!(out(json!({ "n": 1 })).as_deref(), Some("{\n  \"n\": 1\n}"));
 }
