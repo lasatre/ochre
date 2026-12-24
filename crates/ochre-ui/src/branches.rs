@@ -101,11 +101,11 @@ pub(crate) fn badge(r: &GitRef) -> Option<&'static str> {
 
 /// T3's `shouldIncludeBranchPickerItem` for a ref name.
 fn matches(name: &str, query: &str) -> bool {
-    let query = query.trim().to_lowercase();
+    let query = ochre_wire::search_fold::fold_search(query.trim());
     if query.is_empty() {
         return true;
     }
-    let name = name.to_lowercase();
+    let name = ochre_wire::search_fold::fold_search(name);
     if name.contains(&query) {
         return true;
     }

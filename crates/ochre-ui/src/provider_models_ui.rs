@@ -113,12 +113,12 @@ pub(crate) fn section(state: &AppState, kit: &Kit, kind: ProviderKind) -> El {
     let query = ui
         .filters
         .get(&kind)
-        .map(|f| f.text.trim().to_lowercase())
+        .map(|f| ochre_wire::search_fold::fold_search(f.text.trim()))
         .unwrap_or_default();
     let matches = |slug: &str, name: &str| {
         query.is_empty()
-            || slug.to_lowercase().contains(&query)
-            || name.to_lowercase().contains(&query)
+            || ochre_wire::search_fold::fold_search(slug).contains(&query)
+            || ochre_wire::search_fold::fold_search(name).contains(&query)
     };
     let hidden_count = prefs.hidden.len();
     let all_hidden = !models.is_empty() && models.iter().all(|m| prefs.hidden.contains(&m.slug));

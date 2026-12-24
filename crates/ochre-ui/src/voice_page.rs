@@ -1439,7 +1439,7 @@ fn model_state(state: &AppState, model: &Model) -> ModelState {
 /// The model list after the page's search, language filter and sort (T3's `filterSpeechModels`).
 pub(crate) fn visible_models(state: &AppState) -> Vec<Model> {
     let page = &state.voice.page;
-    let query = page.search.text.trim().to_lowercase();
+    let query = ochre_wire::search_fold::fold_search(page.search.text.trim());
     let active = state.settings.voice.model_id.clone();
     let rank = |m: &Model| -> usize {
         if m.id == active && state.voice.store.is_ready(m) {
@@ -1468,9 +1468,11 @@ pub(crate) fn visible_models(state: &AppState) -> Vec<Model> {
             page.languages.iter().all(|l| m.languages.contains(l))
                 && (!page.downloaded_only || state.voice.store.is_ready(m))
                 && (query.is_empty()
-                    || format!("{} {}", m.name, m.description)
-                        .to_lowercase()
-                        .contains(&query))
+                    || ochre_wire::search_fold::fold_search(&format!(
+                        "{} {}",
+                        m.name, m.description
+                    ))
+                    .contains(&query))
         })
         .collect();
     all.sort_by_key(|m| match page.sort {

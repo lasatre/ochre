@@ -737,33 +737,23 @@ pub(crate) fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<E
             if state.thread.is_none() {
                 return false;
             }
-            match &event.key {
-                Key::Text(c) if c.eq_ignore_ascii_case("b") => {
+            let Key::Text(typed) = &event.key else {
+                return false;
+            };
+            match crate::keys::surface_letter(typed, tx.physical_key()).as_str() {
+                "b" => {
                     state.open_browser_tab(None, tx);
-                    true
                 }
-                Key::Text(c) if c.eq_ignore_ascii_case("t") => {
-                    state.toggle_terminal(tx);
-                    true
-                }
-                Key::Text(c) if c.eq_ignore_ascii_case("d") => {
-                    state.toggle_diff_panel(tx);
-                    true
-                }
-                Key::Text(c) if c.eq_ignore_ascii_case("f") => {
-                    state.open_files_tab();
-                    true
-                }
-                Key::Text(c) if c.eq_ignore_ascii_case("a") && state.has_subagents() => {
-                    state.show_tab(crate::files::Tab::Subagents);
-                    true
-                }
-                Key::Text(c) if c.eq_ignore_ascii_case("s") => {
+                "t" => state.toggle_terminal(tx),
+                "d" => state.toggle_diff_panel(tx),
+                "f" => state.open_files_tab(),
+                "a" if state.has_subagents() => state.show_tab(crate::files::Tab::Subagents),
+                "s" => {
                     state.start_side_chat(None, None);
-                    true
                 }
-                _ => false,
+                _ => return false,
             }
+            true
         })
         .child(list)
 }
@@ -1233,7 +1223,10 @@ impl TimelineRow {
             Self::Streaming {
                 item_id,
                 text: source,
-            } => assistant_markdown(state, item_id, source, true, Vec::new(), None, kit),
+            } => {
+                let shown = crate::md::blank_question_fences(source);
+                assistant_markdown(state, item_id, &shown, true, Vec::new(), None, kit)
+            }
             Self::Fold {
                 key,
                 label,
@@ -2182,7 +2175,9 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             } else {
                 source
             };
-            let titled = crate::message_actions::with_thread_titles(state, source);
+            // Only an agent's reply holds a Codex question block; plans stay as written.
+            let shown = crate::md::blank_question_fences(source);
+            let titled = crate::message_actions::with_thread_titles(state, &shown);
             let source: &str = &titled;
             let mut marks = crate::find::markdown_highlights(state, &item.id, source, kit);
             marks.extend(crate::read_aloud_ui::highlights(
@@ -2475,8 +2470,9 @@ fn assistant_markdown(
         .child({
             let prepared = crate::md::prepare(source, state.settings.appearance.render_math);
             let marks = crate::broadcast::marks(&prepared.text, prepared.map_marks(marks));
-            crate::md::with_diagrams(
+            crate::md::with_fence_titles(
                 Markdown::new(prepared.text.as_ref()),
+                prepared.text.as_ref(),
                 state,
                 &item_id.to_string(),
                 kit,
@@ -2606,35 +2602,44 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
     let is_open = expanded.contains(&key);
     let toggle = key.clone();
     let label = if live {
-        items
-            .last()
+        crate::work_log::live_item(items)
             .map(crate::work_log::live_label)
             .unwrap_or_default()
     } else {
         crate::work_log::summary(items)
     };
     let failed = items.iter().any(crate::work_log::failed);
-    let mut group = col().key(key).w_full().gap(1.0).child(
-        work_line(
-            glyph(crate::work_log::group_icon(items), 16.0, kit.c.icon_muted),
-            label,
-            failed,
-            kit,
+    let mut group = col()
+        .key(key)
+        .w_full()
+        .gap(1.0)
+        .children(
+            (live && !is_open)
+                .then(|| crate::work_log::thought(items))
+                .flatten()
+                .and_then(|t| thought_preview(t, toggle.clone(), kit)),
         )
-        .role("button")
-        .focusable(true)
-        .expanded(is_open)
-        .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
-        .child(glyph(
-            if is_open {
-                &icons::CHEVRON_DOWN
-            } else {
-                &icons::CHEVRON_RIGHT
-            },
-            12.0,
-            kit.c.icon_faint,
-        )),
-    );
+        .child(
+            work_line(
+                glyph(crate::work_log::group_icon(items), 16.0, kit.c.icon_muted),
+                label,
+                failed,
+                kit,
+            )
+            .role("button")
+            .focusable(true)
+            .expanded(is_open)
+            .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+            .child(glyph(
+                if is_open {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                12.0,
+                kit.c.icon_faint,
+            )),
+        );
     if is_open {
         for item in items {
             group = group.child(render_work_entry(
@@ -2647,6 +2652,39 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
         }
     }
     group
+}
+
+/// T3's live thought above the running line: a brain and up to four lines of what the agent is
+/// thinking about.
+fn thought_preview(thought: &str, toggle: String, kit: &Kit) -> Option<El> {
+    let line = crate::work_log::thought_line(thought);
+    (!line.is_empty()).then(|| {
+        row()
+            .key(format!("thought-{toggle}"))
+            .w_full()
+            .min_h(24.0)
+            .px(2.0)
+            .py(2.0)
+            .gap(6.0)
+            .radius(kit.radius.md)
+            .hover(kit.c.hover)
+            .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+            .child(el().size(24.0, 20.0).center().child(glyph(
+                &icons::BRAIN,
+                16.0,
+                kit.c.icon_muted,
+            )))
+            .child(
+                text(line)
+                    .font(kit.ty.ui)
+                    .color(kit.c.text_faint)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .wrap()
+                    .max_lines(4),
+            )
+    })
 }
 
 /// A work-log line that is a notice, not a tool call: the lead icon and `label` in `color`,
@@ -2774,6 +2812,12 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
     col()
         .key(key)
         .w_full()
+        .children(
+            (live && !expanded)
+                .then(|| crate::work_log::thought(std::slice::from_ref(item)))
+                .flatten()
+                .and_then(|t| thought_preview(t, toggle.clone(), kit)),
+        )
         .child(
             work_line(lead, label, crate::work_log::failed(item), kit)
                 .role("button")
@@ -5351,6 +5395,7 @@ pub(crate) mod tests {
             ended_at: Some(5_000),
             checkpoint_before: None,
             checkpoint_after: None,
+            cancelled_steers: Vec::new(),
             provider_cursor: None,
             output: Default::default(),
             continuation: false,

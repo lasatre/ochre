@@ -620,8 +620,12 @@ fn settings_rows(state: &AppState, query: &str) -> Vec<Row> {
             .iter()
             .enumerate()
             .filter(|(_, e)| {
-                let hay = format!("{} {}", e.title, e.description).to_lowercase();
-                !words.is_empty() && words.iter().all(|w| hay.contains(w.as_str()))
+                let hay =
+                    ochre_wire::search_fold::fold_search(&format!("{} {}", e.title, e.description));
+                !words.is_empty()
+                    && words
+                        .iter()
+                        .all(|w| hay.contains(&ochre_wire::search_fold::fold_search(w)))
             })
             .map(|(i, e)| {
                 row_of(
@@ -1256,13 +1260,13 @@ fn match_hint(state: &AppState, r: &Row) -> Option<(String, String)> {
     if let Some(hint) = linked_hint(state, r, &query) {
         return Some(hint);
     }
-    if query.is_empty() || r.title.to_lowercase().contains(&query) {
+    let query = ochre_wire::search_fold::fold_search(&query);
+    if query.is_empty() || ochre_wire::search_fold::fold_search(&r.title).contains(&query) {
         return None;
     }
     let summary = state.threads.iter().find(|s| &s.thread.id == id)?;
     let branch = summary.thread.worktree.as_ref()?.branch.clone();
-    branch
-        .to_lowercase()
+    ochre_wire::search_fold::fold_search(&branch)
         .contains(&query)
         .then(|| (t!("Branch"), branch))
 }

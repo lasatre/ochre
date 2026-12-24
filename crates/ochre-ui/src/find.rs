@@ -71,7 +71,9 @@ pub(crate) fn plain_matches(text: &str, query: &str) -> Vec<Range<usize>> {
 fn searchable(item: &Item) -> Option<(String, bool)> {
     match &item.kind {
         ItemKind::UserMessage { text } => Some((crate::view::inline_refs(text).0, false)),
-        ItemKind::AssistantText { text } => Some((text.clone(), true)),
+        ItemKind::AssistantText { text } => {
+            Some((crate::md::blank_question_fences(text).into_owned(), true))
+        }
         ItemKind::ProposedPlan { markdown } => Some((crate::plan_card::body(markdown), true)),
         _ => None,
     }

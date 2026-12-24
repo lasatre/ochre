@@ -4,6 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
+use ochre_wire::search_fold::fold_search;
+use unicode_normalization::UnicodeNormalization;
+
 use crate::host_fs::{HostFs, host_path, is_absolute};
 use crate::platform::Platform;
 
@@ -97,21 +100,30 @@ pub(crate) fn list(platform: &dyn Platform, dir: &Path) -> std::io::Result<Vec<S
 
 /// T3's tiers: exact, prefix, word boundary (` - _ .`), substring, then in-order letters.
 fn score(name: &str, filter: &str) -> Option<usize> {
-    let (name, filter) = (name.to_lowercase(), filter.to_lowercase());
+    let raw = (name.to_lowercase(), filter.to_lowercase());
+    let folded = (fold_search(name), fold_search(filter));
+    let best = tier(&raw.0, &raw.1);
+    if raw == folded {
+        return best;
+    }
+    best.into_iter().chain(tier(&folded.0, &folded.1)).min()
+}
+
+fn tier(name: &str, filter: &str) -> Option<usize> {
     if name == filter {
         return Some(0);
     }
-    if name.starts_with(&filter) {
+    if name.starts_with(filter) {
         return Some(1000 + name.len());
     }
     let boundary = name
-        .match_indices(&filter)
+        .match_indices(filter)
         .find(|(i, _)| name[..*i].ends_with([' ', '-', '_', '.']))
         .map(|(i, _)| i);
     if let Some(i) = boundary {
         return Some(2000 + i);
     }
-    if let Some(i) = name.find(&filter) {
+    if let Some(i) = name.find(filter) {
         return Some(3000 + i);
     }
     let mut chars = name.chars();
@@ -142,10 +154,14 @@ pub(crate) fn matches(names: &[String], filter: &str) -> Vec<String> {
 /// Shell-style Tab: one prefix match enters that folder, several extend to their common prefix.
 pub(crate) fn tab_complete(query: &str, names: &[String]) -> Option<String> {
     let (dir, filter) = split(query);
-    let lower = filter.to_lowercase();
+    let composed = |s: &str| s.nfc().collect::<String>().to_lowercase();
+    let (typed, folded) = (composed(&filter), fold_search(&filter));
+    let as_typed = |n: &str| composed(n).starts_with(&typed);
+    // Names spelled as typed win; only without one do accents stop counting.
+    let fold = !names.iter().any(|n| as_typed(n));
     let hits: Vec<&String> = matches(names, &filter)
         .iter()
-        .filter(|n| n.to_lowercase().starts_with(&lower))
+        .filter(|n| as_typed(n) || fold && fold_search(n).starts_with(&folded))
         .filter_map(|n| names.iter().find(|x| *x == n))
         .collect();
     let sep = if dir.contains('\\') { '\\' } else { '/' };
@@ -236,6 +252,24 @@ mod tests {
         assert_eq!(
             tab_complete(r"C:\src\ru", &all).as_deref(),
             Some(r"C:\src\rust\")
+        );
+    }
+
+    #[test]
+    fn accents_need_not_be_typed_to_browse_or_complete() {
+        let all = names(&["Jos\u{e9}", "Jose\u{301}-old", "rust"]);
+        assert_eq!(
+            matches(&all, "jose"),
+            names(&["Jos\u{e9}", "Jose\u{301}-old"])
+        );
+        assert_eq!(
+            tab_complete("~/jose", &names(&["Jos\u{e9}", "rust"])).as_deref(),
+            Some("~/Jos\u{e9}/")
+        );
+        // A name spelled as typed wins over a folded one.
+        assert_eq!(
+            tab_complete("~/re", &names(&["rest", "r\u{e9}sum\u{e9}"])).as_deref(),
+            Some("~/rest/")
         );
     }
 

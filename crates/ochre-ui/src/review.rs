@@ -326,7 +326,8 @@ pub(crate) fn unescape_attribute(value: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Whether `rest` (after a `<`) opens or closes a `t3_context` or `context` tag.
+/// Whether `rest` (after a `<`) opens or closes a `t3_context` or `context` tag. `.`, `:` and `-`
+/// continue a name, so `<Context.Provider>` and `<context-menu>` are not tags.
 fn is_context_tag(rest: &str) -> bool {
     let rest = rest.strip_prefix('/').unwrap_or(rest);
     ["t3_context", "context"].iter().any(|tag| {
@@ -336,7 +337,7 @@ fn is_context_tag(rest: &str) -> bool {
             && !rest[tag.len()..]
                 .chars()
                 .next()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                .is_some_and(|c| c.is_alphanumeric() || "_.:-".contains(c))
     })
 }
 
@@ -1082,6 +1083,20 @@ mod tests {
             " tidy this ",
             "fn a() {}\nlet x = 1;\nlet y = 2;\n",
         )
+    }
+
+    #[test]
+    fn jsx_and_custom_element_names_stay_as_written() {
+        let code = "<Context.Provider></Context.Provider><context-menu><context:a>";
+        assert_eq!(escape_payload(code), code);
+        assert_eq!(
+            unescape_payload("&lt;Context.Provider>"),
+            "&lt;Context.Provider>"
+        );
+        assert_eq!(
+            escape_payload("</context> <t3_context>"),
+            "&lt;/context> &lt;t3_context>"
+        );
     }
 
     #[test]

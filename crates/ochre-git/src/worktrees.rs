@@ -1004,7 +1004,9 @@ pub use ochre_wire::git::sanitize_new_ref_name;
 /// as `-`, runs of separators collapsed, edges trimmed, at most 64 characters, `update` when
 /// nothing is left.
 pub fn sanitize_branch_fragment(raw: &str) -> String {
-    let lowered = fold_latin_diacritics(raw).trim().to_lowercase();
+    let lowered = ochre_wire::search_fold::fold_latin_diacritics(raw)
+        .trim()
+        .to_lowercase();
     let mut out = String::new();
     for c in lowered.chars().filter(|c| !matches!(c, '\'' | '"' | '`')) {
         let c = if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '/' | '_' | '-') {
@@ -1073,51 +1075,6 @@ pub fn format_generated_branch_name(raw: &str, mode: BranchNamingMode, prefix: &
     } else {
         format!("{}/{branch}", prefix.join("/"))
     }
-}
-
-/// T3's `foldLatinDiacritics`: letters NFKD cannot split are mapped by hand, then combining
-/// marks are dropped ("tìm" -> "tim"); other scripts pass through.
-pub fn fold_latin_diacritics(text: &str) -> String {
-    use unicode_normalization::UnicodeNormalization;
-    let mut mapped = String::with_capacity(text.len());
-    for c in text.chars() {
-        let fold = match c {
-            'Ŀ' => "L",
-            'ŀ' => "l",
-            'ŉ' => "n",
-            'Đ' | 'Ð' => "D",
-            'đ' | 'ð' => "d",
-            'ß' => "ss",
-            'ẞ' => "SS",
-            'Ł' => "L",
-            'ł' => "l",
-            'Ø' => "O",
-            'ø' => "o",
-            'Æ' => "AE",
-            'æ' => "ae",
-            'Œ' => "OE",
-            'œ' => "oe",
-            'Þ' => "TH",
-            'þ' => "th",
-            'Ħ' => "H",
-            'ħ' => "h",
-            'ı' => "i",
-            'ĸ' => "q",
-            'Ŋ' => "N",
-            'ŋ' => "n",
-            'Ŧ' => "T",
-            'ŧ' => "t",
-            _ => {
-                mapped.push(c);
-                continue;
-            }
-        };
-        mapped.push_str(fold);
-    }
-    mapped
-        .nfkd()
-        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
-        .collect()
 }
 
 /// T3's "Start from remote" (`resolveWorktreeBaseRemote` + `fetchWorktreeBaseCommit`): fetches

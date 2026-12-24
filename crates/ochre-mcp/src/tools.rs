@@ -3033,7 +3033,9 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         .filter_map(|v| v.as_str().map(str::to_owned))
                         .collect()
                 });
-            let title = args["title_contains"].as_str().map(str::to_lowercase);
+            let title = args["title_contains"]
+                .as_str()
+                .map(ochre_wire::search_fold::fold_search);
             // The thread of the caller's own `thread_launch` with this key, `None` when unknown.
             let launched = args["client_request_id"].as_str().map(|_| {
                 replayed(args, "thread_launch")
@@ -3056,9 +3058,9 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                     statuses.as_ref().is_none_or(|s| s.contains(&activity))
                 })
                 .filter(|t| {
-                    title
-                        .as_ref()
-                        .is_none_or(|q| t.thread.title.to_lowercase().contains(q))
+                    title.as_ref().is_none_or(|q| {
+                        ochre_wire::search_fold::fold_search(&t.thread.title).contains(q)
+                    })
                 })
                 // Side chats live inside their parent, never in the list (T3's `thread_list`).
                 .filter(|t| t.thread.side_chat.is_none() && t.thread.workflow.is_none())
@@ -3394,10 +3396,10 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             }
             if let Some(q) = args["query"]
                 .as_str()
-                .map(str::to_lowercase)
+                .map(ochre_wire::search_fold::fold_search)
                 .filter(|q| !q.is_empty())
             {
-                refs.retain(|r| r.name.to_lowercase().contains(&q));
+                refs.retain(|r| ochre_wire::search_fold::fold_search(&r.name).contains(&q));
             }
             let total = refs.len();
             let cursor = args["cursor"].as_u64().unwrap_or(0) as usize;
@@ -4159,7 +4161,9 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             preferences_json(&settings, &instructions, truncated)
         }
         "orchestrator_capabilities" => {
-            let search = args["search"].as_str().map(str::to_lowercase);
+            let search = args["search"]
+                .as_str()
+                .map(ochre_wire::search_fold::fold_search);
             let providers: Vec<Value> = ProviderKind::SUPPORTED
                 .iter()
                 .filter(|k| ochre.settings().provider(**k).enabled)
@@ -4170,7 +4174,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         .filter(|m| m.current || search.is_some())
                         .filter(|m| {
                             search.as_ref().is_none_or(|q| {
-                                m.slug.to_lowercase().contains(q) || m.name.to_lowercase().contains(q)
+                                ochre_wire::search_fold::fold_search(&m.slug).contains(q) || ochre_wire::search_fold::fold_search(&m.name).contains(q)
                             })
                         })
                         .map(|m| json!({ "id": m.slug, "label": m.name, "options": m.options, "default": m.default }))

@@ -121,14 +121,13 @@ pub(crate) fn index(state: &AppState) -> Rc<Vec<Entry>> {
 /// How well `entry` answers `query`: every word must appear in its title, description, section
 /// or page (lower rank is better; `None` is no match).
 fn rank(entry: &Entry, words: &[String], whole: &str) -> Option<u8> {
-    let title = entry.title.to_lowercase();
-    let rest = format!(
+    let title = ochre_wire::search_fold::fold_search(&entry.title);
+    let rest = ochre_wire::search_fold::fold_search(&format!(
         "{} {} {}",
         entry.description,
         entry.section,
         page_label(PAGES[entry.page])
-    )
-    .to_lowercase();
+    ));
     if !words
         .iter()
         .all(|w| title.contains(w.as_str()) || rest.contains(w.as_str()))
@@ -148,7 +147,7 @@ fn rank(entry: &Entry, words: &[String], whole: &str) -> Option<u8> {
 
 /// The settings that match `query`, best first.
 pub(crate) fn search(state: &AppState, query: &str) -> Vec<Entry> {
-    let whole = query.trim().to_lowercase();
+    let whole = ochre_wire::search_fold::fold_search(query.trim());
     let words: Vec<String> = whole.split_whitespace().map(str::to_owned).collect();
     if words.is_empty() {
         return Vec::new();

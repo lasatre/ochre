@@ -4,6 +4,7 @@
 //! saved views, and which links open in the app. Pure: the UI and the tests call it, and
 //! `pr_page_ops` in the engine feeds it rows read from GitHub.
 
+use crate::search_fold::fold_search;
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
@@ -659,19 +660,18 @@ pub fn matches_filters(entry: &ListEntry, filters: &ListFilters, viewer: Option<
 /// T3's `matchesPullRequestQuery`: every word is in the number, title, repository, branch or
 /// author.
 pub fn matches_query(entry: &ListEntry, query: &str) -> bool {
-    let needle = query.trim().to_lowercase();
+    let needle = fold_search(query.trim());
     if needle.is_empty() {
         return true;
     }
-    let haystack = format!(
+    let haystack = fold_search(&format!(
         "#{} {} {} {} {}",
         entry.number,
         entry.title,
         entry.repository,
         entry.head_branch,
         entry.author.as_ref().map_or("", |a| a.login.as_str())
-    )
-    .to_lowercase();
+    ));
     needle
         .split_whitespace()
         .all(|term| haystack.contains(term))
@@ -679,14 +679,14 @@ pub fn matches_query(entry: &ListEntry, query: &str) -> bool {
 
 /// T3's `scorePullRequestMatch`.
 pub fn score_match(entry: &ListEntry, query: &str) -> u32 {
-    let needle = query.trim().to_lowercase();
+    let needle = fold_search(query.trim());
     if needle.is_empty() {
         return 0;
     }
     if entry.number.to_string() == needle.trim_start_matches('#') {
         return 100;
     }
-    let title = entry.title.to_lowercase();
+    let title = fold_search(&entry.title);
     let terms: Vec<&str> = needle.split_whitespace().collect();
     if title == needle {
         90
@@ -694,15 +694,15 @@ pub fn score_match(entry: &ListEntry, query: &str) -> u32 {
         80
     } else if terms.len() > 1 && terms.iter().all(|t| title.contains(t)) {
         70
-    } else if entry.head_branch.to_lowercase().contains(&needle) {
+    } else if fold_search(&entry.head_branch).contains(&needle) {
         60
     } else if entry
         .author
         .as_ref()
-        .is_some_and(|a| a.login.to_lowercase().contains(&needle))
+        .is_some_and(|a| fold_search(&a.login).contains(&needle))
     {
         50
-    } else if entry.repository.to_lowercase().contains(&needle) {
+    } else if fold_search(&entry.repository).contains(&needle) {
         40
     } else if terms.iter().any(|t| title.contains(t)) {
         30

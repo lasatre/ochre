@@ -2,6 +2,7 @@
 //! `issueSavedViews.ts`, `issuesSearch.logic.ts`) and the pure parts of its list: which rows a
 //! search text keeps, the links that open in the app.
 
+use crate::search_fold::fold_search;
 use serde::{Deserialize, Serialize};
 
 use super::{Involvement, ListState, Sort, Summary};
@@ -133,13 +134,13 @@ pub fn entry_key(tracker: &str, host: &str, scope: &str, key: &str, project_id: 
 /// Whether the row survives the typed filter: the tracker searched for the text already; this
 /// keeps what the client holds consistent while a new search is in flight.
 pub fn matches_text(s: &Summary, text: &str) -> bool {
-    let text = text.trim().to_lowercase();
+    let text = fold_search(text.trim());
     text.is_empty()
         || text.split_whitespace().all(|w| {
-            s.title.to_lowercase().contains(w)
-                || s.display_key.to_lowercase().contains(w)
-                || s.labels.iter().any(|l| l.name.to_lowercase().contains(w))
-                || s.scope.to_lowercase().contains(w)
+            fold_search(&s.title).contains(w)
+                || fold_search(&s.display_key).contains(w)
+                || s.labels.iter().any(|l| fold_search(&l.name).contains(w))
+                || fold_search(&s.scope).contains(w)
         })
 }
 

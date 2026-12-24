@@ -545,6 +545,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     ended_at: None,
                     checkpoint_before: None,
                     checkpoint_after: None,
+                    cancelled_steers: Vec::new(),
                     provider_cursor: None,
                     output: Default::default(),
                     continuation: false,
@@ -839,6 +840,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     ended_at: None,
                     checkpoint_before: None,
                     checkpoint_after: None,
+                    cancelled_steers: Vec::new(),
                     provider_cursor: None,
                     continuation: false,
                     waiting,
@@ -1082,6 +1084,18 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             held,
         } => {
             return queue::requeue_steer(state, item_id, turn_id, notification.clone(), *held, now);
+        }
+        Command::CancelSteer { item_id } => {
+            let item = state
+                .items
+                .get(item_id)
+                .ok_or_else(|| CommandError::NotFound(format!("item {item_id}")))?;
+            if let Some(mut turn) = state.turns.get(&item.turn_id).cloned()
+                && !turn.cancelled_steers.contains(item_id)
+            {
+                turn.cancelled_steers.push(item_id.clone());
+                d.events.push(Event::TurnUpserted { turn });
+            }
         }
         Command::QueueFreshRun {
             thread_id,
@@ -1658,6 +1672,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     ended_at: None,
                     checkpoint_before: None,
                     checkpoint_after: None,
+                    cancelled_steers: Vec::new(),
                     provider_cursor: None,
                     continuation: true,
                     waiting: false,

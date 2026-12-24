@@ -418,7 +418,7 @@ pub(crate) fn missing_row(state: &AppState, thread: &ThreadId, kit: &Kit) -> Opt
 /// already works in (it stays listed while the thread has a folder of its own).
 fn destinations<'a>(state: &'a AppState, dialog: &MoveDialog) -> Vec<&'a Project> {
     let thread = state.summary_of(&dialog.thread).map(|s| &s.thread);
-    let query = dialog.search.text.trim().to_lowercase();
+    let query = ochre_wire::search_fold::fold_search(dialog.search.text.trim());
     let mut found: Vec<&Project> = state
         .projects
         .iter()
@@ -427,8 +427,8 @@ fn destinations<'a>(state: &'a AppState, dialog: &MoveDialog) -> Vec<&'a Project
                 && !state.is_scratch(&p.id)
                 && thread.is_some_and(|t| t.project_id != p.id || t.worktree.is_some())
                 && (query.is_empty()
-                    || p.name.to_lowercase().contains(&query)
-                    || p.root.to_lowercase().contains(&query))
+                    || ochre_wire::search_fold::fold_search(&p.name).contains(&query)
+                    || ochre_wire::search_fold::fold_search(&p.root).contains(&query))
         })
         .collect();
     state.sort_projects(&mut found);

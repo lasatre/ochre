@@ -76,6 +76,13 @@ entries.insert(0, {
     "source": "https://github.com/pingdotgg/t3code",
     "texts": [text_id("Ochre ports T3 Code's behavior, wording and translations.\n\n" + t3)],
 })
+entries.insert(1, {
+    "name": "emojibase-data",
+    "version": "18.0.0",
+    "license": "MIT",
+    "source": "https://github.com/milesj/emojibase",
+    "texts": [text_id(read(os.path.join(ROOT, "crates/ochre-ui/assets/emojibase-LICENSE.txt")))],
+})
 rune_notice = os.path.expanduser(
     "~/.cargo/git/checkouts/rune-c9b805e9ed8a3730/95ec635/THIRD_PARTY_NOTICES.md")
 if os.path.isfile(rune_notice):

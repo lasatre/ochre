@@ -668,7 +668,7 @@ impl AppState {
                 };
                 self.inbox_submit(row, &choice, tx);
             }
-            Key::Text(key) => match key.to_lowercase().as_str() {
+            Key::Text(key) => match crate::keys::surface_letter(key, tx.physical_key()).as_str() {
                 "j" => move_to(self, true, tx),
                 "k" => move_to(self, false, tx),
                 "/" => tx.focus(FILTER_KEY, false),

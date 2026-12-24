@@ -638,6 +638,7 @@ mod tests {
             ended_at: Some(at + 1),
             checkpoint_before: None,
             checkpoint_after: None,
+            cancelled_steers: Vec::new(),
             provider_cursor: None,
             output: Default::default(),
             continuation: false,

@@ -608,7 +608,7 @@ fn models_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let Some(listing) = state.extra.generators.listing.as_deref() else {
         return;
     };
-    let query = listing.query.text.trim().to_lowercase();
+    let query = ochre_wire::search_fold::fold_search(listing.query.text.trim());
     let body: El = match &listing.result {
         None => text(t!("Loading the model list."))
             .font(kit.ty.ui)
@@ -629,7 +629,9 @@ fn models_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         Some(Ok(models)) => {
             let shown: Vec<&String> = models
                 .iter()
-                .filter(|m| query.is_empty() || m.to_lowercase().contains(&query))
+                .filter(|m| {
+                    query.is_empty() || ochre_wire::search_fold::fold_search(m).contains(&query)
+                })
                 .collect();
             let mut list = col()
                 .w_full()

@@ -588,18 +588,18 @@ impl Platform for App {
                         ("direction", "desc".into()),
                     ],
                 )?;
-                let query = args["query"].as_str().unwrap_or("").to_lowercase();
+                let query =
+                    ochre_wire::search_fold::fold_search(args["query"].as_str().unwrap_or(""));
                 let rows: Vec<Value> = v
                     .as_array()
                     .map(|a| {
                         a.iter()
                             .filter(|p| {
                                 query.is_empty()
-                                    || p["title"]
-                                        .as_str()
-                                        .unwrap_or("")
-                                        .to_lowercase()
-                                        .contains(&query)
+                                    || ochre_wire::search_fold::fold_search(
+                                        p["title"].as_str().unwrap_or(""),
+                                    )
+                                    .contains(&query)
                             })
                             .map(|p| self.pr_row(p, &id, &title, &repo, &host))
                             .collect()

@@ -717,7 +717,7 @@ fn model_picker(
         };
         return col().w_full().gap(6.0).child(label).child(body);
     };
-    let needle = dialog.search.text.trim().to_lowercase();
+    let needle = ochre_wire::search_fold::fold_search(dialog.search.text.trim());
     let current = &state.settings.voice.destination;
     let delisted = matches!(current, Destination::Cloud { provider: Provider::OpenRouter, model: Some(m) } if !models.iter().any(|x| x.id == *m));
     let mut list = col()
@@ -731,8 +731,8 @@ fn model_picker(
         .iter()
         .filter(|m| {
             needle.is_empty()
-                || m.name.to_lowercase().contains(&needle)
-                || m.id.to_lowercase().contains(&needle)
+                || ochre_wire::search_fold::fold_search(&m.name).contains(&needle)
+                || ochre_wire::search_fold::fold_search(&m.id).contains(&needle)
         })
         .collect();
     if shown.is_empty() {

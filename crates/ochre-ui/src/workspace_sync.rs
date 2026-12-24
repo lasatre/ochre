@@ -263,6 +263,7 @@ mod tests {
                 commit: commit.into(),
                 tree: "tree".into(),
             }),
+            cancelled_steers: Vec::new(),
             provider_cursor: None,
             output: Default::default(),
             continuation: false,

@@ -230,6 +230,7 @@ impl Ochre {
                 ended_at: Some(t),
                 checkpoint_before: None,
                 checkpoint_after: None,
+                cancelled_steers: Vec::new(),
                 provider_cursor: None,
                 output: Default::default(),
                 continuation: false,

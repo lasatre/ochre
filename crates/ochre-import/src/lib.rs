@@ -542,6 +542,7 @@ impl Import<'_> {
                 // Checkpoints are not imported; Ochre snapshots its own.
                 checkpoint_before: None,
                 checkpoint_after: None,
+                cancelled_steers: Vec::new(),
                 provider_cursor: None,
                 output: Default::default(),
                 continuation: false,

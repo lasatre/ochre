@@ -370,12 +370,15 @@ impl AppState {
     /// Shift+Enter in the picker's search: toggles the first model listed.
     pub(crate) fn toggle_first_match(&mut self) {
         let kind = self.picker_tab();
-        let query = self.cs().picker.query.text.trim().to_lowercase();
+        let query = ochre_wire::search_fold::fold_search(self.cs().picker.query.text.trim());
         let found = self
             .client
             .models_for(kind, self.picker_tab_instance().as_deref())
             .into_iter()
-            .filter(|m| (m.current || !query.is_empty()) && m.name.to_lowercase().contains(&query))
+            .filter(|m| {
+                (m.current || !query.is_empty())
+                    && ochre_wire::search_fold::fold_search(&m.name).contains(&query)
+            })
             .min_by_key(|m| !m.current);
         if let Some(model) = found {
             self.toggle_model(kind, model.slug);

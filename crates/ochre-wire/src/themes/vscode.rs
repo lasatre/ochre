@@ -192,6 +192,35 @@ fn hex_rgb(value: &str) -> Rgb {
         )
 }
 
+/// The Send button's hover: the theme's when its label stays readable on it, else the button
+/// color shaded away from the label.
+fn action_hover(action: &str, foreground: &str, themed: Option<String>) -> String {
+    let (action_rgb, label) = (hex_rgb(action), hex_rgb(foreground));
+    let readable = |c: &str| palette::contrast(label, hex_rgb(c)) >= 4.5;
+    if let Some(hover) = themed.filter(|c| readable(c)) {
+        return hover;
+    }
+    // Shading away from the label only adds contrast. The other direction is for a black or
+    // white button, which has no room left to move away.
+    let shades = if palette::luminance(label) > palette::luminance(action_rgb) {
+        [0.0, 255.0]
+    } else {
+        [255.0, 0.0]
+    };
+    shades
+        .into_iter()
+        .map(|shade| {
+            let mix = |v: f64| v + (shade - v) * 0.12;
+            palette::rgb_hex(Rgb {
+                r: mix(action_rgb.r),
+                g: mix(action_rgb.g),
+                b: mix(action_rgb.b),
+            })
+        })
+        .find(|c| c != action && readable(c))
+        .unwrap_or_else(|| action.to_owned())
+}
+
 /// T3's `humanizeThemeName`: `one-dark_pro` reads as `One Dark Pro`.
 pub fn humanize(raw: &str) -> String {
     let t = raw.trim();
@@ -371,6 +400,22 @@ pub fn parse_vscode(value: &Value) -> Result<Theme, String> {
     let search_active = solid_over(canvas, &["editor.findMatchBackground"])
         .unwrap_or_else(|| d("searchMatchActiveBackground"));
 
+    let action_foreground = readable_on(
+        &action_hex,
+        d("messageActionForeground"),
+        &["button.foreground"],
+    );
+    let action_hover = action_hover(
+        &action_hex,
+        &action_foreground,
+        // The theme's hover goes with its button color only.
+        solid_over(canvas, &["button.hoverBackground"]).filter(|hover| {
+            solid_over(canvas, &["button.background"]).is_some_and(|b| b == action_hex)
+                && apart(hover, &canvas_hex)
+                && apart(hover, &raised_hex)
+        }),
+    );
+
     let over =
         |base: Rgb, keys: &[&str], role: &str| solid_over(base, keys).unwrap_or_else(|| d(role));
     let overrides: Vec<(&str, String)> = vec![
@@ -536,14 +581,8 @@ pub fn parse_vscode(value: &Value) -> Result<Theme, String> {
         ("accent", accent_hex.clone()),
         ("focus", accent_hex.clone()),
         ("messageAction", action_hex.clone()),
-        (
-            "messageActionForeground",
-            readable_on(
-                &action_hex,
-                d("messageActionForeground"),
-                &["button.foreground"],
-            ),
-        ),
+        ("messageActionForeground", action_foreground),
+        ("messageActionHover", action_hover),
         (
             "accentForeground",
             readable_on(&accent_hex, d("accentForeground"), &["button.foreground"]),
@@ -652,6 +691,22 @@ mod tests {
             parse_import(r##"{"name":"x","colors":{"a.b":"#fff"}}"##).expect_err("fails"),
             "That VS Code theme has no \"editor.background\" color, so there is nothing to build a palette from."
         );
+    }
+
+    #[test]
+    fn the_send_hover_is_the_buttons_or_a_readable_shade() {
+        let hover = |hover: &str| {
+            let theme = parse_import(&format!(
+                r##"{{"name":"Light","type":"light","colors":{{"editor.background":"#ffffff",
+                "button.background":"#007acc","button.foreground":"#ffffff",
+                "button.hoverBackground":"{hover}"}}}}"##
+            ))
+            .expect("parses");
+            super::super::palette::to_hex(&theme.colors["messageActionHover"])
+        };
+        // Unreadable under the white label: shaded away from it instead.
+        assert_eq!(hover("#b8b5df").as_deref(), Some("#006bb4"));
+        assert_eq!(hover("#005a96").as_deref(), Some("#005a96"));
     }
 
     #[test]

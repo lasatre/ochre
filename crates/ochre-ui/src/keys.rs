@@ -3,6 +3,7 @@
 //! last rule whose `when` holds wins, and its command runs here.
 
 use ochre_wire::keybindings::Resolved;
+use rune::PhysicalKeyCode;
 use rune::{Key, KeyEvent, Tx};
 
 use crate::app::AppState;
@@ -32,6 +33,55 @@ fn unshifted(c: char) -> char {
         '?' => '/',
         c => c,
     }
+}
+
+/// T3's `surfaceShortcutKey`, for the single letters a page or panel takes: what was typed, in
+/// lower case, except that a letter of a layout without Latin ones (Cyrillic, Greek, Hebrew) is
+/// read by where its key sits.
+pub(crate) fn surface_letter(typed: &str, physical: Option<PhysicalKeyCode>) -> String {
+    let latin = |c: char| {
+        c.is_ascii()
+            || matches!(c, '\u{aa}'..='\u{24f}' | '\u{1e00}'..='\u{1eff}' | '\u{ff00}'..='\u{ff5a}')
+    };
+    let foreign = !typed.is_empty() && typed.chars().all(|c| c.is_alphabetic() && !latin(c));
+    physical
+        .filter(|_| foreign)
+        .and_then(letter_of)
+        .map_or_else(|| typed.to_lowercase(), |c| c.to_string())
+}
+
+fn letter_of(key: PhysicalKeyCode) -> Option<char> {
+    use PhysicalKeyCode as K;
+    let letters = [
+        K::KeyA,
+        K::KeyB,
+        K::KeyC,
+        K::KeyD,
+        K::KeyE,
+        K::KeyF,
+        K::KeyG,
+        K::KeyH,
+        K::KeyI,
+        K::KeyJ,
+        K::KeyK,
+        K::KeyL,
+        K::KeyM,
+        K::KeyN,
+        K::KeyO,
+        K::KeyP,
+        K::KeyQ,
+        K::KeyR,
+        K::KeyS,
+        K::KeyT,
+        K::KeyU,
+        K::KeyV,
+        K::KeyW,
+        K::KeyX,
+        K::KeyY,
+        K::KeyZ,
+    ];
+    let at = letters.iter().position(|k| *k == key)?;
+    Some(char::from(b'a' + at as u8))
 }
 
 /// The keys a press may stand for (T3's `resolveEventKeys`): the key itself, and with Shift its
@@ -436,5 +486,21 @@ impl AppState {
             _ => return false,
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_letter_of_a_layout_without_latin_is_read_by_its_key() {
+        use super::surface_letter;
+        use rune::PhysicalKeyCode::{KeyC, KeyJ};
+        assert_eq!(surface_letter("\u{43e}", Some(KeyJ)), "j");
+        assert_eq!(surface_letter("\u{41e}", Some(KeyJ)), "j");
+        // Latin layouts keep what they type, and so do digits and signs.
+        assert_eq!(surface_letter("J", Some(KeyC)), "j");
+        assert_eq!(surface_letter("\u{e9}", Some(KeyC)), "\u{e9}");
+        assert_eq!(surface_letter("/", Some(KeyC)), "/");
+        assert_eq!(surface_letter("\u{43e}", None), "\u{43e}");
     }
 }

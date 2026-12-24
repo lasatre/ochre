@@ -2094,12 +2094,15 @@ fn prices_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .rev()
         .find(|(_, r)| !r.existing)
     {
-        let typed = r.model.text.trim().to_lowercase();
+        let typed = ochre_wire::search_fold::fold_search(r.model.text.trim());
         let taken: Vec<&str> = editor.rows.iter().map(|r| r.model.text.trim()).collect();
         let picks: Vec<&String> = editor
             .models
             .iter()
-            .filter(|m| !taken.contains(&m.as_str()) && m.to_lowercase().contains(&typed))
+            .filter(|m| {
+                !taken.contains(&m.as_str())
+                    && ochre_wire::search_fold::fold_search(m).contains(&typed)
+            })
             .take(6)
             .collect();
         if !picks.is_empty() {

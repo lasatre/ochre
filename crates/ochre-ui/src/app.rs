@@ -6850,6 +6850,7 @@ mod tests {
                 tree: "before-tree".into(),
             }),
             checkpoint_after: None,
+            cancelled_steers: Vec::new(),
             provider_cursor: None,
             output: Default::default(),
             continuation: false,

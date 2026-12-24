@@ -838,3 +838,11 @@ Also worth a look: change to Plan and back while a background command runs (`run
 - Another thread's `thread_send` into a running command: it moves only after the command ran for three seconds.
 - **Messages between Claude sessions**: have a session in another permission mode message a thread's session. The thread shows "Message from another session" with who sent it, and another line when it expires.
 - **Delegated tasks**: `/context` in a delegated Claude task lists no Artifact tools; the parent still has them.
+
+## Chat, composer and search (V5)
+- Steer a real Claude or Codex turn and press Stop before it reads the message: the message says "Steer · Cancelled". Send to a thread whose agent cannot start: "Not sent".
+- A real reasoning model: while it thinks, the newest heading of the thought shows above the live row and changes as it goes on.
+- A real Codex reply that ends in a `:::question_for_user` block: no `:::` lines, the question reads as normal text.
+- With a Russian or Greek keyboard layout in a real window: J and K move on the Workflows page, and B, T, D, F, A, S open surfaces from the empty panel.
+- A real GitHub, GitLab or Forgejo pull request with `:rocket:` in its text shows the emoji; ticking a checkbox in such a description still ticks the right box.
+

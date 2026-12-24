@@ -893,4 +893,9 @@ async fn a_sender_hears_when_stop_dropped_its_steer() {
     e.idle(&sender).await;
     assert_eq!(e.asked(&sender).len(), 2, "one notice, for its own message");
     assert_eq!(e.turns(&thread).len(), 1, "nothing is sent again");
+    assert_eq!(
+        e.turns(&thread)[0].cancelled_steers.len(),
+        2,
+        "both steers may never have reached the agent"
+    );
 }

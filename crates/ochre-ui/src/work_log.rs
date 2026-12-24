@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::command_label;
 use crate::icons;
+use crate::timeline_minimap::plain_text;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -181,12 +182,15 @@ pub(crate) fn label(item: &Item) -> String {
     if let Some(label) = crate::tool_sentences::row_label(item) {
         return label;
     }
+    if kind(item) == Some(Kind::CodeSearch)
+        && let Some(label) = search_label(input)
+    {
+        return label;
+    }
     let detail = match kind(item) {
         Some(Kind::Command) => input_str(input, "command").map(command_text),
         Some(Kind::Read | Kind::Edit) => file_of(item).map(|f| file_name(&f).to_owned()),
-        Some(Kind::CodeSearch) => input_str(input, "pattern")
-            .or_else(|| input_str(input, "path"))
-            .map(str::to_owned),
+        Some(Kind::CodeSearch) => input_str(input, "path").map(str::to_owned),
         Some(Kind::WebSearch) => input_str(input, "query")
             .or_else(|| input_str(input, "url"))
             .map(str::to_owned),
@@ -202,6 +206,71 @@ pub(crate) fn label(item: &Item) -> String {
         Some(Kind::WebSearch) => t!("Searched the web for {detail}", detail = detail),
         _ => detail,
     }
+}
+
+/// The call a running group's line names (T3's `latestRunningWork`). A batch of calls can be
+/// running at once, and a read or search ends almost as it starts, so one that still looks running
+/// beside another running call is waiting for it and gives way.
+pub(crate) fn live_item(items: &[Item]) -> Option<&Item> {
+    let running = |i: &&Item| matches!(&i.kind, ItemKind::ToolCall { output: None, .. });
+    let lookup = |i: &&Item| matches!(kind(i), Some(Kind::Read | Kind::CodeSearch));
+    items
+        .iter()
+        .rev()
+        .filter(running)
+        .find(|i| !lookup(i))
+        .or_else(|| items.iter().rev().find(running))
+        .or_else(|| items.last())
+}
+
+/// T3's `formatSearchToolLabel`: the term, and where it was looked for (a path's last part, else
+/// the glob it was filtered by).
+fn search_label(input: &Value) -> Option<String> {
+    let field = |key: &str| {
+        input
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let first = |keys: &[&str]| keys.iter().find_map(|k| field(k));
+    let query = first(&["pattern", "query", "searchTerm", "regex", "grep", "needle"]);
+    let glob = first(&[
+        "glob",
+        "globPattern",
+        "glob_pattern",
+        "include",
+        "filePattern",
+        "file_pattern",
+    ]);
+    let target = first(&[
+        "path",
+        "target_directory",
+        "targetDirectory",
+        "directory",
+        "cwd",
+        "root",
+    ])
+    .and_then(|p| {
+        p.rsplit(['/', '\\'])
+            .find(|part| !part.is_empty() && *part != ".")
+    });
+    Some(match (query, glob, target) {
+        (Some(query), _, _) if target.or(glob).is_some() => t!(
+            "Searched {query} in {target}",
+            query = query,
+            target = target.or(glob).unwrap_or_default()
+        ),
+        (None, Some(glob), Some(target)) => t!(
+            "Searched files {glob} in {target}",
+            glob = glob,
+            target = target
+        ),
+        (None, Some(glob), None) => t!("Searched files {glob}", glob = glob),
+        (Some(query), _, _) => t!("Searched {detail}", detail = query),
+        (None, None, Some(target)) => t!("Searched in {target}", target = target),
+        (None, None, None) => return None,
+    })
 }
 
 /// T3's live label for the newest call of a running group.
@@ -232,6 +301,83 @@ pub(crate) fn live_label(item: &Item) -> String {
         Some(Some(program)) => status.with(&program),
         None => status.with(name),
     }
+}
+
+/// The newest thought with something to show, which a live group previews above its line.
+pub(crate) fn thought(items: &[Item]) -> Option<&str> {
+    items.iter().rev().find_map(|i| match &i.kind {
+        ItemKind::Reasoning { text } if !text.trim().is_empty() => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+/// T3's `liveThoughtLine`: the newest finished `**Heading**` of a thought, else its first
+/// sentence, without markup.
+pub(crate) fn thought_line(thought: &str) -> String {
+    if let Some(heading) = latest_heading(thought) {
+        return plain_text(heading);
+    }
+    let end = thought
+        .char_indices()
+        .nth(8192)
+        .map_or(thought.len(), |(at, _)| at);
+    let text = plain_text(&thought[..end]);
+    first_sentence(&text).to_owned()
+}
+
+/// A line that is one bold span; T3's providers head each section of a thought this way.
+fn heading_line(line: &str) -> Option<&str> {
+    let line = line.trim_end();
+    let inner = line.strip_prefix("**")?.strip_suffix("**")?;
+    (!inner.is_empty() && !inner.contains('*')).then_some(inner)
+}
+
+fn latest_heading(thought: &str) -> Option<&str> {
+    let start = thought.trim_start();
+    let mut heading = heading_line(start.lines().next()?)?;
+    let mut fence: Option<(char, usize)> = None;
+    // The unterminated last line may still be streaming (`**Note:**` before its sentence).
+    for line in start.split_inclusive('\n').filter(|l| l.ends_with('\n')) {
+        let body = line.trim_start();
+        let marker = body.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let run = marker.map_or(0, |m| body.chars().take_while(|c| *c == m).count());
+        let info = &body[run..];
+        match (fence, marker) {
+            (None, Some(m)) if run >= 3 && (m == '~' || !info.contains('`')) => {
+                fence = Some((m, run));
+            }
+            (Some((open, len)), Some(m)) if m == open && run >= len && info.trim().is_empty() => {
+                fence = None;
+            }
+            (None, _) if line.len() - body.len() <= 3 => {
+                heading = heading_line(body).unwrap_or(heading);
+            }
+            _ => {}
+        }
+    }
+    Some(heading)
+}
+
+fn first_sentence(text: &str) -> &str {
+    let closer = |c: char| "\"'\u{201d}\u{2019})\u{ff09}\u{300d}\u{300f}".contains(c);
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let wide = "\u{3002}\u{ff01}\u{ff1f}".contains(c);
+        if !wide && !".?!".contains(c) {
+            continue;
+        }
+        let mut end = at + c.len_utf8();
+        if let Some(&(i, next)) = chars.peek()
+            && closer(next)
+        {
+            end = i + next.len_utf8();
+        }
+        // CJK sentences end in full-width marks with no space after them.
+        if wide || text[end..].starts_with(char::is_whitespace) {
+            return &text[..end];
+        }
+    }
+    text
 }
 
 #[derive(Clone, Copy)]
@@ -514,6 +660,69 @@ mod tests {
             )),
             "mcp__other__pull_request_read"
         );
+    }
+
+    #[test]
+    fn the_live_line_names_the_command_not_a_read_queued_behind_it() {
+        let items = vec![
+            tool("Bash", json!({"command": "sleep 60"}), None, false),
+            tool("Read", json!({"file_path": "shot.png"}), None, false),
+        ];
+        assert_eq!(
+            live_label(live_item(&items).expect("a call")),
+            "Running sleep"
+        );
+        let only_reads = vec![
+            tool("Read", json!({"file_path": "a"}), None, false),
+            tool("Grep", json!({"pattern": "x"}), None, false),
+        ];
+        assert_eq!(live_item(&only_reads).expect("a call").id, only_reads[1].id);
+        let done = vec![
+            tool("Bash", json!({"command": "ls"}), Some(""), false),
+            tool("Read", json!({"file_path": "a"}), Some(""), false),
+        ];
+        assert_eq!(live_item(&done).expect("a call").id, done[1].id);
+    }
+
+    #[test]
+    fn a_thought_previews_its_latest_finished_heading() {
+        for (thought, line) in [
+            (
+                "**First**\n\nBody.\n\n**Second**\n\nMore.\n\n**Third**\n",
+                "Third",
+            ),
+            ("**First**\r\n\r\nBody.\r\n\r\n**Second**\r\n", "Second"),
+            ("**First**\n\n**Note:**", "First"),
+            ("**First**\n\n```md\n**Not a heading**\n```\n", "First"),
+            (
+                "**First**\n\n````\n```\n**Still code**\n````\n\n**Second**\n",
+                "Second",
+            ),
+            ("**First**\n\n```inline```\n\n**Second**\n", "Second"),
+            ("Use **bold** here. Then more.", "Use bold here."),
+            ("See [Foo](https://example.com/a) now", "See Foo now"),
+            (
+                "\u{8fd9}\u{662f}\u{3002}\u{7136}\u{540e}",
+                "\u{8fd9}\u{662f}\u{3002}",
+            ),
+        ] {
+            assert_eq!(thought_line(thought), line, "{thought:?}");
+        }
+    }
+
+    #[test]
+    fn a_search_says_what_was_searched_and_where() {
+        let grep = |input: Value| label(&tool("Grep", input, Some(""), false));
+        assert_eq!(
+            grep(json!({"pattern": "fn a", "path": "C:\\src\\ui"})),
+            "Searched fn a in ui"
+        );
+        assert_eq!(
+            grep(json!({"pattern": "fn a", "glob": "*.rs"})),
+            "Searched fn a in *.rs"
+        );
+        assert_eq!(grep(json!({"pattern": "fn a"})), "Searched fn a");
+        assert_eq!(grep(json!({"path": "src/"})), "Searched in src");
     }
 
     #[test]
