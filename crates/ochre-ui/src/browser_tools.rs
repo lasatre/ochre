@@ -544,8 +544,33 @@ impl AppState {
         }
     }
 
+    /// A size in the width and height fields that the page does not have yet.
+    fn typed_viewport_size(&self, tab: &str) -> Option<(u32, u32)> {
+        use ochre_wire::preview::{
+            VIEWPORT_MAX_AREA, VIEWPORT_MAX_DIMENSION, VIEWPORT_MIN_DIMENSION,
+        };
+        let parse = |edit: &TextEdit| {
+            let n = edit.text.trim().parse::<u32>().ok()?;
+            (VIEWPORT_MIN_DIMENSION..=VIEWPORT_MAX_DIMENSION)
+                .contains(&n)
+                .then_some(n)
+        };
+        let current = self.browser.tab(tab)?.viewport.size()?;
+        let tools = &self.browser.tools;
+        // The fields belong to the tab they were last filled for.
+        if tools.fields_for.as_ref().is_some_and(|(id, _)| id != tab) {
+            return None;
+        }
+        let typed = (parse(&tools.width)?, parse(&tools.height)?);
+        (typed != current && typed.0 * typed.1 <= VIEWPORT_MAX_AREA).then_some(typed)
+    }
+
     pub(crate) fn browser_rotate(&mut self, tab: &str) {
-        if let Some(rotated) = self.browser.tab(tab).map(|t| t.viewport.rotated()) {
+        let typed = self
+            .typed_viewport_size(tab)
+            .map(|(w, h)| Viewport::freeform(w, h).rotated());
+        let rotated = typed.or_else(|| self.browser.tab(tab).map(|t| t.viewport.rotated()));
+        if let Some(rotated) = rotated {
             self.browser.tools.fields_for = None;
             // A locked ratio turns with the page.
             if let Some(ratio) = self.browser.tools.aspect.get_mut(tab) {
@@ -555,10 +580,16 @@ impl AppState {
         }
     }
 
-    /// "Lock aspect ratio" / "Unlock aspect ratio": keeps the viewport's present ratio.
+    /// "Lock aspect ratio" / "Unlock aspect ratio": keeps the ratio of the viewport, or of a
+    /// size typed but not yet applied, which locking then applies.
     pub(crate) fn browser_toggle_aspect(&mut self, tab: &str) {
         if self.browser.tools.aspect.remove(tab).is_some() {
             return;
+        }
+        let typed = self.typed_viewport_size(tab);
+        if let Some((w, h)) = typed {
+            self.browser.tools.fields_for = None;
+            self.browser_set_viewport(tab, Viewport::freeform(w, h));
         }
         if let Some((w, h)) = self.browser.tab(tab).and_then(|t| t.viewport.size()) {
             self.browser

@@ -2242,17 +2242,7 @@ Engine, provider, MCP and CLI half of the T3 changes after the surveys. UI strin
 - `ochre-fake-claude` answers the prompt `quiet` with no reply, `Ochre::run_scheduled_task_as_due` is a hidden hook that starts a task as the tick does (tests).
 - **Gates of this branch** (`t3delta/e2-e3`): fmt, clippy `-D warnings`, `cargo test --workspace` (engine suite `--test engine` 87 passed), NUL scan, i18n `--check` (no strings changed), wasm32 check of `ochre-wire` and `ochre-client`, and `dev/ui-scripts/run-all.sh --check` from a worktree: 159 SAME, 6 SKIP (the usual six), and 6 DIFF that are not this branch's: `html-rows@*` and `mcp-app@*` embed the checkout's path in the replay prompt (`...\ochre-wt-d\...` against `...\ochre\...`), and `repositories-details@card` and `diff-turns@row` are the known async-load flakes (SAME on a rerun with `OCHRE_ONLY`). To run the harness from a worktree: `dev/ui-scripts/baseline/` is untracked, so copy it from the main checkout first, point `OCHRE_RUN_DIR` at a directory of your own (the default is the shared `D:/ochre-run`, which the script deletes), and `OCHRE_TARGET` at the worktree's debug folder.
 ## T3 delta P1: terminal links, command labels, copy and search rules (branch `t3delta/p1`, 2026-12-17)
-- `terminal_links.rs` is now T3's `terminal-links.ts` pattern for pattern (the `fancy-regex` that `ochre-page` already builds, so wasm32 is
-  unchanged) in place of the hand scanner: tsc (also with spaces), Node stack frames, GNU Make, Perl, sed, awk, gawk, Prettier, glibc `assert`,
-  gcc and clang include chains, gdb, psql, xmllint, hadolint, codespell, groff and mandoc, ChkTeX, cpplint, pydocstyle, `php -l`, JSHint, Terraform,
-  ShellCheck, `go.mod`, dash, webpack, Rollup and Babel positions, quoted names with commas and apostrophes, paths under a spaced terminal folder,
-  `file://` URIs (their `#L12C3` position) and the PowerShell prompt path. A match carries T3's `fallback` and `inner` readings; `link_target`
-  tries the whole text, then the fallback, then the inner paths (the one under the pointer first), and still needs the file to exist.
-  `terminal_links_cases.json` holds 306 lines with the links T3's own function returned for them (every case of its
-  `terminal-links.test.ts`, run through the real code); `t3_cases_agree` checks all of them.
-- Not ported: paths split across wrapped rows (`collectWrappedTerminalLinkLine`; the grid has no wrap flag, so `continues` is always false),
-  `isTerminalLinkActivation` (Ochre's click rules already follow T3's modifier), the terminal's own host name for `file://` URIs and its home folder
-  for `~/` (Ochre passes the local machine's), and the OSC 8 explicit links path.
+- Terminal links: replaced by T3's simpler `links.ts`, see "T3 delta 3, batch V4".
 - `command_label.rs` is T3's `commandLabel.ts`: `command_program_name` ("Running git" for `bash -lc 'cd x && git status'`; "Running command" when a
   script has no program), `command_display_text` (the script inside `bash -lc`, `cmd /c`, PowerShell `-Command`, fish, zsh, `script -c`, `nice`, `time`,
   `env`, `sudo`, heredocs and ANSI-C quoting), `with_visible_control_characters` and `command_highlight_language`. The work-log row shows the display
@@ -2635,3 +2625,35 @@ From a review of what Ochre makes the agents spend. Tests: `ochre-engine/tests/c
 - `mcp-import@found`, `@add`, `@added`: Turn off.
 - `repositories-details@card`, `@open`, `actions@card`, `@menu`, `@imported`, `@ran`, `@editor`: the folder's path has no separator at its end.
 - `html-rows@rows`, `@dialog`, `mcp-app@row`, `@dialog`: only the path of the checkout they ran in.
+
+## T3 delta 3, batch V4: browser and HTML tools, dictation, terminal (branch `t3delta3/v4`, T3 `82b9c81219c`)
+
+Ported: a thrown string, boolean or null is named in `preview_evaluate`, the preview tab's console and `html_preview`;
+`html_preview` reports `console.count` and `timeEnd` and fills format strings; `html_preview`'s new rules text; HTML
+inside SVG and MathML (`foreignObject`, `desc`, MathML text elements) is read as HTML when looking for local images;
+`preview_type` puts the caret in the targeted part of a rich editor; the longest exact custom word wins in dictation;
+locking the viewport's aspect ratio (and turning the viewport, as T3 did already) keeps a typed size; Ctrl+/ and
+Ctrl+2 to Ctrl+8 in a terminal (desktop and the phone keys row; a bound shortcut such as Ctrl+2 "jump to thread" still
+wins, as in T3).
+
+**Terminal links** are now T3's `packages/terminal-ghostty/src/links.ts`: a few general patterns, no rule per tool, and
+matches that overlap (the first that is a URL or an existing path is the link). `terminal_links_cases.json` holds what
+T3's function returns for its own cases and Ochre's earlier lines (353). T3's rule holds: a fix that needs to know which
+tool printed a line does not go in. Ochre keeps, beyond T3: doubled backslashes (UNC shares, paths escaped in JSON),
+the folder in PowerShell's prompt, and no link for a `file:` URL that could reach a network share.
+
+Behaviour that changed with it (all as T3 now):
+- No line number from: a shell's `x.sh: 3: not found`, Babel, Prettier, Rollup and webpack trailing positions, Sass
+  `1:19`, a Haskell span, `:line 29` (.NET) and `:[12,4]` (Maven); the file still links where it has a slash.
+- A bare file name links only before `:12`, `(3,7)` or `line 3`, so make's, hadolint's, codespell's and troff's
+  `file:line` still link only when the name has an extension (`Makefile:2`, `Dockerfile:2` and `ls.1:3` do not).
+- A path ends at `’`, a dash, `(..)`, `(a,b)`, `{$}` or `=` (SvelteKit matchers, TanStack params), and at a space
+  unless it starts at a root or is quoted (`src/my file.ts:3` links `file.ts:3`).
+- A folder with a space under the terminal's folder is no longer linked without an extension.
+- `PATH=/a:/b` and `-v /a:/b` are now two links.
+
+Not ported: T3's OSC 8 links and the host name and home of the terminal's machine for `file://` and `~/` (as before);
+the "height:100% on html/body loops" clause of `html_preview`'s rules (Ochre's frame takes one measured height, so
+nothing loops; `html_render`'s own guide keeps T3's text). Seen on the way and not part of this batch: T3's
+`LOCAL_IMAGE_PATTERN` also inlines `file://` image paths in HTML replies; Ochre leaves them as they are.
+

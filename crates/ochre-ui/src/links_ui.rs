@@ -22,39 +22,27 @@ pub(crate) struct TerminalLink {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) text: String,
-    /// What opening it does (a path link's fallback reading when its full text is no file).
-    pub(crate) target: String,
     pub(crate) kind: LinkKind,
 }
 
-/// What activating a link opens: its URL, or its path (or a shorter reading of it) when that
-/// exists under `cwd`. `None` when there is nothing to open. A path in the middle of prose or a
-/// build prefix is tried after the whole text, the one under `column` first.
-fn link_target(
-    found: &LinkMatch,
+/// The link under `column`: the first match there that is a URL or a path that exists under
+/// `cwd`. Matches overlap, the longer readings first.
+fn link_under(
+    found: Vec<LinkMatch>,
     column: usize,
-    cwd: &std::path::Path,
+    cwd: Option<&std::path::Path>,
     fs: &crate::host_fs::HostFs,
-) -> Option<String> {
-    if found.kind == LinkKind::Url {
-        return Some(found.text.clone());
-    }
-    let reading = |m: &LinkMatch| {
-        std::iter::once(m.text.clone())
-            .chain(m.fallback.iter().map(|(t, _)| t.clone()))
-            .collect::<Vec<_>>()
-    };
-    let (under, elsewhere): (Vec<&LinkMatch>, Vec<&LinkMatch>) = found
-        .inner
-        .iter()
-        .partition(|m| (m.start..m.end).contains(&column));
-    reading(found)
+) -> Option<LinkMatch> {
+    found
         .into_iter()
-        .chain(under.into_iter().flat_map(reading))
-        .chain(elsewhere.into_iter().flat_map(reading))
-        .find(|text| {
-            let target = terminal_links::resolve_path_target(text, cwd, fs.home().as_deref());
-            fs.exists(&target.path)
+        .filter(|m| (m.start..m.end).contains(&column))
+        .find(|m| {
+            m.kind == LinkKind::Url
+                || cwd.is_some_and(|cwd| {
+                    let target =
+                        terminal_links::resolve_path_target(&m.text, cwd, fs.home().as_deref());
+                    fs.exists(&target.path)
+                })
         })
 }
 
@@ -137,29 +125,19 @@ impl AppState {
         column: usize,
     ) -> Option<TerminalLink> {
         let line = self.terminal_row_text(terminal_id, row)?;
-        let root = self.workspace_root();
-        let found = terminal_links::link_at_in(
-            &line,
+        let found = link_under(
+            terminal_links::extract_links(&line),
             column,
-            root.as_deref().and_then(std::path::Path::to_str),
-            false,
+            self.workspace_root().as_deref(),
+            &self.host_fs,
         )?;
-        let target = self.link_target_of(&found, column)?;
         Some(TerminalLink {
             row,
             start: found.start,
             end: found.end,
             text: found.text,
-            target,
             kind: found.kind,
         })
-    }
-
-    fn link_target_of(&self, found: &LinkMatch, column: usize) -> Option<String> {
-        if found.kind == LinkKind::Url {
-            return Some(found.text.clone());
-        }
-        link_target(found, column, &self.workspace_root()?, &self.host_fs)
     }
 
     fn path_target(&self, text: &str) -> Option<terminal_links::PathTarget> {
@@ -240,10 +218,10 @@ impl AppState {
         tx: &mut Tx,
     ) {
         if link.kind == LinkKind::Url {
-            self.open_link(&link.target, force_system, tx);
+            self.open_link(&link.text, force_system, tx);
             return;
         }
-        let Some(target) = self.path_target(&link.target) else {
+        let Some(target) = self.path_target(&link.text) else {
             return;
         };
         let root = self.workspace_root();
@@ -368,23 +346,26 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
         std::fs::write(dir.path().join("src/main.rs"), "fn main() {}").expect("write");
         let fs = crate::host_fs::HostFs::local(crate::platform::native_for_tests());
-        let target = |text: &str| {
-            let found = &terminal_links::extract_links(text)[0];
-            link_target(found, found.start, dir.path(), &fs)
+        let target = |text: &str, column: usize| {
+            let found = terminal_links::extract_links(text);
+            link_under(found, column, Some(dir.path()), &fs).map(|m| m.text)
         };
         assert_eq!(
-            target("at src/main.rs:3:7"),
+            target("at src/main.rs:3:7", 3),
             Some("src/main.rs:3:7".to_owned())
         );
-        assert_eq!(target("at ./src/main.rs"), Some("./src/main.rs".to_owned()));
-        // The shorter reading is the one that exists: grep's `file:line:text`.
         assert_eq!(
-            target("./src/main.rs:1:fn main()"),
-            Some("./src/main.rs:1".to_owned())
+            target("at ./src/main.rs", 3),
+            Some("./src/main.rs".to_owned())
         );
-        assert_eq!(target("at src/gone.rs:3"), None);
+        // The longer reading is no file, so the one inside it is the link.
         assert_eq!(
-            target("see https://a.dev/x"),
+            target("cp /bin/gone src/main.rs", 14),
+            Some("src/main.rs".to_owned())
+        );
+        assert_eq!(target("at src/gone.rs:3", 3), None);
+        assert_eq!(
+            target("see https://a.dev/x", 5),
             Some("https://a.dev/x".to_owned())
         );
     }

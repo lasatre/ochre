@@ -407,7 +407,7 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Multiple-model send: Shift-click a second model in the picker (the headless script could not synthesise a Shift press), then change the Reasoning level and speed in the open picker: the column stays and applies to the composer's own model; send and check the launched threads (the first has the chosen level, the others the defaults).
 - Re-import: import a Claude Code session, keep using the same session in `claude` (or append lines to its `.jsonl`), import again: the Ochre thread gets the new messages (history replaced, turns recounted); continue the thread in Ochre and import after more `claude` activity: nothing changes. A transcript with a trailing non-message record much newer than its last message is re-read on every import (bounded by the import limits); look for slowness with many sessions.
 ## Browser, HTML replies and terminal links (gaps batch G)
-- Terminal links: in a real terminal print `at X.Y() in C:\\a.cs:line 29`, `> C:\\a.py(3)f()->None` and `C:\\A.java:[12,4]` (files must exist); hover rests 250 ms before the underline, Ctrl-click opens the file at that line.
+- Terminal links: in a real PowerShell terminal print `at src\\a.rs:12:4`, `> src\\a.py(3)f()->None` and `(app)/page.tsx:3` (files must exist), and `cd` to a folder with a space in its name; hover rests 250 ms before the underline, a click opens the file at that line, and the prompt's folder is a link. Ctrl+/ and Ctrl+6 in Vim or nano do what they do in Windows Terminal.
 - Selectors: ask an agent for `preview_click` with `locator: "#list >> text=Save"` and `selector: "li:has-text(\"Pay\") > button"` on a real page; expect one match each, and a strict-mode message when several match. A `role=` inside a chain answers an invalid-selector error.
 - Launcher chevron: with a thread open and no tab, the Browser row shows a chevron; it lists Default and Incognito (and your profiles) and opens the tab in the one picked.
 - Remove a profile with a tab open in it (Settings > Browser): the tab stays, its cookies are gone, and its folder under `<home>/browser/profiles` disappears after you close the tab.
@@ -817,3 +817,8 @@ Also worth a look: change to Plan and back while a background command runs (`run
 - Publish a new repository to a real GitLab group; with no Bitbucket token, Bitbucket's pull requests name what is missing.
 - Approve a pull request from the header with a real GitHub account, and open the Artifacts tab of one with a CI report.
 - From a second PC attached over the network, attach a file of 20 to 50 MB.
+
+## T3 delta 3, batch V4
+- Rich editor typing: ask an agent to `preview_type` into the second paragraph of a real editor (Notion-like, ProseMirror, Lexical) in the Preview tab while the caret is in the first; the text lands at the end of the second.
+- `html_preview` in a real thread: a page with `console.log("%c hi", "color:red")`, `console.count("a")` and `throw "boom"` reports ` hi`, `a: 1` and `Uncaught boom`.
+- Dictation with custom words "GitHub" and "GitHub Actions": say "GitHub Actions" with a real microphone; the two-word term is used.

@@ -15,7 +15,7 @@ use crate::tools::ToolError;
 
 pub const NAMES: [&str; 2] = ["html_preview", "html_render"];
 
-const PAGE_RULES: &str = "Self-contained: inline <style> and <script>. Local images as absolute paths are inlined. Remote URLs load as-is.";
+const PAGE_RULES: &str = "Self-contained: inline <style> and <script>. Local images as absolute paths are inlined in full-access threads. Remote URLs load as-is. Relative paths do not load; embed fonts and other local files as data: URIs. Let content set height: vh, vb, vmax and their s/d/l variants are rejected.";
 const MAX_INLINE_CHARS: usize = 512_000;
 
 fn annotations(title: &str, idempotent: bool) -> Value {
@@ -222,12 +222,13 @@ mod tests {
     }
 
     /// T3's text from `toolkits/html/tools.ts` and `packages/shared/src/htmlRender.ts`; the only
-    /// change is its name for Ochre's.
+    /// change is its name for Ochre's, and that the preview's text leaves out T3's "height:100%
+    /// on html/body loops": Ochre's frame takes one measured height and cannot grow again.
     #[test]
     fn the_descriptions_are_t3s() {
         assert_eq!(
             description("html_preview"),
-            "Check HTML before html_render. Returns PNG, contentHeight, and console output. Self-contained: inline <style> and <script>. Local images as absolute paths are inlined. Remote URLs load as-is. Theme and layout rules are in html_render."
+            "Check HTML before html_render. Returns PNG, contentHeight, and console output. Self-contained: inline <style> and <script>. Local images as absolute paths are inlined in full-access threads. Remote URLs load as-is. Relative paths do not load; embed fonts and other local files as data: URIs. Let content set height: vh, vb, vmax and their s/d/l variants are rejected. Theme and layout rules are in html_render."
         );
         assert_eq!(
             description("html_render"),

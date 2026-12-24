@@ -81,8 +81,15 @@ fn ctrl_byte(ch: char) -> Option<u8> {
         Some(0)
     } else if ('['..='_').contains(&ch) {
         Some(ch as u8 - 0x40)
-    } else if ch == '?' {
+    } else if ch == '?' || ch == '8' {
         Some(0x7f)
+    } else if ch == '/' {
+        Some(0x1f)
+    // Terminals send controls for these digits too, such as Ctrl+6 to switch files in Vim.
+    } else if ch == '2' {
+        Some(0)
+    } else if ('3'..='7').contains(&ch) {
+        Some(ch as u8 - b'3' + 0x1b)
     } else {
         None
     }
@@ -279,6 +286,18 @@ mod tests {
         assert_eq!(enc(Key::Tab, Modifiers::with_shift(), false), "\x1b[Z");
         assert_eq!(enc(Key::Backspace, Modifiers::NONE, false), "\x7f");
         assert_eq!(enc(Key::Escape, Modifiers::NONE, false), "\x1b");
+    }
+
+    /// T3 #62684: what terminals send for `/` and the digits, such as Ctrl+6 in Vim.
+    #[test]
+    fn control_with_slash_and_digits() {
+        let ctrl = |c| enc(Key::Char(c), Modifiers::with_ctrl(), false);
+        assert_eq!(ctrl('/'), "\x1f");
+        let digits: Vec<String> = ('2'..='8').map(ctrl).collect();
+        assert_eq!(
+            digits,
+            ["\0", "\x1b", "\x1c", "\x1d", "\x1e", "\x1f", "\x7f"]
+        );
     }
 
     #[test]

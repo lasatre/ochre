@@ -1951,6 +1951,36 @@ pub(crate) mod tests {
         assert!(state.browser.tools.aspect.is_empty());
     }
 
+    /// T3 #62960.
+    #[test]
+    fn locking_or_rotating_keeps_a_typed_viewport_size() {
+        use ochre_wire::preview::Viewport;
+        let mut state = state();
+        let (id, _) = state
+            .open_tab_core(Some("https://example.com/"))
+            .expect("opens");
+        state.browser_set_viewport(&id, Viewport::freeform(400, 800));
+        let size = |state: &AppState| state.browser.tab(&id).and_then(|t| t.viewport.size());
+        state.browser.tools.width.replace_text("600");
+        state.browser.tools.height.replace_text("300");
+        state.browser_toggle_aspect(&id);
+        assert_eq!(size(&state), Some((600, 300)));
+        assert_eq!(state.browser.tools.aspect.get(&id), Some(&2.0));
+        // Unlocking leaves whatever is typed alone.
+        state.browser.tools.width.replace_text("700");
+        state.browser_toggle_aspect(&id);
+        assert_eq!(size(&state), Some((600, 300)));
+        state.browser.tools.width.replace_text("500");
+        state.browser.tools.height.replace_text("250");
+        state.browser_rotate(&id);
+        assert_eq!(size(&state), Some((250, 500)));
+        // A size outside the limits is not applied.
+        state.browser.tools.width.replace_text("1");
+        state.browser_toggle_aspect(&id);
+        assert_eq!(size(&state), Some((250, 500)));
+        assert_eq!(state.browser.tools.aspect.get(&id), Some(&0.5));
+    }
+
     #[test]
     fn a_tab_floats_out_of_the_panel_and_comes_back() {
         let mut state = state();

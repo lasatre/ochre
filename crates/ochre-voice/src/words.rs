@@ -425,7 +425,13 @@ impl Corrector {
                         found.score < b.score || (found.score == b.score && count < *c)
                     })
                 {
+                    // The longest exact match wins; fuzzy ties go shorter so they do not
+                    // swallow the next word.
+                    let exact = found.score == 0.0;
                     best = Some((count, found));
+                    if exact {
+                        break;
+                    }
                 }
             }
             let Some((count, found)) = best else {
@@ -494,6 +500,20 @@ mod tests {
     fn fuzzy(words: &[&str], text: &str) -> String {
         let words: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
         Corrector::new(&words, &[]).correct(text)
+    }
+
+    /// T3 #62860.
+    #[test]
+    fn the_longest_exact_match_wins_and_fuzzy_ties_stay_short() {
+        assert_eq!(
+            fuzzy(&["GitHub", "GitHub Actions"], "git hub actions"),
+            "GitHub Actions"
+        );
+        assert_eq!(fuzzy(&["T3", "T3 Code"], "t 3 codex"), "T3 codex");
+        assert_eq!(
+            fuzzy(&["PostgreSQL"], "postgres is fast"),
+            "PostgreSQL is fast"
+        );
     }
 
     #[test]
