@@ -70,6 +70,9 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     if state.touch() {
         theme::for_touch(&mut look.kit, &state.settings.appearance);
     }
+    if state.cpu_canvas {
+        look.kit.c.surface_float = look.kit.c.surface_float.alpha(1.0);
+    }
     let kit = look.kit.clone();
     crate::broadcast::begin_frame(state, cx, kit.dark);
     crate::frame::begin(state, cx, &look);
@@ -4421,11 +4424,8 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             .pb(8.0)
             .gap(4.0)
             .radius(12.0)
-            .fill(crate::theme::glass_fill(
-                kit.c.layer_01,
-                &state.settings.appearance,
-            ))
-            .backdrop_blur(crate::theme::glass_blur(&state.settings.appearance, kit))
+            .fill(crate::theme::glass_fill(kit.c.layer_01, state))
+            .backdrop_blur(crate::theme::glass_blur(state, kit))
             .border(1.0, kit.c.border_base)
             .children(crate::attachments::strip(state, kit, pane))
             .child(input)

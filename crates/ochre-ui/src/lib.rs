@@ -43,6 +43,7 @@ mod composer;
 mod composer_extras;
 mod composer_memory;
 mod connection_ui;
+mod cpu_canvas;
 mod database_notice_ui;
 mod details_blocks;
 mod details_items;
@@ -292,6 +293,8 @@ fn app(
             ochre_client::trace::mark("state-ready");
             state
         });
+    let handle = app.handle();
+    let app = app.on_gpu_fallback(move |_| handle.update(|state, _| state.stay_on_cpu()));
     // The window handle is for the web views' parent; a page has neither (and rune's web target
     // refuses an app that asks for native window hooks).
     #[cfg(windows)]

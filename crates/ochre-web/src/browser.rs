@@ -100,4 +100,13 @@ impl Browser for Page {
     fn has_no_network(&self) -> bool {
         !window().navigator().on_line()
     }
+
+    fn has_webgl(&self) -> bool {
+        // A context of a canvas nothing else holds; it goes with it.
+        window()
+            .document()
+            .and_then(|document| document.create_element("canvas").ok())
+            .and_then(|canvas| canvas.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+            .is_some_and(|canvas| matches!(canvas.get_context("webgl2"), Ok(Some(_))))
+    }
 }

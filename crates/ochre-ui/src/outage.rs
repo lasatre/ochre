@@ -399,6 +399,9 @@ mod tests {
         fn has_no_network(&self) -> bool {
             false
         }
+        fn has_webgl(&self) -> bool {
+            true
+        }
     }
 
     struct Page {

@@ -181,7 +181,7 @@ pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Opti
             .padding(6.0)
             .radius(16.0)
             .fill(kit.c.surface_float)
-            .backdrop_blur(crate::theme::glass_blur(&state.settings.appearance, kit))
+            .backdrop_blur(crate::theme::glass_blur(state, kit))
             .border(1.0, kit.c.border_muted)
             // T3: right-click the card for its checklist.
             .on_secondary_press(
