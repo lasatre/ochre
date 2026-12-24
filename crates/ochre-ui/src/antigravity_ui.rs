@@ -3,11 +3,12 @@
 //! with its key or Google Cloud project, and the Account row.
 
 use crate::broadcast::TextInput;
+use crate::dialog::Dialog;
 use ochre_core::ProviderKind;
 use ochre_i18n::{jsx, t};
 use ochre_wire::antigravity::{AUTH_METHODS, InstallPhase, InstallState};
 use rune::{El, TextEdit, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::layout::tap;

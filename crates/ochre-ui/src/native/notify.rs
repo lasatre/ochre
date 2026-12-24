@@ -27,7 +27,6 @@ pub(crate) fn toast(toast: SystemToast, activate: crate::notify_ui::Activation) 
 /// carries the app's AppUserModelID), else PowerShell's, which Windows always knows.
 #[cfg(windows)]
 fn toast_app_id() -> &'static str {
-    const AUMID: &str = "lasatre.Ochre";
     const POWERSHELL: &str =
         "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
     let installed = std::env::var_os("APPDATA").is_some_and(|appdata| {
@@ -35,7 +34,11 @@ fn toast_app_id() -> &'static str {
             .join(r"Microsoft\Windows\Start Menu\Programs\Ochre.lnk")
             .exists()
     });
-    if installed { AUMID } else { POWERSHELL }
+    if installed {
+        crate::APP_USER_MODEL_ID
+    } else {
+        POWERSHELL
+    }
 }
 
 /// Shown from its own thread: WinRT does its work there and the click comes back on a thread of

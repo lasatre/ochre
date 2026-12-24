@@ -94,7 +94,7 @@ pub(crate) fn popover(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let below_find = if state.find.is_some() { 44.0 } else { 0.0 };
     overlays.push(
         row()
-            .absolute(0.0, 56.0 + below_find)
+            .absolute(0.0, crate::frame::bar(44.0) + 12.0 + below_find)
             .w_full()
             .pr(CARD_GAP)
             .child(el().grow(1.0))

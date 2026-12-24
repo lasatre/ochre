@@ -1007,7 +1007,8 @@ fn frame(state: &AppState, look: &Look) -> El {
     } else {
         col()
             .w(WIDTH)
-            .border_sides([0.0, 1.0, 0.0, 0.0], look.side.border)
+            // The ordinary divider: themes make their sidebar border stand out on the sidebar itself.
+            .border_sides([0.0, 1.0, 0.0, 0.0], look.kit.c.border_muted)
     };
     column.h_full().min_h(0.0).fill(look.side.bg)
 }
@@ -1019,7 +1020,7 @@ fn header(state: &AppState, look: &Look) -> El {
     let side = &look.side;
     row()
         .w_full()
-        .h(52.0)
+        .h(crate::frame::bar(52.0))
         .pl(INSET)
         .pr(12.0)
         .gap(4.0)

@@ -21,7 +21,9 @@ pub(crate) const EDGE_GAP: f32 = 12.0;
 pub(crate) const CORNER_RADIUS: f32 = 12.0;
 pub(crate) const HEADER: f32 = 28.0;
 /// The window's header row above the chat column's content.
-const CHAT_HEADER: f32 = 44.0;
+fn chat_header() -> f32 {
+    crate::frame::bar(44.0)
+}
 const MIN_SIZE: (f32, f32) = (240.0, 150.0);
 const DEFAULT_BOX: (f32, f32) = (320.0, 320.0);
 /// The source size of a page that has none to go by (T3's fill viewport default).
@@ -364,9 +366,9 @@ impl AppState {
             .unwrap_or([0.0, 0.0, window[0], window[1]]);
         let rect = [
             main[0],
-            main[1] + CHAT_HEADER,
+            main[1] + chat_header(),
             main[2],
-            (main[3] - CHAT_HEADER).max(1.0),
+            (main[3] - chat_header()).max(1.0),
         ];
         let composer = self.row_rects.get("composer-area").map(|c| {
             (

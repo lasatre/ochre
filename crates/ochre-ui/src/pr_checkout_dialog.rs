@@ -4,11 +4,12 @@
 //! and starts a draft thread there.
 
 use crate::broadcast::TextInput;
+use crate::dialog::Dialog;
 use ochre_core::ProjectId;
 use ochre_i18n::t;
 use ochre_wire::pr_page_ops::{Checkout, CheckoutMode, PageRef};
 use rune::{TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::{AppState, Incoming};
 

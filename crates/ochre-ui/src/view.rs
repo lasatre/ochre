@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::broadcast::{TextArea, TextInput};
+use crate::dialog::Dialog;
 use ochre_core::{
     Item, ItemId, ItemKind, Millis, Project, Request, RequestDecision, RequestKind, ThreadActivity,
     ThreadId, TurnId,
@@ -11,8 +12,7 @@ use ochre_wire::ChildStatus;
 use ochre_wire::{ThreadSummary, ThreadView};
 use rune::{Color, Cx, El, GrowthSpec, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, Kit, Markdown, Menu, MenuItem, ScrollBar as _,
-    Spinner,
+    Button, ButtonVariant, ControlSize, Kit, Markdown, Menu, MenuItem, ScrollBar as _, Spinner,
 };
 
 use crate::app::AppState;
@@ -74,6 +74,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     let kit = look.kit.clone();
     crate::broadcast::begin_frame(state, cx, kit.dark);
+    crate::frame::begin(state, cx, &look);
     if state.signed_out() {
         return crate::connection_ui::signed_out(state, &kit);
     }
@@ -105,6 +106,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 state.paste_terminal(source);
             }
         })
+        .children(crate::frame::strip())
         .children(
             (!compact && !state.sidebar_hidden && !welcome_shown).then(|| {
                 crate::appearance_ui::panel_motion(
@@ -762,6 +764,7 @@ pub(crate) fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<E
             }
             true
         })
+        .children((!state.compact()).then(crate::frame::strip).flatten())
         .child(list)
 }
 
@@ -861,6 +864,15 @@ pub(crate) fn project_chip(state: &AppState, kit: &Kit, project: &Project, size:
     crate::projects::project_icon(state, kit, project, size)
 }
 
+/// Something stands between the chat and the window's right edge.
+fn panel_beside(state: &AppState) -> bool {
+    if state.right_panel_open() {
+        !crate::files::panel_is_sheet(state)
+    } else {
+        state.surfaces_open
+    }
+}
+
 pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
     if state.projects.is_empty() && state.thread.is_none() && state.draft_project.is_none() {
         return crate::welcome::no_projects_hero(state, kit);
@@ -897,8 +909,13 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
     });
     let mut header = row()
         .w_full()
-        .h(44.0)
-        .px(20.0)
+        .h(crate::frame::bar(44.0))
+        .pl(20.0)
+        .pr(if panel_beside(state) {
+            20.0
+        } else {
+            crate::frame::end(20.0)
+        })
         .gap(8.0)
         .center_y()
         .fill(kit.c.bg_base);
@@ -1044,7 +1061,7 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
         let below_find = if state.find.is_some() { 44.0 } else { 0.0 };
         main = main.child(
             row()
-                .absolute(0.0, 56.0 + below_find)
+                .absolute(0.0, crate::frame::bar(44.0) + 12.0 + below_find)
                 .w_full()
                 .pr(16.0)
                 .child(el().grow(1.0))
@@ -1061,7 +1078,14 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
         // T3's `absolute top-3 right-3`, under the header.
         main = main.child(
             row()
-                .absolute(0.0, if state.compact() { 64.0 } else { 56.0 })
+                .absolute(
+                    0.0,
+                    12.0 + if state.compact() {
+                        crate::compact::bar_height()
+                    } else {
+                        crate::frame::bar(44.0)
+                    },
+                )
                 .w_full()
                 .pr(12.0)
                 .child(el().grow(1.0))
@@ -4373,7 +4397,8 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         let layout = state.phone.layout.get();
         let typing = layout.keyboard;
         // Cards over the field scroll when the keyboard leaves them no room; the field stays.
-        let room = layout.height - layout.insets[0] - layout.insets[2] - crate::compact::BAR;
+        let room =
+            layout.height - layout.insets[0] - layout.insets[2] - crate::compact::bar_height();
         return col()
             .key("compact-composer")
             .w_full()

@@ -8,9 +8,10 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+use crate::dialog::Dialog;
 use ochre_i18n::t;
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Markdown, MarkdownStyle};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, MarkdownStyle};
 
 use crate::app::AppState;
 

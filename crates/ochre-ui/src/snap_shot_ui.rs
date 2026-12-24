@@ -6,12 +6,13 @@
 
 use std::sync::Arc;
 
+use crate::dialog::Dialog;
 use ochre_i18n::{jsx, msg, t};
 #[cfg(not(target_arch = "wasm32"))]
 use ochre_wire::snapshot::Captured;
 use ochre_wire::snapshot::{Modifier, Skipped, Sound, Source};
 use rune::{Color, El, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

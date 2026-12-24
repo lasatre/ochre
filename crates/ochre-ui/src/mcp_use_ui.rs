@@ -2,9 +2,10 @@
 //! MCP server: the command or URL each kind of client needs, to copy. T3's hosted-app handoffs
 //! need T3 Connect, which Ochre does not have.
 
+use crate::dialog::Dialog;
 use ochre_i18n::{jsx, t};
 use rune::{Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, SegmentedControl};
+use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl};
 
 use crate::app::AppState;
 

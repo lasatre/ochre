@@ -6,8 +6,9 @@
 use ochre_i18n::{Msg, jsx, msg, t};
 use std::collections::BTreeMap;
 
+use crate::dialog::Dialog;
 use rune::{El, Key, Phase, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::icons;

@@ -615,7 +615,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
         .w_full()
         .max_w(BODY_WIDTH)
         .px(24.0)
-        .pt(80.0)
+        .pt(80.0 - crate::frame::below(0.0))
         .pb(32.0)
         .child(
             text(jsx!("Welcome to Ochre"))
@@ -629,6 +629,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
         .key("welcome-page")
         .w_full()
         .h_full()
+        .pt(crate::frame::below(0.0))
         .grow(1.0)
         .shrink()
         .min_w(0.0)

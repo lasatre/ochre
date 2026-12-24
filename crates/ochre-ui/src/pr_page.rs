@@ -637,9 +637,9 @@ fn page_scoped(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
 fn header(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     row()
         .w_full()
-        .h(48.0)
+        .h(crate::frame::bar(48.0))
         .pl(20.0)
-        .pr(8.0)
+        .pr(crate::frame::end(8.0))
         .gap(8.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)

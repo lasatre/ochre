@@ -4,12 +4,13 @@
 
 use std::collections::HashMap;
 
+use crate::dialog::Dialog;
 use ochre_core::{RequestKind, Thread, ThreadActivity, ThreadId};
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::settings::SideThreadOpenTarget;
 use ochre_wire::{ThreadSummary, ThreadView};
 use rune::{El, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::attachments::Pending;

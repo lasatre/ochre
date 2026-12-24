@@ -4,6 +4,7 @@ pub(crate) mod capture;
 pub(crate) mod flash;
 pub(crate) mod hook;
 pub(crate) mod icon;
+pub(crate) mod identity;
 pub(crate) mod keys;
 pub(crate) mod links;
 pub(crate) mod network;

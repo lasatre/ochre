@@ -3,13 +3,14 @@
 //! Unlike T3's desktop these take effect at once; nothing restarts.
 
 use crate::broadcast::TextInput;
+use crate::dialog::Dialog;
 use ochre_i18n::{jsx, t};
 use ochre_wire::reach::{
     AddrKind, Candidate, NetworkProblem, Patch, Route, RouteKind, TailscaleState, Tunnel,
     TunnelState,
 };
 use rune::{El, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
 
 use crate::app::AppState;
 

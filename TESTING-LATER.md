@@ -892,3 +892,20 @@ Still open from those sections: a pull request from a fork, another person's rev
 - GitHub, a clone of a fork with the original as the remote `upstream`: commit, push and open a pull request. Expect the branch on the fork and the request in the original, from `<you>:<branch>`, and the thread's pull request badge. After `gh repo set-default <fork>` a new one opens inside the fork.
 - GitLab, the same with a forked project. Expect the merge request in the original project.
 - Push in a repository whose remote branch was deleted after a merge: it is published again.
+
+## The window's own title bar (branch `feat/window-frame`)
+Checked on a real window by asking Windows, without input: what each point of the top band, the edges and the corners is (hit tests), that a maximized window fills the work area exactly, both icons, and that the close command ends the window. These need a hand on the mouse:
+- Drag the window by the empty part of the top bar over the chat, the sidebar, Settings, Usage, Pull requests, Issues, Workflows, Welcome and the empty "Open a surface" panel. Double-click there: it maximizes, and again restores. Drag a maximized window down: it comes off the top at its old size.
+- The buttons in those bars (sidebar, back and forward, thread actions, the panel buttons, a page's own close) and the right panel's tabs still take their clicks, and a tab still drags to another place.
+- Hover minimize, maximize and close: a wash in the theme's colour, red under close with a white cross. Press one, slide off and let go: nothing happens.
+- Windows 11: rest the pointer on maximize. Expect the snap layouts. Also Win+Z, Win+arrows, and dragging to an edge or a corner of the screen.
+- Resize from all four edges and corners, the top edge included. The smallest window is 420 by 400: no bar's button may sit under the window's.
+- Right-click the top bar and press Alt+Space: the window menu, and each of its items.
+- Close with work running, by the button, Alt+F4, the window menu and the taskbar's preview: the same question each time.
+- Click another window: the three symbols fade, and come back with the window. With a contrast theme on they do not fade.
+- Themes: light, dark, a coloured one, and a change of theme while the window is open.
+- Displays at 125 %, 150 % and 200 %, and a window dragged between two of them: sharp symbols, a bar of the same height. An auto-hidden taskbar still comes up over a maximized window.
+- Icon: the taskbar, Alt+Tab, the taskbar's preview and Task Manager. Installed from the MSI and pinned: the window lights up the pinned button instead of adding a second one, and a notification shows Ochre's icon.
+- Narrator on the three buttons: "Minimize", "Maximize" or "Restore", "Close", also in German.
+- A browser tab in a window of its own (More menu): one bar with the page's title and a close button, drag and resize work, the page starts under the bar, and closing brings the page back to the tab.
+- With a dialog open the window cannot be dragged by its bar (as in T3); Alt+Space, Move still can.

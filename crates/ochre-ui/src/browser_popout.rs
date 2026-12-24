@@ -14,7 +14,7 @@ use ochre_i18n::t;
 use ochre_webview::{Bounds, ParentWindow, View};
 use rune::{
     AppSpec, CloseResponse, Color, Cx, El, Tx, WindowHandle, WindowOptions, WindowSpec,
-    WindowsWindowOptions, el,
+    WindowsWindowOptions, col, el, row, text,
 };
 
 use crate::app::AppState;
@@ -43,21 +43,88 @@ impl Popout {
     }
 }
 
-/// The popped-out window's state: its page fills it.
+/// The popped-out window's state: its page fills it, under a bar of its own on Windows.
 struct PopoutWindow {
     popout: Rc<Popout>,
+    title: &'static str,
+    appearance: ochre_wire::settings::Appearance,
 }
 
-fn window_view(state: &PopoutWindow, _cx: &mut Cx<PopoutWindow>) -> El {
-    let popout = state.popout.clone();
-    el().w_full()
+/// The bar's height and its button's width.
+const BAR: f32 = 32.0;
+const CLOSE_WIDTH: f32 = 46.0;
+/// Windows' red under the pointer on a close button.
+const CLOSE_RED: Color = Color {
+    r: 0.807_5,
+    g: 0.005_8,
+    b: 0.016_9,
+    a: 1.0,
+};
+
+/// Its title and the one button of a tool window. rune would draw minimize too, and a tool
+/// window has no taskbar button to come back from.
+fn title_bar(state: &PopoutWindow, cx: &Cx<PopoutWindow>) -> El {
+    let kit = crate::theme::look(&state.appearance, cx.system_dark()).kit;
+    row()
+        .key("popout-bar")
+        .w_full()
+        .h(BAR)
+        .pl(12.0)
+        .gap(8.0)
+        .center_y()
+        .fill(kit.c.bg_base)
+        .window_drag()
+        .child(
+            text(state.title)
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(
+            el().key("popout-close")
+                .role("button")
+                .label(t!("Close"))
+                .size(CLOSE_WIDTH, BAR)
+                .center()
+                .hover(CLOSE_RED)
+                .on_press(|state: &mut PopoutWindow| {
+                    state.popout.restore();
+                    if let Some(window) = state.popout.window.borrow().as_ref() {
+                        window.close();
+                    }
+                })
+                .child(crate::view::glyph(
+                    &crate::icons::CLOSE,
+                    14.0,
+                    kit.c.text_base,
+                )),
+        )
+}
+
+fn window_view(state: &PopoutWindow, cx: &mut Cx<PopoutWindow>) -> El {
+    let bar = (cx.chrome_insets().height > 0.0).then(|| title_bar(state, cx));
+    col()
+        .w_full()
         .h_full()
+        .children(bar)
+        .child(page_area(state.popout.clone()))
+}
+
+fn page_area(popout: Rc<Popout>) -> El {
+    el().key("popout-page")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
         .fill(Color::p3(0.067, 0.067, 0.067))
         .on_layout_tx(move |_: &mut PopoutWindow, rect, tx: &mut Tx| {
             popout.view.set_bounds(
                 Bounds {
-                    x: 0.0,
-                    y: 0.0,
+                    x: rect[0],
+                    y: rect[1],
                     width: rect[2],
                     height: rect[3],
                 },
@@ -125,7 +192,10 @@ impl AppState {
         .on_close_request(close_requested)
         .state(PopoutWindow {
             popout: popout.clone(),
+            title,
+            appearance: self.settings.appearance.clone(),
         })
+        .titlebar(rune::Titlebar::new(BAR).controls(false))
         // T3's window is `skipTaskbar`: a tool window has no taskbar button.
         .configured_options(
             WindowOptions {
@@ -309,6 +379,48 @@ mod tests {
         assert!(!state.browser.popped(&tab));
         // The page goes back where it was in the main window.
         assert_eq!(view.bounds.get().width, 300.0);
+    }
+
+    #[test]
+    fn a_popped_out_window_has_a_bar_of_its_own_over_the_page() {
+        let mut state = crate::browser_ui::tests::state();
+        let tab = open_tab(&mut state);
+        state.browser_popout_toggle(&tab);
+        let popout = state.browser.tools.popouts[&tab].clone();
+        let mut ui = rune::Runtime::new(
+            PopoutWindow {
+                popout: popout.clone(),
+                title: "Preview",
+                appearance: state.settings.appearance.clone(),
+            },
+            window_view,
+            (480.0, 320.0),
+            rune::Env::new(true, 1.0),
+        );
+        ui.frame(0.0);
+        let page = |ui: &rune::Runtime<PopoutWindow>| ui.presented("popout-page").expect("page").0;
+        assert_eq!(page(&ui), [0.0, 0.0, 480.0, 320.0], "a system title bar");
+
+        let mut insets = rune::ChromeInsets::default();
+        insets.height = BAR;
+        ui.set_chrome_insets(insets);
+        for i in 1..60 {
+            ui.frame(f64::from(i) / 60.0);
+        }
+        assert_eq!(page(&ui), [0.0, BAR, 480.0, 320.0 - BAR]);
+        ui.pointer_move(200.0, 16.0);
+        ui.pointer_down(200.0, 16.0);
+        assert!(ui.take_titlebar_action().is_some(), "the title moves it");
+        ui.pointer_up(200.0, 16.0);
+        assert!(!popout.closed.get());
+        let (close, _) = ui.presented("popout-close").expect("its button");
+        assert_eq!(close, [434.0, 0.0, CLOSE_WIDTH, BAR]);
+        ui.frame(2.0);
+        ui.pointer_move(460.0, 16.0);
+        ui.pointer_down(460.0, 16.0);
+        ui.pointer_up(460.0, 16.0);
+        ui.frame(2.1);
+        assert!(popout.closed.get(), "the page goes back");
     }
 
     #[test]

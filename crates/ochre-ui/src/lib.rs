@@ -47,6 +47,7 @@ mod details_blocks;
 mod details_items;
 mod details_layout;
 mod diagnostics_ui;
+mod dialog;
 mod diff_sources;
 mod diff_view;
 mod emoji_aliases;
@@ -59,6 +60,7 @@ mod files;
 mod find;
 mod folders;
 mod fork_command;
+mod frame;
 mod fuzzy;
 mod git_actions;
 mod goal_ui;
@@ -225,6 +227,13 @@ pub use page::{forget_page_key, page_key_header};
 pub use page_platform::{Browser, MemoryFiles};
 pub use platform::{Capabilities, Cue, Platform, StubPlatform, VoiceFake};
 
+/// The AppUserModelID of the installer's Start menu shortcut.
+#[cfg(windows)]
+pub(crate) const APP_USER_MODEL_ID: &str = "lasatre.Ochre";
+/// The executable's icon resource, the first one winresource embeds.
+#[cfg(windows)]
+const ICON_RESOURCE: u16 = 1;
+
 fn overridden_init() -> AppState {
     unreachable!("App::init supplies the engine and runtime")
 }
@@ -240,6 +249,11 @@ fn app(
         on_key: Some(AppState::handle_global_key),
         ..AppSpec::new("Ochre", (1280.0, 800.0), overridden_init, view::view)
     };
+    // A headless run that stands in for a phone's browser has no window of its own.
+    #[cfg(windows)]
+    let own_frame = platform
+        .env("OCHRE_UI_PHONE")
+        .is_none_or(|pinned| !layout::parse_pinned(&pinned).0);
     let app = rune::App::new(spec)
         .on_focus(|state, focused, _| {
             if !focused {
@@ -273,6 +287,12 @@ fn app(
         });
     // The window handle is for the web views' parent; a page has neither (and rune's web target
     // refuses an app that asks for native window hooks).
+    #[cfg(windows)]
+    let app = if own_frame {
+        app.titlebar(rune::Titlebar::new(frame::HEIGHT))
+    } else {
+        app
+    };
     #[cfg(not(target_arch = "wasm32"))]
     let app = app
         .on_window(browser_ui::register_window)
@@ -304,6 +324,16 @@ pub fn run(
     args: Vec<String>,
 ) -> anyhow::Result<()> {
     rune::set_app_id("codes.ochre.desktop");
+    // Without them a window shows Windows' default icon, and the taskbar does not know it for
+    // the shortcut's app: rune takes neither from the executable by itself.
+    #[cfg(windows)]
+    {
+        rune::set_app_icon_resource(ICON_RESOURCE);
+        if let Err(error) = ochre_os::set_app_identity(APP_USER_MODEL_ID) {
+            eprintln!("could not name the app to Windows: {error}");
+        }
+    }
+    rune::set_labels(frame::label);
     app(client, platform)
         .args(args)
         .try_run()

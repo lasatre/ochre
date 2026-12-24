@@ -8,6 +8,7 @@ use ochre_i18n::{jsx, t};
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use crate::dialog::Dialog;
 use ochre_client::TopicWatch;
 use ochre_wire::method;
 use ochre_wire::process_monitor::{
@@ -15,7 +16,7 @@ use ochre_wire::process_monitor::{
     ProcessSnapshot, ProcessSummary, SignalResult, Status as MonitorStatus,
 };
 use rune::{Color, El, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::diagnostics_ui::{card_section_icon, header_icon};

@@ -465,6 +465,7 @@ pub(crate) fn lightbox(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .w_full()
             .h_full()
             .padding(24.0)
+            .pt(crate::frame::below(24.0))
             .gap(8.0)
             .center()
             .fill(Color::BLACK.alpha(0.85))

@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::broadcast::{TextArea, TextInput};
+use crate::dialog::Dialog;
 use ochre_core::ThreadId;
 use ochre_i18n::{jsx, t};
 use ochre_wire::issues::Update;
@@ -14,7 +15,7 @@ use ochre_wire::issues::service::LinkedThread;
 use ochre_wire::issues::service::{IssueError, Ref};
 use ochre_wire::issues::{Candidates, Category, Comment, Detail, Event};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Menu, MenuItem, ScrollBar as _};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, ScrollBar as _};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

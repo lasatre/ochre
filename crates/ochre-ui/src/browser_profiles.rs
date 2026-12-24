@@ -9,13 +9,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::broadcast::TextInput;
+use crate::dialog::Dialog;
 use ochre_i18n::{jsx, t};
 use ochre_webview::{View, ViewSpec};
 use ochre_wire::browser_profile::BrowserProfile;
 use ochre_wire::browser_profile::{self};
 use ochre_wire::preview::PreviewTab;
 use rune::{El, PopupItem, PopupMenu, TextEdit, Tx, col, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, Kit};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

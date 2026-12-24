@@ -7,11 +7,12 @@ use ochre_i18n::{Msg, jsx, msg, t};
 use std::collections::BTreeMap;
 
 use crate::broadcast::TextInput;
+use crate::dialog::Dialog;
 use ochre_wire::usage::Provider;
 use ochre_wire::usage::limits::{LimitWindow, Limits};
 use ochre_wire::usage::{ModelRow, Savings, Summary, View, Window};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
@@ -411,9 +412,9 @@ fn header(state: &AppState, kit: &Kit) -> El {
     );
     row()
         .w_full()
-        .h(48.0)
+        .h(crate::frame::bar(48.0))
         .pl(20.0)
-        .pr(8.0)
+        .pr(crate::frame::end(8.0))
         .gap(12.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)

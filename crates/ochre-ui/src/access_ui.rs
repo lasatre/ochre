@@ -3,12 +3,13 @@
 //! with chosen permissions and shows it as a QR code.
 
 use crate::broadcast::TextInput;
+use crate::dialog::Dialog;
 use ochre_i18n::format::{Civil, Formats};
 use ochre_i18n::{jsx, t};
 use ochre_wire::pairing_url;
 use ochre_wire::{CreatedGrant, GrantInfo, Scope, SessionInfo};
 use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::layout::tap;

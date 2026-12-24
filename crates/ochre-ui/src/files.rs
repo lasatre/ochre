@@ -882,7 +882,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             _ => None,
         };
         let tab_favicon_missing = favicon.is_none();
-        let hover_id = id.clone();
+        let (hover_id, left_id) = (id.clone(), id.clone());
         strip = strip.child(
             row()
                 .key(format!("right-tab-{id}"))
@@ -920,6 +920,12 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                 .hover(kit.c.layer_02.alpha(0.6))
                 .on_hover(move |state: &mut AppState| {
                     state.files.hover = Some(hover_id.clone());
+                })
+                // Not the whole bar's: its empty parts move the window.
+                .on_hover_change(move |state: &mut AppState, inside: bool, _tx: &mut Tx| {
+                    if !inside && state.files.hover.as_ref() == Some(&left_id) {
+                        state.files.hover = None;
+                    }
                 })
                 .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                     if tx.mods().shift {
@@ -1062,19 +1068,15 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             }),
         )
         .child(add_menu(state, kit, overlays));
+    let sheet = !state.compact() && panel_is_sheet(state);
     let header = row()
         .w_full()
-        .h(44.0)
+        .h(crate::frame::bar(44.0))
         .pl(8.0)
-        .pr(8.0)
+        .pr(if sheet { 8.0 } else { crate::frame::end(8.0) })
         .gap(4.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
-        .on_hover_change(|state: &mut AppState, inside: bool, _tx: &mut Tx| {
-            if !inside {
-                state.files.hover = None;
-            }
-        })
         .children(state.compact().then(|| crate::compact::back(kit)))
         .child(strip)
         .children((!state.compact()).then(|| maximize_button(state, kit)))
@@ -1111,13 +1113,11 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             .h_full()
             .min_h(0.0)
             .fill(kit.c.bg_base)
-            .child(header.h(52.0))
+            .child(header.h(crate::compact::bar_height()))
             .child(col().w_full().grow(1.0).shrink().min_h(0.0).child(body));
     }
     let wide = state.right_panel_maximized();
-    // T3 shows the panel as a sheet over the chat below 980 px (`RightPanelSheet`).
     let window = state.browser.window_size()[0];
-    let sheet = window > 0.0 && window < 980.0 && !wide_panel(state);
     let width = state.panel_width(crate::resize::Panel::Right);
     let panel = col().key("right-panel").w(if sheet {
         width.min(window - 40.0)
@@ -1137,14 +1137,17 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         .child(col().w_full().grow(1.0).shrink().min_h(0.0).child(body))
         .children((!wide).then(|| crate::resize::handle(crate::resize::Panel::Right, kit)));
     if sheet {
-        panel.pin(None, Some(0.0), Some(0.0), Some(0.0))
+        // Under the window's own buttons and the chat's bar.
+        panel.pin(None, Some(crate::frame::below(0.0)), Some(0.0), Some(0.0))
     } else {
         panel
     }
 }
 
-fn wide_panel(state: &AppState) -> bool {
-    state.right_panel_maximized()
+/// T3 shows the panel as a sheet over the chat below 980 px (`RightPanelSheet`).
+pub(crate) fn panel_is_sheet(state: &AppState) -> bool {
+    let window = state.browser.window_size()[0];
+    window > 0.0 && window < 980.0 && !state.right_panel_maximized()
 }
 
 /// T3's `RightPanelMaximizeControl`.
