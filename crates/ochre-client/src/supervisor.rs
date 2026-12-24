@@ -32,6 +32,9 @@ pub struct Options {
     pub probe_within: Duration,
     /// How long the link must have been down before a [`Takeover`] is asked.
     pub takeover_after: Duration,
+    /// Set by a browser page, whose files belong to one build of the host: a host that says
+    /// another version is [`Failure::Incompatible`]. A window of its own takes any version.
+    pub version: Option<&'static str>,
 }
 
 impl Default for Options {
@@ -46,6 +49,7 @@ impl Default for Options {
             dead_after: Duration::from_secs(30),
             probe_within: Duration::from_secs(3),
             takeover_after: Duration::from_secs(3),
+            version: None,
         }
     }
 }
@@ -67,7 +71,7 @@ pub enum Failure {
     Transient(String),
     /// The credential was refused.
     Refused(String),
-    /// The host speaks another protocol version.
+    /// The host speaks another protocol version, or is another build than the page's.
     Incompatible(u32),
 }
 
@@ -237,7 +241,7 @@ async fn keep_connected<T: Transport, C: Clock>(
                 None
             }
             Err(Failure::Incompatible(host)) => {
-                tracing::warn!(host, ours = PROTOCOL, "the host speaks another protocol");
+                tracing::warn!(host, ours = PROTOCOL, "the host does not fit this client");
                 ends.end
                     .connection
                     .send_replace(ConnectionState::Incompatible {
@@ -343,7 +347,14 @@ async fn open<T: Transport, C: Clock>(
     let Some(hello @ ServerMessage::Hello { protocol, .. }) = hello else {
         return Err(Failure::Transient("the host did not say hello".to_owned()));
     };
-    if protocol != PROTOCOL {
+    let other_build = match (&hello, options.version) {
+        (ServerMessage::Hello { features, .. }, Some(ours)) => features
+            .iter()
+            .filter_map(|f| f.strip_prefix(ochre_wire::VERSION_FEATURE))
+            .any(|theirs| theirs != ours),
+        _ => false,
+    };
+    if protocol != PROTOCOL || other_build {
         socket.close().await;
         return Err(Failure::Incompatible(protocol));
     }
@@ -565,6 +576,10 @@ mod tests {
     }
 
     fn run(steps: Vec<Step>) -> Run {
+        run_with(steps, Options::default())
+    }
+
+    fn run_with(steps: Vec<Step>, options: Options) -> Run {
         let (link, end) = crate::Link::pair_at(ConnectionState::Connecting);
         let attempts = Arc::new(AtomicUsize::new(0));
         let script = Script {
@@ -575,7 +590,7 @@ mod tests {
             script,
             Paused(tokio::time::Instant::now()),
             end,
-            Options::default(),
+            options,
             None,
         ));
         Run { link, attempts }
@@ -696,6 +711,30 @@ mod tests {
         run.link.retry.notify_one();
         peer.host.send(hello(PROTOCOL)).expect("send");
         state_is(&mut run.link, ConnectionState::is_connected).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_does_not_use_a_host_of_another_build() {
+        let (fake, peer) = socket();
+        let mut run = run_with(
+            vec![Step::Socket(fake)],
+            Options {
+                version: Some("1.0.0"),
+                ..Options::default()
+            },
+        );
+        let newer = ServerMessage::Hello {
+            protocol: PROTOCOL,
+            host_id: "h".to_owned(),
+            home_id: "home".to_owned(),
+            features: vec![format!("{}2.0.0", ochre_wire::VERSION_FEATURE)],
+        };
+        let frame = Frame::Text(serde_json::to_string(&newer).expect("hello"));
+        peer.host.send(frame).expect("send");
+        state_is(&mut run.link, |s| {
+            matches!(s, ConnectionState::Incompatible { .. })
+        })
+        .await;
     }
 
     #[tokio::test(start_paused = true)]

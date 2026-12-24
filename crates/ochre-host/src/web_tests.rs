@@ -474,3 +474,20 @@ async fn the_service_worker_may_answer_for_the_whole_origin() {
     let other = raw(s.port, "GET", "/app/app.js", &[]).await;
     assert_eq!(other.header("service-worker-allowed"), None);
 }
+
+#[test]
+fn only_files_of_this_version_are_served() {
+    let home = ochre_testdir::tempdir().unwrap();
+    let given = ochre_testdir::tempdir().unwrap();
+    write(given.path(), "index.html", b"<!doctype html>");
+    let found = || crate::web::locate(Some(given.path().to_path_buf()), home.path());
+    assert_eq!(found(), None, "files that do not say their version");
+    write(given.path(), "version.txt", b"0.0.0-other\n");
+    assert_eq!(found(), None);
+    write(
+        given.path(),
+        "version.txt",
+        env!("CARGO_PKG_VERSION").as_bytes(),
+    );
+    assert_eq!(found().as_deref(), Some(given.path()));
+}

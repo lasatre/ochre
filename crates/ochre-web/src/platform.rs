@@ -95,7 +95,10 @@ pub(crate) fn start(who: Who, store: Store, build: String, records: &js_sys::Arr
         Web::here(keep.clone()),
         Timers,
         end,
-        Options::default(),
+        Options {
+            version: Some(env!("CARGO_PKG_VERSION")),
+            ..Options::default()
+        },
         None,
     )));
     nudge_on_wake(&window, &client, &keep);

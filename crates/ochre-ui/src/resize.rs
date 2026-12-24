@@ -66,7 +66,7 @@ impl AppState {
     }
 
     /// The right panel's width, which the explorer and the file list share out.
-    fn right_panel_width_for_children(&self) -> f32 {
+    pub(crate) fn right_panel_width_for_children(&self) -> f32 {
         if self.right_panel_maximized() {
             self.window_width()
         } else {

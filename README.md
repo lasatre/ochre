@@ -95,12 +95,16 @@ To make a zip of a release build:
 powershell -ExecutionPolicy Bypass -File packaging/package.ps1
 ```
 
+The package includes the browser client, so it also needs the three web tools named under
+"Use it from a browser or phone"; `-NoWeb` leaves it out.
+
 `-Msi` also builds a per-user installer (needs the WiX v5 command-line tool).
 
 ## Use it from a browser or phone
 
-Other devices cannot reach Ochre until you turn that on. The browser client is a separate
-WebAssembly build of the same interface, and the release zip does not include it.
+Other devices cannot reach Ochre until you turn that on. The browser client is a WebAssembly
+build of the same interface. A packaged zip or MSI carries it in a `web` folder beside
+`ochre.exe`, so there is nothing else to build.
 
 <p align="center">
   <img src="docs/images/phone.png" width="480" alt="The phone layout: the list of threads beside an open thread">
@@ -108,27 +112,20 @@ WebAssembly build of the same interface, and the release zip does not include it
 
 (The phone layout, drawn headlessly at phone size.)
 
-1. Build it from Git Bash (needs Python 3, the `wasm32-unknown-unknown` Rust target and
-   `wasm-bindgen-cli`; the script names the version to install):
+1. In Ochre, turn on Tailscale HTTPS or a Cloudflare tunnel in Settings > Sharing & access
+   ([Tailscale](https://tailscale.com/) on both machines is the simple route).
+2. Create a pairing link in Settings > Sharing & access, or run `ochre pair --tailscale`.
+3. Open the link or scan the QR code on the phone or other computer.
 
-   ```sh
-   rustup target add wasm32-unknown-unknown
-   dev/web-build.sh
-   ```
+If you run Ochre from your own `cargo build`, build the browser client once from Git Bash and
+start Ochre serving it (needs Python 3.11 or newer, the `wasm32-unknown-unknown` Rust target and
+`wasm-bindgen-cli`; the script names the version to install):
 
-2. Close Ochre, then start it serving that folder:
-
-   ```powershell
-   .\target\release\ochre.exe serve --web-dir .\target\ochre-web
-   ```
-
-3. In a second terminal, pair a device. With [Tailscale](https://tailscale.com/) on both machines:
-
-   ```powershell
-   .\target\release\ochre.exe pair --tailscale
-   ```
-
-   Open the link or scan the QR code on the other device.
+```sh
+rustup target add wasm32-unknown-unknown
+dev/web-build.sh
+./target/release/ochre.exe serve --web-dir ./target/ochre-web
+```
 
 HTTPS (Tailscale Serve or a Cloudflare tunnel) is the supported route. Plain HTTP from another
 machine is refused unless you allow it. `ochre network --help` shows the other options. The preview

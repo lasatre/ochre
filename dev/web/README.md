@@ -6,12 +6,13 @@ serves it (`ochre serve --web-dir <folder>`) at `/`; `/pair#<secret>` is how a b
 ```sh
 dev/web-build.sh                      # release build into <target dir>/ochre-web (prints raw and gzip size)
 dev/web-build.sh --dev --out DIR      # fast, large, with function names (for smoke runs and debugging)
+packaging/package.ps1                 # a release package with this build in web/ beside ochre.exe
 ochre serve --web-dir <folder>        # or OCHRE_WEB_DIR, or a `web` folder next to ochre.exe or in the data folder
 ochre pair --url https://<host>       # prints the link; open it in the browser
 ```
 
 Browsers need a secure context for WebGPU, the clipboard and notifications: serve it over HTTPS
-(Tailscale Serve or a tunnel, see Settings > Network). Plain HTTP works on `localhost`; from another
+(Tailscale Serve or a tunnel, see Settings > Sharing & access). Plain HTTP works on `localhost`; from another
 machine the loader refuses to run until `ochre auth insecure on`, and then runs degraded
 (WebGL2 or a CPU canvas, no clipboard or notifications).
 
@@ -19,7 +20,8 @@ Files: `index.html`, `loader.js` (what runs before any app code: the plain-HTTP 
 signed-in check, whether the kept copy may be shown), `store.js` (that copy: IndexedDB plus a mark
 in localStorage that names the home and session it is for) and `sw.js` (keeps this build's static
 files, so a reload works while the host is away) are copied from here, with the build's id put in; `app.js`, `app_bg.<hash>.wasm`, `snippets/` and the Inter
-faces come from the build. The host serves `.gz` and `.br` siblings by `Accept-Encoding`, answers
+faces come from the build. `version.txt` names the version: the host serves only a folder of its
+own (`ochre-host` `web::locate`). The host serves `.gz` and `.br` siblings by `Accept-Encoding`, answers
 `index.html` with a CSP (no inline script) and refuses browser requests whose `Origin` is another
 site.
 

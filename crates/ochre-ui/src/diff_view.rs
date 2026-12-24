@@ -827,6 +827,7 @@ fn panel_header(
     kit: &Kit,
     overlays: &mut Vec<El>,
 ) -> El {
+    let stacked = state.compact() || state.right_panel_width_for_children() < ONE_ROW_W;
     let mut left = row()
         .grow(1.0)
         .shrink()
@@ -865,7 +866,15 @@ fn panel_header(
         });
     }
     if let DiffSource::Changes { base } = &panel.source {
-        left = left.child(comparison(state, base.as_deref(), kit, overlays));
+        // T3 drops the head where scope and refs have no more than 20rem.
+        let room = state.right_panel_width_for_children() - if stacked { 0.0 } else { TOOLS_W };
+        left = left.child(comparison(
+            state,
+            base.as_deref(),
+            room > 320.0,
+            kit,
+            overlays,
+        ));
     }
 
     let mut right = row().gap(4.0).center_y();
@@ -1038,7 +1047,7 @@ fn panel_header(
     }
 
     let bar = row().w_full();
-    let bar = if state.compact() {
+    let bar = if stacked {
         // The two halves stand under each other when they do not fit beside each other.
         left = row().w_full().child(left);
         bar.flex_wrap().py(4.0).pl(8.0).pr(4.0).gap(4.0)
@@ -1341,9 +1350,21 @@ fn commit_entries(panel: &DiffPanel) -> Vec<MenuEntry> {
     entries
 }
 
+/// What the toolbar's buttons and totals take of one row.
+const TOOLS_W: f32 = 390.0;
+/// Below this the buttons would be drawn over the scope and refs.
+const ONE_ROW_W: f32 = 520.0;
+
 /// T3's "head → base" with the base picker (Changes only): "Automatic" picks the branch the
-/// way the server does; any other branch is compared with directly.
-fn comparison(state: &AppState, base: Option<&str>, kit: &Kit, overlays: &mut Vec<El>) -> El {
+/// way the server does; any other branch is compared with directly. Without room for both it
+/// reads "vs base".
+fn comparison(
+    state: &AppState,
+    base: Option<&str>,
+    show_head: bool,
+    kit: &Kit,
+    overlays: &mut Vec<El>,
+) -> El {
     let cache = state.panel_cache();
     let head = cache.and_then(|c| c.head.clone());
     let resolved = cache.and_then(|c| c.base.clone());
@@ -1397,6 +1418,7 @@ fn comparison(state: &AppState, base: Option<&str>, kit: &Kit, overlays: &mut Ve
             false,
             kit,
         )
+        .min_w(36.0)
         .max_w(192.0),
     )
     .on_choose(|state: &mut AppState, id: &str, tx: &mut Tx| {
@@ -1407,24 +1429,23 @@ fn comparison(state: &AppState, base: Option<&str>, kit: &Kit, overlays: &mut Ve
     let mut out = row().gap(6.0).center_y().shrink().min_w(0.0);
     if let Some(head) = head {
         let tip = format!("{head} → {shown}");
-        out = out.child(
-            row()
-                .key("diff-head")
-                .help(tip)
-                .gap(6.0)
-                .center_y()
-                .shrink()
-                .min_w(0.0)
+        let pair = row().key("diff-head").help(tip).gap(6.0).center_y();
+        out = out.child(if show_head {
+            pair.shrink()
+                .min_w(68.0)
                 .child(
                     text(head)
                         .font(kit.ty.small)
                         .color(kit.c.text_muted)
                         .shrink()
                         .min_w(0.0)
+                        .max_w(192.0)
                         .truncate(),
                 )
-                .child(glyph(&icons::ARROW_RIGHT_LONG, 14.0, kit.c.text_muted)),
-        );
+                .child(glyph(&icons::ARROW_RIGHT_LONG, 14.0, kit.c.text_muted))
+        } else {
+            pair.child(text(jsx!("vs")).font(kit.ty.small).color(kit.c.text_muted))
+        });
     }
     out.child(menu)
 }

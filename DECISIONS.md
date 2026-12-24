@@ -241,8 +241,7 @@ checked against a wait's schema when the run reads it, not when it is sent.
 Status: accepted (2026-12-10); implements ADR-020's browser client
 Context: Phase 7.4 serves a rune build of the UI to a browser or phone. Nobody had checked that
 rune's web target, rune-kit and Ochre's own pure crates build for `wasm32-unknown-unknown`.
-Decision: Spike (2026-12-10, `crates/ochre-web-spike`, a workspace member left out of
-`default-members`; `cargo build -p ochre-web-spike --lib --target wasm32-unknown-unknown`).
+Decision: Spike (2026-12-10, a crate since replaced by `ochre-web`, ADR-034).
 - rune at rev 95ec635 builds for the browser: `cdylib` plus `#[wasm_bindgen(start)] rune::run`, the
   `wasm32-unknown-unknown` target from rustup, `wasm-bindgen-cli` at the version in `Cargo.lock`
   (0.2.130 now; `cargo install wasm-bindgen-cli --version <lock> --locked`). `native-file-dialog`
@@ -400,3 +399,29 @@ How it differed from the plan, and why (history):
   (the `ViewFactory` and `View` traits, `ViewSpec`, `Bounds`, the fake) stays a plain dependency because it builds for wasm32; only the WebView2 factory and the window glue are native.
   The dictation engine (`voice_ui`, `voice_page`, `ochre-voice`'s capture and Whisper) is not behind a trait: it is native-only and stays so until 7.4 decides between a browser microphone
   and leaving dictation out.
+
+## ADR-034: The browser client: compile-time gating, one supervisor, files beside the program
+Status: accepted (2026-12-24); implements ADR-031 and ADR-020's browser client. Step log in HANDOFF 7.4.
+Context: The host is reachable (ADR-032) and the window already talks through a `Client` (ADR-033). A browser needs the same UI,
+a way to get its files, and protection a loopback-only API did not need.
+Decision:
+1. **One UI, gated at compile time.** `ochre-web` is `ochre-ui` compiled to wasm32 with a `Platform` of its own. What needs an
+   operating system sits under `ochre-ui/src/native/` or `cfg(not(target_arch = "wasm32"))`; what differs at run time asks
+   `Platform::capabilities()` or `Platform::browser()`. Voice modules become empty shells. `ochre-page` builds for wasm32 too, so
+   the reverse-channel code is shared and a page simply never claims the web view roles.
+2. **The reconnect supervisor is one piece.** `ochre_client::supervisor` is generic over `Transport`, `Socket` and `Clock`; the
+   native WebSocket and the page's are thin implementations. Retries, backoff and liveness have one owner.
+3. **Serving.** The host serves static files at `/` and `/app/` from a folder: `--web-dir` or `OCHRE_WEB_DIR`, `web` beside the
+   program, `web` in the data folder. The files are not embedded, so a normal build needs no wasm toolchain; the release zip and
+   MSI carry the folder (`packaging/package.ps1`). `dev/web-build.sh` writes the version into `version.txt` and the host serves
+   only a folder of its own version. A page that outlives an update learns the host's version from `Hello`
+   (`version:x.y.z`) and asks to be reloaded; a window of its own takes any version and checks only `PROTOCOL`.
+4. **Auth hardening.** Public static files hold no secrets. A browser request's `Origin` must be the host's own on the socket and
+   on every request that changes something; `index.html` carries a CSP without inline script; a session is an HttpOnly cookie plus
+   a key in the origin's `localStorage`; plain HTTP from another machine is refused unless the owner allows it (ADR-032). The
+   offline copy (lists and the last 5 threads) is dropped on sign-out, revoke, another home or session, and after 30 days.
+5. **Not supported in a page:** the preview browser, live HTML and MCP app dialogs (timeline rows show their stored pictures),
+   Snap Shot, dictation, native notifications and sounds beyond the browser's own, host-only actions (open in an editor,
+   network settings), queued settle, snooze, pin and approvals while offline, and push while the page is closed.
+Consequences: A release build of the page is about 12 MB gzipped, fetched once per version. Packaging needs Git Bash, Python, the
+wasm32 target and the exact `wasm-bindgen` CLI; `-NoWeb` leaves the page out. CJK and emoji have no font in a page.

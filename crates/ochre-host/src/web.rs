@@ -50,9 +50,30 @@ pub(crate) fn script(text: &'static str) -> Response {
         .into_response()
 }
 
-const NO_CLIENT: &str = "<!doctype html><meta charset=utf-8><title>Ochre</title><body style=\"font:16px system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem\"><h1>Ochre</h1><p>This build has no browser client. Build it with <code>dev/web-build.sh</code> and start the host with <code>ochre serve --web-dir &lt;folder&gt;</code>.</p>";
+const NO_CLIENT: &str = concat!(
+    "<!doctype html><meta charset=utf-8><title>Ochre</title><body style=\"font:16px system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem\"><h1>Ochre</h1><p>This build has no browser client for Ochre ",
+    env!("CARGO_PKG_VERSION"),
+    ". The release packages bring one in the <code>web</code> folder beside <code>ochre.exe</code>. From source, build it with <code>dev/web-build.sh</code> and start the host with <code>ochre serve --web-dir &lt;folder&gt;</code>.</p>"
+);
 
-/// The first folder that holds an `index.html`: `explicit`, `<exe dir>/web`, `<home>/web`.
+/// Whether a folder's files are this program's: `dev/web-build.sh` writes their version into
+/// `version.txt`, and files of another one would not understand this host.
+fn fits(dir: &std::path::Path) -> bool {
+    let version = std::fs::read_to_string(dir.join("version.txt")).unwrap_or_default();
+    let fits = version.trim() == env!("CARGO_PKG_VERSION");
+    if !fits {
+        tracing::warn!(
+            folder = %dir.display(),
+            files = %version.trim(),
+            ours = env!("CARGO_PKG_VERSION"),
+            "not serving browser files of another Ochre version"
+        );
+    }
+    fits
+}
+
+/// The first folder that holds an `index.html` of this version: `explicit`, `<exe dir>/web`,
+/// `<home>/web`.
 pub fn locate(explicit: Option<PathBuf>, home: &std::path::Path) -> Option<PathBuf> {
     let exe = std::env::current_exe()
         .ok()
@@ -60,7 +81,7 @@ pub fn locate(explicit: Option<PathBuf>, home: &std::path::Path) -> Option<PathB
     [explicit, exe, Some(home.join("web"))]
         .into_iter()
         .flatten()
-        .find(|dir| dir.join("index.html").is_file())
+        .find(|dir| dir.join("index.html").is_file() && fits(dir))
 }
 
 pub(crate) fn routes() -> Router<Host> {

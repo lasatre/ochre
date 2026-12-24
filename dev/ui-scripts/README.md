@@ -137,4 +137,7 @@ The window reaches the engine over one of two links: the in-process one (`OCHRE_
 `run-narrow.sh` takes `run-all.sh`'s options and homes (`OCHRE_SUITE`) and runs `narrow/*.json` at a
 phone's size, on its side, with the keyboard up, on a small phone in German and in a narrow desktop
 window (`narrow/suite.sh`); its baselines are in `baseline-narrow/`, not committed, like the others.
+These are the desktop build at a phone's size; the page itself is checked by `dev/web/smoke.sh`
+(see `dev/web/README.md`), whose `smoke.mjs` also runs an unpacked release package (`OCHRE_SMOKE_EXE` its `ochre.exe`,
+`OCHRE_SMOKE_BIN` a folder with the fakes, no `OCHRE_SMOKE_WEB`).
 `OCHRE_UI_PHONE="touch insets=47,0,34,0 keyboard=336"` is what makes a headless window a phone.

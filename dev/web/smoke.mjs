@@ -25,7 +25,8 @@ const need = (name) => {
 const run = resolve(env('OCHRE_SMOKE_RUN', 'D:/ochre-run-web'));
 const exe = resolve(need('OCHRE_SMOKE_EXE'));
 const bin = resolve(env('OCHRE_SMOKE_BIN', join(exe, '..')));
-const webDir = resolve(need('OCHRE_SMOKE_WEB'));
+// Unset: the program serves the `web` folder beside it, as in a release package.
+const webDir = process.env.OCHRE_SMOKE_WEB ? ['--web-dir', resolve(process.env.OCHRE_SMOKE_WEB)] : [];
 const out = resolve(env('OCHRE_SMOKE_OUT', join(run, 'out')));
 const profile = resolve(env('OCHRE_SMOKE_PROFILE', join(run, 'profile')));
 const chromium_path = need('CHROMIUM_PATH');
@@ -103,7 +104,7 @@ let port = 0;
 async function startOwner(at = home) {
     currentHome = at;
     rmSync(endpointFile(), { force: true });
-    owner = spawn(exe, ['serve', '--port', String(port), '--web-dir', webDir], { env: { ...ownerEnv, OCHRE_HOME: at }, cwd: run, stdio: 'ignore' });
+    owner = spawn(exe, ['serve', '--port', String(port), ...webDir], { env: { ...ownerEnv, OCHRE_HOME: at }, cwd: run, stdio: 'ignore' });
     await until('the owner to publish its endpoint', () => existsSync(endpointFile()));
     port = endpoint().port;
     await sleep(500);
@@ -538,7 +539,9 @@ async function main() {
 
     // Nothing else went wrong on the way: the only expected noise is the deliberate unpaired
     // visit (a 401), the pair page navigating away from the loader, and the owner's absence.
-    const expected = [/status of 401/, /401 http/, /sw\.js/, /\/api\/auth\/session( net::ERR_ABORTED)?$/, /\/app\/loader\.js net::ERR_ABORTED/, /ERR_CONNECTION_REFUSED/, /ERR_CONNECTION_RESET/, /ERR_EMPTY_RESPONSE/, /\/api\/ws-ticket net::/, /\/rpc\?ticket=/];
+    const expected = [/status of 401/, /401 http/, /sw\.js/, /\/api\/auth\/session( net::ERR_ABORTED)?$/, /\/app\/loader\.js net::ERR_ABORTED/, /ERR_CONNECTION_REFUSED/, /ERR_CONNECTION_RESET/, /ERR_EMPTY_RESPONSE/, /\/api\/ws-ticket net::/, /\/rpc\?ticket=/,
+        // Headless Chromium has no GPU: rune says which effects its CPU canvas leaves out.
+        /web CPU canvas degraded GPU-only feature/];
     const unexpected = Object.values(problems)
         .flat()
         .filter((line) => !expected.some((pattern) => pattern.test(line)));
