@@ -2658,3 +2658,4 @@ Not ported, or different:
 - Accents: the file tree filter is left as it was (T3 searches files on the server). Palette and thread search keep their own folding.
 - `$` skills still need a dollar sign (T3 takes any currency sign), and `@file:12` still searches.
 
+Web build after V5: 11,807,516 B gzip (about 40 KB more than before the batch, 15 KB of it the emoji table).
