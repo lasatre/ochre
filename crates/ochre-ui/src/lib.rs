@@ -251,7 +251,9 @@ fn app(
     };
     // A headless run that stands in for a phone's browser has no window of its own.
     #[cfg(windows)]
-    let own_frame = platform.env("OCHRE_UI_PHONE").is_none();
+    let own_frame = platform
+        .env("OCHRE_UI_PHONE")
+        .is_none_or(|pinned| !layout::parse_pinned(&pinned).0);
     let app = rune::App::new(spec)
         .on_focus(|state, focused, _| {
             if !focused {

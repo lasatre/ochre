@@ -15,6 +15,10 @@ use crate::app::AppState;
 use crate::theme::Look;
 
 /// T3's `WINDOWS_TITLEBAR_HEIGHT`, which its bars take there (`--workspace-topbar-height`).
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "elsewhere the window has a frame of the system's")
+)]
 pub(crate) const HEIGHT: f32 = 40.0;
 /// Between a bar's last button and the window's (`--workspace-native-controls-inset`).
 const GAP: f32 = 12.0;
