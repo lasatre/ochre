@@ -1142,7 +1142,7 @@ pub fn pr_base(cwd: &Path, branch: &str, provider_default: Option<&str>) -> Resu
     {
         return Ok(b);
     }
-    for key in ["gh-merge-base", "t3-base", "ochre-base"] {
+    for key in ["t3-merge-base", "gh-merge-base", "t3-base", "ochre-base"] {
         if let Some(b) = config(cwd, &format!("branch.{branch}.{key}"))? {
             let b = b.trim_start_matches("refs/heads/").to_owned();
             if b != branch {

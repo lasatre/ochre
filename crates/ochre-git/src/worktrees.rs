@@ -262,6 +262,9 @@ pub fn create_worktree_with_prefix(
         return Err(git_failure("git worktree add", &added));
     }
 
+    // Without it a pull request falls back to the default branch.
+    let _ = record_branch_base(repo, &branch_name, base_ref);
+
     let started = std::time::Instant::now();
     let submodules = init_submodules(&path);
     let took = started.elapsed();
@@ -454,6 +457,48 @@ fn qualified_branch(repo: &Path, base_ref: &str) -> Result<String, CheckpointErr
     let full = format!("refs/heads/{base_ref}");
     let is_branch = !base_ref.starts_with([':', '-']) && ref_exists(repo, &full)?;
     Ok(if is_branch { full } else { base_ref.to_owned() })
+}
+
+/// Writes down which branch `branch` was cut from, under T3's keys: its name on the host, and for
+/// a remote branch the ref too. A commit or a tag is no branch to merge into.
+fn record_branch_base(repo: &Path, branch: &str, base_ref: &str) -> Result<(), CheckpointError> {
+    let text = |out: GitOutput| String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let full = git(
+        repo,
+        &os_args(&[
+            "rev-parse",
+            "--symbolic-full-name",
+            "--verify",
+            "--quiet",
+            &qualified_branch(repo, base_ref)?,
+        ]),
+        &[],
+        None,
+        true,
+    )?;
+    if full.code != 0 {
+        return Ok(());
+    }
+    let full = text(full);
+    let set = |key: &str, value: &str| {
+        let key = format!("branch.{branch}.{key}");
+        git(repo, &os_args(&["config", &key, value]), &[], None, true)
+    };
+    if let Some(name) = full.strip_prefix("refs/heads/") {
+        set("t3-merge-base", name)?;
+    } else if let Some(rest) = full.strip_prefix("refs/remotes/") {
+        let remotes = text(git(repo, &os_args(&["remote"]), &[], None, true)?);
+        // A remote's name may hold a slash, so the longest that fits is the one.
+        let name = remotes
+            .lines()
+            .filter_map(|r| rest.strip_prefix(r)?.strip_prefix('/'))
+            .min_by_key(|name| name.len());
+        if let Some(name) = name {
+            set("t3-merge-base", name)?;
+            set("t3-merge-base-ref", &full)?;
+        }
+    }
+    Ok(())
 }
 
 fn refuse_option_like_base(base_ref: &str) -> Result<(), WorktreeError> {

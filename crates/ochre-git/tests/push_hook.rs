@@ -193,3 +193,25 @@ fn an_upstream_of_the_same_name_is_kept_and_a_local_one_is_a_base() {
     ));
     assert_eq!(head_of(&remote, "main"), main);
 }
+
+/// A worktree's branch remembers what it was cut from, so a stacked pull request targets the
+/// branch below it (T3's `createWorktree`).
+#[test]
+fn a_worktrees_pull_request_targets_the_branch_it_was_cut_from() {
+    use ochre_git::vcs::{pr_base, push};
+    use ochre_git::{create_worktree, rename_branch};
+    let (dir, work) = clone_with_remote();
+    push(&work).expect("push main");
+    let trees = dir.path().join("trees");
+    git(&work, &["branch", "parent"]);
+    let base = |from: &str, name: &str| {
+        let tree = create_worktree(&work, &trees, from, Some(name)).expect("worktree");
+        let renamed = rename_branch(&tree.path, &format!("{name}-renamed")).expect("rename");
+        pr_base(&tree.path, &renamed, Some("trunk")).expect("base")
+    };
+    assert_eq!(base("parent", "one"), "parent");
+    assert_eq!(base("origin/main", "two"), "main");
+    assert_eq!(base("HEAD", "three"), "main");
+    let commit = head_of(&work, "HEAD");
+    assert_eq!(base(&commit, "four"), "trunk", "a commit names no branch");
+}

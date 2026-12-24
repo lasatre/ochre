@@ -34,6 +34,30 @@ pub fn set_host_token(host: &str, token: Option<String>) {
     };
 }
 
+/// What GitHub says went wrong. A 422's own message only names the status; the reasons are in
+/// `errors`, as texts or as a field and a code.
+fn refusal(answer: &Value) -> Option<String> {
+    let reasons: Vec<String> = answer["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let text = e.as_str().or_else(|| e["message"].as_str());
+            text.map(str::to_owned).or_else(|| {
+                let (field, code) = (e["field"].as_str()?, e["code"].as_str()?);
+                Some(format!("{field}: {}", code.replace('_', " ")))
+            })
+        })
+        .collect();
+    let message = answer["message"].as_str();
+    match message {
+        Some("Validation Failed" | "Unprocessable Entity") | None if !reasons.is_empty() => {
+            Some(reasons.join("; "))
+        }
+        _ => message.map(str::to_owned),
+    }
+}
+
 const ALLOW_ESCAPES: &str = "--allow-escape-sequences";
 
 impl Gh {
@@ -119,12 +143,7 @@ impl Gh {
             }
             let message = serde_json::from_slice::<Value>(&out.stdout)
                 .ok()
-                .and_then(|v| {
-                    v["message"]
-                        .as_str()
-                        .or_else(|| v["errors"][0]["message"].as_str())
-                        .map(str::to_owned)
-                })
+                .and_then(|v| refusal(&v))
                 .unwrap_or_else(|| stderr.trim().trim_start_matches("gh: ").to_owned());
             return Err(message);
         }
@@ -818,5 +837,31 @@ mod tests {
         let pr = super::parse_pr(&v).expect("pr");
         assert_eq!(pr.state, super::PrState::Merged);
         assert_eq!(pr.head_ref, "feature/x");
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    #[test]
+    fn a_422_says_why() {
+        let said = |v: serde_json::Value| super::refusal(&v);
+        let own = serde_json::json!({ "message": "Unprocessable Entity", "errors": ["Review Can not approve your own pull request"] });
+        assert_eq!(
+            said(own).as_deref(),
+            Some("Review Can not approve your own pull request")
+        );
+        let fields = serde_json::json!({ "message": "Validation Failed", "errors": [
+            { "resource": "PullRequest", "field": "head", "code": "invalid" },
+            { "message": "No commits between main and main" },
+        ] });
+        assert_eq!(
+            said(fields).as_deref(),
+            Some("head: invalid; No commits between main and main")
+        );
+        let plain = serde_json::json!({ "message": "Not Found" });
+        assert_eq!(said(plain).as_deref(), Some("Not Found"));
+        let bare = serde_json::json!({ "message": "Validation Failed" });
+        assert_eq!(said(bare).as_deref(), Some("Validation Failed"));
+        assert_eq!(said(serde_json::json!({})), None);
     }
 }
