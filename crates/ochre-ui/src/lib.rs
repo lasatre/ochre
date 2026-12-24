@@ -225,6 +225,13 @@ pub use page::{forget_page_key, page_key_header};
 pub use page_platform::{Browser, MemoryFiles};
 pub use platform::{Capabilities, Cue, Platform, StubPlatform, VoiceFake};
 
+/// The AppUserModelID of the installer's Start menu shortcut.
+#[cfg(windows)]
+pub(crate) const APP_USER_MODEL_ID: &str = "lasatre.Ochre";
+/// The executable's icon resource, the first one winresource embeds.
+#[cfg(windows)]
+const ICON_RESOURCE: u16 = 1;
+
 fn overridden_init() -> AppState {
     unreachable!("App::init supplies the engine and runtime")
 }
@@ -304,6 +311,15 @@ pub fn run(
     args: Vec<String>,
 ) -> anyhow::Result<()> {
     rune::set_app_id("codes.ochre.desktop");
+    // Without them a window shows Windows' default icon, and the taskbar does not know it for
+    // the shortcut's app: rune takes neither from the executable by itself.
+    #[cfg(windows)]
+    {
+        rune::set_app_icon_resource(ICON_RESOURCE);
+        if let Err(error) = ochre_os::set_app_identity(APP_USER_MODEL_ID) {
+            eprintln!("could not name the app to Windows: {error}");
+        }
+    }
     app(client, platform)
         .args(args)
         .try_run()

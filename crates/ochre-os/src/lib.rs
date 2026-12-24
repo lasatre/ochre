@@ -60,6 +60,20 @@ pub fn set_user_path(value: &str) -> Result<(), String> {
     }
 }
 
+/// Names this process to the taskbar, so its windows belong to the shortcut that carries the same
+/// AppUserModelID. Call it before the first window. Off Windows it does nothing.
+pub fn set_app_identity(app_id: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::identity::set(app_id)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app_id;
+        Ok(())
+    }
+}
+
 /// A desktop notification with the tag and group Windows replaces by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toast {
