@@ -6,7 +6,7 @@
 
 use ochre_i18n::t;
 use ochre_voice::dictation::{ErrorAction, ErrorCode, Phase, State};
-use rune::{Color, El, Tx, col, el, row, text};
+use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app::AppState;
@@ -366,6 +366,8 @@ pub(crate) fn preview_box(state: &AppState, kit: &Kit, target: &Target) -> Optio
             .label(t!("Live transcription"))
             .w_full()
             .max_h(128.0)
+            // The words being spoken are at the end.
+            .scroll(ScrollSpec::stick_bottom())
             .px(12.0)
             .py(8.0)
             .radius(kit.radius.lg)

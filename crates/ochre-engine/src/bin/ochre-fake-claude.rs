@@ -51,6 +51,8 @@
 //!   `preview_snapshot` tree that contains `text`. An `html_render` call is also shown on the thread as a tool call.
 //! - `replay-tools:<file>`: shows the calls of a JSON list (`{name, input, output, is_error}`) on the
 //!   thread as tool calls, without running anything, for checking how the timeline words them.
+//!   `repeat` gives the output that many times; an entry `{thinking}` or `{text}` is a thought or
+//!   a reply between them.
 //! - `mcp-app:<server>/<tool>`: calls that tool of the scenario in `OCHRE_FAKE_CLAUDE_MCP_APPS`
 //!   (a JSON file, below), then answers the host's control requests for a moment so it can read the
 //!   tool's app, and ends the turn.
@@ -395,6 +397,11 @@ impl Fake {
         self.tool_round_with(name, input, output, is_error, Value::Null);
     }
 
+    /// A finished thought.
+    fn thinking(&self, thought: &str) {
+        self.assistant(json!({ "type": "thinking", "thinking": thought, "signature": "fake" }));
+    }
+
     /// A tool call and its result; `raw` is the tool's own result beside the text, as Claude
     /// Code reports an MCP tool's.
     fn tool_round_with(&self, name: &str, input: Value, output: &str, is_error: bool, raw: Value) {
@@ -736,10 +743,19 @@ impl Fake {
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or_default();
             for call in &calls {
+                if let Some(thought) = call["thinking"].as_str() {
+                    self.thinking(thought);
+                    continue;
+                }
+                if let Some(text) = call["text"].as_str() {
+                    self.text(text);
+                    continue;
+                }
+                let times = call["repeat"].as_u64().unwrap_or(1) as usize;
                 self.tool_round(
                     call["name"].as_str().unwrap_or("tool"),
                     call["input"].clone(),
-                    call["output"].as_str().unwrap_or_default(),
+                    &call["output"].as_str().unwrap_or_default().repeat(times),
                     call["is_error"] == true,
                 );
             }

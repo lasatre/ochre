@@ -102,6 +102,7 @@ mod notify_ui;
 mod now_rows;
 mod open_in;
 mod outage;
+mod output_box;
 #[cfg(target_arch = "wasm32")]
 mod page;
 mod page_platform;

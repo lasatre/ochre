@@ -1,0 +1,143 @@
+//! A box of code or output that is never taller than its limit: what does not fit scrolls inside.
+
+use rune::{El, ScrollSpec, col, text};
+use rune_kit::{Kit, ScrollBar as _};
+
+/// T3's `max-h-80`, of a tool call's input and output.
+pub(crate) const TOOL: f32 = 320.0;
+/// T3's `max-h-40`, of what an approval asks for: its buttons stay in view.
+pub(crate) const APPROVAL: f32 = 160.0;
+
+/// `source` in a frame of its own. `live` output shows its end while it grows.
+pub(crate) fn output_box(key: &str, source: &str, max_h: f32, live: bool, kit: &Kit) -> El {
+    framed(
+        key,
+        max_h,
+        live,
+        text(source.to_owned())
+            .font(kit.ty.mono)
+            .color(kit.c.text_muted)
+            .selectable(true)
+            .wrap()
+            .wrap_anywhere(),
+        kit,
+    )
+}
+
+fn framed(key: &str, max_h: f32, live: bool, content: El, kit: &Kit) -> El {
+    let viewport = col()
+        .key(format!("{key}-output"))
+        .w_full()
+        .max_h(max_h)
+        .scroll(ScrollSpec { stick_bottom: live })
+        .child(col().w_full().padding(10.0).child(content));
+    col()
+        .w_full()
+        .radius(kit.radius.md)
+        .clip_rounded(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted)
+        .child(crate::timeline_follow::inner(viewport).scroll_bar(kit))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::AppState;
+    use crate::view::tests::{item, turn};
+    use ochre_core::{Item, ItemKind};
+    use rune::Runtime;
+
+    fn call(id: &str, at: i64, input: serde_json::Value, output: &str, is_error: bool) -> Item {
+        let kind = ItemKind::ToolCall {
+            call_id: format!("call-{id}"),
+            name: "Bash".into(),
+            input,
+            output: Some(output.into()),
+            is_error,
+        };
+        item(id, at, kind)
+    }
+
+    fn window(size: (f32, f32), items: Vec<Item>, open: &[&str]) -> Runtime<AppState> {
+        let mut state = crate::palette::tests::state_with_threads();
+        let mut running = turn(ochre_core::TurnStatus::Running);
+        running.ended_at = None;
+        let mut summary = state.threads[0].clone();
+        summary.activity = ochre_core::ThreadActivity::Running;
+        state.selected = Some(summary.thread.id.clone());
+        state.thread = Some(ochre_wire::ThreadView {
+            summary,
+            turns: vec![running],
+            items,
+            requests: Vec::new(),
+        });
+        state.phone.started = true;
+        state.expanded.extend(open.iter().map(|k| (*k).to_owned()));
+        let mut ui = Runtime::new(state, crate::view::view, size, rune::Env::new(false, 1.0));
+        for _ in 0..30 {
+            ui.frame(1.0 / 60.0);
+        }
+        ui
+    }
+
+    fn say(id: &str, at: i64) -> Item {
+        let text = "The next answer.".into();
+        item(id, at, ItemKind::AssistantText { text })
+    }
+
+    #[test]
+    fn long_output_stays_in_its_box_and_scrolls_there() {
+        let long = serde_json::json!({"command": "list"});
+        let unbroken = serde_json::json!({"command": "x".repeat(6_000)});
+        let object = serde_json::json!({"lines": vec!["a value"; 200]});
+        let lines = "a line of output\n".repeat(400);
+        let cases = [
+            ("output", long.clone(), lines.as_str(), false),
+            ("error", long, lines.as_str(), true),
+            ("one long word", unbroken, "", false),
+            ("input", object, "", false),
+        ];
+        for size in [(1280.0, 900.0), (400.0, 900.0)] {
+            for (name, input, output, is_error) in &cases {
+                for grouped in [false, true] {
+                    let mut items = vec![call("a", 1, input.clone(), output, *is_error)];
+                    if grouped {
+                        items.push(call("b", 2, serde_json::json!({}), "", false));
+                    }
+                    items.push(say("next", 9));
+                    let mut ui = window(size, items, &["a", "group-a"]);
+                    let what = format!("{name}, {size:?}, grouped {grouped}");
+                    let shown = |ui: &Runtime<AppState>, key: &str| {
+                        ui.presented(key)
+                            .unwrap_or_else(|| panic!("{what}: {key}"))
+                            .0
+                    };
+                    let [x, y, w, h] = shown(&ui, "a-output");
+                    assert!((319.0..=321.0).contains(&h), "{what}: {h} tall");
+                    let next = shown(&ui, "next");
+                    assert!(next[1] >= y + h, "{what}: {next:?} under {y} + {h}");
+                    assert!(x >= 0.0 && x + w <= size.0, "{what}: {x} + {w}");
+                    // A wheel over it moves what is inside, and the timeline not at all.
+                    ui.wheel(x + 40.0, y + 60.0, -120.0);
+                    for _ in 0..30 {
+                        ui.frame(1.0 / 60.0);
+                    }
+                    assert_eq!(shown(&ui, "a-output")[1], y, "{what}");
+                    assert_eq!(ui.scroll_at_bottom("a-output"), Some(false), "{what}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_output_is_as_tall_as_it_is() {
+        let input = serde_json::json!({"command": "list"});
+        let ui = window(
+            (1280.0, 900.0),
+            vec![call("a", 1, input, "one", false), say("next", 9)],
+            &["a"],
+        );
+        let h = ui.presented("a-output").expect("the box").0[3];
+        assert!((40.0..100.0).contains(&h), "{h}");
+    }
+}

@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use crate::broadcast::{TextArea, TextInput};
 use crate::dialog::Dialog;
+use crate::output_box::{self, output_box};
 use ochre_core::{
     Item, ItemId, ItemKind, Millis, Project, Request, RequestDecision, RequestKind, ThreadActivity,
     ThreadId, TurnId,
@@ -2464,7 +2465,27 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
     }
 }
 
-type Marks = Vec<(Vec<std::ops::Range<usize>>, rune_kit::Highlight)>;
+pub(crate) type Marks = Vec<(Vec<std::ops::Range<usize>>, rune_kit::Highlight)>;
+
+/// The text of a message as the chat draws it. `scope` names it among the thread's messages.
+pub(crate) fn message_markdown(
+    state: &AppState,
+    scope: &str,
+    source: &str,
+    streaming: bool,
+    marks: Marks,
+    kit: &Kit,
+) -> El {
+    let prepared = crate::md::prepare(source, state.settings.appearance.render_math);
+    let marks = crate::broadcast::marks(&prepared.text, prepared.map_marks(marks));
+    let text = prepared.text.as_ref();
+    crate::md::with_fence_titles(Markdown::new(text), text, state, scope, kit)
+        .streaming(streaming)
+        .highlights(marks)
+        .selectable(true)
+        .wrap_anywhere(true)
+        .build(kit)
+}
 
 fn assistant_markdown(
     state: &AppState,
@@ -2486,22 +2507,14 @@ fn assistant_markdown(
         .on_selection_change(move |state: &mut AppState, change, _tx: &mut Tx| {
             state.assistant_selection(&message_id, change)
         })
-        .child({
-            let prepared = crate::md::prepare(source, state.settings.appearance.render_math);
-            let marks = crate::broadcast::marks(&prepared.text, prepared.map_marks(marks));
-            crate::md::with_fence_titles(
-                Markdown::new(prepared.text.as_ref()),
-                prepared.text.as_ref(),
-                state,
-                &item_id.to_string(),
-                kit,
-            )
-            .streaming(streaming)
-            .highlights(marks)
-            .selectable(true)
-            .wrap_anywhere(true)
-            .build(kit)
-        })
+        .child(message_markdown(
+            state,
+            &item_id.to_string(),
+            source,
+            streaming,
+            marks,
+            kit,
+        ))
         // T3's assistant meta row: copy, fork, reply and the time, on hover, once the message has
         // finished.
         .children(at.filter(|_| !streaming).map(|at| {
@@ -2822,6 +2835,8 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
         }
         _ => String::new(),
     };
+    let running = matches!(&item.kind, ItemKind::ToolCall { output: None, .. });
+    let body_key = key.clone();
     let lead = crate::work_log::page_url(item)
         .and_then(|url| state.favicon_for(&url, 16.0))
         .unwrap_or_else(|| {
@@ -2880,7 +2895,13 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
                 .pl(32.0)
                 .pt(2.0)
                 .pb(6.0)
-                .child(code_block(&detail, kit).max_h(256.0))
+                .child(output_box(
+                    &body_key,
+                    &detail,
+                    output_box::TOOL,
+                    running,
+                    kit,
+                ))
                 .children(crate::tool_diff::open_button(item, kit))
         }))
 }
@@ -3778,7 +3799,10 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, offline: bool, 
                         .truncate(),
                 ),
         )
-        .children(expanded.then(|| code_block(&pretty_json(input), kit)))
+        .children(expanded.then(|| {
+            let input = pretty_json(input);
+            output_box("request-input", &input, output_box::APPROVAL, false, kit)
+        }))
         .children(below)
 }
 
@@ -4858,21 +4882,6 @@ pub(crate) fn active_turn_started(thread: Option<&ThreadView>) -> Option<Millis>
             .find(|turn| turn.status.is_open())
             .and_then(|turn| turn.started_at.or(Some(turn.created_at)))
     })
-}
-
-fn code_block(source: &str, kit: &Kit) -> El {
-    col()
-        .w_full()
-        .padding(10.0)
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_muted)
-        .child(
-            text(source)
-                .font(kit.ty.mono)
-                .color(kit.c.text_muted)
-                .wrap(),
-        )
 }
 
 fn pretty_json(value: &serde_json::Value) -> String {

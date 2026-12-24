@@ -195,7 +195,7 @@ pub(crate) fn card(
     .build(kit);
     let mut content = col().w_full().mt(16.0).child(markdown_el);
     if collapsed {
-        content = content.max_h(416.0).child(
+        content = content.max_h(416.0).clip_rounded(0.0).child(
             el().absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
