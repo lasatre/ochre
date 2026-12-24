@@ -89,7 +89,13 @@ impl Session {
                 ochre_wire::request_key::FEATURE,
             ]
             .map(String::from)
-            .to_vec(),
+            .into_iter()
+            .chain([format!(
+                "{}{}",
+                ochre_wire::VERSION_FEATURE,
+                env!("CARGO_PKG_VERSION")
+            )])
+            .collect(),
         }
     }
 

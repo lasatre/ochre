@@ -38,6 +38,10 @@ pub enum ClientMessage {
     },
 }
 
+/// The [`ServerMessage::Hello`] feature `version:<x.y.z>`: the host's Ochre version. A browser
+/// page of another version reloads, since its files came from an older host.
+pub const VERSION_FEATURE: &str = "version:";
+
 /// What a host sends.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
