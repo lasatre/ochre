@@ -382,7 +382,7 @@ mod tests {
         // A picture elsewhere: the full-screen view, and no tab.
         press(&mut state, &format!("{beside}/shot%201.png"));
         assert_eq!(state.active_tab(), Some(&Tab::Files));
-        let (pages, _) = state.lightbox.take().expect("the full-screen view");
+        let pages = state.lightbox.take().expect("the full-screen view").gallery;
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].1, "shot 1.png");
         press(&mut state, &format!("{beside}/clip.mp4"));

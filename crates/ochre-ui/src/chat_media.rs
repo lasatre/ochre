@@ -294,11 +294,7 @@ pub(crate) fn picture(look: &Look, media: &Media, gallery: &Gallery, fit: Fit) -
                 .border(1.0, line)
                 .pixels_fit(image.pixels(), SurfaceFit::Fit)
                 .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-                    if pages.is_empty() {
-                        return;
-                    }
-                    state.lightbox = Some((pages.as_ref().clone(), at));
-                    tx.focus_when_shown("lightbox", true);
+                    state.open_lightbox(pages.as_ref().clone(), at, tx);
                 })
                 .on_secondary_press(menu)
         }
@@ -686,14 +682,24 @@ impl AppState {
         })
     }
 
+    /// A picture of the full-screen view that is no attachment.
+    pub(crate) fn shown_asset(&self, asset: AssetRef) -> Shown {
+        Look::new(self, &Kit::neutral(true)).shown(&Media {
+            asset,
+            kind: MediaKind::Image,
+            alt: String::new(),
+            place: String::new(),
+            relative: None,
+        })
+    }
+
     pub(crate) fn open_media(&mut self, media: Media, tx: &mut Tx) {
         if media.kind == MediaKind::Video {
             self.open_video(media, tx);
             return;
         }
         let key = crate::attachments::gallery_key(&media.asset);
-        self.lightbox = Some((vec![(key, media.name())], 0));
-        tx.focus_when_shown("lightbox", true);
+        self.open_lightbox(vec![(key, media.name())], 0, tx);
     }
 
     /// Opens a file that does not play here: in the system's own program, in the browser for an

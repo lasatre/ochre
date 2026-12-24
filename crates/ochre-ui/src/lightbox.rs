@@ -3,6 +3,7 @@
 //! the wheel pans, and a press beside it closes.
 
 use ochre_i18n::t;
+use ochre_wire::workspace::AssetRef;
 use rune::{Color, Cursor, El, Key, MagnifyEvent, Phase, SurfaceFit, Tx, WheelEvent, col, el, row};
 use rune::{KeyEvent, text};
 use rune_kit::Kit;
@@ -11,6 +12,7 @@ use crate::app::AppState;
 use crate::attachments::attachment;
 use crate::icons;
 use crate::layout::tap;
+use crate::media_cache::Shown;
 use crate::view::glyph;
 
 /// The longest side a picture is decoded at: enough for a big window and some zoom.
@@ -217,7 +219,11 @@ fn action(key: &str, icon: &'static rune::Icon, label: String, size: f32) -> El 
 }
 
 fn picture(state: &AppState, file: &str, name: &str, kit: &Kit) -> El {
-    if state.host_fs.attachment_size(file) == Some(None) {
+    let gone = match attachment(file) {
+        AssetRef::Attachment { file } => state.host_fs.attachment_size(&file) == Some(None),
+        asset => matches!(state.shown_asset(asset), Shown::Failed),
+    };
+    if gone {
         let room = Room::of(state.browser.window_size(), crate::frame::below(0.0));
         return col()
             .key("lightbox-missing")

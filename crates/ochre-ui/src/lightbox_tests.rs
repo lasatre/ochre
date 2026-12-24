@@ -360,3 +360,50 @@ fn a_click_zooms_about_the_pointer_and_keys_page_and_pan() {
     click(&mut ui, next[0] + 10.0, next[1] + 10.0);
     assert_eq!(ui.state.lightbox.as_ref().map(|s| s.index), Some(0));
 }
+
+#[test]
+fn a_picture_of_a_reply_opens_at_its_own_size_or_says_it_is_gone() {
+    let (mut ui, _) = chat("look", &[(30, 30)], (1600.0, 1000.0));
+    let dir = ui.state.platform.attachments_dir();
+    let path = dir.join("beside.png");
+    image::RgbImage::from_pixel(300, 120, image::Rgb([200, 40, 40]))
+        .save(&path)
+        .expect("picture");
+    let open = |ui: &mut rune::Runtime<AppState>, path: &std::path::Path| {
+        let path = path.to_string_lossy().replace('\\', "/");
+        ui.update(|state, tx| {
+            let media = state.linked_media(&path).expect("a picture");
+            state.open_media(media, tx);
+        });
+    };
+    open(&mut ui, &path);
+    let known = |ui: &rune::Runtime<AppState>| {
+        let state = &ui.state;
+        let shown = state.lightbox.as_ref().expect("open");
+        state.picture_size(&shown.gallery[0].0)
+    };
+    for _ in 0..200 {
+        settle(&mut ui);
+        if known(&ui).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ui.update(|_, _| {});
+    }
+    ui.update(|_, _| {});
+    settle(&mut ui);
+    let [_, _, w, h] = rect(&ui, "lightbox-image");
+    assert_eq!((w, h), (300.0, 120.0));
+    ui.update(|state, tx| state.close_lightbox(tx));
+
+    open(&mut ui, &dir.join("gone.png"));
+    for _ in 0..200 {
+        settle(&mut ui);
+        if ui.presented("lightbox-missing").is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        ui.update(|_, _| {});
+    }
+    panic!("a missing picture is not named");
+}

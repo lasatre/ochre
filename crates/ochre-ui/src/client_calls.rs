@@ -486,6 +486,13 @@ impl AppState {
 
     /// An attached picture's own width and height, once the host has told them.
     pub(crate) fn picture_size(&self, file: &str) -> Option<[f32; 2]> {
+        let asset = crate::attachments::attachment(file);
+        if !matches!(asset, ochre_wire::workspace::AssetRef::Attachment { .. }) {
+            return match self.shown_asset(asset) {
+                crate::media_cache::Shown::Ready(_, size) => Some(size),
+                _ => None,
+            };
+        }
         let (w, h) = self.host_fs.image_size(file)?;
         Some([w as f32, h as f32])
     }
