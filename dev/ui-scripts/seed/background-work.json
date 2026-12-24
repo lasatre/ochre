@@ -1,0 +1,7 @@
+[
+{"mcp": "delegate_task", "arguments": {"task": "hang", "title": "Write the release notes"}},
+{"mcp": "delegate_task", "arguments": {"task": "hang", "title": "Fix the login timeout"}},
+{"task": "b1", "input": {"command": "cargo test --workspace", "description": "Run the whole test suite"}},
+{"task": "m1", "name": "Monitor", "input": {"command": "tail -f build.log", "description": "Errors in the build log"}},
+{"text": "I started them and go on when they are done."}
+]

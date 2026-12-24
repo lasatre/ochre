@@ -909,3 +909,13 @@ Checked on a real window by asking Windows, without input: what each point of th
 - Narrator on the three buttons: "Minimize", "Maximize" or "Restore", "Close", also in German.
 - A browser tab in a window of its own (More menu): one bar with the page's title and a close button, drag and resize work, the page starts under the bar, and closing brings the page back to the tab.
 - With a dialog open the window cannot be dragged by its bar (as in T3); Alt+Space, Move still can.
+
+## The chat (branch `fix/chat`)
+Checked with scripted agents and headless pictures. These need a real agent or a hand on the mouse:
+- Claude Code: ask for a long command in the background and end the turn. Expect one line above the composer with its description, the time and Stop. Stop ends the command (look in Task Manager), the line goes, and the next message continues the same conversation.
+- The same with `background_wait`, a monitor, a subagent moved to the background, and two delegated tasks at once. Ask one to do something that needs approval: its row says "Open approval" and opens it.
+- `background_wait` with `needs_user_action` (a sign-in in the browser): "Waiting on you", until it is done.
+- Codex: a command it leaves running shows its output under Details.
+- Scroll up in a thread, a subagent's thread and a side chat while text streams in, with a wheel, a trackpad (slowly, less than a line at a time), the scrollbar and by touch: the text stays where it is until "Scroll to end" or the end is reached by hand.
+- The wheel over an opened long output scrolls the output, and at its end the chat.
+- A large imported thread opened while another one streams, from the window and from a phone.

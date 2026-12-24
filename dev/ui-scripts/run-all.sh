@@ -263,6 +263,19 @@ child_row() {
 }
 task_item="$(child_row "$thread9")"; sub_item="$(child_row "$thread9s")"
 
+# A home of its own for what the timeline and the strip above the composer show of an agent's work:
+# a finished thread with thoughts, long outputs and a failure, and one that is sent background work.
+home14="$run/home14"; mkdir -p "$home14" "$run/repo-wl"
+(cd "$run/repo-wl" && git init -q . && printf 'fn main() {}\n' > main.rs && git add . && git -c user.name=t -c user.email=t@t commit -qm init)
+cp "$here/seed/work-log.json" "$run/work-log.json"; cp "$here/seed/background-work.json" "$run/background-work.json"
+work() { OCHRE_HOME="$(winpath "$home14")" env "${iso[@]}" "$exe" "$@" 2>/dev/null; }
+project14="$(work project create "$(winpath "$run/repo-wl")" | field project_id)"
+thread14="$(work thread launch --project "$project14" --wait "replay-tools:$(winpath "$run/work-log.json")" | field thread_id)"
+thread14b="$(work thread launch --project "$project14" --wait "hello" | field thread_id)"
+settle_home "$home14"
+read -r fold_item thought_item output_item < <(python3 -I "$here/seed/work_rows.py" "$(winpath "$home14/ochre.sqlite")" "$thread14" | tr -d '\r')
+background_file="$(cygpath -m "$run/background-work.json" 2>/dev/null || echo "$run/background-work.json")"
+
 # A tenth home for the other code hosts: a project on codeberg.org and one on dev.azure.com, their
 # hosts answered by the fake gt and az from `seed/`.
 home10="$run/home10"; mkdir -p "$home10"
@@ -306,7 +319,7 @@ run_script() {
   name="$(basename "$script" .json)"; tag="$name${mark:+@$mark}${tag_suffix:-}"
   # OCHRE_ONLY=<regex> runs only the scripts whose name matches (for iterating on one).
   if [ -n "${OCHRE_ONLY:-}" ] && ! [[ "$name" =~ $OCHRE_ONLY ]]; then return; fi
-  sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g; s|PICK_DIR|$(dirname "${files_dir:-none}")/pick|g; s/TASK_ITEM/${task_item:-none}/g; s/SUB_ITEM/${sub_item:-none}/g" "$script" > "$run/out/$name.json"
+  sed "s/THREAD_KEY/thread-$thread/g; s/FOLD_ITEM/${fold_item:-none}/g; s/THOUGHT_ITEM/${thought_item:-none}/g; s/OUTPUT_ITEM/${output_item:-none}/g; s|BACKGROUND_FILE|$background_file|g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g; s|PICK_DIR|$(dirname "${files_dir:-none}")/pick|g; s/TASK_ITEM/${task_item:-none}/g; s/SUB_ITEM/${sub_item:-none}/g" "$script" > "$run/out/$name.json"
   # Wait for the host's answers (git state) where the baseline shows them, not for the clock.
   python3 -I "$here/seed/await_keys.py" "$run/out/$name.json" "$baseline/$tag.tree.json" "$mark"
   # The scripts that send and then look at the timeline wait for the empty changed-files row.
@@ -499,6 +512,14 @@ for name in queue shelves sidebar-drag plan-ready prompt-suggestion question-att
   done
 done
 marks_of() { grep -oE '"mark", *"name": *"[a-z-]+"[,}]?' "$here/$1.json" | grep -v ',$' | grep -oE '"[a-z-]+"}?$' | tr -d '"}'; }
+# An agent's work in the timeline, and what it left running.
+for name in work-log background-work; do
+  t="$thread14"; [ "$name" = background-work ] && t="$thread14b"
+  for mark in $(marks_of "$name"); do
+    fresh_copy "$home14" "$run/home14x"
+    run_script "$here/$name.json" "$run/home14x" "$project14" "$t" "$mark"
+  done
+done
 # The first project of an empty home, typed into the folder picker.
 mkdir -p "$run/pick/folder"
 for mark in $(marks_of add-project); do
