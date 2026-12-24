@@ -4,6 +4,7 @@
 //! `sample` starts a program in a job and follows its processes. `diff` finds the changed tiles in raw
 //! frames from a file. `window` watches and drives a real window and refuses to run without `--windows`.
 
+mod deny;
 mod diff;
 mod process;
 mod sample;
@@ -64,9 +65,20 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("sample") => sample::run(&args[1..]),
+        Some("deny") => deny::run(&args[1..]),
+        // For the test of `deny`: whether this process may list a folder.
+        Some("look") => {
+            let kind =
+                std::fs::read_dir(args.get(1).map_or("", String::as_str)).map_err(|e| e.kind());
+            println!(
+                "{}",
+                kind.map_or_else(|k| format!("{k:?}"), |_| "open".into())
+            );
+            Ok(())
+        }
         Some("diff") => diff::run(&args[1..]),
         Some("window") => window::run(&args[1..]),
-        _ => Err("usage: ochre-bench-helper sample|diff|window ...".into()),
+        _ => Err("usage: ochre-bench-helper sample|diff|deny|window ...".into()),
     };
     if let Err(message) = result {
         eprintln!("{message}");

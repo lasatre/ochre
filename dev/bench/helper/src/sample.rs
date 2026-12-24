@@ -327,7 +327,7 @@ impl Outside {
 }
 
 /// Quotes one argument the way the C runtime and Rust split a command line.
-fn quote(arg: &str) -> String {
+pub fn quote(arg: &str) -> String {
     if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
         return arg.to_owned();
     }
