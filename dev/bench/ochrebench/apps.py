@@ -59,14 +59,14 @@ class App:
 
     def restore(self):
         """Puts the app's data and the made-up projects back to how they were after the first start."""
-        shutil.rmtree(self.home, ignore_errors=True)
+        isolate.remove(self.home, self.run)
         shutil.copytree(self.clean, self.home)
         for project in self.info["projects"]:
             for note in Path(project["root"]).glob("bench-notes-*.md"):
                 note.unlink()
 
     def keep(self):
-        shutil.rmtree(self.clean, ignore_errors=True)
+        isolate.remove(self.clean, self.run)
         shutil.copytree(self.home, self.clean, ignore=shutil.ignore_patterns("owner.lock", "endpoint.json", "server-runtime.json", "*.sock"))
 
     def launch(self, label, *arguments):

@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import stat
 from pathlib import Path
 
 from . import helper
@@ -113,6 +114,20 @@ def ochre_env(run, api_port, tools=(), claude=None):
     if claude:
         env["OCHRE_CLAUDE_BIN"] = str(claude)
     return env
+
+
+def remove(folder, run):
+    """Deletes one of the run's own folders. Git marks its objects read-only, which stops a plain delete."""
+    folder = Path(folder)
+    if check_scratch(run) not in folder.resolve().parents:
+        raise NotIsolated(f"{folder} is not inside {run}; it was not deleted")
+
+    def again(action, path, _):
+        os.chmod(path, stat.S_IWRITE)
+        action(path)
+
+    if folder.exists():
+        shutil.rmtree(folder, onexc=again)
 
 
 def write_json(path, value):

@@ -54,6 +54,17 @@ class Isolation(unittest.TestCase):
             self.assertEqual(done.returncode, 97, name)
             self.assertIn("blocked", done.stderr)
 
+    def test_read_only_files_are_removed_and_nothing_outside(self):
+        home = self.run_dir / "t3home/objects"
+        home.mkdir(parents=True)
+        (home / "0a").write_text("x")
+        os.chmod(home / "0a", 0o444)
+        isolate.remove(self.run_dir / "t3home", self.run_dir)
+        self.assertFalse((self.run_dir / "t3home").exists())
+        for place in (self.run_dir.parent, self.run_dir, self.run_dir / ".."):
+            with self.assertRaises(isolate.NotIsolated):
+                isolate.remove(place, self.run_dir)
+
     def test_t3_is_not_a_first_launch(self):
         state = isolate.prepare_t3(self.run_dir)
         self.assertTrue((state / "cli-command-first-launch").exists())

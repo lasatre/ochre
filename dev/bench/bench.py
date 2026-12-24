@@ -4,7 +4,6 @@ import argparse
 import ctypes
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -111,7 +110,7 @@ def set_up(o):
         if app.map_file.exists():
             continue
         say(f"{app.title} {app.version}: first start")
-        shutil.rmtree(app.run, ignore_errors=True)
+        isolate.remove(app.run, out)
         extra = app.prepare(out / "seed", say)
         seed.write_claude_sessions(info, app.env()["CLAUDE_CONFIG_DIR"])
         # T3 brings the database up to its own version here, and both apps build what they keep.
