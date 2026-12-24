@@ -1499,6 +1499,7 @@ impl AppState {
         changed |= self.recent_tick();
         changed |= self.setting_scroll_tick(tx);
         changed |= self.stop_watch_tick(tx);
+        changed |= self.background_work_tick(tx);
         changed |= self.thread_loading_tick(tx);
         changed |= self.workspace_tick();
         self.agent_servers_tick();

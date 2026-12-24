@@ -463,6 +463,60 @@ pub struct ThreadTrack {
     /// On a delegated task's thread: which turns still owe its parent a result.
     #[serde(default, skip_serializing_if = "TaskTurns::is_empty")]
     pub task: TaskTurns,
+    /// What the thread's agent runs beside its turns.
+    #[serde(default, skip_serializing_if = "BackgroundWork::is_empty")]
+    pub background: BackgroundWork,
+}
+
+/// The background tasks an agent's process reports (T3's `pendingBackgroundTasks`): they end
+/// with the process.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundWork {
+    /// Oldest first.
+    pub tasks: Vec<BackgroundTask>,
+    /// The agent has ended the turn, which stays open for the tasks it waits on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turn_over: bool,
+}
+
+impl BackgroundWork {
+    pub fn is_empty(&self) -> bool {
+        self.tasks.is_empty() && !self.turn_over
+    }
+}
+
+/// In the order a list of them shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundKind {
+    Subagent,
+    Command,
+    Monitor,
+    Task,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundTask {
+    pub id: String,
+    pub kind: BackgroundKind,
+    /// What the agent calls it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The tool call that started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    /// The turn it started in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    pub started_at: Millis,
+    /// The agent goes on when it ends (`background_wait`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaited: bool,
+    /// Awaited, and only the user can end it, as a sign-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_user: bool,
 }
 
 /// The turns behind a delegated task's hand-over, beside its [`Delegation`].

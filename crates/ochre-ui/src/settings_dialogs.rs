@@ -82,6 +82,7 @@ pub(crate) struct Extra {
     pub(crate) archive_search: rune::TextEdit,
     pub(crate) groups: crate::groups_ui::GroupsUi,
     pub(crate) stop_watch: Option<crate::now_rows::StopWatch>,
+    pub(crate) background_work: crate::background_work_ui::BackgroundWorkUi,
     pub(crate) history_waits: crate::thread_loading::Waits,
 }
 

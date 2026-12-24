@@ -2200,6 +2200,10 @@ impl Ochre {
                         .await;
                     continue;
                 }
+                SessionOutput::BackgroundTasks(work) => Command::RecordBackgroundWork {
+                    thread_id: thread_id.clone(),
+                    work,
+                },
                 SessionOutput::BackgroundWork(going) => {
                     self.note_background_work(thread_id, going);
                     continue;
@@ -3713,7 +3717,7 @@ impl Ochre {
             .map(|_| ())
     }
 
-    /// Stops the commands a thread's agent left running after its turns (Codex).
+    /// Stops what a thread's agent left running after its turns.
     pub(crate) fn stop_background(&self, thread_id: &ThreadId) {
         if let Some(tx) = self.session_sender(thread_id) {
             let _ = tx.send(SessionInput::StopBackground);

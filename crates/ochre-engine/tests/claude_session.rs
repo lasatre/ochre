@@ -7,6 +7,8 @@ use ochre_engine::{Config, LaunchThread, Ochre};
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[path = "claude_session/background.rs"]
+mod background;
 #[path = "claude_session/settings.rs"]
 mod settings;
 #[path = "claude_session/steers.rs"]

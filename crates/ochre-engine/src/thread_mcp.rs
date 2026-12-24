@@ -66,7 +66,7 @@ Text you write before a tool call may reach the user only as a one-line summary.
 /// T3's `CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS`.
 pub const CLAUDE_BACKGROUND_WAIT: &str = "### Background work you wait on
 
-To wait for a background command or Monitor you started (tests, a build), call `background_wait` with its task ID before you end your turn. Do not mark work you leave running, or PRs.";
+To wait for a background command or Monitor you started (tests, a build), call `background_wait` with its task ID before you end your turn. If only the user can end it (sign-in), add `needs_user_action: true`. Do not mark work you leave running, or PRs.";
 
 /// T3's `CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS`: Claude Code words every move as the user's, and
 /// only Ochre asks for them.

@@ -887,12 +887,13 @@ pub(crate) fn waiting_banner(state: &AppState, kit: &Kit) -> Option<El> {
         } else {
             non_empty_title(summary)
         };
-        names = names.child(link(
+        let name = link(
             format!("side-waiting-{}", summary.thread.id),
             summary.thread.id.clone(),
             label,
             kit.c.text_muted,
-        ));
+        );
+        names = names.child(name.shrink().min_w(0.0));
     }
     Some(
         row()

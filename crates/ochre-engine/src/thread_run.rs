@@ -548,6 +548,7 @@ impl Ochre {
         thread_id: &ThreadId,
         task_ids: &[String],
         waiting: bool,
+        needs_user: bool,
     ) -> Result<(Vec<String>, Vec<String>), OchreError> {
         let provider = self
             .read(|s| s.threads.get(thread_id).map(|t| t.provider))
@@ -576,6 +577,7 @@ impl Ochre {
                 "subtype": "ochre_await_background",
                 "task_ids": task_ids,
                 "waiting": waiting,
+                "needs_user": needs_user,
             }),
             reply,
         })

@@ -3164,7 +3164,7 @@ fn created_thread(item: &Item) -> Option<ThreadId> {
     Some(id)
 }
 
-fn delegated_child(item: &Item) -> Option<ThreadId> {
+pub(crate) fn delegated_child(item: &Item) -> Option<ThreadId> {
     let ItemKind::ToolCall { name, output, .. } = &item.kind else {
         return None;
     };
@@ -3206,16 +3206,35 @@ fn subagent_status(state: &AppState, child: &ThreadId) -> (&'static str, bool) {
     }
 }
 
+/// T3's `formatSubagentDisplayTitle`: without "Subagent:", and a Codex agent path by its name.
+pub(crate) fn subagent_title(title: &str) -> String {
+    let title = title.strip_prefix("Subagent:").unwrap_or(title).trim();
+    let Some(path) = title.strip_prefix("/root/") else {
+        return title.to_owned();
+    };
+    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let words: Vec<String> = name
+        .split(|c: char| c == '_' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            let first = chars.next().into_iter().flat_map(char::to_uppercase);
+            first.chain(chars).collect()
+        })
+        .collect();
+    if words.is_empty() {
+        title.to_owned()
+    } else {
+        words.join(" ")
+    }
+}
+
 fn render_delegated(item: &Item, child: &ThreadId, state: &AppState, kit: &Kit) -> El {
     let (title, detail) = state
         .summary_of(child)
         .map(|s| (s.thread.title.clone(), s.last_reply.clone()))
         .unwrap_or_else(|| (t!("Subagent"), None));
-    let title = title
-        .strip_prefix("Subagent:")
-        .map(str::trim)
-        .unwrap_or(&title)
-        .to_owned();
+    let title = subagent_title(&title);
     let (status, live) = subagent_status(state, child);
     let detail = detail
         .map(|d| {
@@ -3952,10 +3971,18 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             );
         }
     }
-    if !embedded && let Some(banner) = crate::side_chat_ui::waiting_banner(state, kit) {
+    let [user_work, background_work] = crate::background_work_ui::banners(state, kit);
+    if user_work.is_none()
+        && !embedded
+        && let Some(banner) = crate::side_chat_ui::waiting_banner(state, kit)
+    {
         panel = panel.child(banner);
     }
-    if state.is_running() {
+    panel = panel.children(user_work);
+    let only_waits = state
+        .view()
+        .is_some_and(crate::background_work_ui::only_waits);
+    if state.is_running() && !only_waits {
         let running = state
             .view()
             .is_some_and(|thread| thread.summary.activity == ThreadActivity::Running);
@@ -3993,9 +4020,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     if let Some(goal) = crate::goal_ui::banner(state, kit) {
         panel = panel.child(goal);
     }
-    if !embedded && let Some(work) = crate::background_work_ui::banner(state, kit) {
-        panel = panel.child(work);
-    }
+    panel = panel.children(background_work);
     if !embedded && let Some(banner) = crate::branch_banner::banner(state, kit) {
         panel = panel.child(banner);
     }

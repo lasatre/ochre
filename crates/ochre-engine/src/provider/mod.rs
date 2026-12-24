@@ -180,6 +180,7 @@ pub(crate) struct BackgroundWork {
     out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
     thread_id: ThreadId,
     told: bool,
+    listed: ochre_core::BackgroundWork,
 }
 
 impl BackgroundWork {
@@ -191,6 +192,16 @@ impl BackgroundWork {
             out: out.clone(),
             thread_id: thread_id.clone(),
             told: false,
+            listed: Default::default(),
+        }
+    }
+
+    /// The tasks a window shows.
+    pub(crate) fn list(&mut self, work: ochre_core::BackgroundWork) {
+        if self.listed != work {
+            self.listed = work.clone();
+            let news = SessionOutput::BackgroundTasks(work);
+            let _ = self.out.send((self.thread_id.clone(), news));
         }
     }
 
@@ -206,6 +217,7 @@ impl BackgroundWork {
 impl Drop for BackgroundWork {
     fn drop(&mut self) {
         self.is(false);
+        self.list(Default::default());
     }
 }
 
@@ -239,7 +251,7 @@ pub enum SessionInput {
         native_id: String,
         decision: RequestDecision,
     },
-    /// Stops the commands that went on after the thread's turns (Codex).
+    /// Stops the commands that went on after the thread's turns (Claude Code and Codex).
     StopBackground,
     /// Stops one of the provider's own subagents, by the call that runs it (Codex).
     InterruptSubagent {
@@ -278,6 +290,8 @@ pub enum SessionOutput {
     SessionId(String),
     /// Whether the agent's process has work that goes on without a turn, when that changed.
     BackgroundWork(bool),
+    /// The background tasks the process has now, when that changed.
+    BackgroundTasks(ochre_core::BackgroundWork),
     /// The session took the steer or refused it: whatever it has to say of an unread one, but at
     /// the end of the turn, went ahead of this.
     SteerSettled(ItemId),

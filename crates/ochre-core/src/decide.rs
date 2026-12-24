@@ -933,6 +933,13 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
         }
+        Command::RecordBackgroundWork { thread_id, work } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if t.track.background != *work {
+                t.track.background = work.clone();
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+        }
         Command::CompactIdle {
             thread_id,
             turn_id,
@@ -2222,6 +2229,14 @@ pub fn recovery(state: &State, now: Millis) -> Vec<Command> {
             *output = Some("Ended when Ochre stopped.".into());
         }
         commands.push(Command::RecordItem { item });
+    }
+    for t in state.threads.values() {
+        if !t.track.background.is_empty() {
+            commands.push(Command::RecordBackgroundWork {
+                thread_id: t.id.clone(),
+                work: BackgroundWork::default(),
+            });
+        }
     }
     for t in state.turns.values().filter(|t| t.status.is_open()) {
         if t.status == TurnStatus::Queued {

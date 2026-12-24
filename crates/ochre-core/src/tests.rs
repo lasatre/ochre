@@ -1286,6 +1286,37 @@ fn a_question_that_needs_two_options_refuses_one() {
 }
 
 #[test]
+fn a_restart_ends_the_background_tasks_of_the_process_that_is_gone() {
+    let (mut s, t) = setup();
+    let before = s.threads[&t].updated_at;
+    let work = BackgroundWork {
+        tasks: vec![BackgroundTask {
+            id: "b1".into(),
+            kind: BackgroundKind::Command,
+            label: Some("Run the tests".into()),
+            command: None,
+            call_id: None,
+            turn_id: None,
+            started_at: 5,
+            awaited: false,
+            needs_user: false,
+        }],
+        turn_over: false,
+    };
+    let record = |work| Command::RecordBackgroundWork {
+        thread_id: t.clone(),
+        work,
+    };
+    run(&mut s, record(work.clone()));
+    assert_eq!(s.threads[&t].track.background, work);
+    // Neither news for the user nor a reason to move the thread up.
+    assert_eq!(s.threads[&t].updated_at, before);
+    assert!(decide(&s, &record(work), 9).unwrap().events.is_empty());
+    let plan = recovery(&s, 10);
+    assert_eq!(plan, [record(BackgroundWork::default())]);
+}
+
+#[test]
 fn a_restart_names_the_background_work_it_cancelled() {
     let (mut s, t) = setup();
     run(
