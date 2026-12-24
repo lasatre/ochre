@@ -354,11 +354,18 @@ async function main() {
     const cards = await said();
     check('the sent files show as an image and cards (their sizes: 09-files-sent.png)', cards.includes('Preview photo') && cards.includes('Open notes.txt') && cards.includes('Open dropped.md'));
     await shot('09-files-sent');
-    const [download] = await Promise.all([
-        page.waitForEvent('download', { timeout: 20000 }),
-        tap(page.getByRole('button', { name: 'Open notes.txt' })),
-    ]);
-    check('a sent file opens as a download, with its own bytes', readFileSync(await download.path(), 'utf8') === 'picked by hand');
+    // The cards move when the picture beside them has loaded, and a click could hit another one.
+    const notes = page.getByRole('button', { name: 'Open notes.txt' });
+    let place = '';
+    await until('the cards to stay in place', async () => {
+        const before = place;
+        place = JSON.stringify(await notes.boundingBox());
+        await sleep(400);
+        return place === before;
+    }, 20000);
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), tap(notes)]);
+    const got = [download.suggestedFilename(), readFileSync(await download.path(), 'utf8')];
+    check(`a sent file opens as a download, with its own bytes (${got[0]})`, got[1] === 'picked by hand');
 
     // The mirror has no box for a link inside a paragraph: "photo" is the second word below the text.
     const said3 = await page.getByText('three files', { exact: true }).first().boundingBox();
