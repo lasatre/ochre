@@ -21,11 +21,13 @@ use ochre_core::PermissionMode;
 use ochre_core::Project;
 use ochre_core::ProjectId;
 use ochre_core::ProviderKind;
+use ochre_core::PullRequestLink;
 use ochre_core::Thread;
 use ochre_core::ThreadId;
 use ochre_core::Turn;
 use ochre_core::TurnId;
 use ochre_core::TurnStatus;
+use ochre_core::WorktreeRef;
 use rusqlite::Connection;
 use rusqlite::OpenFlags;
 use serde_json::Value;
@@ -361,7 +363,7 @@ impl Import<'_> {
                 pending_context: None,
                 forked_from: None,
                 track: Default::default(),
-                worktree: None,
+                worktree: t3_worktree(&payload),
                 context: None,
                 usage_limit: None,
                 goal: None,
@@ -379,7 +381,7 @@ impl Import<'_> {
                 provider_subagent: None,
                 side_chat: None,
                 workflow: None,
-                pull_requests: Vec::new(),
+                pull_requests: t3_pull_requests(&payload),
                 issues: Vec::new(),
                 group: None,
                 archived: archived_at.is_some(),
@@ -980,6 +982,47 @@ fn normalize_model(model: &str) -> Option<String> {
 /// Hand-rolled so the importer needs no extra dependency.
 /// T3's settle and snooze state (`settledOverride`, `settledAt`, `unsettledAt`,
 /// `snoozedUntil`); pins are ordered once every thread is read.
+/// The folder of its own a thread works in: a Git worktree, or without a branch the folder of a
+/// thread without a project. The provider keeps its conversation by folder, so the thread can only
+/// go on in the same one. It stays T3's: Ochre removes no folder outside its own.
+fn t3_worktree(payload: &Value) -> Option<WorktreeRef> {
+    let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default();
+    let path = text("worktreePath").trim();
+    (!path.is_empty()).then(|| WorktreeRef {
+        path: path.to_owned(),
+        branch: text("branch").to_owned(),
+        base_ref: String::new(),
+        task_folder: None,
+    })
+}
+
+/// The linked pull requests, without T3's watches: two apps would answer the same news.
+fn t3_pull_requests(payload: &Value) -> Vec<PullRequestLink> {
+    let links = payload.get("pullRequests").and_then(Value::as_array);
+    links
+        .into_iter()
+        .flatten()
+        .filter(|l| l["source"] != "stack-dismissed")
+        .filter_map(|l| {
+            let text = |v: &Value| v.as_str().map(str::to_owned);
+            Some(PullRequestLink {
+                url: text(&l["url"])?,
+                host: text(&l["host"])?,
+                repository: text(&l["repository"])?,
+                number: l["number"].as_u64()?,
+                linked_at: l["linkedAt"]
+                    .as_str()
+                    .and_then(parse_millis)
+                    .unwrap_or_default(),
+                state: text(&l["snapshot"]["state"]),
+                title: text(&l["snapshot"]["title"]),
+                watch: None,
+                ended_watch: None,
+            })
+        })
+        .collect()
+}
+
 fn t3_shelf(payload: &Value) -> ochre_core::Shelf {
     let at = |key: &str| {
         payload

@@ -182,6 +182,17 @@ fn imports_synthetic_t3_database() {
 
     let thread_payload = r#"{
         "id": "t1",
+        "worktreePath": "C:/t3/worktrees/app/fix",
+        "branch": "fix",
+        "pullRequests": [
+            { "host": "github.com", "repository": "o/r", "number": 7, "source": "agent",
+              "url": "https://github.com/o/r/pull/7", "linkedAt": "2026-02-01T12:00:00.000Z",
+              "snapshot": { "state": "open", "title": "Fix" }, "stack": null,
+              "watch": { "startedAt": "2026-02-01T12:00:00.000Z" } },
+            { "host": "github.com", "repository": "o/r", "number": 8, "source": "stack-dismissed",
+              "url": "https://github.com/o/r/pull/8", "linkedAt": "2026-02-01T12:00:00.000Z",
+              "snapshot": null, "stack": null }
+        ],
         "modelSelection": { "instanceId": "i", "model": "claude-sonnet-4-5" }
     }"#;
     let thread_payload_plain = r#"{ "id": "t2" }"#;
@@ -476,9 +487,18 @@ fn imports_synthetic_t3_database() {
         Some("claude-session-1")
     );
     assert_eq!(claude.created_at, 1_769_947_200_000);
+    let folder = claude.worktree.as_ref().expect("its own folder");
+    assert_eq!(
+        (folder.path.as_str(), folder.branch.as_str()),
+        ("C:/t3/worktrees/app/fix", "fix")
+    );
+    assert_eq!(claude.pull_requests.len(), 1, "not the one taken off");
+    let link = &claude.pull_requests[0];
+    assert_eq!((link.number, link.state.as_deref()), (7, Some("open")));
+    assert!(link.watch.is_none(), "T3 may still watch it");
     let opencode = &plan.threads[1];
     assert_eq!(opencode.provider, ProviderKind::OpenCode);
-    assert!(!opencode.archived);
+    assert!(!opencode.archived && opencode.worktree.is_none());
     assert_eq!(opencode.permission_mode, PermissionMode::Plan);
 
     // Turns: completed, failed (with the error item's message), open-as-failed, and t2's.

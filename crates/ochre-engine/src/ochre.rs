@@ -5927,6 +5927,20 @@ impl Ochre {
             .map_err(|e| std::io::Error::other(e.to_string()))?
             .map_err(|e| CommandError::Invalid(e.to_string()))?;
         let skipped_in_source: u64 = plan.stats.skipped.values().sum();
+        let skipped = |reasons: &[&str]| -> u64 {
+            let count = |r: &&str| plan.stats.skipped.get(*r).copied().unwrap_or(0);
+            reasons.iter().map(count).sum()
+        };
+        let inner_threads = skipped(&[
+            "thread:subagent-internal",
+            "thread:side-chat",
+            "thread:workflow-step",
+        ]);
+        let lost_threads = skipped(&[
+            "thread:provider-unsupported",
+            "thread:project-skipped",
+            "thread:unreadable-payload",
+        ]);
         let before = self.read(|s| {
             (
                 s.projects.len(),
@@ -5970,6 +5984,8 @@ impl Ochre {
             turns: after.2 - before.2,
             items: after.3 - before.3,
             skipped_in_source,
+            inner_threads,
+            lost_threads,
         })
     }
 

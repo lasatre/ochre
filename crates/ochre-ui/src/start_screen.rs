@@ -75,7 +75,7 @@ impl AppState {
                     "{count, plural, one {Imported {count} thread} other {Imported {count} threads}}",
                     count = s.threads
                 ),
-                (s.skipped_in_source > 0).then(|| line.clone()),
+                (s.inner_threads + s.lost_threads > 0).then(|| line.clone()),
                 false,
                 ochre_wire::source_control::Cta::None,
             );
@@ -92,14 +92,25 @@ impl AppState {
 fn t3_result(done: &Result<ImportSummary, String>) -> String {
     match done {
         Ok(s) if s.projects + s.threads + s.turns + s.items == 0 => t!("Nothing new to import."),
-        Ok(s) => t!(
-            "Imported {projects} projects, {threads} threads, {turns} turns ({items} items). {skipped} rows T3 had that Ochre cannot show were skipped.",
-            projects = s.projects,
-            threads = s.threads,
-            turns = s.turns,
-            items = s.items,
-            skipped = s.skipped_in_source
-        ),
+        Ok(s) => {
+            let mut parts = vec![t!(
+                "Projects imported: {projects}. Threads imported: {threads}.",
+                projects = s.projects,
+                threads = s.threads
+            )];
+            if s.inner_threads > 0 {
+                parts.push(t!(
+                    "Side chats and the threads agents started for themselves stay in T3 Code."
+                ));
+            }
+            if s.lost_threads > 0 {
+                parts.push(t!(
+                    "Threads that could not be imported: {count}.",
+                    count = s.lost_threads
+                ));
+            }
+            parts.join(" ")
+        }
         Err(error) => t!("Import failed: {error}", error = error.clone()),
     }
 }

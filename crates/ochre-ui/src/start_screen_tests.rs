@@ -105,6 +105,8 @@ fn an_import_says_what_came_even_when_nothing_did() {
         turns: 0,
         items: 0,
         skipped_in_source: 2,
+        inner_threads: 1,
+        lost_threads: 0,
     };
     let mut state = state_with_threads();
     state.start.importing = true;

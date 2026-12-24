@@ -57,6 +57,13 @@ pub struct ImportSummary {
     pub items: usize,
     /// Rows T3 had that Ochre cannot represent (subagents, checkpoints, unsupported providers).
     pub skipped_in_source: u64,
+    /// Threads that stay in T3 Code because they live inside another one: agents' helpers, side
+    /// chats and workflow steps.
+    #[serde(default)]
+    pub inner_threads: u64,
+    /// Threads that could not be brought over.
+    #[serde(default)]
+    pub lost_threads: u64,
 }
 
 /// `worktree_remove`: a worktree of the project's repository, or the whole folder of a thread

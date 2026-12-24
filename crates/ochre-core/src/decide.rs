@@ -1693,13 +1693,31 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 let Some(project_id) = project_map.get(&t.project_id) else {
                     continue;
                 };
-                let duplicate = state.threads.contains_key(&t.id)
-                    || state.threads.values().any(|e| {
+                let duplicate = state.threads.get(&t.id).or_else(|| {
+                    state.threads.values().find(|e| {
                         &e.project_id == project_id
                             && e.title == t.title
                             && e.created_at == t.created_at
+                    })
+                });
+                if let Some(known) = duplicate {
+                    // Imports once left out the thread's own folder and its pull requests. The
+                    // folder can still be given to a thread that has not gone on in another one.
+                    let mut fixed = known.clone();
+                    let went_on = state.turns_of(&known.id).any(|e| {
+                        !turns
+                            .iter()
+                            .any(|n| n.thread_id == t.id && n.created_at == e.created_at)
                     });
-                if duplicate {
+                    if fixed.worktree.is_none() && !went_on {
+                        fixed.worktree.clone_from(&t.worktree);
+                    }
+                    if fixed.pull_requests.is_empty() {
+                        fixed.pull_requests.clone_from(&t.pull_requests);
+                    }
+                    if fixed != *known {
+                        d.events.push(Event::ThreadUpserted { thread: fixed });
+                    }
                     continue;
                 }
                 kept.insert(&t.id);

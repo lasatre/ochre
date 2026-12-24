@@ -702,6 +702,25 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
         decide(&s, &cmd, 2).unwrap().events.is_empty(),
         "a second import adds nothing"
     );
+
+    // An import from before folders came along is put right, unless the thread went on since.
+    let mut better = cmd.clone();
+    let Command::ImportHistory { threads, .. } = &mut better else {
+        unreachable!()
+    };
+    threads[0].worktree = Some(WorktreeRef {
+        path: "C:/t3/scratch/one".into(),
+        branch: String::new(),
+        base_ref: String::new(),
+        task_folder: None,
+    });
+    let mut later = s.clone();
+    run(&mut s, better.clone());
+    assert_eq!(s.thread_cwd(&thread).as_deref(), Some("C:/t3/scratch/one"));
+    assert!(decide(&s, &better, 2).unwrap().events.is_empty());
+    send(&mut later, &thread);
+    run(&mut later, better);
+    assert!(later.threads[&thread].worktree.is_none());
 }
 
 #[test]
