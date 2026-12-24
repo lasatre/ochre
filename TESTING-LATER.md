@@ -909,3 +909,9 @@ Checked on a real window by asking Windows, without input: what each point of th
 - Narrator on the three buttons: "Minimize", "Maximize" or "Restore", "Close", also in German.
 - A browser tab in a window of its own (More menu): one bar with the page's title and a close button, drag and resize work, the page starts under the bar, and closing brings the page back to the tab.
 - With a dialog open the window cannot be dragged by its bar (as in T3); Alt+Space, Move still can.
+
+## Text boxes, pictures in messages, sidebar (branch `fix/side`)
+- Paste a screenshot from Win+Shift+S between two words, then a second one: each lands at the caret. Ctrl+Z takes one back, and cut and paste moves it. Send: Claude Code and Codex describe the pictures in the order of the text.
+- Click a thread and type at once, also after Ctrl+K, back and forward, and a Windows notification: the words land in the message box. With the caret in a terminal, a click on another thread follows T3's rule.
+- A thread whose Codex or Claude Code subagents still run after its own turn: "Waiting" with a running time in both sidebar modes, then "Done" once they are over.
+- On a phone: a tall and a wide picture in a sent message, the full-screen view (tap to zoom, the arrows to page), and every field in Settings.
