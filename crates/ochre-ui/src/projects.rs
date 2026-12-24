@@ -6,10 +6,11 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::broadcast::TextInput;
+use crate::motion::Switch;
 use ochre_core::{PROJECT_ICON_COLORS, Project, ProjectIcon, ProjectId, ProjectPatch};
 use ochre_i18n::{jsx, t};
 use rune::{Color, El, Icon, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

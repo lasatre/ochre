@@ -5,11 +5,12 @@
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::settings::{Appearance, EffortDisplay, HtmlPreviewWidth};
 use rune::{Color, El, Tx, col, el, row, text};
-use rune_kit::{Kit, Slider, Switch};
+use rune_kit::{Kit, Slider};
 
 use crate::app::AppState;
 use crate::icons;
 use crate::layout::tap;
+use crate::motion::Switch;
 use crate::settings_view::settings_row;
 
 /// T3's `SettingResetButton`: shown only when the value is not the default.
@@ -263,12 +264,11 @@ fn preview(state: &AppState, kit: &Kit) -> El {
     let open = !state.expanded.contains("panel-preview-closed");
     let motion = |e: El| {
         if ms > 0.0 {
-            e.animate_layout().transition_motion(
-                rune::Curve::tween(ms / 1000.0, rune::Easing::EASE_OUT),
-                rune::Curve::tween(ms / 1000.0, rune::Easing::EASE_OUT),
-            )
+            e.animated_changes()
+                .animate_layout()
+                .motion(rune::Spring::new(ms / 1000.0, 0.0))
         } else {
-            e.instant_changes()
+            e
         }
     };
     let line = |w: f32, a: f32| {
@@ -396,19 +396,6 @@ fn composer_context_row(state: &AppState, kit: &Kit) -> El {
                     .key("appearance-composer-context"),
             ),
     )
-}
-
-/// T3's panel animations: a panel opens and closes over the chosen time, sliding from its
-/// edge (eased out); at 0 it lands at once, T3's default. The system's Reduce Motion wins.
-pub(crate) fn panel_motion(panel: El, state: &AppState, edge: rune::Edge) -> El {
-    let ms = f32::from(state.settings.appearance.panel_animation_ms.min(400));
-    if ms <= 0.0 {
-        return panel.transition(rune::Transition::none());
-    }
-    let curve = || rune::Curve::tween(ms / 1000.0, rune::Easing::EASE_OUT);
-    panel
-        .transition(rune::Transition::move_edge(edge))
-        .transition_motion(curve(), curve())
 }
 
 /// T3's `EffortGlyph`: rising bars for the levels of a reasoning select, the current one and

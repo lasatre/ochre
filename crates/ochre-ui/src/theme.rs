@@ -306,6 +306,7 @@ pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
     let focus = r.get("focus");
 
     let mut kit = Kit::neutral(dark);
+    crate::motion::set_kit(&mut kit);
     let c = &mut kit.c;
     c.page = canvas;
     // T3's `.dialog-backdrop`: the background at 64% (dark) or 60% (light).

@@ -4,10 +4,11 @@
 use std::time::Duration;
 
 use crate::broadcast::TextInput;
+use crate::motion::Switch;
 use ochre_core::ProviderKind;
 use ochre_wire::settings::{ChatWidth, ColorScheme};
 use rune::{Color, El, Icon, ScrollSpec, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Select, SelectAppearance, Slider, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Select, SelectAppearance, Slider};
 
 use crate::app::AppState;
 use crate::labels::{permission_label, supported_modes};

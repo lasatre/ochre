@@ -74,6 +74,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     let kit = look.kit.clone();
     crate::broadcast::begin_frame(state, cx, kit.dark);
+    crate::motion::begin_frame();
     if state.signed_out() {
         return crate::connection_ui::signed_out(state, &kit);
     }
@@ -107,7 +108,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         })
         .children(
             (!compact && !state.sidebar_hidden && !welcome_shown).then(|| {
-                crate::appearance_ui::panel_motion(
+                crate::motion::panel(
                     crate::sidebar::sidebar(state, &look),
                     state,
                     rune::Edge::Leading,
@@ -115,29 +116,31 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             }),
         );
     let mut overlays = Vec::new();
-    root = if compact && !welcome_shown {
-        root.child(crate::compact::screen(state, &look, &mut overlays))
+    let page = if compact && !welcome_shown {
+        Some(crate::compact::screen(state, &look, &mut overlays))
     } else if state.usage_page.open {
-        root.child(crate::usage_page::page(state, &kit, &mut overlays))
+        Some(crate::usage_page::page(state, &kit, &mut overlays))
     } else if state.pr.open {
-        root.child(crate::pr_page::page(state, &kit, &mut overlays))
+        Some(crate::pr_page::page(state, &kit, &mut overlays))
     } else if state.issues.open {
-        root.child(crate::issue_page::page(state, &kit, &mut overlays))
+        Some(crate::issue_page::page(state, &kit, &mut overlays))
     } else if state.workflows.open {
-        root.child(crate::workflows_ui::page(state, &kit))
+        Some(crate::workflows_ui::page(state, &kit))
     } else if state.settings_open {
-        root.child(crate::settings_view::settings_page(
+        Some(crate::settings_view::settings_page(
             state,
             &kit,
             &mut overlays,
         ))
     } else if welcome_shown {
-        root.child(crate::welcome::page(state, &kit))
+        Some(crate::welcome::page(state, &kit))
     } else if state.right_panel_maximized() {
-        root
+        None
     } else {
-        root.child(main_area(state, &kit))
+        Some(main_area(state, &kit))
     };
+    root = crate::motion::window(root, state)
+        .children(page.map(|page| crate::motion::beside(page, state)));
     if !state.settings_open
         && !state.usage_page.open
         && !state.pr.open
@@ -152,15 +155,15 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             state
                 .browser
                 .track(&mut overlays, from, "right-panel", false);
-            root = root.child(crate::appearance_ui::panel_motion(
-                panel,
+            root = root.child(crate::motion::panel(panel, state, rune::Edge::Trailing));
+        } else if state.surfaces_open {
+            root = root.child(crate::motion::panel(
+                surface_launcher(state, &kit, &mut overlays),
                 state,
                 rune::Edge::Trailing,
             ));
-        } else if state.surfaces_open {
-            root = root.child(surface_launcher(state, &kit, &mut overlays));
         }
-        root = root.children(crate::browser_float::player(state, &kit));
+        root = root.children(crate::browser_float::player(state, &kit).map(crate::motion::still));
     }
     {
         let from = overlays.len();
@@ -478,6 +481,10 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             .track(&mut overlays, from, "crate::review_ui::cite_editor", true);
     }
     crate::git_actions::overlay(state, &kit, &mut overlays);
+    let mut floating: Vec<El> = overlays.drain(..).map(crate::motion::floating).collect();
+    let from = floating.len();
+    crate::git_actions::toasts(state, &kit, &mut floating);
+    state.browser.track(&mut floating, from, "toasts", false);
     {
         let from = overlays.len();
         crate::html_dialog::dialog(state, &kit, &mut overlays);
@@ -546,7 +553,8 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     state.browser_sync_visibility();
     state.html_dialog_sync_visibility();
     state.mcp_dialog_sync_visibility();
-    crate::broadcast::hide(rune_kit::root(root, overlays))
+    floating.extend(overlays.into_iter().map(crate::motion::floating));
+    crate::broadcast::hide(rune_kit::root(root, floating))
 }
 
 pub(crate) fn glyph(icon: &'static Icon, size: f32, color: Color) -> El {
@@ -1107,14 +1115,9 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
         }
     }
     // The terminal sits under the composer across the whole column, as T3's bottom panel.
-    if state.terminal_open && state.selected.is_some() && !state.terminal_docked() {
-        main = main.child(crate::appearance_ui::panel_motion(
-            terminal_view::terminal_drawer(state, kit, false),
-            state,
-            rune::Edge::Bottom,
-        ));
-    }
-    main
+    let drawer = (state.terminal_open && state.selected.is_some() && !state.terminal_docked())
+        .then(|| terminal_view::terminal_drawer(state, kit, false));
+    crate::motion::over_drawer(main, drawer, state)
 }
 
 /// T3's drop overlay: a dashed accent frame and a "Drop files to attach" pill.

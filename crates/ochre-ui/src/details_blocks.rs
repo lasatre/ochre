@@ -5,11 +5,12 @@ use ochre_core::{Item, ItemKind};
 use ochre_i18n::{jsx, t};
 use ochre_wire::scheduled::{RunStatus, Schedule};
 use rune::{Color, El, Tx, col, el, row, text};
-use rune_kit::{Kit, Switch};
+use rune_kit::Kit;
 
 use crate::app::AppState;
 use crate::icons;
 use crate::layout::tap;
+use crate::motion::Switch;
 use crate::relationships_ui::section;
 use crate::view::glyph;
 

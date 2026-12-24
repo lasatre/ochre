@@ -7,11 +7,12 @@ use ochre_i18n::{Msg, jsx, msg, t};
 use std::collections::BTreeMap;
 
 use crate::broadcast::TextInput;
+use crate::motion::Switch;
 use ochre_wire::usage::Provider;
 use ochre_wire::usage::limits::{LimitWindow, Limits};
 use ochre_wire::usage::{ModelRow, Savings, Summary, View, Window};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

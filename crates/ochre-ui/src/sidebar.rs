@@ -912,6 +912,9 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
             );
             let mut row =
                 crate::broadcast::hide(row).offset(0.0, shifts.get(&key).copied().unwrap_or(0.0));
+            if state.drag.is_some() {
+                row = crate::motion::following(row);
+            }
             if follow.contains(&key) {
                 row = row.offset_motion(rune::Anim::INSTANT).raise();
             }

@@ -122,7 +122,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         } else {
             t!("Allow agents to use the shared browser. Projects can override it.")
         }),
-        rune_kit::Switch::new(scoped.browser.agent_access)
+        crate::motion::Switch::new(scoped.browser.agent_access)
             .web()
             .label(t!("Agent browser access"))
             .hide_label()
@@ -158,7 +158,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         Some(&t!(
             "Show the floating preview when an agent opens a browser or device unless the agent says otherwise, and when you close the right panel."
         )),
-        rune_kit::Switch::new(b.auto_show_floating_preview)
+        crate::motion::Switch::new(b.auto_show_floating_preview)
             .web()
             .label(t!("Auto-show floating preview"))
             .hide_label()
@@ -306,7 +306,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         Some(&t!(
             "Show pressed keys and shortcuts in new recordings. Password fields are excluded."
         )),
-        rune_kit::Switch::new(b.recording_show_key_presses)
+        crate::motion::Switch::new(b.recording_show_key_presses)
             .web()
             .label(t!("Show key presses in recordings"))
             .hide_label()
@@ -323,7 +323,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         Some(&t!(
             "Highlight mouse presses and held buttons in new recordings."
         )),
-        rune_kit::Switch::new(b.recording_show_mouse_presses)
+        crate::motion::Switch::new(b.recording_show_mouse_presses)
             .web()
             .label(t!("Show mouse presses in recordings"))
             .hide_label()

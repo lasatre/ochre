@@ -92,6 +92,7 @@ mod md;
 mod md_marks;
 mod message_actions;
 mod model_picker;
+mod motion;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod network_ui;

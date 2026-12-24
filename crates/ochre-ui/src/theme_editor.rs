@@ -3,12 +3,13 @@
 //! the whole app previewing the draft while the editor is open.
 
 use crate::broadcast::{TextArea, TextInput};
+use crate::motion::Switch;
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::themes::{self, Colors, Mode, palette, vscode};
 use rune::{El, Phase, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ColorPicker, ControlSize, Dialog, Hsv, IconButton, IconButtonVariant,
-    Kit, SegmentedControl, Switch,
+    Kit, SegmentedControl,
 };
 use serde_json::json;
 

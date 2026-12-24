@@ -555,11 +555,12 @@ pub(crate) fn swipeable(
     let close = on_swipe.clone();
     // The frame stays while the row moves: a new parent would end the finger's gesture.
     // The zone is the whole row: only a first move to the left is a swipe, the rest scrolls.
-    let mut slider = col()
+    let mut slider = crate::motion::following(col())
         .key(format!("swipe-{id}"))
         .w_full()
         .on_edge_drag(SwipeEdge::Right, f32::MAX, on_swipe)
         .offset(-shift, 0.0);
+    let surface = crate::motion::still(surface);
     if swipe.is_some_and(|s| s.held) {
         slider = slider.offset_motion(rune::Anim::INSTANT);
     }
