@@ -1167,3 +1167,133 @@ fn a_removal_keeps_locked_and_foreign_and_dirty_worktrees() {
     remove_worktree(&ws, &path, true, false).expect("already gone");
     assert!(!is_listed(&ws, &path));
 }
+
+/// A repository with `main` pushed to a remote of each name.
+fn with_remotes(names: &[&str]) -> (tempfile::TempDir, Vec<tempfile::TempDir>, PathBuf) {
+    let (dir, ws) = repo();
+    write_file(&ws, "a.txt", "a\n");
+    commit_all(&ws);
+    let remotes = names
+        .iter()
+        .map(|name| {
+            let bare = tempfile::TempDir::new().expect("temp dir");
+            run_git(bare.path(), &["init", "-q", "--bare", "-b", "main"]);
+            let url = bare.path().to_string_lossy().into_owned();
+            run_git(&ws, &["remote", "add", name, &url]);
+            run_git(&ws, &["push", "-q", name, "main"]);
+            bare
+        })
+        .collect();
+    (dir, remotes, ws)
+}
+
+/// The local branch of a remote one is named as on that remote, whose own name can have a slash
+/// (T3 #42193), and a branch of that name which follows another remote does not stand in for it.
+#[test]
+fn picking_a_remote_branch_never_lands_on_another_branch() {
+    let (_dir, _remotes, ws) = with_remotes(&["origin", "team/fork"]);
+    let upstream = |b: &str| {
+        run_git(
+            &ws,
+            &["rev-parse", "--symbolic-full-name", &format!("{b}@{{u}}")],
+        )
+        .trim()
+        .to_owned()
+    };
+    run_git(&ws, &["push", "-q", "team/fork", "main:fix"]);
+    assert_eq!(switch_ref(&ws, "team/fork/fix").expect("switch"), "fix");
+    assert_eq!(upstream("fix"), "refs/remotes/team/fork/fix");
+
+    // Someone else's `main` is not this repository's own.
+    run_git(&ws, &["switch", "-q", "main"]);
+    run_git(&ws, &["config", "branch.main.remote", "origin"]);
+    run_git(&ws, &["config", "branch.main.merge", "refs/heads/main"]);
+    run_git(&ws, &["switch", "-q", "fix"]);
+    assert!(switch_ref(&ws, "team/fork/main").is_err());
+    assert_eq!(run_git(&ws, &["branch", "--show-current"]).trim(), "fix");
+    run_git(&ws, &["config", "branch.main.remote", "team/fork"]);
+    assert_eq!(switch_ref(&ws, "team/fork/main").expect("switch"), "main");
+}
+
+/// A local branch whose name reads like a remote's branch is the one picked (T3 #45817).
+#[test]
+fn a_local_branch_named_like_a_remote_one_is_preferred() {
+    let (_dir, _remotes, ws) = with_remotes(&["origin"]);
+    run_git(&ws, &["push", "-q", "origin", "main:fix"]);
+    run_git(&ws, &["branch", "-q", "--no-track", "origin/fix", "main"]);
+    assert_eq!(switch_ref(&ws, "origin/fix").expect("switch"), "origin/fix");
+    assert_eq!(
+        run_git(&ws, &["branch", "--show-current"]).trim(),
+        "origin/fix"
+    );
+}
+
+/// A checkout that fails leaves no branch behind to refuse the next try (T3 #28373).
+#[test]
+fn a_failed_worktree_leaves_no_branch() {
+    let (_dir, ws) = repo();
+    write_file(&ws, "a.txt", "a\n");
+    write_file(&ws, ".gitattributes", "a.txt filter=broken\n");
+    commit_all(&ws);
+    run_git(&ws, &["config", "filter.broken.smudge", "exit 1"]);
+    run_git(&ws, &["config", "filter.broken.required", "true"]);
+    let trees = tempfile::TempDir::new().expect("temp dir");
+    assert!(create_worktree(&ws, trees.path(), "main", Some("feature")).is_err());
+    assert_eq!(branches(&ws), ["main"]);
+}
+
+/// Several worktrees made at once, or a Git command of an agent, hold the shared config for a
+/// moment (T3 #25700).
+#[test]
+fn a_worktree_is_made_while_another_program_writes_the_config() {
+    let (_dir, _remotes, ws) = with_remotes(&["origin"]);
+    let lock = ws.join(".git/config.lock");
+    fs::write(&lock, "").expect("lock");
+    let held = std::thread::spawn({
+        let lock = lock.clone();
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            fs::remove_file(lock).expect("unlock");
+        }
+    });
+    let trees = tempfile::TempDir::new().expect("temp dir");
+    let made = create_worktree(&ws, trees.path(), "origin/main", Some("feature"));
+    held.join().expect("unlocked");
+    made.expect("worktree");
+    let config = |key: &str| run_git(&ws, &["config", key]).trim().to_owned();
+    assert_eq!(config("branch.feature.merge"), "refs/heads/main");
+    assert_eq!(config("branch.feature.t3-merge-base"), "main");
+}
+
+/// The branch of a removed worktree goes only when that loses no commit.
+#[test]
+fn removing_a_worktree_keeps_a_temporary_branch_with_commits_of_its_own() {
+    let (_dir, ws) = repo();
+    write_file(&ws, "a.txt", "a\n");
+    commit_all(&ws);
+    let trees = tempfile::TempDir::new().expect("temp dir");
+    let with_work = create_worktree(&ws, trees.path(), "main", None).expect("worktree");
+    write_file(&with_work.path, "b.txt", "b\n");
+    commit_all(&with_work.path);
+    let without = create_worktree(&ws, trees.path(), "main", None).expect("worktree");
+    for made in [&with_work, &without] {
+        remove_worktree(&ws, &made.path, true, false).expect("removed");
+    }
+    let left = branches(&ws);
+    assert!(left.contains(&with_work.branch), "{left:?}");
+    assert!(!left.contains(&without.branch), "{left:?}");
+}
+
+/// The branch of a repository added to a thread's folder has a base too.
+#[test]
+fn a_worktree_at_a_chosen_path_records_its_base() {
+    let (_dir, ws) = repo();
+    write_file(&ws, "a.txt", "a\n");
+    commit_all(&ws);
+    run_git(&ws, &["branch", "parent"]);
+    let trees = tempfile::TempDir::new().expect("temp dir");
+    ochre_git::add_worktree_at(&ws, &trees.path().join("ws"), "child", Some("parent"))
+        .expect("worktree");
+    let base = ochre_git::vcs::pr_base(&ws, "child", Some("main")).expect("base");
+    assert_eq!(base, "parent");
+}

@@ -20,8 +20,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{CheckpointError, WorktreeError};
-use crate::process::{GitOutput, RepoInfo, git, os_args};
+use crate::process::{GitOutput, RepoInfo, git, git_config_write, os_args};
 use crate::removal::remove_linked_worktree;
+use crate::vcs::split_remote_branch;
 pub use ochre_wire::git::BranchNamingMode;
 
 /// Where T3 spells temporary worktree branches `t3/…`, Ochre spells them `ochre/…`.
@@ -244,26 +245,7 @@ pub fn create_worktree_with_prefix(
         suffix += 1;
     }
 
-    let mut add = os_args(&["worktree", "add", "-b", &branch_name, "--"]);
-    add.push(OsString::from(path.as_os_str()));
-    add.push(OsString::from(qualified_branch(repo, base_ref)?));
-    let added = git(repo, &add, &[], None, true)?;
-    if added.code != 0 {
-        // Git moved nothing; abandon the generated branch, but keep a checkout hooks left behind.
-        if generated_temporary {
-            let _ = git(
-                repo,
-                &os_args(&["branch", "-D", "--", &branch_name]),
-                &[],
-                None,
-                true,
-            );
-        }
-        return Err(git_failure("git worktree add", &added));
-    }
-
-    // Without it a pull request falls back to the default branch.
-    let _ = record_branch_base(repo, &branch_name, base_ref);
+    add_with_branch(repo, &path, &branch_name, base_ref)?;
 
     let started = std::time::Instant::now();
     let submodules = init_submodules(&path);
@@ -366,6 +348,7 @@ pub fn remove_worktree(
 
     if delete_branch_if_temporary
         && let Some(branch) = branch.filter(|name| is_temporary_branch(name))
+        && !has_commits_of_its_own(repo, &branch)?
     {
         git(
             repo,
@@ -376,6 +359,27 @@ pub fn remove_worktree(
         )?;
     }
     Ok(())
+}
+
+/// Whether deleting `branch` would leave commits that no other branch, tag or remote has.
+fn has_commits_of_its_own(repo: &Path, branch: &str) -> Result<bool, CheckpointError> {
+    let own = git(
+        repo,
+        &os_args(&[
+            "rev-list",
+            "--max-count=1",
+            &format!("refs/heads/{branch}"),
+            "--not",
+            &format!("--exclude={branch}"),
+            "--branches",
+            "--remotes",
+            "--tags",
+        ]),
+        &[],
+        None,
+        true,
+    )?;
+    Ok(own.code != 0 || !own.text().is_empty())
 }
 
 /// Lists the repository's worktrees, parsed from `git worktree list --porcelain -z` (older Git
@@ -459,10 +463,35 @@ fn qualified_branch(repo: &Path, base_ref: &str) -> Result<String, CheckpointErr
     Ok(if is_branch { full } else { base_ref.to_owned() })
 }
 
-/// Writes down which branch `branch` was cut from, under T3's keys: its name on the host, and for
-/// a remote branch the ref too. A commit or a tag is no branch to merge into.
+/// `git worktree add` at `path` with a new branch `branch` started at `base_ref`. A failure takes
+/// the branch away again, which would refuse the next try (T3 #28373); Git keeps it when a failed
+/// hook left the checkout.
+fn add_with_branch(
+    repo: &Path,
+    path: &Path,
+    branch: &str,
+    base_ref: &str,
+) -> Result<(), WorktreeError> {
+    // Tracking is written afterwards: Git makes no worktree at all while the config is locked.
+    let mut add = os_args(&["worktree", "add", "--no-track", "-b", branch, "--"]);
+    add.push(OsString::from(path.as_os_str()));
+    add.push(OsString::from(qualified_branch(repo, base_ref)?));
+    let existed = ref_exists(repo, &format!("refs/heads/{branch}"))?;
+    let added = git(repo, &add, &[], None, true)?;
+    if added.code != 0 {
+        if !existed {
+            let _ = delete_local_branch(repo, branch);
+        }
+        return Err(git_failure("git worktree add", &added));
+    }
+    let _ = record_branch_base(repo, branch, base_ref);
+    Ok(())
+}
+
+/// Writes down which branch `branch` was cut from, without which a pull request falls back to the
+/// default branch: under T3's keys its name on the host, and for a remote branch the ref too, as
+/// the upstream as well. A commit or a tag is no branch to merge into.
 fn record_branch_base(repo: &Path, branch: &str, base_ref: &str) -> Result<(), CheckpointError> {
-    let text = |out: GitOutput| String::from_utf8_lossy(&out.stdout).trim().to_owned();
     let full = git(
         repo,
         &os_args(&[
@@ -470,7 +499,7 @@ fn record_branch_base(repo: &Path, branch: &str, base_ref: &str) -> Result<(), C
             "--symbolic-full-name",
             "--verify",
             "--quiet",
-            &qualified_branch(repo, base_ref)?,
+            &qualified_branch(repo, base_probe(base_ref))?,
         ]),
         &[],
         None,
@@ -479,22 +508,18 @@ fn record_branch_base(repo: &Path, branch: &str, base_ref: &str) -> Result<(), C
     if full.code != 0 {
         return Ok(());
     }
-    let full = text(full);
+    let full = full.text();
     let set = |key: &str, value: &str| {
         let key = format!("branch.{branch}.{key}");
-        git(repo, &os_args(&["config", &key, value]), &[], None, true)
+        git_config_write(repo, &["config", &key, value])
     };
     if let Some(name) = full.strip_prefix("refs/heads/") {
         set("t3-merge-base", name)?;
     } else if let Some(rest) = full.strip_prefix("refs/remotes/") {
-        let remotes = text(git(repo, &os_args(&["remote"]), &[], None, true)?);
-        // A remote's name may hold a slash, so the longest that fits is the one.
-        let name = remotes
-            .lines()
-            .filter_map(|r| rest.strip_prefix(r)?.strip_prefix('/'))
-            .min_by_key(|name| name.len());
-        if let Some(name) = name {
-            set("t3-merge-base", name)?;
+        let track = format!("--set-upstream-to={full}");
+        git_config_write(repo, &["branch", &track, "--", branch])?;
+        if let Ok(Some((_, name))) = split_remote_branch(repo, rest) {
+            set("t3-merge-base", &name)?;
             set("t3-merge-base-ref", &full)?;
         }
     }
@@ -989,47 +1014,64 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
-/// Checks out `name` in `cwd`. A remote-tracking ref (`origin/x`) checks out its local branch,
-/// creating it to track the remote when missing, as T3's `deriveLocalBranchNameFromRemoteRef`
-/// does. Returns the branch now checked out.
+/// Checks out `name` in `cwd`. A remote-tracking ref (`origin/x`) checks out its local branch `x`,
+/// made to follow it when missing, as T3's `switchRef` does. An `x` that follows something else is
+/// other work and is refused, except for `origin`, whose branches [list_refs] shows as one with the
+/// local ones. Returns the branch now checked out.
 pub fn switch_ref(cwd: &Path, name: &str) -> Result<String, WorktreeError> {
     refuse_option_like_branch(name)?;
-    let remote_ref = list_refs(cwd)?
-        .into_iter()
-        .find(|r| r.remote && r.name == name);
-    let (args, local) = match remote_ref {
-        Some(r) => {
-            let local = r
-                .name
-                .split_once('/')
-                .map_or(r.name.as_str(), |(_, b)| b)
-                .to_owned();
-            if ref_exists(cwd, &format!("refs/heads/{local}"))? {
-                (
-                    vec!["switch".to_owned(), "--".to_owned(), local.clone()],
-                    local,
-                )
-            } else {
-                (
-                    vec![
-                        "switch".to_owned(),
-                        "-c".to_owned(),
-                        local.clone(),
-                        "--track".to_owned(),
-                        r.name.clone(),
-                    ],
-                    local,
-                )
-            }
+    let remote_ref = format!("refs/remotes/{name}");
+    let is_remote =
+        !ref_exists(cwd, &format!("refs/heads/{name}"))? && ref_exists(cwd, &remote_ref)?;
+    let mut local = name.to_owned();
+    let mut create = false;
+    if is_remote {
+        let (remote, branch) = split_remote_branch(cwd, name)
+            .ok()
+            .flatten()
+            .or_else(|| {
+                let (remote, branch) = name.split_once('/')?;
+                Some((remote.to_owned(), branch.to_owned()))
+            })
+            .unwrap_or_default();
+        create = !ref_exists(cwd, &format!("refs/heads/{branch}"))?;
+        if !create && remote != "origin" && upstream_ref(cwd, &branch)? != remote_ref {
+            return Err(WorktreeError::BranchExists {
+                branch,
+                repo: cwd.to_path_buf(),
+            });
         }
-        None => (vec!["switch".to_owned(), name.to_owned()], name.to_owned()),
+        local = branch;
+    }
+    let args = if create {
+        vec!["switch", "-c", &local, "--track", &remote_ref]
+    } else {
+        vec!["switch", &local]
     };
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = git(cwd, &os_args(&args), &[], None, true)?;
     if out.code != 0 {
         return Err(git_failure("git switch", &out));
     }
     Ok(local)
+}
+
+/// The full ref a local branch follows, empty when it follows none.
+fn upstream_ref(repo: &Path, branch: &str) -> Result<String, CheckpointError> {
+    let full = format!("refs/heads/{branch}");
+    let out = git(
+        repo,
+        &os_args(&["for-each-ref", "--format=%(refname)%09%(upstream)", &full]),
+        &[],
+        None,
+        false,
+    )?;
+    // Branches below that name are listed too.
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .find(|(name, _)| *name == full)
+        .map(|(_, upstream)| upstream.to_owned())
+        .unwrap_or_default())
 }
 
 /// Creates branch `name` at HEAD in `cwd` and checks it out (T3's "Create new ref").
@@ -1270,23 +1312,20 @@ pub fn add_worktree_at(
     start: Option<&str>,
 ) -> Result<(), WorktreeError> {
     refuse_option_like_branch(branch)?;
-    let mut add = os_args(&["worktree", "add"]);
     match start {
         Some(start) => {
             refuse_option_like_base(start)?;
-            add.extend(os_args(&["-b", branch, "--"]));
-            add.push(OsString::from(path.as_os_str()));
-            add.push(OsString::from(qualified_branch(repo, start)?));
+            add_with_branch(repo, path, branch, start)?;
         }
         None => {
-            add.push(OsString::from("--"));
+            let mut add = os_args(&["worktree", "add", "--"]);
             add.push(OsString::from(path.as_os_str()));
             add.push(OsString::from(branch));
+            let added = git(repo, &add, &[], None, true)?;
+            if added.code != 0 {
+                return Err(git_failure("git worktree add", &added));
+            }
         }
-    }
-    let added = git(repo, &add, &[], None, true)?;
-    if added.code != 0 {
-        return Err(git_failure("git worktree add", &added));
     }
     let _ = init_submodules(path);
     Ok(())
