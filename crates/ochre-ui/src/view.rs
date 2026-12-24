@@ -2633,6 +2633,24 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
         );
     }
     let key = format!("group-{}", items[0].id);
+    if !live
+        && items
+            .iter()
+            .all(|i| matches!(i.kind, ItemKind::Reasoning { .. }))
+    {
+        let shown = crate::thoughts::run(items);
+        if shown.iter().all(|i| crate::thoughts::source(i).is_none()) {
+            return crate::thoughts::untold(key, crate::work_log::summary(items), kit);
+        }
+        return col()
+            .key(key)
+            .w_full()
+            .gap(1.0)
+            .children(shown.into_iter().map(|item| {
+                let open = expanded.contains(&item.id.to_string());
+                crate::thoughts::render(item, open, state, kit)
+            }));
+    }
     let is_open = expanded.contains(&key);
     let (toggle, turn) = (key.clone(), items[0].turn_id.clone());
     let label = if live {
@@ -2791,13 +2809,15 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
     let Some(kind) = crate::work_log::kind(item) else {
         return el();
     };
+    if !live && kind == crate::work_log::Kind::Reasoning {
+        return crate::thoughts::render(item, expanded, state, kit);
+    }
     let label = if live {
         crate::work_log::live_label(item)
     } else {
         crate::work_log::label(item)
     };
     let detail = match &item.kind {
-        ItemKind::Reasoning { text: source } => source.clone(),
         ItemKind::ToolCall {
             input,
             output,
@@ -2835,6 +2855,7 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
         }
         _ => String::new(),
     };
+    let thinking = kind == crate::work_log::Kind::Reasoning;
     let running = matches!(&item.kind, ItemKind::ToolCall { output: None, .. });
     let body_key = key.clone();
     let lead = crate::work_log::page_url(item)
@@ -2889,7 +2910,14 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
                         })
                 })),
         )
-        .children(expanded.then(|| {
+        .children((expanded && thinking).then(|| {
+            let source = crate::thoughts::source(item).unwrap_or_default();
+            row()
+                .w_full()
+                .pl(32.0)
+                .child(crate::thoughts::body(&body_key, source, state, kit))
+        }))
+        .children((expanded && !thinking).then(|| {
             col()
                 .w_full()
                 .pl(32.0)

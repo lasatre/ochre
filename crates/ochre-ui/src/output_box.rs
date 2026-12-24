@@ -140,4 +140,44 @@ mod tests {
         let h = ui.presented("a-output").expect("the box").0[3];
         assert!((40.0..100.0).contains(&h), "{h}");
     }
+
+    #[test]
+    fn a_thought_shows_its_beginning_and_opens_in_place() {
+        let thought = "**Reading the plan**\n\n".to_owned() + &"I look at every part. ".repeat(60);
+        let think = |id: &str, at, text: &str| {
+            let text = text.to_owned();
+            item(id, at, ItemKind::Reasoning { text })
+        };
+        for size in [(1280.0, 900.0), (400.0, 900.0)] {
+            let items = vec![
+                think("a", 1, &thought),
+                say("between", 5),
+                think("b", 6, "  "),
+                say("next", 9),
+            ];
+            let closed = window(size, items.clone(), &[]);
+            let shown = |ui: &Runtime<AppState>, key: &str| {
+                let row = ui.presented(key);
+                row.unwrap_or_else(|| panic!("{size:?}: {key}")).0
+            };
+            assert_eq!(shown(&closed, "a-toggle")[3], 24.0);
+            let line = closed
+                .elements()
+                .into_iter()
+                .find(|e| e.path.contains("a-toggle") && e.text.is_some())
+                .and_then(|e| e.text)
+                .expect("the line");
+            assert!(line.starts_with("Reading the plan I look at"), "{line}");
+            assert!(closed.presented("b-toggle").is_none(), "nothing to open");
+
+            let open = window(size, items, &["a"]);
+            assert!(open.presented("a-output").is_none(), "no box");
+            let (before, after) = (shown(&closed, "between"), shown(&open, "between"));
+            let top = shown(&open, "a-toggle")[1];
+            assert!(
+                after[1] - top > 60.0,
+                "all of it shows: {before:?} {after:?}"
+            );
+        }
+    }
 }

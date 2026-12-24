@@ -184,6 +184,7 @@ mod theme;
 mod theme_collections;
 mod theme_editor;
 mod theme_search;
+mod thoughts;
 mod thread_find;
 mod thread_loading;
 mod thread_menu;
