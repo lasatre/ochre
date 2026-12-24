@@ -34,6 +34,7 @@ pub mod html_render;
 pub mod issues;
 pub mod keybindings;
 pub mod mcp_app;
+pub mod media;
 mod message;
 mod methods;
 pub mod models;

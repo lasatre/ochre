@@ -1027,7 +1027,10 @@ impl Translator {
         let (id, at) = (slot.id.clone(), slot.at);
         let done = kind == "tool_execution_end";
         let (view_name, input) = Self::tool_view(name, &args);
-        let output = done.then(|| Self::content_text(&v["result"]["content"]));
+        let output = done.then(|| {
+            let content = &v["result"]["content"];
+            Self::content_text(content) + &crate::tool_images::hung_on(content)
+        });
         vec![self.item(
             ItemKind::ToolCall {
                 call_id: call,

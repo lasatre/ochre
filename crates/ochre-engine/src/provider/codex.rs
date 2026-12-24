@@ -2344,7 +2344,9 @@ impl Translator {
                     // T3's own name for a Codex MCP tool; MCP apps are matched by it.
                     name: format!("{server}.{tool}"),
                     input: item["arguments"].clone(),
-                    output: finished.then(|| mcp_output(item)),
+                    output: finished.then(|| {
+                        mcp_output(item) + &crate::tool_images::hung_on(&item["result"]["content"])
+                    }),
                     is_error: failed,
                 };
                 let made = self.make(kind, id, at);
@@ -2371,7 +2373,10 @@ impl Translator {
                         call_id: native.to_owned(),
                         name: item["tool"].as_str().unwrap_or("tool").to_owned(),
                         input: item["arguments"].clone(),
-                        output: finished.then(|| text_of(&item["contentItems"])),
+                        output: finished.then(|| {
+                            text_of(&item["contentItems"])
+                                + &crate::tool_images::hung_on(&item["contentItems"])
+                        }),
                         is_error: failed,
                     },
                     id,
@@ -4362,6 +4367,17 @@ mod tests {
         );
         assert!(
             matches!(&kinds(&dynamic)[0], ItemKind::ToolCall { name, output: Some(o), .. } if name == "lookup" && o == "found")
+        );
+        let shot = item(
+            &mut tr,
+            "item/completed",
+            json!({ "type": "mcpToolCall", "id": "s", "server": "web", "tool": "shot", "arguments": {},
+            "status": "completed", "result": { "content": [
+                { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" }] } }),
+        );
+        assert!(
+            matches!(&kinds(&shot)[0], ItemKind::ToolCall { output: Some(o), .. } if o.contains("iVBORw0KGgo=")),
+            "a picture goes on to the engine, which stores it"
         );
         // Streamed text keeps its item id through the final row, and the final text wins.
         let delta = tr.on_line(

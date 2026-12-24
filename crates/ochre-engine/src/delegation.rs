@@ -805,6 +805,7 @@ impl Ochre {
                 let Some((child, turn)) = child.and_then(|c| open(&c).map(|t| (c, t))) else {
                     return;
                 };
+                let kind = crate::tool_images::kept(kind, &self.attachments_dir()).await;
                 Command::RecordItem {
                     item: ochre_core::Item {
                         id,
