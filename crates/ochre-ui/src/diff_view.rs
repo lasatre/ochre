@@ -1054,7 +1054,7 @@ fn panel_header(
 fn test_count(files: &[FileDiff]) -> usize {
     files
         .iter()
-        .filter(|file| crate::diff_sources::is_test_path(&file.path))
+        .filter(|file| crate::changed_file_kind::is_test(&file.path))
         .count()
 }
 

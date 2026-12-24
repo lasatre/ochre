@@ -966,7 +966,10 @@ mod handlers {
         p: ochre_wire::workspace::WriteParams,
     ) -> Result<Empty, WireError> {
         let root = root_of(&ctx.ochre, &p.root)?;
-        blocking(move || ochre_engine::workspace::write_file(&root, &p.path, &p.contents)).await?;
+        blocking(move || {
+            ochre_engine::workspace::write_file(&root, &p.path, &p.contents, p.replaces.as_deref())
+        })
+        .await?;
         Ok(Empty {})
     }
 
@@ -3603,6 +3606,9 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| match e {
             ochre_engine::workspace::ReadError::Missing(path) => {
                 WireError::new(ochre_wire::workspace::MISSING, path)
+            }
+            ochre_engine::workspace::ReadError::Changed(path) => {
+                WireError::new(ochre_wire::workspace::CHANGED, path)
             }
             other => WireError::new("invalid", other.to_string()),
         })

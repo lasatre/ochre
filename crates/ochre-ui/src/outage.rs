@@ -157,6 +157,7 @@ impl AppState {
         }
         if self.client.connection().is_connected() {
             self.outage.since = None;
+            self.retry_file_drafts();
         } else if self.outage.since.is_none() {
             self.outage.since = Some(Instant::now());
             self.outage.current_at = match self.outage.current_at.take() {
@@ -670,6 +671,42 @@ mod tests {
         let platform = page.state.platform.clone();
         let memory = crate::composer_memory::ComposerMemory::open(platform);
         assert_eq!(memory.draft("t1"), "unfinished business");
+    }
+
+    #[test]
+    fn a_file_typed_in_during_a_break_saves_afterwards() {
+        let mut page = Page::new();
+        page.state.projects = serde_json::from_value(serde_json::json!([
+            { "id": "p1", "name": "One", "root": "/one", "created_at": 1 }
+        ]))
+        .unwrap();
+        page.state.open_file("a.txt", None);
+        let read = page.take("workspace_read");
+        page.say(ServerMessage::ok(
+            read[0].0,
+            serde_json::json!({
+                "relative_path": "a.txt", "contents": "read", "byte_length": 4, "truncated": false
+            }),
+        ));
+        page.poll();
+        page.drop_link();
+        let view = page.state.files.views.get_mut("a.txt").unwrap();
+        view.show("mine".into());
+        page.state.file_edited("a.txt");
+        for _ in 0..15 {
+            page.poll();
+        }
+        // What the transport answers while there is no connection.
+        let write = page.take("workspace_write");
+        page.say(ServerMessage::err(
+            write[0].0,
+            WireError::new(ochre_wire::DISCONNECTED, "gone"),
+        ));
+        page.poll();
+        assert!(page.take("workspace_write").is_empty());
+        page.hello("owner-1");
+        page.poll();
+        assert_eq!(page.take("workspace_write").len(), 1);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Azure DevOps through `az repos pr` and `az devops invoke` (T3's `source-control-azure-devops`).
-//! Reduced capabilities as T3's: a diff, merge and squash, close and reopen, draft, auto-complete
+//! Reduced capabilities as T3's: a diff, merge, squash and rebase, close and reopen, draft, auto-complete
 //! and reviewer requests; no comments, review, labels or reactions through `az`, and no
 //! permissions answer (everything is offered, and Azure refuses what the account may not do).
 //! Scope (organization and project) comes from the checkout (`--detect true`).
@@ -268,41 +268,37 @@ impl Host for AzureHost {
     }
 
     fn checks(&self, _host: &str, _repo: &str, cr: &Cr) -> Result<(Vec<WatchCheck>, bool), String> {
-        let mut checks: Vec<WatchCheck> = vec![];
-        let mut skip = 0;
-        while skip < MAX_POLICIES {
-            let (top, s) = (POLICY_PAGE.to_string(), skip.to_string());
-            let page = self.json(&[
-                "repos",
-                "pr",
-                "policy",
-                "list",
-                "--detect",
-                "true",
-                "--id",
-                &cr.number.to_string(),
-                "--top",
-                &top,
-                "--skip",
-                &s,
-            ])?;
-            let rows = page.as_array().cloned().unwrap_or_default();
-            checks.extend(
-                rows.iter()
-                    .filter_map(|p| json::policy_check(p, cr.is_draft)),
-            );
-            if rows.len() < POLICY_PAGE {
-                checks.sort_by_key(|c| {
-                    !matches!(
-                        c.status,
-                        crate::github::CheckStatus::Failure | crate::github::CheckStatus::Cancelled
-                    )
-                });
-                return Ok((checks, false));
-            }
-            skip += POLICY_PAGE;
-        }
-        Ok((checks, true))
+        let policies = self.policies(cr.number, cr.is_draft)?;
+        Ok((policies.checks, policies.incomplete))
+    }
+
+    fn checks_and_merge_methods(
+        &self,
+        _host: &str,
+        _repo: &str,
+        cr: &Cr,
+    ) -> (Result<(Vec<WatchCheck>, bool), String>, MergeMethods) {
+        // Unread policies hide nothing: Azure still refuses a merge type its policy forbids.
+        let policies = self.policies(cr.number, cr.is_draft);
+        let forbids = |strategy: &str| {
+            policies
+                .as_ref()
+                .is_ok_and(|p| p.forbidden.contains(&strategy))
+        };
+        let methods = MergeMethods {
+            merge: !forbids("noFastForward"),
+            squash: !forbids("squash"),
+            // Rebase stands for both of Azure's, with and without a merge commit.
+            rebase: !(forbids("rebase") && forbids("rebaseMerge")),
+            auto_merge: true,
+            delete_branch_on_merge: false,
+        };
+        (
+            policies
+                .map(|p| (p.checks, p.incomplete))
+                .map_err(Into::into),
+            methods,
+        )
     }
 
     fn commits(&self, _host: &str, _repo: &str, _number: u64) -> Result<Vec<CommitRow>, String> {
@@ -345,17 +341,6 @@ impl Host for AzureHost {
             let _ = git(&self.cwd, &["update-ref", "-d", r]);
         }
         patch
-    }
-
-    fn merge_methods(&self, _host: &str, _repo: &str) -> MergeMethods {
-        // Azure has no rebase strategy.
-        MergeMethods {
-            merge: true,
-            squash: true,
-            rebase: false,
-            auto_merge: true,
-            delete_branch_on_merge: false,
-        }
     }
 
     fn edit_pull_request(
@@ -422,8 +407,8 @@ impl Host for AzureHost {
         if req.stack.is_some() {
             return Err(self.unsupported("stacked merge"));
         }
-        if !matches!(req.method.as_str(), "merge" | "squash" | "") {
-            return Err("Azure DevOps has no rebase merge.".into());
+        if !matches!(req.method.as_str(), "merge" | "squash" | "rebase" | "") {
+            return Err("Azure DevOps cannot fast-forward a pull request.".into());
         }
         if !req.expected_head_sha.is_empty() {
             let head = Host::get(self, host, repo, number)?
@@ -435,6 +420,14 @@ impl Host for AzureHost {
                     req.expected_head_sha
                 ));
             }
+        }
+        if req.method == "rebase" {
+            self.rebase(number, req.auto)?;
+            if req.auto {
+                // Without `--squash` it leaves the strategy just set alone.
+                self.update(number, &["--auto-complete", "true"], &[])?;
+            }
+            return Ok(());
         }
         let squash = if req.method == "squash" {
             "true"
@@ -513,7 +506,127 @@ impl Host for AzureHost {
     }
 }
 
+/// What the target branch's policies say about a pull request.
+#[derive(Default)]
+struct Policies {
+    checks: Vec<WatchCheck>,
+    /// There were more than this reads.
+    incomplete: bool,
+    forbidden: Vec<&'static str>,
+}
+
 impl AzureHost {
+    fn policies(&self, number: u64, is_draft: bool) -> Result<Policies, ForgeError> {
+        let mut found = Policies::default();
+        let mut skip = 0;
+        while skip < MAX_POLICIES {
+            let page = self.json(&[
+                "repos",
+                "pr",
+                "policy",
+                "list",
+                "--detect",
+                "true",
+                "--id",
+                &number.to_string(),
+                "--top",
+                &POLICY_PAGE.to_string(),
+                "--skip",
+                &skip.to_string(),
+            ])?;
+            let rows = page.as_array().cloned().unwrap_or_default();
+            found
+                .checks
+                .extend(rows.iter().filter_map(|p| json::policy_check(p, is_draft)));
+            found
+                .forbidden
+                .extend(rows.iter().flat_map(json::forbidden_strategies));
+            if rows.len() < POLICY_PAGE {
+                found.checks.sort_by_key(|c| {
+                    !matches!(
+                        c.status,
+                        crate::github::CheckStatus::Failure | crate::github::CheckStatus::Cancelled
+                    )
+                });
+                return Ok(found);
+            }
+            skip += POLICY_PAGE;
+        }
+        found.incomplete = true;
+        Ok(found)
+    }
+
+    /// `az repos pr update` can only say squash or not, and drops a strategy already set when it
+    /// completes, so a rebase goes to the REST API (T3's `rebasePullRequest`). `auto` only sets
+    /// the strategy.
+    fn rebase(&self, number: u64, auto: bool) -> Result<(), ForgeError> {
+        let pr = self.pr(number)?;
+        let name = |v: &Value| {
+            v.as_str()
+                .filter(|n| !n.trim().is_empty())
+                .map(str::to_owned)
+        };
+        let (Some(project), Some(repository)) = (
+            name(&pr["repository"]["project"]["name"]),
+            name(&pr["repository"]["name"]),
+        ) else {
+            return Err(ForgeError::failed(
+                "Azure DevOps returned an incomplete pull request.",
+            ));
+        };
+        // Unread policies leave the plain rebase, which Azure refuses where it is forbidden.
+        let forbidden = self
+            .policies(number, false)
+            .map(|p| p.forbidden)
+            .unwrap_or_default();
+        let strategy = if forbidden.contains(&"rebase") && !forbidden.contains(&"rebaseMerge") {
+            "rebaseMerge"
+        } else {
+            "rebase"
+        };
+        // Azure replaces the options as a whole, so the ones already set go along.
+        let mut options = pr["completionOptions"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        options.retain(|_, v| !v.is_null());
+        options.insert("mergeStrategy".into(), strategy.into());
+        let mut body = serde_json::json!({ "completionOptions": options });
+        if !auto {
+            body["status"] = "completed".into();
+            if let Some(head) = name(&pr["lastMergeSourceCommit"]["commitId"]) {
+                body["lastMergeSourceCommit"] = serde_json::json!({ "commitId": head });
+            }
+        }
+        let file =
+            std::env::temp_dir().join(format!("ochre-az-merge-{}.json", uuid::Uuid::now_v7()));
+        std::fs::write(&file, body.to_string())
+            .map_err(|_| ForgeError::failed("Could not write the Azure DevOps request body."))?;
+        // For `pullRequests`, invoke always picks the project's route, which is read-only. It puts
+        // route values in the URL as they are, so the repository's route reaches the rest.
+        let sent = self.json(&[
+            "devops",
+            "invoke",
+            "--detect",
+            "true",
+            "--area",
+            "git",
+            "--resource",
+            "repositories",
+            "--api-version",
+            "7.1",
+            "--route-parameters",
+            &format!("project={project}"),
+            &format!("repositoryId={repository}/pullRequests/{number}"),
+            "--http-method",
+            "PATCH",
+            "--in-file",
+            &file.display().to_string(),
+        ]);
+        let _ = std::fs::remove_file(&file);
+        sent.map(|_| ())
+    }
+
     fn reviewers(&self, op: &str, number: u64, names: &[String]) -> Result<(), String> {
         if names
             .iter()

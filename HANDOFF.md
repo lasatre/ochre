@@ -498,12 +498,22 @@ tooltips "Refresh files" / "Refreshing…". Engine: the file index for a thread'
 dropped when its turn finishes (T3's passive refresh). The fake Claude takes
 `write:<file>=<text>`; the approval buttons have the key `request-allow`.
 
-Dirty buffers: unsaved text stays and is not touched by a reread (autosave usually lands within
-0.5 s, as in T3). A clean buffer takes the new text; the caret stays at its byte offset, clamped
-to the new length; scroll is rune's own. Missing files show "'path' does not exist."; other
-failures the engine's text, or "Workspace query failed." for a task failure.
+Dirty buffers (`file_drafts.rs`, T3 #62524): unsaved text is an `AppState.file_drafts` entry by
+workspace and path, not part of the open tab, so closing the tab or switching threads still saves
+it. `workspace_write` carries `replaces`, the revisions of the texts the save may replace; the
+engine (`workspace::write_file`) holds a per-file lock over the check and the rename and answers
+`changed-on-disk` when the file holds anything else or is gone. The editor then keeps the typed text,
+stops autosaving and asks: Save (writes once without `replaces`, also a deleted file) or "Load the
+file and drop my changes". A file out of sight says it in a toast and asks when opened again. One
+save per file is in flight; each lands as the next one's base; one without an answer adds its own
+text to `replaces` and is sent again when the link returns. A clean buffer takes the new text; the
+caret stays at its byte offset, clamped to the new length; scroll is rune's own. Missing files show
+"'path' does not exist."; other failures the engine's text, or "Workspace query failed." for a task
+failure.
 
 **Not ported / caveats**
+- Text typed less than 0.5 s before the app quits, and a draft that waits for the person's choice, are lost when the app quits (as in T3's desktop app; T3's browser asks before a reload, Ochre's web client does not).
+- The lock covers Ochre's own saves. Another program, or a checkpoint restore, can still write in the moment between the check and the rename.
 - The Files tab's refresh also rereads every open file (T3 rereads only the selected one).
 - The file explorer beside an open file has no refresh button of its own.
 - A tool call that changes files outside the thread folder still counts as a mutation; a
@@ -2073,7 +2083,7 @@ GitLab checkout and review-guide checkout, which asked for GitHub's ref.
   else `gt api --include --host`; statuses as checks with branch-protection required marks (T3's glob), auto-merge from the timeline, merge styles incl. fast-forward-only,
   update by merge/rebase, inline review comments, reactions, labels (org labels too); no reply/resolve/draft. Issues: list, detail with timeline events and linked PRs, comments with reactions, create/update/state, candidates.
 - Azure DevOps (`forge/azure/`, `issues/azure.rs`, `ochre-fake-az`): `az repos pr` + `az devops invoke` with `--detect`, text through `--option=@tempfile`, the Windows launcher's interpreter run directly,
-  policies as checks, merge/squash/auto-complete/draft/abandon/reviewers; the diff is built by git from the two branches (T3 assembles it from blobs). Work items by WIQL with a keyset cursor, states by category, Bug Repro Steps, type fallback on create.
+  policies as checks and as the merge types on offer, merge/squash/rebase (`az` cannot rebase, so that goes through the REST API)/auto-complete/draft/abandon/reviewers; the diff is built by git from the two branches (T3 assembles it from blobs). Work items by WIQL with a keyset cursor, states by category, Bug Repro Steps, type fallback on create.
 - Bitbucket Cloud (`forge/bitbucket/`): access token (Bearer) or email+API token (Basic), 4 in flight, 30 s, 3 redirects, `OCHRE_BITBUCKET_API_BASE_URL`.
 - GitCafe, Cursor Origin, TanStack Source (`forge/niche/`, `ochre-fake-origin` for `origin auth token`).
 - Settings > Source control > "Source control hosts": Bitbucket access token, Atlassian email, API token, GitCafe token (and TanStack's with the flag), T3's strings; tokens in the secret store (`forge_ops::SourceSecret`). The project host picker lists every host.
@@ -2657,3 +2667,12 @@ the "height:100% on html/body loops" clause of `html_preview`'s rules (Ochre's f
 nothing loops; `html_render`'s own guide keeps T3's text). Seen on the way and not part of this batch: T3's
 `LOCAL_IMAGE_PATTERN` also inlines `file://` image paths in HTML replies; Ochre leaves them as they are.
 
+## Files, git and pull requests from T3's 335 commits (branch `t3delta3/v3`, 2026-12-23)
+The save that no longer overwrites an agent's change is under 5.8.
+- **Pull request files** come in T3's review order (source, tests, generated; folders whole), by path only: `ochre-ui/src/changed_file_kind.rs` holds T3's `changedFileKind.ts` and `diffFileOrder.ts`. Only the pull request's Files tab is ordered, as in T3; a thread's own diff keeps git's order. Names compare in an order close to `localeCompare`, without the accents' own rules.
+- **Pasted addresses** (`ochre-wire/src/forge_links.rs`): a page of a repository clones the repository, also through `project_clone` and the CLI, because the engine reads the address too (T3 does it in the client). The rules cover every host T3 has rules for. A bare `owner/name` is still not a clone address here. A GitLab link's `+` or `+s` is dropped when any link opens, not only one in a pull request's text.
+- **Codex's "review running" comment** wakes no watching thread. Findings, and the comment once it is edited to the result, do.
+- **`pull_request_list` with a query** on a host without search: T3 returns every row and says so. Ochre matches the rows itself, so it never returned unrelated ones; what it says now is that a page is not the whole list.
+- **An ACP registry agent** without npm or uv stays listed, and adding it names the runner. Where an agent comes both ways, the one that runs here is taken first (T3 takes npm and fails).
+- **Azure DevOps** offers what the branch policy allows. T3's Rebase stands for both of Azure's (with and without a merge commit).
+- **Harness:** six trees change with the file order and need recording: `pr-page@files`, `@review`, `pr-line-voice@done`, `pr-line-voice-clean@done`, and `pulls@pull-code` at both narrow sizes.

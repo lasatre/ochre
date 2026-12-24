@@ -15,7 +15,7 @@ use crate::vcs::{
 
 /// Git commits the full index, including submodule updates `ignore=all` hides and paths outside
 /// `cwd`.
-const DIFF: [&str; 6] = [
+pub(crate) const DIFF: [&str; 6] = [
     "-c",
     "diff.relative=false",
     "diff",

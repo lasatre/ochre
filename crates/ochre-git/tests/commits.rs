@@ -431,3 +431,44 @@ fn a_message_body_keeps_the_indentation_of_its_first_line() {
         "    code\n\nend"
     );
 }
+
+/// T3 #63206: a generated pull request text sees the submodule update too, and the whole
+/// repository from a subfolder, whatever the user's diff settings are.
+#[test]
+fn a_pull_requests_context_has_submodules_and_the_whole_repository() {
+    let sub = seeded(&["s"]);
+    let dir = seeded(&["a", "folder/b"]);
+    let p = dir.path();
+    let url = sub.path().to_string_lossy().replace('\\', "/");
+    let allow = ["-c", "protocol.file.allow=always"];
+    out(
+        p,
+        &[&allow[..], &["submodule", "add", "-q", &url, "mod"]].concat(),
+    );
+    out(
+        p,
+        &["config", "-f", ".gitmodules", "submodule.mod.ignore", "all"],
+    );
+    out(p, &["config", "diff.relative", "true"]);
+    out(p, &["config", "diff.submodule", "log"]);
+    out(p, &["add", "-A"]);
+    out(p, &["commit", "-q", "-m", "sub"]);
+    out(p, &["branch", "base"]);
+    let m = p.join("mod");
+    let who = ["-c", "user.email=o@example.com", "-c", "user.name=O"];
+    out(
+        &m,
+        &[&who[..], &["commit", "-q", "--allow-empty", "-m", "x"]].concat(),
+    );
+    let head = out(&m, &["rev-parse", "HEAD"]).trim().to_owned();
+    write(p, "a", "two\n");
+    out(p, &["add", "-f", "a", "mod"]);
+    out(p, &["commit", "-q", "-m", "update"]);
+    let (_, stat, patch) = ochre_git::vcs::pr_context(&p.join("folder"), "base").expect("context");
+    assert!(stat.contains("mod") && stat.contains("a "), "{stat}");
+    assert!(
+        patch.contains(&format!("+Subproject commit {head}")),
+        "{patch}"
+    );
+    assert!(patch.contains("+two"), "{patch}");
+}

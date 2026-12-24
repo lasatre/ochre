@@ -78,21 +78,35 @@ fn on_path(name: &str) -> Option<PathBuf> {
     which::which(name).ok()
 }
 
-/// The distribution to use: the wanted one when it is there, else binary, npm, then uv, each
-/// only when this machine can run it.
+/// The distribution to use: the wanted one when it is there, else binary, npm, then uv. One this
+/// machine can run comes first; without any, the first there is, so that the agent stays listed
+/// and adding it says which runner is missing.
 pub fn choose(agent: &RegistryAgent, wanted: DistKind) -> Option<DistKind> {
-    let usable = |k: DistKind| match k {
+    choose_with(agent, wanted, |tool| on_path(tool).is_some())
+}
+
+fn choose_with(
+    agent: &RegistryAgent,
+    wanted: DistKind,
+    has: impl Fn(&str) -> bool,
+) -> Option<DistKind> {
+    let offered = |k: DistKind| match k {
         DistKind::Binary => binary_target(agent).is_some(),
-        DistKind::Npx => agent.distribution.npx.is_some() && on_path("npm").is_some(),
-        DistKind::Uvx => agent.distribution.uvx.is_some() && on_path("uv").is_some(),
+        DistKind::Npx => agent.distribution.npx.is_some(),
+        DistKind::Uvx => agent.distribution.uvx.is_some(),
         DistKind::Auto => false,
     };
+    let runs = |k: DistKind| match k {
+        DistKind::Npx => has("npm"),
+        DistKind::Uvx => has("uv"),
+        DistKind::Binary | DistKind::Auto => true,
+    };
     if wanted != DistKind::Auto {
-        return usable(wanted).then_some(wanted);
+        return offered(wanted).then_some(wanted);
     }
-    [DistKind::Binary, DistKind::Npx, DistKind::Uvx]
-        .into_iter()
-        .find(|k| usable(*k))
+    let kinds = [DistKind::Binary, DistKind::Npx, DistKind::Uvx].map(|k| offered(k).then_some(k));
+    let mut kinds = kinds.into_iter().flatten();
+    kinds.clone().find(|k| runs(*k)).or_else(|| kinds.next())
 }
 
 fn valid_id(id: &str) -> bool {
@@ -236,7 +250,7 @@ pub fn fetch(home: &Path, source: &Source) -> Result<Vec<RegistryAgent>, String>
         .collect())
 }
 
-/// Agents this machine can run whose name, id or description matches, without T3's own
+/// Agents with a distribution for this machine whose name, id or description matches, without T3's own
 /// providers.
 pub fn search(home: &Path, source: &Source, query: &str) -> Result<Vec<SearchResult>, String> {
     let q = query.trim().to_lowercase();
@@ -647,6 +661,37 @@ mod tests {
         assert_eq!(
             npm_command(&manifest, "@github/copilot", "github-copilot-cli").as_deref(),
             Some("copilot")
+        );
+    }
+
+    /// T3 #62643: the missing runner is named when the agent is added, not by hiding the agent.
+    #[test]
+    fn an_agent_whose_runner_is_missing_stays_listed() {
+        let agent = |distribution: serde_json::Value| -> RegistryAgent {
+            serde_json::from_value(serde_json::json!({
+                "id": "a", "name": "A", "version": "1.0.0", "description": "",
+                "distribution": distribution
+            }))
+            .expect("agent")
+        };
+        let npm = serde_json::json!({ "package": "a@1.0.0" });
+        let uv = serde_json::json!({ "package": "a==1.0.0" });
+        let both = agent(serde_json::json!({ "npx": npm, "uvx": uv }));
+        let only_uv = agent(serde_json::json!({ "uvx": uv }));
+        let choose =
+            |agent, wanted, tools: &[&str]| choose_with(agent, wanted, |t| tools.contains(&t));
+        assert_eq!(choose(&both, DistKind::Auto, &[]), Some(DistKind::Npx));
+        assert_eq!(
+            choose(&only_uv, DistKind::Auto, &["npm"]),
+            Some(DistKind::Uvx)
+        );
+        assert_eq!(choose(&both, DistKind::Npx, &[]), Some(DistKind::Npx));
+        // One that runs here comes first.
+        assert_eq!(choose(&both, DistKind::Auto, &["uv"]), Some(DistKind::Uvx));
+        assert_eq!(choose(&only_uv, DistKind::Npx, &["npm"]), None);
+        assert_eq!(
+            choose(&agent(serde_json::json!({})), DistKind::Auto, &["npm"]),
+            None
         );
     }
 }

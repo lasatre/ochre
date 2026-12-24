@@ -842,6 +842,37 @@ async fn the_socket_needs_a_ticket_that_works_once() {
         let message = next(&mut socket).await;
         replica.apply(&message);
     }
+
+    // A save over the socket leaves a text it was not made from alone.
+    let files = ochre_testdir::tempdir().unwrap();
+    std::fs::write(files.path().join("a.txt"), "an agent's").unwrap();
+    let p = ochre
+        .create_project("files", &files.path().to_string_lossy())
+        .await
+        .unwrap();
+    for (id, base, code) in [
+        (7, "read", Some(ochre_wire::workspace::CHANGED)),
+        (8, "an agent's", None),
+    ] {
+        let write = request(
+            id,
+            "workspace_write",
+            json!({
+                "root": { "project": p }, "path": "a.txt", "contents": "mine",
+                "replaces": [ochre_wire::workspace::revision(base)]
+            }),
+        );
+        let write = serde_json::to_string(&write).unwrap();
+        socket.send(Message::text(write)).await.unwrap();
+        let error = loop {
+            if let ServerMessage::Response { error, .. } = next(&mut socket).await {
+                break error;
+            }
+        };
+        assert_eq!(error.map(|e| e.code).as_deref(), code);
+    }
+    let disk = std::fs::read_to_string(files.path().join("a.txt")).unwrap();
+    assert_eq!(disk, "mine");
 }
 
 // The in-process link answers as a socket does: same session, same dispatcher.
@@ -1560,6 +1591,18 @@ async fn workspace_methods_resolve_the_root_on_the_host_and_stay_inside_it() {
     .await
     .unwrap();
     assert_eq!(read["contents"], "fn main() { 1 }\n");
+    // A save says which texts it may replace; the agent's is not one of them.
+    std::fs::write(root.join("src").join("main.rs"), "// an agent's\n").unwrap();
+    let write = json!({
+        "root": by_project, "path": "src/main.rs", "contents": "fn main() { 2 }\n",
+        "replaces": [ochre_wire::workspace::revision("fn main() { 1 }\n")]
+    });
+    let changed = call(&ctx, "workspace_write", write).await.unwrap_err();
+    assert_eq!(changed.code, ochre_wire::workspace::CHANGED);
+    assert_eq!(
+        std::fs::read_to_string(root.join("src").join("main.rs")).unwrap(),
+        "// an agent's\n"
+    );
     let created = call(
         &ctx,
         "workspace_create",

@@ -292,6 +292,7 @@ impl crate::app::AppState {
                     root,
                     path,
                     contents: markdown,
+                    replaces: None,
                 })
                 .await
                 .map(|created| created.path)

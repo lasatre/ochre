@@ -208,6 +208,7 @@ impl Ochre {
         let (host, repository, number) = (r.host.clone(), r.repository.clone(), r.number);
         let base_branch = detail.base_branch.clone();
         let (forge_kind, head_branch) = (detail.forge, detail.head_branch.clone());
+        let merged = detail.state == crate::github::PrState::Merged;
         let scratch = self
             .inner
             .config
@@ -265,6 +266,7 @@ impl Ochre {
                     &head,
                     &scratch,
                     &run_id,
+                    merged,
                 )
                 .map_err(|e| e.to_string())?;
                 Ok((checkout, layers))

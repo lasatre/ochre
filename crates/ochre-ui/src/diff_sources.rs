@@ -455,7 +455,9 @@ impl AppState {
         let selected = self.diff_panel.as_ref().and_then(|p| p.selected_file);
         let hide = self.settings.diffs.hide_test_files;
         (0..files.len())
-            .filter(|&i| !hide || Some(i) == selected || !is_test_path(&files[i].path))
+            .filter(|&i| {
+                !hide || Some(i) == selected || !crate::changed_file_kind::is_test(&files[i].path)
+            })
             .collect()
     }
 
@@ -914,10 +916,6 @@ thread_local! {
 
 pub(crate) fn set_files_collapsed(collapsed: bool) {
     FILES_COLLAPSED.set(collapsed);
-}
-
-pub(crate) fn is_test_path(path: &str) -> bool {
-    matches!(crate::git_actions::classify(path), "tests" | "mocks")
 }
 
 fn mode(layout: DiffLayout) -> DiffMode {

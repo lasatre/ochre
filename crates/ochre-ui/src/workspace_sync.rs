@@ -5,12 +5,10 @@
 
 use std::collections::HashSet;
 
-use ochre_core::side_chat::tool_may_touch_files;
-use ochre_core::{Item, ItemKind, ThreadId, Turn};
-use rune::TextEdit;
-
 use crate::app::{AppState, Incoming};
 use crate::files::{FileLoad, Ignored};
+use ochre_core::side_chat::tool_may_touch_files;
+use ochre_core::{Item, ItemKind, ThreadId, Turn};
 
 /// T3's `deriveWorkspaceMutationId`: the latest finished call that may have written to the
 /// workspace, and the latest finished checkpoint. Calls still running are skipped; `None` when
@@ -109,19 +107,25 @@ impl AppState {
 
     /// Reads a file off the UI thread; `reload` answers a file already open.
     pub(crate) fn spawn_read(&mut self, path: String, reload: bool) {
-        let (client, root) = (self.client.clone(), self.root_ref());
+        let (client, root) = (self.client.clone(), self.files_root());
+        let saves = self.files.views.get(&path).map_or(0, |v| v.saves);
         self.spawn_message(async move {
             let result = client
                 .call::<ochre_wire::method::WorkspaceRead>(ochre_wire::workspace::PathParams {
-                    root,
+                    root: root.clone(),
                     path: path.clone(),
                 })
                 .await
                 .map_err(|e| crate::client_calls::read_failure(&e));
             if reload {
-                Incoming::FileReloaded { path, result }
+                Incoming::FileReloaded {
+                    root,
+                    path,
+                    saves,
+                    result,
+                }
             } else {
-                Incoming::FileRead { path, result }
+                Incoming::FileRead { root, path, result }
             }
         });
     }
@@ -133,17 +137,18 @@ impl AppState {
         path: String,
         result: Result<ochre_wire::ReadFile, String>,
     ) {
+        let unsaved = self.file_draft(&path).is_some();
         let Some(view) = self.files.views.get_mut(&path) else {
             return;
         };
-        if view.pending() || matches!(view.load, FileLoad::Image(_)) {
+        if unsaved || matches!(view.load, FileLoad::Image(_)) {
             return;
         }
         let mut old_text = None;
         match result {
             Ok(file) => {
                 let same = match (&view.editor, &view.load) {
-                    (Some(_), FileLoad::Text(_)) => view.saved == file.contents,
+                    (Some(_), FileLoad::Text(_)) => view.saved == file.contents && !file.truncated,
                     (None, FileLoad::Text(old)) => {
                         old.contents == file.contents && old.truncated == file.truncated
                     }
@@ -152,20 +157,15 @@ impl AppState {
                 if same {
                     return;
                 }
-                if let Some(edit) = &mut view.editor {
-                    let caret = edit.focus;
-                    edit.replace_text(&file.contents);
-                    edit.set_caret(caret.min(file.contents.len()));
-                    old_text = Some(std::mem::replace(&mut view.plain, file.contents.clone()));
+                if !file.truncated && file.byte_length <= crate::files::EDIT_MAX_BYTES {
+                    old_text = view.editor.is_some().then(|| view.plain.clone());
+                    view.show(file.contents.clone());
                     view.saved = file.contents.clone();
-                } else if !file.truncated && file.byte_length <= crate::files::EDIT_MAX_BYTES {
-                    // A file that was too large to edit shrank, or one that failed came back.
-                    let mut edit = TextEdit::default();
-                    edit.replace_text(&file.contents);
-                    edit.set_caret(0);
-                    view.editor = Some(edit);
-                    view.plain = file.contents.clone();
-                    view.saved = file.contents.clone();
+                } else {
+                    // It grew too large to edit; what was read may be only its start.
+                    view.editor = None;
+                    view.plain.clear();
+                    view.saved.clear();
                 }
                 let contents = file.contents.clone();
                 view.load = FileLoad::Text(std::rc::Rc::new(file));
@@ -371,8 +371,7 @@ mod tests {
                 reveal: None,
                 editor: None,
                 saved: String::new(),
-                edits: 0,
-                save_error: None,
+                saves: 0,
                 plain: String::new(),
             },
         );
@@ -456,14 +455,13 @@ four
 ",
         );
         let view = state.files.views.get_mut("a.txt").expect("view");
-        view.editor.as_mut().expect("editor").replace_text(
+        view.show(
             "mine
-",
-        );
-        view.plain = "mine
 "
-        .into();
+            .into(),
+        );
         assert!(view.pending());
+        state.file_edited("a.txt");
         state.file_reloaded(
             "a.txt".into(),
             Ok(read(
@@ -494,6 +492,18 @@ four
             "mine
 "
         );
+    }
+
+    #[test]
+    fn a_file_that_grew_past_the_limit_is_not_edited_by_its_start() {
+        let mut state = state();
+        open(&mut state, "one");
+        let mut start = read("one");
+        start.truncated = true;
+        state.file_reloaded("a.txt".into(), Ok(start));
+        assert!(state.files.views["a.txt"].editor.is_none());
+        state.file_reloaded("a.txt".into(), Ok(read("two")));
+        assert_eq!(state.files.views["a.txt"].plain, "two");
     }
 
     #[test]

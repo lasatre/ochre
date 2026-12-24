@@ -121,3 +121,53 @@ fn a_push_sends_the_branch_it_started_on() {
         Err(e) => panic!("{e}"),
     }
 }
+
+/// T3 #63198: a head landed by a merge commit is in the base branch, so its merge base is itself.
+/// The guide measures from the base branch as it was before the pull request landed.
+#[test]
+fn a_merged_pull_request_is_measured_from_before_it_landed() {
+    let origin = repo(&[]);
+    let p = origin.path();
+    git(p, &["checkout", "-q", "-b", "feature"]);
+    fs::write(p.join("feature.txt"), "f").expect("write");
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-q", "-m", "feature"]);
+    let head = git(p, &["rev-parse", "HEAD"]);
+    git(p, &["update-ref", "refs/pull/1/head", &head]);
+    // A second request on top of it, which lands both at once.
+    git(p, &["checkout", "-q", "-b", "upper"]);
+    fs::write(p.join("upper.txt"), "u").expect("write");
+    git(p, &["add", "-A"]);
+    git(p, &["commit", "-q", "-m", "upper"]);
+    git(p, &["checkout", "-q", "main"]);
+    fs::write(p.join("a.txt"), "main moved").expect("write");
+    git(p, &["commit", "-q", "-a", "-m", "two"]);
+    for (branch, merged) in [("feature", true), ("upper", true), ("feature", false)] {
+        git(p, &["checkout", "-q", "-B", "landing", "main"]);
+        git(p, &["merge", "-q", "--no-ff", "-m", "land it", branch]);
+        fs::write(p.join("later.txt"), "l").expect("write");
+        git(p, &["add", "-A"]);
+        git(p, &["commit", "-q", "-m", "later"]);
+        let clones = tempfile::TempDir::new().expect("temp");
+        let at = clones.path().join("clone");
+        git(
+            clones.path(),
+            &["clone", "-q", &p.to_string_lossy(), &at.to_string_lossy()],
+        );
+        let checkout = vcs::review_checkout(
+            &at,
+            "origin",
+            "landing",
+            1,
+            "refs/pull/1/head",
+            &head,
+            &clones.path().join("scratch"),
+            "run",
+            merged,
+        )
+        .expect("checkout");
+        let (names, _) = vcs::review_change(&checkout.path, &checkout.base_commit).expect("change");
+        let expected = if merged { "feature.txt\0" } else { "" };
+        assert_eq!(names, expected, "{branch}");
+    }
+}

@@ -95,10 +95,10 @@ pub(crate) struct FileView {
     pub(crate) reveal: Option<usize>,
     /// The editor, for a whole text file small enough to edit.
     pub(crate) editor: Option<TextEdit>,
-    /// What is on disk, and the edit count the next save answers.
+    /// What is on disk, as last read or saved.
     pub(crate) saved: String,
-    pub(crate) edits: u64,
-    pub(crate) save_error: Option<String>,
+    /// Counts the saves that landed: a reread that began before one is out of date.
+    pub(crate) saves: u64,
     /// The file's text as the editor holds it, without the gap chips comments make room with.
     pub(crate) plain: String,
 }
@@ -106,9 +106,6 @@ pub(crate) struct FileView {
 /// Files larger than this open read-only (T3 edits up to its 1 MB read limit; Ochre's editor
 /// lays the whole file out, so it stops sooner).
 pub(crate) const EDIT_MAX_BYTES: u64 = 256 * 1024;
-/// T3's autosave debounce (`fileSaveSessions.ts`).
-const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
-
 impl FileView {
     /// Unsaved edits: the tab shows a dot.
     pub(crate) fn pending(&self) -> bool {
@@ -699,8 +696,7 @@ impl AppState {
                 reveal: line,
                 editor: None,
                 saved: String::new(),
-                edits: 0,
-                save_error: None,
+                saves: 0,
                 plain: String::new(),
             },
         );
@@ -727,69 +723,7 @@ impl AppState {
                 Ok(file) => FileLoad::Text(Rc::new(file)),
                 Err(error) => FileLoad::Failed(error),
             };
-        }
-    }
-
-    /// An edit: save once typing rests (T3's autosave).
-    pub(crate) fn file_edited(&mut self, path: &str) {
-        let Some(view) = self.files.views.get_mut(path) else {
-            return;
-        };
-        view.edits += 1;
-        let (path, edits) = (path.to_owned(), view.edits);
-        self.spawn_message(async move {
-            crate::sleep::sleep(SAVE_AFTER).await;
-            Incoming::SaveDue { path, edits }
-        });
-    }
-
-    pub(crate) fn save_due(&mut self, path: String, edits: u64) {
-        if self.workspace_root().is_none() {
-            return;
-        }
-        let root = self.root_ref();
-        let Some(view) = self.files.views.get(&path) else {
-            return;
-        };
-        if view.edits != edits || !view.pending() {
-            return;
-        }
-        let Some(contents) = view.editor.as_ref().map(|_| view.plain.clone()) else {
-            return;
-        };
-        let client = self.client.clone();
-        self.spawn_message(async move {
-            let result = client
-                .call::<ochre_wire::method::WorkspaceWrite>(ochre_wire::workspace::WriteParams {
-                    root,
-                    path: path.clone(),
-                    contents: contents.clone(),
-                })
-                .await
-                .map(|_| ())
-                .map_err(|e| e.message());
-            Incoming::FileSaved {
-                path,
-                contents,
-                result,
-            }
-        });
-    }
-
-    pub(crate) fn file_saved(
-        &mut self,
-        path: String,
-        contents: String,
-        result: Result<(), String>,
-    ) {
-        if let Some(view) = self.files.views.get_mut(&path) {
-            match result {
-                Ok(()) => {
-                    view.saved = contents;
-                    view.save_error = None;
-                }
-                Err(error) => view.save_error = Some(error),
-            }
+            self.recover_file_draft(&path);
         }
     }
 
@@ -1851,6 +1785,11 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
             move |state, tx| state.download_file(&save_path, tx),
         ));
     }
+    // What the person typed, saved or not.
+    let shown = |file: &ReadFile| match &view.editor {
+        Some(_) => view.plain.clone(),
+        None => file.contents.clone(),
+    };
     let body = match &view.load {
         FileLoad::Loading => centered(t!("Loading file"), kit),
         FileLoad::Failed(error) => centered(error.clone(), kit),
@@ -1864,14 +1803,9 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
                 .center()
                 .child(el().w_full().h_full().pixels_fit(&pixels, SurfaceFit::Fit))
         }
-        FileLoad::Text(file) if view.rendered && table_separator(path).is_some() => table_view(
-            &view
-                .editor
-                .as_ref()
-                .map_or_else(|| file.contents.clone(), |_| view.plain.clone()),
-            table_separator(path).unwrap_or(','),
-            kit,
-        ),
+        FileLoad::Text(file) if view.rendered && table_separator(path).is_some() => {
+            table_view(&shown(file), table_separator(path).unwrap_or(','), kit)
+        }
         FileLoad::Text(file) if mermaid && view.rendered => col()
             .key("file-mermaid")
             .w_full()
@@ -1882,7 +1816,7 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
             .child(
                 col().w_full().padding(16.0).child(
                     crate::md::with_diagrams(
-                        Markdown::new(format!("```mermaid\n{}\n```", file.contents.trim_end())),
+                        Markdown::new(format!("```mermaid\n{}\n```", shown(file).trim_end())),
                         state,
                         "file",
                         kit,
@@ -1902,19 +1836,16 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
                 col().w_full().padding(16.0).child(
                     crate::md::with_diagrams(
                         Markdown::new(
-                            crate::md::prepare(
-                                &file.contents,
-                                state.settings.appearance.render_math,
-                            )
-                            .text
-                            .as_ref(),
+                            crate::md::prepare(&shown(file), state.settings.appearance.render_math)
+                                .text
+                                .as_ref(),
                         ),
                         state,
                         "file",
                         kit,
                     )
                     .highlights(crate::broadcast::marks(
-                        &crate::md::prepare(&file.contents, state.settings.appearance.render_math)
+                        &crate::md::prepare(&shown(file), state.settings.appearance.render_math)
                             .text,
                         Vec::new(),
                     ))
@@ -1941,7 +1872,10 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
             .fill(kit.c.layer_01)
             .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted),
         ),
-        _ => None,
+        _ => state
+            .file_draft(path)
+            .filter(|draft| draft.changed_on_disk)
+            .map(|draft| crate::file_drafts::changed_notice(draft, kit)),
     };
     let content = col()
         .grow(1.0)
@@ -2023,15 +1957,20 @@ fn editor(state: &AppState, path: &str, view: &FileView, kit: &Kit) -> El {
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .children(view.save_error.clone().map(|e| {
-            text(t!("Couldn't save: {e}", e = e))
-                .key("file-save-error")
-                .font(kit.ty.small)
-                .color(kit.c.danger.fg)
-                .w_full()
-                .px(12.0)
-                .py(6.0)
-        }))
+        .children(
+            state
+                .file_draft(path)
+                .and_then(|d| d.error.clone())
+                .map(|e| {
+                    text(t!("Couldn't save: {e}", e = e))
+                        .key("file-save-error")
+                        .font(kit.ty.small)
+                        .color(kit.c.danger.fg)
+                        .w_full()
+                        .px(12.0)
+                        .py(6.0)
+                }),
+        )
         .child(crate::file_comments::editor_view(
             state,
             path,

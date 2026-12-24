@@ -148,6 +148,11 @@ pub struct WriteParams {
     pub root: Root,
     pub path: String,
     pub contents: String,
+    /// The [`revision`] of each text this write may replace. A file with any other text than
+    /// these and `contents`, or a deleted one, stays as it is and the write fails with
+    /// [`CHANGED`]. Left out, it replaces what is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<Vec<String>>,
 }
 
 /// `workspace_create`'s answer: the path the file got (a free name when `path` was taken).
@@ -173,6 +178,19 @@ pub struct RootPath {
 /// The error code `workspace_read` answers with for a file that does not exist; the message is
 /// its path.
 pub const MISSING: &str = "missing";
+
+/// The error code `workspace_write` answers with when the file's text is none of
+/// [`WriteParams::replaces`]; the message is its path.
+pub const CHANGED: &str = "changed-on-disk";
+
+/// Names a file's text (T3's `fileContentRevision`).
+#[must_use]
+pub fn revision(contents: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(contents.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}:{hex}", contents.len())
+}
 
 /// Image types a project icon may be (T3's `PROJECT_FAVICON_EXTENSIONS`).
 pub const ICON_EXTENSIONS: [&str; 14] = [

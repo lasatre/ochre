@@ -255,7 +255,7 @@ fn writes_map_to_pr_update_and_text_goes_through_files() {
 }
 
 #[test]
-fn a_moved_head_and_a_rebase_are_refused() {
+fn a_moved_head_and_a_fast_forward_are_refused() {
     let a = az(routes());
     let e = a
         .forge
@@ -280,7 +280,7 @@ fn a_moved_head_and_a_rebase_are_refused() {
             REPO,
             42,
             &MergeRequest {
-                method: "rebase".into(),
+                method: "fast-forward".into(),
                 auto: false,
                 expected_head_sha: String::new(),
                 remove_agent_credits: false,
@@ -288,7 +288,7 @@ fn a_moved_head_and_a_rebase_are_refused() {
             },
         )
         .unwrap_err();
-    assert!(e.contains("no rebase merge"), "{e}");
+    assert!(e.contains("cannot fast-forward"), "{e}");
     assert!(!a.calls().iter().any(|c| c.contains("--status completed")));
 }
 
@@ -296,7 +296,7 @@ fn a_moved_head_and_a_rebase_are_refused() {
 fn what_az_cannot_do_is_refused_in_words() {
     let a = az(routes());
     let caps = a.forge.capabilities();
-    assert!(!caps.comment && !caps.review_verdicts && !caps.labels && !caps.rebase_merge);
+    assert!(!caps.comment && !caps.review_verdicts && !caps.labels && caps.rebase_merge);
     for e in [
         a.forge.comment(HOST, REPO, 42, "hi").unwrap_err(),
         a.forge
@@ -312,7 +312,7 @@ fn what_az_cannot_do_is_refused_in_words() {
         assert!(e.starts_with("Azure DevOps does not support this"), "{e}");
     }
     let d = a.forge.page_detail(HOST, REPO, 42).unwrap();
-    assert!(!d.merge_methods.rebase && d.merge_methods.squash);
+    assert!(d.merge_methods.rebase && d.merge_methods.squash);
     assert!(
         d.permissions.write,
         "everything is offered; Azure refuses what the account may not do"
@@ -581,4 +581,151 @@ mod tracker {
             .unwrap();
         assert_eq!(comment["files"][0]["value"], r#"{"text":"hello"}"#);
     }
+}
+
+fn merge_policy(allowed: Value, blocking: bool) -> Value {
+    json!({ "status": "rejected", "configuration": {
+        "type": { "id": "fa4e907d-c16b-4a4c-9dfa-4916e5d171ab" }, "isBlocking": blocking, "isEnabled": true,
+        "settings": allowed } })
+}
+
+fn with_policies(policies: Value) -> Az {
+    let mut routes = routes();
+    let rows = routes.as_array_mut().unwrap();
+    rows.retain(|r| !r["args"].as_str().unwrap().contains("policy list"));
+    rows.push(json!({ "args": "repos pr policy list --id 42", "stdout": policies }));
+    let mut shown = pr();
+    shown["completionOptions"] = json!({ "deleteSourceBranch": true, "mergeCommitMessage": null });
+    rows.insert(
+        0,
+        json!({ "args": "repos pr show --id 42", "stdout": shown }),
+    );
+    rows.push(
+        json!({ "args": "devops invoke --area git --resource repositories", "stdout": shown }),
+    );
+    az(routes)
+}
+
+#[test]
+fn only_the_merge_types_the_branch_policy_allows_are_offered() {
+    for (policy, expected) in [
+        (
+            merge_policy(json!({ "allowRebase": true }), true),
+            (false, false, true),
+        ),
+        (
+            merge_policy(json!({ "allowRebaseMerge": true }), true),
+            (false, false, true),
+        ),
+        (
+            merge_policy(
+                json!({ "allowNoFastForward": true, "allowSquash": true }),
+                true,
+            ),
+            (true, true, false),
+        ),
+        // An optional policy forbids nothing, nor does one in a form not known here.
+        (
+            merge_policy(json!({ "allowSquash": true }), false),
+            (true, true, true),
+        ),
+        (merge_policy(json!({}), true), (true, true, true)),
+    ] {
+        let a = with_policies(json!([policy]));
+        let d = a.forge.page_detail(HOST, REPO, 42).unwrap();
+        let m = d.merge_methods;
+        assert_eq!((m.merge, m.squash, m.rebase), expected, "{policy}");
+        assert!(d.checks.is_empty(), "a merge type policy is no check");
+        let reads = a
+            .calls()
+            .iter()
+            .filter(|c| c.contains("policy list"))
+            .count();
+        assert_eq!(reads, 1);
+    }
+    // Unread policies hide nothing: Azure still refuses.
+    let mut broken = routes();
+    broken
+        .as_array_mut()
+        .unwrap()
+        .retain(|r| !r["args"].as_str().unwrap().contains("policy"));
+    let m = az(broken)
+        .forge
+        .page_detail(HOST, REPO, 42)
+        .unwrap()
+        .merge_methods;
+    assert!(m.merge && m.squash && m.rebase);
+}
+
+#[test]
+fn a_rebase_goes_through_the_rest_api_and_keeps_the_options_already_set() {
+    for (allowed, auto, strategy) in [
+        (
+            json!({ "allowRebase": true, "allowRebaseMerge": true }),
+            false,
+            "rebase",
+        ),
+        (json!({ "allowRebaseMerge": true }), false, "rebaseMerge"),
+        (json!({ "allowRebaseMerge": true }), true, "rebaseMerge"),
+    ] {
+        let a = with_policies(json!([merge_policy(allowed, true)]));
+        a.forge
+            .merge_pull_request(
+                HOST,
+                REPO,
+                42,
+                &MergeRequest {
+                    method: "rebase".into(),
+                    auto,
+                    expected_head_sha: "0000001aaaa".into(),
+                    remove_agent_credits: false,
+                    stack: None,
+                },
+            )
+            .unwrap();
+        let log = a.log();
+        let sent = log
+            .iter()
+            .find(|l| l["args"].as_str().unwrap().starts_with("devops invoke"))
+            .unwrap();
+        let args = sent["args"].as_str().unwrap();
+        assert!(args.contains("repositoryId=web/pullRequests/42"), "{args}");
+        assert!(args.contains("--http-method PATCH"), "{args}");
+        let body: Value =
+            serde_json::from_str(sent["files"][0]["value"].as_str().unwrap()).unwrap();
+        // Azure replaces the options as a whole, so the ones already set go along.
+        let options = json!({ "deleteSourceBranch": true, "mergeStrategy": strategy });
+        assert_eq!(
+            body,
+            if auto {
+                json!({ "completionOptions": options })
+            } else {
+                json!({
+                    "completionOptions": options, "status": "completed",
+                    "lastMergeSourceCommit": { "commitId": "0000001aaaa" }
+                })
+            }
+        );
+        let armed = a
+            .calls()
+            .iter()
+            .any(|c| c.ends_with("--auto-complete true"));
+        assert_eq!(armed, auto, "{:?}", a.calls());
+        assert!(!a.calls().iter().any(|c| c.contains("--squash")));
+    }
+}
+
+/// `az` has no text filter: what does not match is left out, never passed off as a match.
+#[test]
+fn a_search_leaves_out_what_az_could_not_filter() {
+    let a = az(routes());
+    let found = |text| {
+        a.forge
+            .search_pull_requests(HOST, REPO, "open", "all", Some(text), 30, None)
+            .unwrap()
+            .rows
+            .len()
+    };
+    assert_eq!(found("add X"), 1);
+    assert_eq!(found("TICKET-4711"), 0);
 }

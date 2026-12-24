@@ -292,6 +292,17 @@ pub trait Host: Send + Sync {
             delete_branch_on_merge: false,
         }
     }
+    /// The checks, and the merge methods this pull request may use: a host that keeps both in one
+    /// place (Azure's branch policies) reads them once.
+    #[allow(clippy::type_complexity)]
+    fn checks_and_merge_methods(
+        &self,
+        host: &str,
+        repo: &str,
+        cr: &Cr,
+    ) -> (Result<(Vec<WatchCheck>, bool), String>, MergeMethods) {
+        (self.checks(host, repo, cr), self.merge_methods(host, repo))
+    }
     /// Whether the signed-in account can write to the repository.
     fn can_write(&self, host: &str, repo: &str) -> bool {
         true
@@ -703,10 +714,8 @@ impl<H: Host> Forge for Generic<H> {
     fn page_detail(&self, host: &str, repo: &str, number: u64) -> Result<Detail, String> {
         let cr = self.full(host, repo, number)?;
         let viewer = self.0.viewer(host).ok();
-        let (checks, checks_incomplete) = self
-            .0
-            .checks(host, repo, &cr)
-            .unwrap_or_else(|_| (vec![], true));
+        let (checks, merge_methods) = self.0.checks_and_merge_methods(host, repo, &cr);
+        let (checks, checks_incomplete) = checks.unwrap_or_else(|_| (vec![], true));
         let is_author = matches!((&cr.author, &viewer), (Some(a), Some(me)) if a.login.eq_ignore_ascii_case(me));
         let commits = self
             .0
@@ -743,7 +752,7 @@ impl<H: Host> Forge for Generic<H> {
             labels: cr.labels.clone(),
             checks,
             checks_incomplete,
-            merge_methods: self.0.merge_methods(host, repo),
+            merge_methods,
             viewer,
             permissions: Permissions {
                 write: self.0.can_write(host, repo),
