@@ -103,6 +103,9 @@ pub enum WorktreeError {
     #[error("could not find an available branch name for '{requested}' after trying 100 suffixes")]
     BranchNameUnavailable { requested: String },
 
+    #[error("branch '{branch}' is no longer checked out at {}", path.display())]
+    NotCheckedOut { branch: String, path: PathBuf },
+
     #[error("the worktree at '{}' has no branch to rename (detached HEAD)", path.display())]
     DetachedHead { path: PathBuf },
 }

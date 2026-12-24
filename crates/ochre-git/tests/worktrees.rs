@@ -7,8 +7,8 @@ use std::process::Command;
 use ochre_git::{
     CheckpointError, FileStatus, WorktreeError, capture, check_base, checkpoint_ref, create_ref,
     create_worktree, default_base, diff, fetch_worktree_base, generated_branch_name,
-    is_temporary_branch, list_refs, list_worktrees, remove_worktree, rename_branch, restore,
-    sanitize_branch_fragment, switch_ref,
+    is_temporary_branch, list_refs, list_worktrees, remove_worktree, rename_branch,
+    rename_branch_from, restore, sanitize_branch_fragment, switch_ref,
 };
 
 fn run_git(ws: &Path, args: &[&str]) -> String {
@@ -1263,6 +1263,27 @@ fn a_worktree_is_made_while_another_program_writes_the_config() {
     let config = |key: &str| run_git(&ws, &["config", key]).trim().to_owned();
     assert_eq!(config("branch.feature.merge"), "refs/heads/main");
     assert_eq!(config("branch.feature.t3-merge-base"), "main");
+}
+
+/// The name written from the first message is for the temporary branch, not for one the agent has
+/// made or checked out meanwhile.
+#[test]
+fn a_generated_name_is_not_given_to_another_branch() {
+    let (_dir, ws) = repo();
+    write_file(&ws, "a.txt", "a\n");
+    commit_all(&ws);
+    let trees = tempfile::TempDir::new().expect("temp dir");
+    let made = create_worktree(&ws, trees.path(), "main", None).expect("worktree");
+    run_git(&made.path, &["switch", "-q", "-c", "mine"]);
+    let renamed = rename_branch_from(&made.path, &made.branch, "generated");
+    assert!(renamed.is_err());
+    assert_eq!(
+        run_git(&made.path, &["branch", "--show-current"]).trim(),
+        "mine"
+    );
+    run_git(&made.path, &["switch", "-q", &made.branch]);
+    let renamed = rename_branch_from(&made.path, &made.branch, "generated");
+    assert_eq!(renamed.expect("renamed"), "generated");
 }
 
 /// The branch of a removed worktree goes only when that loses no commit.

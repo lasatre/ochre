@@ -223,28 +223,7 @@ pub fn create_worktree_with_prefix(
         }
     }
 
-    if !worktrees_dir.is_absolute() || worktrees_dir.parent().is_none() {
-        return Err(WorktreeError::InvalidWorktreesDir {
-            dir: worktrees_dir.to_path_buf(),
-        });
-    }
-    let repo_name = repository_root(repo)?
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    // The same repository and branch always produce the same folder, so a folder left by an
-    // earlier worktree must not block it; the suffix loop keeps the name unique.
-    let identity = format!("{}\0{branch_name}", info.common_dir.display());
-    let slug = branch_slug(&branch_name);
-    let parent = worktrees_dir.join(&repo_name);
-    let stem = format!("{slug}-{:016x}", stable_hash(&identity));
-    let mut path = parent.join(&stem);
-    let mut suffix = 2;
-    while path.exists() {
-        path = parent.join(format!("{stem}-{suffix}"));
-        suffix += 1;
-    }
-
+    let path = worktree_path(repo, worktrees_dir, &branch_name)?;
     add_with_branch(repo, &path, &branch_name, base_ref)?;
 
     let started = std::time::Instant::now();
@@ -256,6 +235,37 @@ pub fn create_worktree_with_prefix(
         base_ref: base_ref.to_owned(),
         submodules: Some((submodules, took)),
     })
+}
+
+/// A free folder under `worktrees_dir` for a worktree of `branch`.
+pub fn worktree_path(
+    repo: &Path,
+    worktrees_dir: &Path,
+    branch: &str,
+) -> Result<PathBuf, WorktreeError> {
+    if !worktrees_dir.is_absolute() || worktrees_dir.parent().is_none() {
+        return Err(WorktreeError::InvalidWorktreesDir {
+            dir: worktrees_dir.to_path_buf(),
+        });
+    }
+    let repo_name = repository_root(repo)?
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // The same repository and branch always produce the same folder, so a folder left by an
+    // earlier worktree must not block it; the suffix loop keeps the name unique.
+    let common_dir = RepoInfo::resolve(repo)?.common_dir;
+    let identity = format!("{}\0{branch}", common_dir.display());
+    let slug = branch_slug(branch);
+    let parent = worktrees_dir.join(&repo_name);
+    let stem = format!("{slug}-{:016x}", stable_hash(&identity));
+    let mut path = parent.join(&stem);
+    let mut suffix = 2;
+    while path.exists() {
+        path = parent.join(format!("{stem}-{suffix}"));
+        suffix += 1;
+    }
+    Ok(path)
 }
 
 /// Renames the branch checked out in `worktree` to `new_name` — promoting a temporary branch —
@@ -271,13 +281,29 @@ pub fn rename_branch(worktree: &Path, new_name: &str) -> Result<String, Worktree
     let old = current_branch(worktree)?.ok_or_else(|| WorktreeError::DetachedHead {
         path: worktree.to_path_buf(),
     })?;
+    rename_branch_from(worktree, &old, new_name)
+}
+
+/// [`rename_branch`] of `old` only, refused when `worktree` is on another branch: an agent can have
+/// made one of its own, or checked out someone's, since the caller looked.
+pub fn rename_branch_from(
+    worktree: &Path,
+    old: &str,
+    new_name: &str,
+) -> Result<String, WorktreeError> {
+    if current_branch(worktree)?.as_deref() != Some(old) {
+        return Err(WorktreeError::NotCheckedOut {
+            branch: old.to_owned(),
+            path: worktree.to_path_buf(),
+        });
+    }
     if old == new_name {
-        return Ok(old);
+        return Ok(old.to_owned());
     }
     let target = resolve_available_branch_name(worktree, new_name)?;
     let renamed = git(
         worktree,
-        &os_args(&["branch", "-m", "--", &old, &target]),
+        &os_args(&["branch", "-m", "--", old, &target]),
         &[],
         None,
         true,

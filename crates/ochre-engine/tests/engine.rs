@@ -2157,6 +2157,48 @@ async fn cancelling_a_worktree_setup_removes_the_worktree_and_makes_no_thread() 
     assert_eq!(listed.matches("worktree ").count(), 1, "{listed}");
 }
 
+/// The branch of a cancelled setup would refuse the next try (T3 #29781).
+#[tokio::test]
+async fn cancelling_after_the_checkout_takes_the_new_branch_away_too() {
+    let e = env().await;
+    // Holds the checkout until the cancel is in.
+    std::fs::write(
+        e.repo.join(".git/hooks/post-checkout"),
+        "#!/bin/sh\ntouch \"$(git rev-parse --git-common-dir)/made\"\nsleep 2\n",
+    )
+    .unwrap();
+    let launch = {
+        let (ochre, project) = (e.ochre.clone(), e.project.clone());
+        tokio::spawn(async move {
+            let worktree = ochre_engine::NewWorktree {
+                branch: Some("asked-for".into()),
+                ..Default::default()
+            };
+            let args = LaunchThread {
+                project_id: project,
+                title: String::new(),
+                provider: ProviderKind::ClaudeCode,
+                provider_instance: None,
+                model: None,
+                model_options: Default::default(),
+                permission_mode: PermissionMode::Supervised,
+                prompt: None,
+                delegated_from: None,
+            };
+            ochre.launch_thread_in(args, Some(worktree)).await
+        })
+    };
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !e.repo.join(".git/made").exists() {
+        assert!(tokio::time::Instant::now() < deadline, "no checkout");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(e.ochre.cancel_worktree_setup(&e.project));
+    assert!(launch.await.unwrap().is_err());
+    let left = git_out(&e.repo, &["branch", "--list", "asked-for"]);
+    assert_eq!(left, "");
+}
+
 #[tokio::test]
 async fn picking_a_branch_from_another_worktree_moves_the_thread_there_and_back() {
     let e = env().await;

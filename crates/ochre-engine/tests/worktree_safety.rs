@@ -161,6 +161,7 @@ async fn a_branch_is_not_switched_under_a_thread_that_works_in_the_checkout() {
                 commit_message: Some("Change it".into()),
                 feature_branch: true,
                 files: None,
+                expected_branch: None,
             },
             |_| {},
         )
@@ -373,4 +374,59 @@ async fn the_settle_action_waits_for_the_last_open_thread_in_the_worktree() {
     e.settle(&first).await;
     e.ochre.delete_thread(&second).await.unwrap();
     assert_eq!(runs(&w).await, 1);
+}
+
+/// Deleting a project takes clean worktrees along, and a clean one can still hold commits that
+/// are nowhere else.
+#[tokio::test]
+async fn deleting_a_project_loses_no_commits() {
+    let e = env().await;
+    let (_, on_branch) = e.worktree("On a branch").await;
+    let (_, detached) = e.worktree("Detached").await;
+    git(Path::new(&detached.path), &["checkout", "-q", "--detach"]);
+    let commit = |w: &WorktreeRef| {
+        let path = Path::new(&w.path);
+        std::fs::write(path.join("work.txt"), &w.path).unwrap();
+        git(path, &["add", "."]);
+        git(path, &["commit", "-qm", "work"]);
+    };
+    commit(&on_branch);
+    commit(&detached);
+    let work = git(Path::new(&on_branch.path), &["rev-parse", "HEAD"]);
+    e.ochre.delete_project(&e.project).await.unwrap();
+    for _ in 0..400 {
+        if !Path::new(&on_branch.path).exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!Path::new(&on_branch.path).exists());
+    let branch = format!("refs/heads/{}", on_branch.branch);
+    assert_eq!(git(&e.repo, &["rev-parse", &branch]), work);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(Path::new(&detached.path).join("work.txt").exists());
+}
+
+/// Cleanup can have removed the worktree since; "Revert files too" brings it back first
+/// (T3 #35194).
+#[tokio::test]
+async fn reverting_a_turn_brings_a_removed_worktree_back() {
+    let e = env().await;
+    let (thread, w) = e.worktree("Removed").await;
+    let turn = e.ochre.send(&thread, "hello").await.unwrap();
+    e.ochre
+        .wait(&thread, Duration::from_secs(30))
+        .await
+        .unwrap();
+    e.ochre.disconnect_session(&thread).await.unwrap();
+    // Until the agent's process has let go of the folder.
+    for _ in 0..200 {
+        if ochre_git::remove_worktree(&e.repo, Path::new(&w.path), false, true).is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!Path::new(&w.path).exists());
+    e.ochre.rollback(&thread, &turn, true).await.unwrap();
+    assert!(Path::new(&w.path).join("sub/a.txt").exists());
 }

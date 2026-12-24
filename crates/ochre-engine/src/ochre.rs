@@ -1711,6 +1711,14 @@ impl Ochre {
                         tracing::info!(%path, "kept a worktree others use");
                         return;
                     }
+                    // Commits on no branch go with it, and Git's status names neither those nor
+                    // an ignored repository.
+                    if let Some(reason) =
+                        crate::task_folders::unsaved_in(std::path::Path::new(&path))
+                    {
+                        tracing::warn!(%reason, %path, "kept the worktree");
+                        return;
+                    }
                     let r = ochre_git::remove_worktree(
                         std::path::Path::new(&repo),
                         std::path::Path::new(&path),
@@ -2671,18 +2679,17 @@ impl Ochre {
             if made.task_folder.is_some() {
                 setup.set_cancellable(false);
             } else if setup.cancelled() {
-                let (repo, path) = (
+                let (repo, made) = (
                     self.read(|s| s.projects.get(&args.project_id).map(|p| p.root.clone())),
-                    made.path.clone(),
+                    made.clone(),
                 );
                 if let Some(repo) = repo {
                     let _ = tokio::task::spawn_blocking(move || {
-                        ochre_git::remove_worktree(
-                            std::path::Path::new(&repo),
-                            std::path::Path::new(&path),
-                            true,
-                            true,
-                        )
+                        let repo = std::path::Path::new(&repo);
+                        let path = std::path::Path::new(&made.path);
+                        ochre_git::remove_worktree(repo, path, false, true)?;
+                        // This launch made it, whatever its name (T3 #29781).
+                        ochre_git::delete_local_branch(repo, &made.branch)
                     })
                     .await;
                 }
@@ -2730,18 +2737,12 @@ impl Ochre {
             && !reused
             && (generated_branch || ochre_git::is_temporary_branch(&w.branch))
         {
-            let (ochre, id, path, prompt) = (
-                self.clone(),
-                thread_id.clone(),
-                w.path.clone(),
-                prompt.clone(),
-            );
+            let (ochre, id, w, prompt) =
+                (self.clone(), thread_id.clone(), w.clone(), prompt.clone());
             let naming = self.settings_for(&args.project_id);
-            tokio::spawn(async move {
-                ochre
-                    .name_worktree_branch(&id, &path, &prompt, &naming)
-                    .await
-            });
+            tokio::spawn(
+                async move { ochre.name_worktree_branch(&id, &w, &prompt, &naming).await },
+            );
         }
         let new_worktree = worktree.is_some() && !reused;
         self.dispatch(Command::CreateThread {
@@ -2818,14 +2819,15 @@ impl Ochre {
     async fn name_worktree_branch(
         &self,
         thread_id: &ThreadId,
-        path: &str,
+        worktree: &WorktreeRef,
         message: &str,
         naming: &crate::settings::Settings,
     ) {
         let mode = naming.branch_naming_mode;
         let prompt =
             crate::textgen::branch_name_prompt(message, mode, &naming.branch_name_instructions);
-        let cwd = std::path::PathBuf::from(path);
+        let cwd = std::path::PathBuf::from(&worktree.path);
+        let temporary = worktree.branch.clone();
         let Some(fragment) = self
             .generate_short(&cwd, &prompt, &crate::textgen::branch_schema(), true)
             .await
@@ -2851,7 +2853,7 @@ impl Ochre {
                     }
                 });
             }
-            ochre_git::rename_branch(&cwd, &wanted)
+            ochre_git::rename_branch_from(&cwd, &temporary, &wanted)
         })
         .await;
         match renamed {
@@ -5738,6 +5740,12 @@ impl Ochre {
         if elsewhere || !self.restore_isolated(thread_id) {
             return Err(CommandError::Invalid(SHARED_WORKSPACE_RESTORE.into()).into());
         }
+        // Cleanup can have removed the worktree since (T3 #35194).
+        let (ochre, id) = (self.clone(), thread_id.clone());
+        tokio::task::spawn_blocking(move || ochre.restore_worktree(&id))
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?
+            .map_err(CommandError::Invalid)?;
         let repositories = self.thread_repositories(thread_id);
         let (restores, unrestored) = self.read(|s| -> Result<_, CommandError> {
             let t = s
