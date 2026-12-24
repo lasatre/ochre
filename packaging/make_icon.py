@@ -1,15 +1,24 @@
-"""Generate crates/ochre/assets/ochre.ico for the Ochre Windows builds.
+"""Generate every Ochre icon from one description of the mark.
 
-Draws the same flat ochre-crab artwork as assets/ochre.svg directly with
-Pillow (no SVG rasterizer needed) on a large canvas, then writes a
-multi-size .ico containing 16, 24, 32, 48, 64 and 256 px frames.
+The mark is an O drawn with a broad, flat stick of pigment held at 30 degrees.
+On the left the stroke splits into threads; on the right they are one stroke
+again. It is built only from ellipse arcs and two straight lines, so the SVG
+and the bitmaps come from the same numbers.
+
+Fine channels close up at small sizes, so there are three cuts:
+
+    3 threads   40 px and up
+    2 threads   24 to 39 px
+    1 thread    below 24 px
+
+Writes (relative to the repository root):
+    crates/ochre/assets/ochre.svg, ochre.ico
+    dev/web/icons/*.png
 
 Requires: Pillow (python -m pip install pillow)
 
 Usage:
-    python packaging/make_icon.py [output.ico]
-
-The default output is <rust-root>/crates/ochre/assets/ochre.ico.
+    python packaging/make_icon.py [repository root]
 """
 
 import math
@@ -18,79 +27,175 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-# Design grid: every coordinate below lives on a 64x64 canvas, matching
-# assets/ochre.svg. It is rendered at SUPERSAMPLE * 64 px, then reduced.
-GRID = 64.0
-SUPERSAMPLE = 16
-ICO_SIZES = [16, 24, 32, 48, 64, 256]
+OCHRE = "#DB9A2C"
+MANGANESE = "#15120F"
 
-BG = (15, 76, 92, 255)  # deep teal card
-SHELL = (242, 166, 90, 255)  # sandy shell
-GROOVE = (196, 112, 47, 255)  # darker shell spiral
-OPENING = (122, 68, 25, 255)  # dark shell mouth
-CRAB = (214, 40, 40, 255)  # red crab
-WHITE = (255, 255, 255, 255)
-PUPIL = (26, 26, 26, 255)
+NIB_ANGLE = 30.0
+SUPERSAMPLE = 8
+ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 
-
-def spiral_points(cx, cy, turns, r0, r1, steps=96):
-    """Archimedean spiral, same polyline as the SVG."""
-    return [
-        (
-            cx + (r0 + (r1 - r0) * i / steps) * math.cos(2 * math.pi * turns * i / steps),
-            cy + (r0 + (r1 - r0) * i / steps) * math.sin(2 * math.pi * turns * i / steps),
-        )
-        for i in range(steps + 1)
-    ]
+# threads: nib width, channel width, skeleton half axes, pen radius
+CUTS = {
+    3: dict(nib=39.0, gap=6.2, a=28.0, b=44.0, pen=1.8),
+    2: dict(nib=33.0, gap=8.0, a=29.0, b=44.0, pen=1.8),
+    1: dict(nib=25.0, gap=0.0, a=33.0, b=44.0, pen=2.6),
+}
 
 
-def render(scale):
-    scale = int(scale)
-    s = scale / GRID
-    img = Image.new("RGBA", (scale, scale), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
+def cut_for(px):
+    return 3 if px >= 40 else 2 if px >= 24 else 1
 
-    def box(x, y, w, h):
-        return [x * s, y * s, (x + w) * s, (y + h) * s]
 
-    # Card background (rounded square, transparent corners).
-    d.rounded_rectangle(box(2, 2, 60, 60), radius=14 * s, fill=BG)
+def mark(threads, size, cx, cy):
+    """Subpaths of the mark, its longer side `size`, centred on (cx, cy).
 
-    # Spiral shell with a darker groove.
-    d.ellipse(box(41 - 16.5, 40 - 16.5, 33, 33), fill=SHELL)
-    pts = [(x * s, y * s) for x, y in spiral_points(40.5, 40.0, 3.2, 1.2, 13.0)]
-    d.line(pts, fill=GROOVE, width=max(1, round(2.4 * s)), joint="curve")
+    The first subpath is the silhouette, the rest are holes in it. A subpath is
+    a start point and segments: (x, y) for a line, or
+    (x, y, rx, ry, sweep, ellipse centre) for an arc.
+    """
+    c = CUTS[threads]
+    half, gap, pen = c["nib"] / 2, c["gap"], c["pen"]
+    A, B, ai, bi = c["a"] + pen, c["b"] + pen, c["a"] - pen, c["b"] - pen
 
-    # Dark opening of the shell.
-    d.ellipse(box(26.5 - 5.5, 42 - 6.5, 11, 13), fill=OPENING)
+    subs = [((-half, -B), [(half, -B), (half, B, A, B, 1, half), (-half, B), (-half, -B, A, B, 1, -half)])]
+    y = bi * math.sqrt(1 - (half / ai) ** 2)
+    subs.append(((0, -y), [(0, y, ai, bi, 0, half), (0, -y, ai, bi, 0, -half)]))
 
-    # Raised claw with a pincer notch cut out of it.
-    d.ellipse(box(10.5 - 3.4, 32.5 - 3.4, 6.8, 6.8), fill=CRAB)
-    d.polygon([(5.6 * s, 28.4 * s), (12.2 * s, 31.0 * s), (8.4 * s, 34.6 * s)], fill=BG)
+    lost = (gap + 2 * pen) * (threads - 1)
+    band = (c["nib"] - lost) / threads
+    for i in range(threads - 1):
+        e = -half + band + i * (band + gap + 2 * pen)  # right edge of this thread
+        s = e + gap + 2 * pen  # left edge of the next
 
-    # Crab body emerging from the opening.
-    d.ellipse(box(17.5 - 7.5, 38.5 - 6.2, 15, 12.4), fill=CRAB)
+        def width(v):
+            inner = e - ai * math.sqrt(max(0.0, 1 - (v / bi) ** 2))
+            return s - A * math.sqrt(1 - (v / B) ** 2) - inner
 
-    # Eye stalks and eyes.
-    for x0, y0, x1, y1 in [(14.5, 34, 13.0, 27.5), (20.5, 34, 22.0, 27.5)]:
-        d.line([(x0 * s, y0 * s), (x1 * s, y1 * s)], fill=CRAB, width=max(1, round(1.6 * s)))
-    d.ellipse(box(12.8 - 2.7, 25.8 - 2.7, 5.4, 5.4), fill=WHITE)
-    d.ellipse(box(22.2 - 2.7, 25.8 - 2.7, 5.4, 5.4), fill=WHITE)
-    d.ellipse(box(13.3 - 1.3, 26.2 - 1.3, 2.6, 2.6), fill=PUPIL)
-    d.ellipse(box(21.7 - 1.3, 26.2 - 1.3, 2.6, 2.6), fill=PUPIL)
+        lo, hi = 0.0, bi  # the channel tapers to a point where its edges meet
+        for _ in range(80):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if width(mid) > 0 else (lo, mid)
+        x = e - ai * math.sqrt(1 - (lo / bi) ** 2)
+        subs.append(((x, -lo), [(x, lo, ai, bi, 0, e), (x, -lo, A, B, 1, s)]))
 
+    t = math.radians(-NIB_ANGLE)
+    ct, st = math.cos(t), math.sin(t)
+    ext_x = half * abs(ct) + math.hypot(A * ct, B * st)
+    ext_y = half * abs(st) + math.hypot(A * st, B * ct)
+    k = size / (2 * max(ext_x, ext_y))
+
+    def place(x, y):
+        return (cx + k * (x * ct - y * st), cy + k * (x * st + y * ct))
+
+    return subs, place, k
+
+
+def svg_path(threads, size, cx, cy):
+    subs, place, k = mark(threads, size, cx, cy)
+
+    def num(v):
+        return ("%.3f" % v).rstrip("0").rstrip(".")
+
+    def pt(x, y):
+        return " ".join(num(v) for v in place(x, y))
+
+    out = ""
+    for (x0, y0), segs in subs:
+        out += "M" + pt(x0, y0)
+        for s in segs:
+            if len(s) == 2:
+                out += "L" + pt(*s)
+            else:
+                x, y, rx, ry, sweep, _ = s
+                out += f"A{num(rx * k)} {num(ry * k)} {num(-NIB_ANGLE)} 0 {sweep} {pt(x, y)}"
+        out += "Z"
+    return out
+
+
+def polygons(threads, size, cx, cy, steps=160):
+    subs, place, _ = mark(threads, size, cx, cy)
+    polys = []
+    for (px, py), segs in subs:
+        pts = [(px, py)]
+        for s in segs:
+            if len(s) == 6:
+                x, y, rx, ry, sweep, c = s
+                a0 = math.atan2(py / ry, (px - c) / rx)
+                a1 = math.atan2(y / ry, (x - c) / rx)
+                if sweep and a1 <= a0:
+                    a1 += 2 * math.pi
+                if not sweep and a1 >= a0:
+                    a1 -= 2 * math.pi
+                for i in range(1, steps):
+                    a = a0 + (a1 - a0) * i / steps
+                    pts.append((c + rx * math.cos(a), ry * math.sin(a)))
+            px, py = s[0], s[1]
+            pts.append((px, py))
+        polys.append([place(*p) for p in pts])
+    return polys
+
+
+def tile_metrics(px):
+    """Inset, corner radius and mark size as fractions of the canvas."""
+    if px < 24:
+        return 0.0, 0.20, 0.82
+    if px < 40:
+        return 0.0, 0.21, 0.78
+    return round(px * 2 / 64) / px, 14 / 64, 0.72  # whole pixels, for a crisp edge
+
+
+def render(px, full_bleed=False):
+    """The icon at px pixels. full_bleed fills the square, for masks applied later."""
+    n = px * SUPERSAMPLE
+    inset, radius, scale = (0.0, 0.0, 0.62) if full_bleed else tile_metrics(px)
+    tile = Image.new("L", (n, n), 0)
+    ImageDraw.Draw(tile).rounded_rectangle(
+        [inset * n, inset * n, (1 - inset) * n - 1, (1 - inset) * n - 1], radius=radius * n, fill=255
+    )
+    ink = Image.new("L", (n, n), 0)
+    draw = ImageDraw.Draw(ink)
+    outline, *holes = polygons(cut_for(px), scale * n, n / 2, n / 2)
+    draw.polygon(outline, fill=255)
+    for hole in holes:
+        draw.polygon(hole, fill=0)
+    tile, ink = (m.resize((px, px), Image.BOX) for m in (tile, ink))
+    img = Image.new("RGB", (px, px), OCHRE)
+    img.paste(Image.new("RGB", (px, px), MANGANESE), mask=ink)
+    if not full_bleed:
+        img.putalpha(tile)
     return img
 
 
+def svg():
+    d = svg_path(3, 0.72 * 64, 32, 32)
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>Ochre</title>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="{OCHRE}"/>
+  <path fill="{MANGANESE}" fill-rule="evenodd" d="{d}"/>
+</svg>
+"""
+
+
 def main():
-    out = Path(sys.argv[1]) if len(sys.argv) > 1 else (
-        Path(__file__).resolve().parent.parent / "crates" / "ochre" / "assets" / "ochre.ico"
+    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent
+    assets, web = root / "crates/ochre/assets", root / "dev/web/icons"
+    for folder in (assets, web):
+        folder.mkdir(parents=True, exist_ok=True)
+
+    (assets / "ochre.svg").write_text(svg(), encoding="utf-8", newline="\n")
+    frames = [render(px) for px in ICO_SIZES]
+    frames[-1].save(
+        assets / "ochre.ico", format="ICO", sizes=[(px, px) for px in ICO_SIZES], append_images=frames[:-1]
     )
-    big = render(GRID * SUPERSAMPLE)  # 1024 px master
-    master = big.resize((ICO_SIZES[-1], ICO_SIZES[-1]), Image.LANCZOS)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    master.save(out, format="ICO", sizes=[(n, n) for n in ICO_SIZES])
-    print(f"wrote {out} with sizes {ICO_SIZES}")
+    for name, px, full_bleed in [
+        ("favicon.png", 32, False),
+        ("icon-192.png", 192, False),
+        ("icon-512.png", 512, False),
+        ("apple-touch-icon.png", 180, True),
+        ("maskable-512.png", 512, True),
+    ]:
+        render(px, full_bleed).save(web / name)
+    print(f"wrote icons under {root}")
 
 
 if __name__ == "__main__":

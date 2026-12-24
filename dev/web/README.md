@@ -51,4 +51,4 @@ At the end a second browser runs as a phone (`phone.mjs`: 390x844, a finger for 
 to the renderer). `OCHRE_SMOKE_ONLY=phone` runs that part alone.
 
 `manifest.webmanifest` and `icons/` make the page installable. The icons are `packaging/make_icon.py`'s
-drawing at 32, 180, 192 and 512 pixels; the maskable and Apple ones have it at 80% on its own background.
+drawing at 32, 180, 192 and 512 pixels; the maskable and Apple ones fill the square, with the mark smaller inside it.

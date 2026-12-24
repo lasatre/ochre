@@ -661,7 +661,7 @@ Set up once: on the PC build the page (`dev/web-build.sh`), run `ochre serve --w
 - **Swipes:** scroll the list fast up and down with a slightly slanted finger: nothing settles. Swipe a row left a little (buttons), tap it (closes), swipe it all the way (settles), Undo within 5 seconds. A long press opens the row's menu (also Android with a long touch-and-hold setting).
 - **One thumb:** approve, deny, answer, send and stop, held in one hand.
 - **Terminal:** a line with Enter, an empty Enter, arrows in the history, Ctrl then c, ^C on a running command, tab, paste; a finger scrolls the output; a long press copies.
-- **Install:** "Add to Home Screen" (iOS) and "Install app" (Android): the crab icon, no browser bars, the start screen, Back inside the app; then with the PC asleep the app still opens on the kept lists.
+- **Install:** "Add to Home Screen" (iOS) and "Install app" (Android): the Ochre icon, no browser bars, the start screen, Back inside the app; then with the PC asleep the app still opens on the kept lists.
 - **A new build:** leave the page open, install a new build on the PC, open Settings: the page reloads once and works.
 - **A touch laptop** with a window under 720 points: the compact layout with small targets while a mouse is in use and big ones after a touch. Drag the window across 720 points with a thread, a panel and Settings open: nothing is lost.
 
@@ -872,3 +872,8 @@ In a real window that owns its engine (no background service, no `ochre serve`),
 - Push a `v*` tag on a fork or test copy: the release workflow should build on a clean runner and attach a zip, an MSI and SHA256SUMS. Never run yet.
 - Install the MSI, open `ochre pair`'s link and use the page; then install a higher version over it (expect only the new `web` files, nothing of the old), then uninstall (expect no `Programs\\Ochre` folder left).
 - Keep a page open in a phone while the PC updates to a higher version: expect "Ochre was updated" with Reload, and the new page after it.
+
+## The new icon and logos
+- **On Windows**: install or unzip a new build and look at the taskbar, Alt+Tab, Explorer, the Start menu, Installed apps and a notification's header: the O on an ochre tile everywhere, readable at the smallest size on a light and a dark taskbar. Explorer can keep showing a cached old icon until it rebuilds its cache.
+- **An installed phone page** may keep its old home-screen icon: remove it and add it again.
+- **On the repository page**: the README header in the light and the dark theme.

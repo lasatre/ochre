@@ -1,4 +1,9 @@
-# <img src="crates/ochre/assets/ochre.svg" width="32" height="32" alt=""> Ochre
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/ochre-lockup-on-dark.svg">
+    <img src="docs/brand/ochre-lockup-on-light.svg" height="64" alt="Ochre">
+  </picture>
+</h1>
 
 A native Windows desktop app for running coding agents such as Claude Code and Codex, written in
 Rust. It is an unofficial port of the desktop app of [T3 Code](https://github.com/pingdotgg/t3code).
