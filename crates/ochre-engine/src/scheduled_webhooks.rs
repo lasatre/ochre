@@ -531,9 +531,11 @@ impl Ochre {
             let mut out: Vec<Delivery> = s
                 .deliveries
                 .iter()
+                .rev()
                 .filter(|d| d.task_id == task)
                 .cloned()
                 .collect();
+            // Stable, so of two in one millisecond the later one stays first.
             out.sort_by_key(|d| std::cmp::Reverse(d.received_at));
             out
         })
