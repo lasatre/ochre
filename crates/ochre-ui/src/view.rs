@@ -886,11 +886,16 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
     if crate::start_screen::shown(state) {
         return crate::start_screen::page(state, kit);
     }
-    let project = state.thread.as_ref().and_then(|thread| {
+    // The lists name a thread whose history is still on its way.
+    let shown = state.thread.as_ref().map(|t| &t.summary).or_else(|| {
+        let id = state.selected.as_ref()?;
+        state.threads.iter().find(|s| s.thread.id == *id)
+    });
+    let project = shown.and_then(|summary| {
         state
             .projects
             .iter()
-            .find(|project| project.id == thread.summary.thread.project_id)
+            .find(|project| project.id == summary.thread.project_id)
     });
     let draft_project = state
         .draft_project
@@ -899,10 +904,8 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
     let title = if state.draft_project.is_some() {
         t!("New thread")
     } else {
-        state
-            .thread
-            .as_ref()
-            .map(|thread| non_empty_title(&thread.summary))
+        shown
+            .map(non_empty_title)
             .unwrap_or_else(|| t!("No active thread"))
     };
     let header_project = project.or(draft_project);

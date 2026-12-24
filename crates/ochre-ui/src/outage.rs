@@ -560,6 +560,8 @@ mod tests {
             assert!(ui.presented(key).is_some(), "{key} at {clock}");
         };
         shows(&mut ui, 1.0, "thread-loading");
+        let window = format!("{:?}", ui.elements());
+        assert!(!window.contains("No active thread"), "{window}");
         shows(&mut ui, 10.0, "thread-loading");
         shows(&mut ui, 11.5, "thread-load-failed");
         let ([x, y, w, h], _) = ui.presented("thread-load-retry").unwrap();
