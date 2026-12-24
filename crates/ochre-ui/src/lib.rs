@@ -72,6 +72,7 @@ mod html_capture;
 mod html_dialog;
 mod html_row;
 mod icons;
+mod inline_attachments;
 mod issue_api;
 mod issue_detail;
 mod issue_page;
@@ -84,9 +85,9 @@ mod licenses_ui;
 
 mod cli_path;
 mod close_ui;
+mod lightbox;
 mod link_pr_ui;
 mod linked_search;
-mod lightbox;
 mod links_ui;
 mod machine_load;
 mod mcp_app_ui;
@@ -184,8 +185,8 @@ mod theme_collections;
 mod theme_editor;
 mod theme_search;
 mod thread_find;
-mod thread_menu;
 mod thread_focus;
+mod thread_menu;
 mod thread_select;
 mod thread_source;
 mod timeline_minimap;
@@ -266,10 +267,10 @@ fn app(
             }
             state.window_focus_changed(focused);
             state.notify_focus_changed(focused);
-        })
             if focused {
                 state.refocus_composer(tx);
             }
+        })
         .on_modifiers(|state, mods, tx| {
             if state.recent.is_open() && !mods.ctrl {
                 state.recent_commit(tx);

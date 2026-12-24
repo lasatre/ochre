@@ -455,7 +455,7 @@ impl AppState {
         }
         let draft = self.memory.draft(id.as_str());
         let mut slot = crate::composer::ComposerState::default();
-        crate::commands::restore(&mut slot.edit, &draft);
+        slot.fill(&draft);
         // The picker starts on the side chat's own model and options, as a thread's does.
         if let Some(thread) = self.side_chats.panes.get(id).and_then(|p| p.view.as_ref()) {
             let thread = &thread.summary.thread;

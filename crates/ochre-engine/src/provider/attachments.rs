@@ -65,6 +65,9 @@ pub fn expand(text: &str, dir: &Path, inline_images: bool) -> Expanded {
     let mut images = Vec::new();
     let mut budget = MAX_BASE64_BYTES;
     let mut lines = Vec::new();
+    // A file the words name twice is sent once.
+    let mut seen = std::collections::HashSet::new();
+    let refs: Vec<_> = refs.iter().filter(|r| seen.insert(&r.file)).collect();
     for r in &refs {
         let path = dir.join(&r.file);
         let image = image_type(&r.file);

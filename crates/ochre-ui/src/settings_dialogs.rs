@@ -97,6 +97,7 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     crate::mcp_use_ui::dialog(state, kit, overlays);
     crate::workspace_ui::dialog(state, kit, overlays);
     crate::groups_ui::dialogs(state, kit, overlays);
+    crate::inline_attachments::dialog(state, kit, overlays);
 }
 
 impl AppState {

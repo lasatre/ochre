@@ -504,6 +504,12 @@ pub(crate) fn chips(text: &str) -> (String, Vec<(std::ops::Range<usize>, String,
             chips.push((range.clone(), text[range].to_owned(), label));
         }
     }
+    for link in ochre_wire::attachments::references(text) {
+        if !taken(&chips, link.range.start) {
+            let label = crate::inline_attachments::chip_label(&link.label);
+            chips.push((link.range.clone(), text[link.range].to_owned(), label));
+        }
+    }
     let (open, close) = ("<terminal_context>\n- ", "</terminal_context>");
     let mut at = 0;
     while let Some(found) = text[at..].find(open) {
@@ -575,6 +581,12 @@ fn is_file_destination(rest: &str) -> bool {
 pub(crate) fn chip_icon(id: &str) -> Option<&'static rune::Icon> {
     if crate::pasted_secret::is_reference(id) {
         return Some(&crate::icons::LOCK);
+    }
+    if let Some(link) = crate::inline_attachments::of_chip(id) {
+        return Some(match ochre_wire::attachments::image_type(&link.file) {
+            Some(_) => &crate::icons::IMAGE,
+            None => rune_kit::file_icon(&link.label),
+        });
     }
     if id.starts_with("<terminal_context>") {
         return Some(&crate::icons::TERMINAL_SQUARE);
@@ -737,8 +749,8 @@ mod tests {
             assert_eq!(super::serialize(&edit), sent);
             assert!(super::chip_icon(link).is_some());
         }
-        // Web links and attachments stay text.
-        let (_, chips) = super::chips("[a](https://x.dev) [b](d:) ![c](attachment:x.png)");
+        // Web links stay text.
+        let (_, chips) = super::chips("[a](https://x.dev) [b](d:)");
         assert!(chips.is_empty());
     }
 

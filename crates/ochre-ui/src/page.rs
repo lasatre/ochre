@@ -194,6 +194,9 @@ impl AppState {
     /// attached says so and the rest still are.
     pub(crate) fn attach_page_files(&mut self, files: Vec<PageFile>) {
         let (target, pane) = (self.question_target(), self.subject_pane());
+        if target.is_none() {
+            files.iter().for_each(|_| self.hold_slot());
+        }
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
         self.spawn(async move {
             for file in files {

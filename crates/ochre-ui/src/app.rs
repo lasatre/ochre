@@ -2127,7 +2127,7 @@ impl AppState {
                         }
                         Err(error) => {
                             if self.cs().edit.text.is_empty() {
-                                crate::commands::restore(&mut self.cs_mut().edit, &prompt);
+                                self.cs_mut().fill(&prompt);
                             }
                             if error.ends_with(ochre_wire::worktree_setup::CANCELLED) {
                                 // A cancelled setup is not an error; Work locally sends again.
@@ -3339,7 +3339,7 @@ impl AppState {
             .draft_key()
             .map(|key| self.memory.draft(&key))
             .unwrap_or_default();
-        crate::commands::restore(&mut self.cs_mut().edit, &text);
+        self.cs_mut().fill(&text);
         self.cs_mut().history = None;
         self.cs_mut().stash_open = false;
         self.cs_mut().reply_to = None;
@@ -3376,8 +3376,9 @@ impl AppState {
         } else {
             self.cs_mut().command_dismissed = None;
         }
+        self.cs_mut().attach_named();
         if let Some(key) = self.draft_key() {
-            let text = crate::commands::serialize(&self.cs().edit);
+            let text = self.cs().draft_text();
             self.memory.set_draft(&key, &text);
         }
         if self
@@ -3397,7 +3398,7 @@ impl AppState {
         };
         let text = &self.cs().edit.text;
         let browsing = self.cs().history.as_ref().is_some_and(|(_, r)| r == text);
-        if !(text.is_empty() || browsing)
+        if !(text.is_empty() && self.cs().pending.is_empty() || browsing)
             || !crate::composer_memory::caret_on_edge(text, self.cs().edit.focus, up)
         {
             return false;
@@ -3421,8 +3422,9 @@ impl AppState {
         let Some((next, recalled)) = crate::composer_memory::step(&entries, position, up) else {
             return false;
         };
-        crate::commands::restore(&mut self.cs_mut().edit, &recalled);
-        self.cs_mut().history = next.map(|p| (p, recalled));
+        self.cs_mut().fill(&recalled);
+        let shown = self.cs().edit.text.clone();
+        self.cs_mut().history = next.map(|p| (p, shown));
         true
     }
 
@@ -3688,15 +3690,13 @@ impl AppState {
 
     /// T3's Ctrl+S: stash what's typed; with nothing typed, restore a lone entry or open the list.
     pub(crate) fn stash_key(&mut self) {
-        let text = crate::commands::serialize(&self.cs().edit)
-            .trim()
-            .to_owned();
+        let text = self.cs().draft_text().trim().to_owned();
         if self.keys_block_stash() {
             return;
         }
         if !text.is_empty() {
             if self.memory.stash(&text, now_ms()) {
-                self.cs_mut().edit.replace_text("");
+                self.cs_mut().fill("");
                 self.composer_changed();
                 self.cs_mut().stash_open = false;
             } else {
@@ -3712,8 +3712,8 @@ impl AppState {
 
     pub(crate) fn restore_stashed(&mut self, id: &str) {
         if let Some(entry) = self.memory.take_stashed(id) {
-            let text = crate::composer_memory::restored(&self.cs().edit.text, &entry.prompt);
-            crate::commands::restore(&mut self.cs_mut().edit, &text);
+            let typed = crate::commands::serialize(&self.cs().edit);
+            self.cs_mut().fill_words_of(&entry.prompt, &typed);
             self.composer_changed();
         }
         self.cs_mut().stash_open = false;
@@ -3851,6 +3851,10 @@ impl AppState {
         target: Option<String>,
         result: Result<Vec<crate::attachments::Pending>, String>,
     ) {
+        let slot = match target {
+            Some(_) => None,
+            None => self.cs_mut().slots.pop_front(),
+        };
         let mut files = match result {
             Ok(files) => files,
             Err(error) => return self.say(error),
@@ -3902,7 +3906,7 @@ impl AppState {
                 .entry(key)
                 .or_default()
                 .append(&mut files),
-            None => self.cs_mut().pending.append(&mut files),
+            None => self.place_attachments(files, slot),
         }
     }
 
@@ -3925,6 +3929,9 @@ impl AppState {
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let pane = self.subject_pane();
+        if target.is_none() {
+            self.hold_slot();
+        }
         self.spawn_blocking(move || {
             if sender
                 .send(Incoming::Attached(pane, target, work()))
@@ -4126,7 +4133,7 @@ impl AppState {
             return;
         }
         let Some(project_id) = self.draft_project.clone() else {
-            crate::commands::restore(&mut self.cs_mut().edit, &prompt);
+            self.cs_mut().fill(&prompt);
             return;
         };
         let ticket = self.hold_message(&typed, &pending);
@@ -4275,7 +4282,8 @@ impl AppState {
     /// excerpts and links as chips again.
     fn restore_rolled_back(&mut self) {
         if let Some(prompt) = self.rollback_prompt.take() {
-            crate::commands::restore(&mut self.cs_mut().edit, &prompt);
+            self.cs_mut().fill(&prompt);
+            self.composer_changed();
         }
     }
 
@@ -5471,6 +5479,7 @@ impl AppState {
         self.rename_edit.replace_text(&title);
         self.rename = Some(thread_id);
         self.header_menu_open = false;
+        self.main_composer.edit.focused = false;
         tx.focus_when_shown("rename-input", true);
     }
 
@@ -5479,7 +5488,6 @@ impl AppState {
     }
 
     pub(crate) fn commit_rename(&mut self) {
-        self.main_composer.edit.focused = false;
         let Some(thread_id) = self.rename.take() else {
             return;
         };
@@ -5908,6 +5916,9 @@ impl AppState {
             self.clear_selection();
             return true;
         }
+        if self.settings_search_opens(event, tx) {
+            return true;
+        }
         let typing = tx.focused().is_some_and(|key| {
             key.ends_with("composer")
                 || key.ends_with("input")
@@ -5916,9 +5927,6 @@ impl AppState {
         });
         if !self.palette_open && !self.cs().picker.open && self.usage_key(event, typing) {
             return true;
-        if self.settings_search_opens(event, tx) {
-            return true;
-        }
         }
         if !self.palette_open
             && !self.cs().picker.open
@@ -6244,9 +6252,9 @@ impl AppState {
         let previous = match self.cs_mut().editing_queued.take() {
             // Editing another one: the draft from before the first edit is what Cancel restores.
             Some((_, previous)) => previous,
-            None => crate::commands::serialize(&self.cs().edit),
+            None => self.cs().draft_text(),
         };
-        crate::commands::restore(&mut self.cs_mut().edit, &text);
+        self.cs_mut().fill(&text);
         self.cs_mut().editing_queued = Some((turn_id, previous));
         self.composer_changed();
         tx.focus(self.ckey("composer"), false);
@@ -6254,7 +6262,7 @@ impl AppState {
 
     pub(crate) fn cancel_queued_edit(&mut self) {
         if let Some((_, previous)) = self.cs_mut().editing_queued.take() {
-            crate::commands::restore(&mut self.cs_mut().edit, &previous);
+            self.cs_mut().fill(&previous);
             self.composer_changed();
         }
     }
