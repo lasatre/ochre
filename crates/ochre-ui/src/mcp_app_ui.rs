@@ -11,6 +11,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
+use crate::dialog::Dialog;
 use ochre_client::Client;
 use ochre_core::{Item, ItemId, ItemKind, ThreadId};
 use ochre_i18n::{jsx, t};
@@ -25,7 +26,7 @@ use ochre_wire::mcp_app::{
     DEFAULT_HEIGHT, DisplayMode, MAX_HEIGHT, MIN_HEIGHT, Reference, app_from_tool_call,
 };
 use rune::{Color, El, Key, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
@@ -932,7 +933,9 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         let header = row()
             .w_full()
             .h(HEADER_HEIGHT)
-            .px(12.0)
+            .window_drag()
+            .pl(12.0)
+            .pr(crate::frame::end(12.0))
             .center_y()
             .child(
                 text(server)

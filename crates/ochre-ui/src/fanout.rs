@@ -4,12 +4,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::dialog::Dialog;
 use ochre_core::{PermissionMode, ProjectId, ProviderKind, ThreadId};
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::source_control::Cta;
 use ochre_wire::threads::{LaunchThread, NewWorktree};
 use rune::Tx;
-use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::attachments::Pending;

@@ -1,10 +1,11 @@
 //! Asking before the window closes while that would stop work (Ochre only: T3 asks about the
 //! quit shortcut alone).
 
+use crate::dialog::Dialog;
 use ochre_i18n::t;
 use ochre_wire::closing::{Work, WorkKind, asks_first};
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, Incoming};
 

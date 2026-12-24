@@ -3,12 +3,13 @@
 //! the whole app previewing the draft while the editor is open.
 
 use crate::broadcast::{TextArea, TextInput};
+use crate::dialog::Dialog;
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::themes::{self, Colors, Mode, palette, vscode};
 use rune::{El, Phase, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ColorPicker, ControlSize, Dialog, Hsv, IconButton, IconButtonVariant,
-    Kit, SegmentedControl, Switch,
+    Button, ButtonVariant, ColorPicker, ControlSize, Hsv, IconButton, IconButtonVariant, Kit,
+    SegmentedControl, Switch,
 };
 use serde_json::json;
 
@@ -1011,7 +1012,9 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .shadow(4.0, 16.0, rune::Color::BLACK.alpha(0.18))
         .pin(
             None,
-            Some(crate::layout::hang(16.0 - d.offset.0 - d.drag.0)),
+            Some(crate::frame::clear_of_buttons(crate::layout::hang(
+                16.0 - d.offset.0 - d.drag.0,
+            ))),
             Some(if crate::layout::narrow() {
                 8.0
             } else {

@@ -727,7 +727,7 @@ pub(crate) fn advanced_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El
                 .build(kit)
                 .key("background-done"),
         );
-    rune_kit::Dialog::new("background-activity", jsx!("Background Activity"))
+    crate::dialog::Dialog::new("background-activity", jsx!("Background Activity"))
         .description(jsx!(
             "Tune the shared power policy and the background intervals that feed it."
         ))

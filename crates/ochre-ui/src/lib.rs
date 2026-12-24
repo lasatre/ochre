@@ -47,6 +47,7 @@ mod details_blocks;
 mod details_items;
 mod details_layout;
 mod diagnostics_ui;
+mod dialog;
 mod diff_sources;
 mod diff_view;
 mod emoji_aliases;
@@ -59,6 +60,7 @@ mod files;
 mod find;
 mod folders;
 mod fork_command;
+mod frame;
 mod fuzzy;
 mod git_actions;
 mod goal_ui;
@@ -247,6 +249,9 @@ fn app(
         on_key: Some(AppState::handle_global_key),
         ..AppSpec::new("Ochre", (1280.0, 800.0), overridden_init, view::view)
     };
+    // A headless run that stands in for a phone's browser has no window of its own.
+    #[cfg(windows)]
+    let own_frame = platform.env("OCHRE_UI_PHONE").is_none();
     let app = rune::App::new(spec)
         .on_focus(|state, focused, _| {
             if !focused {
@@ -280,6 +285,12 @@ fn app(
         });
     // The window handle is for the web views' parent; a page has neither (and rune's web target
     // refuses an app that asks for native window hooks).
+    #[cfg(windows)]
+    let app = if own_frame {
+        app.titlebar(rune::Titlebar::new(frame::HEIGHT))
+    } else {
+        app
+    };
     #[cfg(not(target_arch = "wasm32"))]
     let app = app
         .on_window(browser_ui::register_window)
@@ -320,6 +331,7 @@ pub fn run(
             eprintln!("could not name the app to Windows: {error}");
         }
     }
+    rune::set_labels(frame::label);
     app(client, platform)
         .args(args)
         .try_run()

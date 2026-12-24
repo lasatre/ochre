@@ -3,6 +3,7 @@
 //! thread.
 
 use crate::broadcast::{TextArea, TextInput};
+use crate::dialog::Dialog;
 use ochre_core::{Millis, ProjectId, ProviderKind, ThreadId};
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::scheduled::{
@@ -11,7 +12,7 @@ use ochre_wire::scheduled::{
 };
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch,
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch,
 };
 
 use crate::client_calls::engine_text;

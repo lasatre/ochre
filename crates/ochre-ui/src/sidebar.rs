@@ -1019,7 +1019,7 @@ fn header(state: &AppState, look: &Look) -> El {
     let side = &look.side;
     row()
         .w_full()
-        .h(52.0)
+        .h(crate::frame::bar(52.0))
         .pl(INSET)
         .pr(12.0)
         .gap(4.0)

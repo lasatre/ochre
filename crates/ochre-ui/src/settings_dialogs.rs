@@ -5,11 +5,12 @@
 use ochre_core::time::Instant;
 use std::time::Duration;
 
+use crate::dialog::Dialog;
 use ochre_core::ThreadId;
 use ochre_i18n::{jsx, t};
 use ochre_wire::settings::ConfirmQuit;
 use rune::{El, KeyEvent, Tx, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::AppState;
 

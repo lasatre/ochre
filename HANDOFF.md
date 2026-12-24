@@ -589,8 +589,7 @@ English besides names, ids and provider-reported text.
   `debug_assertions` (release builds log nothing) and it does not change wrapping: ideographs
   break between characters either way, as UAX #14 allows. Not fixable without changing rune.
 - The git actions dropdown was not snapped in de or ru.
-- Packaging: the MSI is unsigned (SmartScreen warns); the ARP DisplayIcon is not set; the
-  AppUserModelID is only on the Start-menu shortcut; a prerelease suffix is dropped from the MSI
+- Packaging: the MSI is unsigned (SmartScreen warns); the ARP DisplayIcon is not set; a prerelease suffix is dropped from the MSI
   version (MSI versions are numeric); the release workflow has not run (it needs the
   `lasatre/ochre` repository); the winget manifest needs a real release URL and SHA256.
 
@@ -2781,3 +2780,15 @@ Left as they are:
 - A pull request from a fork is checked out without following the fork's branch (T3 sets it as the upstream), so a push makes a new branch in this repository, as in T3.
 - A launch whose recorded base is gone fails and names it; T3 falls back to the default branch.
 - A pull stopped by a lock on an unrelated branch's ref is not tried again for its own branch alone (T3 #22107).
+
+## The window's own title bar (branch `feat/window-frame`)
+On Windows there is no native title bar (`rune::App::titlebar`, 40 points, T3's `WINDOWS_TITLEBAR_HEIGHT`). rune draws minimize, maximize and close over the top right corner and answers Windows' hit tests for them, the edges, the snap layouts and the window menu. The app's part is `ochre-ui/src/frame.rs`:
+- **A new page needs nothing to move the window**: `frame::strip` lies under every page and takes what no control takes. A focusable or hoverable element over the whole band hides it (`surface_launcher` has a strip of its own for that).
+- **A bar at the top** takes its height from `frame::bar` and, where it reaches the right edge, its right padding from `frame::end`. What hangs from the top edge starts at `frame::below`. A browser page and the headless phone (`OCHRE_UI_PHONE`) have no band, and all of these give back what they were given.
+- **Dialogs** go through `crate::dialog::Dialog`, not rune-kit's: it adds the room when the dialog is broad enough to reach the buttons.
+- The right panel as a sheet (below 980 points) starts under the bar, as T3's does.
+- **Icon and identity**: rune shows Windows' default icon until it is told the executable's icon resource, and the taskbar knows the window for the shortcut's app by the AppUserModelID (`ochre_os::set_app_identity`).
+
+What rune's API does not offer: the red of the close button and the washes are its own, so a contrast theme's highlight colour is not used for them; the buttons take no Tab stop and have no tooltip (as native ones); a window cannot be dragged while a modal is open (T3 neither); the small icon is always loaded at 32 pixels and the big one at 128, and Windows scales them.
+
+Popped-out pages have a bar of 32 points with the title and one close button. It keeps the theme it was opened with.

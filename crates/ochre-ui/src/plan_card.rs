@@ -338,7 +338,8 @@ impl crate::app::AppState {
 
 pub(crate) fn save_dialog(state: &crate::app::AppState, kit: &Kit, overlays: &mut Vec<El>) {
     use crate::broadcast::TextInput;
-    use rune_kit::{Button, ButtonVariant, Dialog};
+    use crate::dialog::Dialog;
+    use rune_kit::{Button, ButtonVariant};
     let Some(save) = state.plan_save.as_deref() else {
         return;
     };

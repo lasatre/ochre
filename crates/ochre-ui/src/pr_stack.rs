@@ -2,13 +2,14 @@
 //! "Merge stack", "Auto-merge stack", "Cancel stack auto-merge" and "Rebase stack", each
 //! confirmed in a dialog that lists the layers it touches.
 
+use crate::dialog::Dialog;
 use ochre_i18n::{jsx, t};
 use ochre_wire::github::PrState;
 use ochre_wire::github_page::Detail;
 use ochre_wire::github_pr::StackLayer;
 use ochre_wire::pr_page_ops::{PageAction, PageRef};
 use rune::{El, ScrollSpec, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Menu, MenuItem, ScrollBar as _};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, ScrollBar as _};
 
 use crate::app::AppState;
 use crate::icons;

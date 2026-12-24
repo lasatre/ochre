@@ -3,11 +3,12 @@
 //! rows, no copyable command, and "restart" is Ochre's next start (the request waits until
 //! the app is quit and opened again).
 
+use crate::dialog::Dialog;
 use ochre_i18n::{jsx, t};
 use ochre_wire::method;
 use ochre_wire::reclaim::DatabaseStorage;
 use rune::{El, el, row};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::settings_view::{section, settings_row};

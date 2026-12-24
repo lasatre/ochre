@@ -5,11 +5,12 @@ use ochre_i18n::{jsx, t};
 use std::collections::BTreeMap;
 
 use crate::broadcast::TextInput;
+use crate::dialog::Dialog;
 use ochre_wire::acp_registry::DistKind;
 use ochre_wire::acp_registry::SearchResult;
 use ochre_wire::settings::{AcpAgent, AcpSource};
 use rune::{El, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
 
 use crate::app::AppState;
 use crate::layout::tap;

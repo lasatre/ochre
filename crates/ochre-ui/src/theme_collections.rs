@@ -3,11 +3,10 @@
 
 use std::sync::Arc;
 
+use crate::dialog::Dialog;
 use ochre_i18n::t;
 use rune::{El, Tx, col, el, row, text};
-use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, Dialog, IconButton, IconButtonVariant, Kit,
-};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit};
 
 use crate::app::AppState;
 use crate::icons;

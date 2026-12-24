@@ -1,9 +1,10 @@
 use ochre_i18n::{jsx, t};
 use std::rc::Rc;
 
+use crate::dialog::Dialog;
 use ochre_wire::{CursorShape, DEFAULT_BACKGROUND, DEFAULT_FOREGROUND, Rgb, ScreenCell, ScreenRow};
 use rune::{Color, Cursor, Drag, El, GridRow, Phase, Span, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::AppState;
 use crate::icons;

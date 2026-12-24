@@ -14,9 +14,13 @@ use crate::theme::{Look, Side};
 use crate::view::{glyph, non_empty_title};
 
 /// A bar's height (T3's `AppBar`).
-pub(crate) const BAR: f32 = 52.0;
+const BAR: f32 = 52.0;
 /// Room at the end of the thread list for the button over it.
 pub(crate) const COMPOSE_ROOM: f32 = 84.0;
+
+pub(crate) fn bar_height() -> f32 {
+    crate::frame::bar(BAR)
+}
 
 /// The window's one screen.
 pub(crate) fn screen(state: &AppState, look: &Look, overlays: &mut Vec<El>) -> El {
@@ -87,9 +91,9 @@ pub(crate) fn bar(state: &AppState, kit: &Kit, title: &str, trailing: Option<El>
     row()
         .key("compact-bar")
         .w_full()
-        .h(BAR)
+        .h(bar_height())
         .pl(if root { 16.0 } else { 4.0 })
-        .pr(4.0)
+        .pr(crate::frame::end(4.0))
         .gap(4.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
@@ -197,8 +201,9 @@ pub(crate) fn thread_bar(
     row()
         .key("compact-bar")
         .w_full()
-        .h(BAR)
-        .px(4.0)
+        .h(bar_height())
+        .pl(4.0)
+        .pr(crate::frame::end(4.0))
         .gap(2.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
@@ -409,9 +414,9 @@ pub(crate) fn home_bar(state: &AppState, look: &Look) -> El {
     let scope_label = crate::scope_picker::trigger_label(state);
     row()
         .w_full()
-        .h(BAR)
+        .h(bar_height())
         .pl(16.0)
-        .pr(8.0)
+        .pr(crate::frame::end(8.0))
         .gap(4.0)
         .center_y()
         .child(

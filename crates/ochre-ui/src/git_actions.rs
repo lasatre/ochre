@@ -8,13 +8,14 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use crate::broadcast::TextArea;
+use crate::dialog::Dialog;
 use ochre_wire::github::PrState;
 use ochre_wire::github::{CheckStatus, PrDetail, PullRequest};
 use ochre_wire::source_control::{
     ActionError, ActionProgress, ActionResult, Cta, StackedAction, StackedRequest, VcsStatus,
 };
 use rune::{Color, El, Icon, Key, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Placement, Spinner, popover};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Placement, Spinner, popover};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
@@ -2941,7 +2942,7 @@ fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .key("toast-region")
         .role("region")
         .label(t!("Notifications"))
-        .pin(None, Some(16.0), Some(16.0), None)
+        .pin(None, Some(crate::frame::below(16.0)), Some(16.0), None)
         .gap(12.0);
     for t in &state.toasts {
         // T3: a toast about a thread shows only while that thread is open.

@@ -6,11 +6,12 @@ use ochre_i18n::{jsx, t};
 use std::collections::HashMap;
 
 use crate::broadcast::TextInput;
+use crate::dialog::Dialog;
 use ochre_core::{ProjectId, ProjectScript, ScriptIcon};
 use ochre_wire::Update;
 use ochre_wire::project_file::{FileScript, ProjectFile};
 use rune::{Color, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, Placement, Switch, popover};
+use rune_kit::{Button, ButtonVariant, Kit, Placement, Switch, popover};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

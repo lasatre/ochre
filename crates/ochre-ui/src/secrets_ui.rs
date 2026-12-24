@@ -3,11 +3,12 @@
 //! `secretProviders` feature flag (`OCHRE_FEATURE_FLAGS=secretProviders`).
 
 use crate::broadcast::TextInput;
+use crate::dialog::Dialog;
 use ochre_i18n::{jsx, t};
 use ochre_wire::secret_providers::SecretProvider;
 use ochre_wire::secret_providers::{self, ONE_PASSWORD};
 use rune::{El, TextEdit, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::icons;

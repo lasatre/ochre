@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::broadcast::TextInput;
+use crate::dialog::Dialog;
 use ochre_core::{ProjectId, ThreadId, TrackedFolder};
 use ochre_i18n::{jsx, t};
 use ochre_wire::multi_repo::{LayoutCommandView, ThreadFolder};
@@ -14,7 +15,7 @@ use ochre_wire::source_control::VcsStatus;
 use ochre_wire::task_folders::LayoutKind;
 use ochre_wire::workspace_folders::{FolderState, ProjectFolder};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit, Placement, popover};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit, Placement, popover};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

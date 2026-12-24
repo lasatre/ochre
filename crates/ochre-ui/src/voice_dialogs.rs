@@ -3,13 +3,14 @@
 //! cloud provider, its model (OpenRouter) and its API key.
 
 use crate::broadcast::TextInput;
+use crate::dialog::Dialog;
 use ochre_i18n::{jsx, t};
 use ochre_voice::cloud::{self, Provider};
 use ochre_voice::mic::{self, Entry};
 use ochre_voice::models::{self, Model};
 use ochre_wire::voice::Destination;
 use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::icons;

@@ -2,11 +2,12 @@
 //! method, Sign in / Change account / Retry sign-in / Cancel / Sign out, the login terminal, and
 //! the browser link a sign-in hands over.
 
+use crate::dialog::Dialog;
 use ochre_core::ProviderKind;
 use ochre_i18n::{jsx, t};
 use ochre_wire::auth::{AuthKind, AuthState, Interaction, Phase, Target};
 use rune::{El, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::layout::tap;

@@ -86,7 +86,7 @@ pub(crate) fn fit(points: f32) -> f32 {
 pub(crate) fn hang(points: f32) -> f32 {
     let layout = LAYOUT.get();
     if layout.compact {
-        layout.insets[0] + 8.0
+        crate::frame::below(layout.insets[0] + 8.0)
     } else {
         points
     }
@@ -97,7 +97,7 @@ pub(crate) fn hang_height(points: f32) -> f32 {
     let layout = LAYOUT.get();
     if layout.compact {
         // The panel's own field, borders and margins take the rest.
-        let room = layout.height - layout.insets[0] - layout.insets[2] - 84.0;
+        let room = layout.height - crate::frame::below(layout.insets[0]) - layout.insets[2] - 84.0;
         room.max(120.0)
     } else {
         points

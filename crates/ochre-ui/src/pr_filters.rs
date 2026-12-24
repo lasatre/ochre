@@ -2,11 +2,12 @@
 //! `PullRequestCompactFilterMenu`, `PullRequestFiltersMenu`, `SavedViewsMenu`).
 
 use crate::broadcast::TextInput;
+use crate::dialog::Dialog;
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::pr_page::{self, ChecksFilter, DraftFilter, Involvement, ListState, ReviewFilter};
 use ochre_wire::pr_page::{ListPrefs, SavedView, VIEW_NAME_MAX, ViewNameError};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Menu, MenuEntry, MenuItem};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuEntry, MenuItem};
 
 use crate::app::AppState;
 use crate::icons;

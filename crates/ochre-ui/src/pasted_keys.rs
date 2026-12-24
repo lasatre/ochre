@@ -8,11 +8,12 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::broadcast::TextInput;
+use crate::dialog::Dialog;
 use ochre_core::{ItemId, ItemKind, SecretStatus, ThreadId};
 use ochre_i18n::{jsx, t};
 use ochre_wire::source_control::Cta;
 use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Placement};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Placement};
 
 use crate::app::AppState;
 use crate::composer::{Pane, act};

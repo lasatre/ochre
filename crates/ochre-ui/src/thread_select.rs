@@ -4,11 +4,12 @@
 
 use std::collections::BTreeSet;
 
+use crate::dialog::Dialog;
 use ochre_core::ThreadId;
 use ochre_i18n::{jsx, t};
 use ochre_wire::threads::ShelfAction;
 use rune::{PopupItem, PopupMenu, Tx, row};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::AppState;
 use crate::view::now_millis;
