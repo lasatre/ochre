@@ -86,6 +86,7 @@ mod licenses_ui;
 
 mod cli_path;
 mod close_ui;
+mod draw_guard;
 mod lightbox;
 mod link_pr_ui;
 mod linked_search;

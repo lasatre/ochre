@@ -50,6 +50,10 @@ pub(crate) fn settle_keys() -> bool {
 }
 
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
+    crate::draw_guard::window(state, cx, draw)
+}
+
+fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
     static FIRST: std::sync::Once = std::sync::Once::new();
     FIRST.call_once(|| {
         ochre_client::trace::mark("first-view");
@@ -1559,11 +1563,14 @@ pub(crate) fn timeline_in(
             move |_: &AppState, index| key_rows[index].key().into(),
             move |state: &AppState, index| {
                 let row_key = format!("{rect_key}/{}", rows[index].key());
-                let shown = crate::broadcast::hide(rows[index].render(state, now, &list_kit))
-                    .on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
+                let drawn =
+                    crate::draw_guard::row(&list_kit, || rows[index].render(state, now, &list_kit));
+                let shown = crate::broadcast::hide(drawn).on_layout_tx(
+                    move |state: &mut AppState, rect, tx: &mut Tx| {
                         state.row_rects.insert(row_key.clone(), rect);
                         tx.live_only();
-                    });
+                    },
+                );
                 col()
                     .w_full()
                     .pb(rows[index].space_after(rows.get(index + 1)))
