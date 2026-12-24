@@ -1,0 +1,7 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},
+{"t":1.3,"type":"tap","key":"composer"},
+{"t":1.5,"type":"type","text":"replay-tools:STREAMING_FILE","every":0.005},
+{"t":2.5,"type":"key","name":"Enter"},
+{"t":8,"type":"wheel","key":"timeline","dy":240},
+{"t":8.6,"type":"mark","name":"up"},
+{"t":12,"type":"mark","name":"held"}]}

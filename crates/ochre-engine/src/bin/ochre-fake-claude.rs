@@ -53,6 +53,10 @@
 //!   thread as tool calls, without running anything, for checking how the timeline words them.
 //!   `output` may be a list of content blocks (a picture), and is left out for a call that goes
 //!   on. `{say}` in the list is a reply of that text and `{sleep_ms}` waits.
+//!   `repeat` gives the output that many times; an entry `{thinking}` or `{text}` is a thought or
+//!   a reply between them.
+//!   `{sleep_ms}` waits, `{task, name, input}` starts a background task with that id, `{end_task}` ends one, and
+//!   `{mcp, arguments}` really calls that tool of the `ochre` MCP server.
 //! - `mcp-app:<server>/<tool>`: calls that tool of the scenario in `OCHRE_FAKE_CLAUDE_MCP_APPS`
 //!   (a JSON file, below), then answers the host's control requests for a moment so it can read the
 //!   tool's app, and ends the turn.
@@ -397,6 +401,11 @@ impl Fake {
         self.tool_round_with(name, input, output, is_error, Value::Null);
     }
 
+    /// A finished thought.
+    fn thinking(&self, thought: &str) {
+        self.assistant(json!({ "type": "thinking", "thinking": thought, "signature": "fake" }));
+    }
+
     /// A tool call and its result; `raw` is the tool's own result beside the text, as Claude
     /// Code reports an MCP tool's.
     fn tool_round_with(&self, name: &str, input: Value, output: &str, is_error: bool, raw: Value) {
@@ -430,6 +439,38 @@ impl Fake {
                 "is_error": call["is_error"] == true,
             }] },
         }));
+    }
+
+    /// A command, Monitor or subagent that goes on in the background as the task `id`.
+    fn background_call(&self, id: &str, call: &Value) {
+        let (use_id, name) = (uuid(), call["name"].as_str().unwrap_or("Bash"));
+        self.assistant(
+            json!({ "type": "tool_use", "id": use_id, "name": name, "input": call["input"] }),
+        );
+        let agent = name == "Agent";
+        emit(&json!({
+            "type": "system", "subtype": "task_started", "task_id": id, "tool_use_id": use_id,
+            "task_type": if agent { "local_agent" } else { "local_bash" }, "is_backgrounded": true,
+            "description": call["input"]["description"].as_str()
+                .or(call["input"]["command"].as_str()),
+        }));
+        let (text, raw) = if agent {
+            (
+                "Async agent launched successfully.".to_owned(),
+                json!({ "status": "async_launched", "isAsync": true }),
+            )
+        } else {
+            (
+                format!("Command running in background with ID: {id}."),
+                Value::Null,
+            )
+        };
+        emit(
+            &json!({ "type": "user", "parent_tool_use_id": null, "tool_use_result": raw,
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": use_id, "content": text }
+            ] } }),
+        );
     }
 
     /// Answers the host's control requests until none comes for `quiet_ms`.
@@ -758,13 +799,42 @@ impl Fake {
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or_default();
             for call in &calls {
-                if let Some(text) = call["say"].as_str() {
-                    self.text(text);
-                } else if let Some(ms) = call["sleep_ms"].as_u64() {
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
-                } else {
-                    self.replay(call);
+                if let Some(thought) = call["thinking"].as_str() {
+                    self.thinking(thought);
+                    continue;
                 }
+                if let Some(text) = call["text"].as_str().or(call["say"].as_str()) {
+                    self.text(text);
+                    continue;
+                }
+                if let Some(ms) = call["sleep_ms"].as_u64() {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    continue;
+                }
+                if let Some(task) = call["task"].as_str() {
+                    self.background_call(task, call);
+                    continue;
+                }
+                if let Some(task) = call["end_task"].as_str() {
+                    emit(&json!({ "type": "system", "subtype": "task_notification",
+                        "task_id": task, "status": "completed", "summary": "ok" }));
+                    continue;
+                }
+                if let Some(tool) = call["mcp"].as_str() {
+                    let answer = call_ochre(tool, call["arguments"].clone());
+                    let failed = answer.is_err();
+                    let said = answer.map_or_else(|e| e, |v| v.to_string());
+                    let name = format!("mcp__ochre__{tool}");
+                    self.tool_round(&name, call["arguments"].clone(), &said, failed);
+                    continue;
+                }
+                let mut call = call.clone();
+                if let (Some(times), Some(text)) =
+                    (call["repeat"].as_u64(), call["output"].as_str())
+                {
+                    call["output"] = text.repeat(times as usize).into();
+                }
+                self.replay(&call);
             }
             self.text(&format!("replayed {} calls", calls.len()));
             self.result(None);

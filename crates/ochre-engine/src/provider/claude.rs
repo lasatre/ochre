@@ -192,6 +192,12 @@ pub struct Translator {
     /// The ones the agent asked to wait on with `background_wait`: the turn stays open until they
     /// finish, as T3 keeps the thread Working.
     awaited: std::collections::HashSet<String>,
+    /// The awaited ones only the user can end.
+    needs_user: std::collections::HashSet<String>,
+    /// What is known of each task, by its id.
+    tasks: HashMap<String, BackgroundTask>,
+    /// The main agent rests: its turn is over but for the tasks it waits on.
+    resting: bool,
     /// The `result` line Claude Code ended a turn with while tasks were awaited.
     held_result: Option<String>,
     /// Subagents' own open tool calls: call id to (item, parent tool use id, name, input, time).
@@ -499,6 +505,9 @@ impl Translator {
             background: Default::default(),
             task_runs: HashMap::new(),
             awaited: Default::default(),
+            needs_user: Default::default(),
+            tasks: HashMap::new(),
+            resting: false,
             held_result: None,
             subagent_tools: HashMap::new(),
             owes_wake: false,
@@ -661,6 +670,8 @@ impl Translator {
         self.steers.clear();
         self.moves = Default::default();
         self.awaited.clear();
+        self.needs_user.clear();
+        self.resting = false;
         self.held_result = None;
         self.only_asked = false;
         self.settled = None;
@@ -679,6 +690,7 @@ impl Translator {
         &mut self,
         ids: &[String],
         waiting: bool,
+        needs_user: bool,
         now: Millis,
     ) -> (Vec<String>, Vec<String>, Vec<Action>) {
         let (known, unknown): (Vec<String>, Vec<String>) = ids.iter().cloned().partition(|id| {
@@ -689,6 +701,11 @@ impl Translator {
                 self.awaited.insert(id.clone());
             } else {
                 self.awaited.remove(id);
+            }
+            if waiting && needs_user {
+                self.needs_user.insert(id.clone());
+            } else {
+                self.needs_user.remove(id);
             }
         }
         let released = if self.awaited.is_empty() {
@@ -881,7 +898,7 @@ impl Translator {
             let title = "Message from another session".into();
             out.push(self.item(&turn_id, id, ItemKind::Notice { title, message }, now));
         }
-        self.track_task(&v);
+        self.track_task(&v, now);
         let Some(turn_id) = self.turn.clone() else {
             return out;
         };
@@ -1122,6 +1139,7 @@ impl Translator {
                     "message_start" => {
                         self.drop_unfinished(&turn_id, &mut out);
                         self.owes_wake = false;
+                        self.resting = false;
                         let id = e["message"]["id"].as_str().unwrap_or_default();
                         self.moves.writes(Some(id));
                         self.usage = Value::Null;
@@ -1386,6 +1404,7 @@ impl Translator {
             "result" if !self.awaited.is_empty() => {
                 self.text_item = None;
                 self.held_result = Some(v.to_string());
+                self.resting = true;
             }
             "result" => {
                 // For a model the catalog lacks: the window in Claude Code's per-model ledger.
@@ -1760,6 +1779,9 @@ impl Translator {
         self.background.clear();
         self.task_runs.clear();
         self.awaited.clear();
+        self.needs_user.clear();
+        self.tasks.clear();
+        self.resting = false;
         self.held_result = None;
         self.compaction = None;
         self.owes_wake = false;
@@ -1770,6 +1792,61 @@ impl Translator {
     /// wakeup Claude scheduled in this session.
     fn has_own_work(&self) -> bool {
         self.scheduled || !self.background.is_empty()
+    }
+
+    /// The background tasks as a window shows them.
+    fn background_work(&self) -> ochre_core::BackgroundWork {
+        let mut tasks: Vec<BackgroundTask> = self
+            .background
+            .iter()
+            .filter_map(|id| self.tasks.get(id))
+            .map(|task| BackgroundTask {
+                awaited: self.awaited.contains(&task.id),
+                needs_user: self.needs_user.contains(&task.id),
+                ..task.clone()
+            })
+            .collect();
+        tasks.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
+        ochre_core::BackgroundWork {
+            tasks,
+            turn_over: self.resting && self.turn.is_some(),
+        }
+    }
+
+    /// Keeps what `v` says of the task `id`: its start, or an entry of the whole list.
+    fn know_task(&mut self, id: &str, v: &Value, now: Millis) {
+        let call_id = v["tool_use_id"].as_str().map(str::to_owned);
+        let call = call_id.as_ref().and_then(|call| self.tools.get(call));
+        let kind = match v["task_type"].as_str() {
+            _ if call.is_some_and(|(_, name, ..)| name == "Monitor") => BackgroundKind::Monitor,
+            Some("local_bash") => BackgroundKind::Command,
+            _ if call
+                .is_some_and(|(_, name, ..)| matches!(name.as_str(), "Bash" | "PowerShell")) =>
+            {
+                BackgroundKind::Command
+            }
+            Some(kind) if kind.ends_with("_agent") || kind == "in_process_teammate" => {
+                BackgroundKind::Subagent
+            }
+            _ if call.is_some_and(|(_, name, ..)| is_agent_tool(name)) => BackgroundKind::Subagent,
+            _ => BackgroundKind::Task,
+        };
+        let task = BackgroundTask {
+            id: id.to_owned(),
+            kind,
+            label: v["description"]
+                .as_str()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map(str::to_owned),
+            command: call.and_then(|(_, _, input, _)| input["command"].as_str().map(str::to_owned)),
+            call_id,
+            turn_id: self.turn.clone(),
+            started_at: now,
+            awaited: false,
+            needs_user: false,
+        };
+        self.tasks.insert(id.to_owned(), task);
     }
 
     /// The steers written into the turn that Claude did not read, oldest first.
@@ -1802,6 +1879,8 @@ impl Translator {
         }
         let ended = (answered || only_asked).then(|| self.turn.take()).flatten();
         self.awaited.clear();
+        self.needs_user.clear();
+        self.resting = false;
         (writes, ended)
     }
 
@@ -1848,7 +1927,7 @@ impl Translator {
     }
 
     /// Tasks start, move and finish between turns too.
-    fn track_task(&mut self, v: &Value) {
+    fn track_task(&mut self, v: &Value, now: Millis) {
         if v["type"] != "system" {
             return;
         }
@@ -1860,6 +1939,13 @@ impl Translator {
                     .filter(|t| t["ambient"] != true)
                     .filter_map(|t| t["task_id"].as_str().map(str::to_owned))
                     .collect();
+                for task in tasks {
+                    if let Some(id) = task["task_id"].as_str()
+                        && !self.tasks.contains_key(id)
+                    {
+                        self.know_task(id, task, now);
+                    }
+                }
             }
             return;
         }
@@ -1868,6 +1954,7 @@ impl Translator {
         };
         match v["subtype"].as_str() {
             Some("task_started") => {
+                self.know_task(task, v, now);
                 if let Some(call) = v["tool_use_id"].as_str() {
                     self.task_calls.insert(task.to_owned(), call.to_owned());
                     if v["is_backgrounded"] == true {
@@ -1889,6 +1976,8 @@ impl Translator {
                 self.owes_wake = true;
                 self.background.remove(task);
                 self.awaited.remove(task);
+                self.needs_user.remove(task);
+                self.tasks.remove(task);
                 // Its thread ended with the turn that started it.
                 if self.turn.is_none()
                     && let Some(call) = self.task_calls.get(task)
@@ -2335,8 +2424,19 @@ async fn run(
             tr.process_gone();
         };
 
+    // Stop also ends what the agent left running (T3 closes the query), once the turn is over.
+    let mut end_background = false;
     loop {
+        if std::mem::take(&mut end_background) && !tr.background.is_empty() {
+            if tr.current_turn().is_some() {
+                end_background = true;
+            } else if let Some(p) = proc.take() {
+                close(p).await;
+                tr.process_gone();
+            }
+        }
         background.is(tr.has_own_work());
+        background.list(tr.background_work());
         if live.settle(&mut config, tr.has_own_work(), tr.current_turn().is_some())
             && let Some(p) = proc.take()
         {
@@ -2525,7 +2625,8 @@ async fn run(
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
                 Some(SessionInput::Settings { settings, reply }) => live.want(*settings, reply),
-                Some(SessionInput::InterruptSubagent { .. } | SessionInput::StopBackground) => {}
+                Some(SessionInput::InterruptSubagent { .. }) => {}
+                Some(SessionInput::StopBackground) => end_background = true,
                 Some(SessionInput::Tools(tools)) => wanted_tools = Some(*tools),
                 Some(SessionInput::Turn { turn_id, text, suggest }) => {
                     if !suggest {
@@ -2591,7 +2692,9 @@ async fn run(
                         .filter_map(|v| v.as_str().map(str::to_owned))
                         .collect();
                     let waiting = request["waiting"].as_bool().unwrap_or(true);
-                    let (matched, unmatched, actions) = tr.await_background(&ids, waiting, now_ms());
+                    let needs_user = request["needs_user"] == true;
+                    let (matched, unmatched, actions) =
+                        tr.await_background(&ids, waiting, needs_user, now_ms());
                     let _ = reply.send(Ok(json!({ "matched": matched, "unmatched": unmatched })));
                     for action in actions {
                         match action {
@@ -2896,7 +2999,8 @@ mod tests {
                 .all(|a| !matches!(a, Action::Out(SessionOutput::TurnFinished { .. })))
         );
         // Only a task the session reported is known.
-        let (known, unknown, acts) = tr.await_background(&["bg1".into(), "nope".into()], true, 1);
+        let (known, unknown, acts) =
+            tr.await_background(&["bg1".into(), "nope".into()], true, false, 1);
         assert_eq!(
             (known, unknown),
             (vec!["bg1".to_owned()], vec!["nope".to_owned()])
@@ -2916,9 +3020,9 @@ mod tests {
         let mut tr = Translator::new(ThreadId::new());
         tr.begin_turn(TurnId::new());
         tr.on_line(started, 1);
-        tr.await_background(&["bg1".into()], true, 1);
+        tr.await_background(&["bg1".into()], true, false, 1);
         assert_eq!(finished(&tr.on_line(result, 2)), 0);
-        let (known, _, acts) = tr.await_background(&["bg1".into()], false, 3);
+        let (known, _, acts) = tr.await_background(&["bg1".into()], false, false, 3);
         assert_eq!(known, vec!["bg1".to_owned()]);
         assert_eq!(finished(&acts), 1);
 
@@ -2926,7 +3030,7 @@ mod tests {
         let mut tr = Translator::new(ThreadId::new());
         tr.begin_turn(TurnId::new());
         tr.on_line(started, 1);
-        tr.await_background(&["bg1".into()], true, 1);
+        tr.await_background(&["bg1".into()], true, false, 1);
         tr.begin_turn(TurnId::new());
         assert_eq!(finished(&tr.on_line(result, 2)), 1);
     }
@@ -3211,7 +3315,7 @@ mod tests {
         let turn = TurnId::new();
         tr.begin_turn(turn.clone());
         tr.on_line(started, 1);
-        tr.await_background(&["bg1".into()], true, 1);
+        tr.await_background(&["bg1".into()], true, false, 1);
         tr.on_line(result, 2);
         // Claude Code already ended the turn, so no result will answer the interrupt.
         let (writes, ended) = tr.interrupt();

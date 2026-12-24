@@ -70,6 +70,8 @@ pub(crate) fn plain_matches(text: &str, query: &str) -> Vec<Range<usize>> {
 /// What find searches in an item, and whether it is Markdown.
 fn searchable(item: &Item) -> Option<(String, bool)> {
     match &item.kind {
+        // Its row does not show the words.
+        ItemKind::UserMessage { text } if ochre_core::task_news::recognise(text).is_some() => None,
         ItemKind::UserMessage { text } => Some((crate::view::inline_refs(text).0, false)),
         ItemKind::AssistantText { text } => {
             Some((crate::md::blank_question_fences(text).into_owned(), true))

@@ -543,9 +543,37 @@ async fn delegated_tasks_wake_their_parent_or_hand_the_result_to_a_wait() {
     })
     .await
     .expect("the parent is woken");
-    assert!(woke.contains(&format!(
-        "in child thread {child} [completed]:\necho: child work"
-    )));
+    // The agent reads all of it; the turn says that nobody wrote it.
+    assert!(
+        woke.starts_with(&format!(
+            "Delegated task {child} (child work) in child thread {child} [completed]:\necho: child work"
+        )),
+        "{woke}"
+    );
+    e.ochre.wait(&parent, WAIT).await.unwrap();
+    let (news, heard, seen) = e.ochre.read(|s| {
+        let turn = s.turns_of(&parent).last().unwrap();
+        let heard = s.items_of(&parent).any(|i| {
+            matches!(&i.kind, ItemKind::AssistantText { text } if text.starts_with(&format!("echo: {woke}")))
+        });
+        let seen = ochre_engine::thread_notify::see(s, &parent, 0).unwrap();
+        (turn.notification.clone().unwrap(), heard, seen)
+    });
+    assert_eq!(
+        news,
+        ochre_core::task_news::notification(&child, "child work", "completed")
+    );
+    assert!(heard, "the agent read other words");
+    // As in T3, its end is told like any turn's.
+    assert!(seen.observation.settled && !seen.observation.background_wake);
+    let hits = e
+        .ochre
+        .read(|s| ochre_engine::thread_search::search(s, "in child thread", None, 10, 0));
+    assert!(
+        hits.iter()
+            .all(|m| !matches!(m.source, ochre_engine::thread_search::Source::User)),
+        "{hits:?}"
+    );
     let done = e.ochre.task_view(&parent, &child, true).unwrap();
     assert_eq!(done.work_state, "result_available");
     assert!(done.summary.unwrap().starts_with("echo: child work"));
@@ -618,6 +646,15 @@ async fn delegated_tasks_wake_their_parent_or_hand_the_result_to_a_wait() {
     })
     .await
     .expect("the parent hears of the question");
+    let asked = e.ochre.read(|s| {
+        s.turns_of(&parent)
+            .filter_map(|t| t.notification.as_ref())
+            .any(|n| {
+                n.outcome == ochre_core::task_news::QUESTION
+                    && n.task.as_ref().is_some_and(|t| t.thread_id == child)
+            })
+    });
+    assert!(asked);
     e.ochre.task_cancel(&parent, &child).await.unwrap();
 }
 

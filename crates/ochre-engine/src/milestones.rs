@@ -379,7 +379,10 @@ fn derive(ochre: &Ochre, e: &Event, since: i64) -> Vec<Value> {
             if turn.status == TurnStatus::Queued
                 && turn.started_at.is_none()
                 && turn.created_at >= since
-                && turn.notification.is_some() =>
+                && turn
+                    .notification
+                    .as_ref()
+                    .is_some_and(|n| !n.pull_requests.is_empty()) =>
         {
             let Some(n) = &turn.notification else {
                 return out;

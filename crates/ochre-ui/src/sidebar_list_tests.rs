@@ -183,3 +183,22 @@ fn a_thread_that_waits_for_its_subagent_says_so() {
         assert!(ui.presented("sidebar-working").is_none());
     }
 }
+
+#[test]
+fn a_turn_held_open_for_background_work_says_it_waits() {
+    let mut ui = listing(1, 2, 700.0, false);
+    let look = crate::theme::look(&ui.state.settings.appearance, true);
+    for (turn_over, word) in [(false, "Working "), (true, "Waiting ")] {
+        ui.update(|state, _| {
+            let first = &mut state.threads[0];
+            first.activity = ThreadActivity::Running;
+            first.thread.track.background.turn_over = turn_over;
+        });
+        settle(&mut ui);
+        let first = &ui.state.threads[0];
+        let waiting = waits(&ui.state, first);
+        assert_eq!(waiting, turn_over);
+        let said = status(first, now_millis(), &look, None, waiting).0;
+        assert!(said.starts_with(word), "{said}");
+    }
+}

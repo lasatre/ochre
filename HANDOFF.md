@@ -1999,7 +1999,7 @@ Not done, with reasons:
   The tools and settings are in place.
 - `t3_pending_request` `read` and its approval wording: Ochre's `request_list`/`request_respond` list approvals for outside clients
   by design (agents cannot answer approvals; that is enforced).
-- `t3_thread_list` per-thread `pullRequests`, `pendingBackgroundTasks`, `blockedOnThreadWait`: Ochre has no such state per thread.
+- `t3_thread_list` per-thread `pullRequests`, `pendingBackgroundTasks`, `blockedOnThreadWait`: not reported. The background tasks are known since `fix/chat` (`ThreadTrack::background`); the others are no state of a thread.
 - `orchestrator_capabilities` `features`/`constraints`/`omittedModels` fields, `include_matching_remote_refs` on `git_refs`, the ACP
   deferred `tool_call` proxy and the "reminder" alias of `tool_search`: not needed by Ochre's agents.
 - `t3_thread_send_attachments`/`prepare_upload`/`discard`: `thread_send.attachments` takes paths or base64 directly (by design).
@@ -2352,7 +2352,7 @@ Ported from T3 `origin/main` (items 8 to 12 of the delta survey):
 
 Not ported, with reasons:
 - Item 9: "a pending approval shows as one card": Ochre's approvals were cards in the composer already. "Questions waiting on you" is the Workflows inbox's.
-- Item 10: inline background-work details under the status line (Ochre has no Background work status line), expanded tool rows reusing the background command box (cosmetic), subagents inline with the work rows (Ochre keeps them outside the "Worked for" fold, in order; moving them would change every subagent tree).
+- Item 10: expanded tool rows reusing the background command box (cosmetic), subagents inline with the work rows (Ochre keeps them outside the "Worked for" fold, in order; moving them would change every subagent tree).
 - Item 11: "Quote selection in composer" from the file viewer (needs a text selection across virtual rows and a new "File excerpt" context format the model is told about; line comments cover citing lines), the image resizing setting (Ochre does not resize attachments), queued messages' token counts (those are the thread details' context tooltip upstream), "Click to queue / steer" hints (already T3's tooltips since batch 4).
 - Item 12: "Open in new tab" (Ochre's file tabs are always kept; there is no preview tab to replace), Copy folder path / commit SHA / issue link / browser URL (they belong to the Cmd+Shift+C `thread.copyReference` command, batch U1), Find in terminal (the window holds only the visible rows; a search over the scrollback needs the host terminal), Cancel for Push and Commit & push (the engine runs the push to the end and has no cancel; a button that only hid it would lie).
 - Wire/engine additions: `skill_text` method, `ItemKind::ProviderRetry`, `open_threads_at_last_user_message`. Strings: T3's own translations where its newer catalog has the sentence (from `origin/main`, now through the generator), five machine translations for the rest.
@@ -2379,7 +2379,7 @@ The rest of the survey's Claude batch (efc6af690, a steer during a long command,
 - MCP servers and disabled skills are compared before each turn (`SessionInput::Tools`). A changed set restarts the process on the same conversation, but not while it has background tasks, or once Claude used `CronCreate` or `ScheduleWakeup` in it, since those live only in the process.
 - Handoff budget: with known usage only 16k tokens are reserved for work (T3 #48610).
 - Usage limits: the survey's unconfirmed loop is real. A resume that is refused without a future reset is retried after 2, 5 and 15 minutes, then left (T3 #33737). The count is in memory, so a restart starts it over.
-- Not ported: T3's list of Claude's cron jobs as background work with a Stop for them (e75ea8d59): Ochre has no background work list to show them in. Their turns do appear now. Stop does not cancel a cron job.
+- Not ported: T3's list of Claude's cron jobs as background work with a Stop for them (e75ea8d59): the strip above the composer lists tasks, commands, monitors and subagents only. Their turns do appear now. Stop does not cancel a cron job.
 - Known gap: when Claude starts a turn itself in the same instant a user's message is written, the first `result` ends the user's turn early; the real answer then shows as a turn of its own instead of being lost.
 
 ## T3 delta U4, engine half: thread groups, moving a thread, a missing workspace (branch `t3delta/u4-engine`, T3 `origin/main` b0d4a7d3e27)
@@ -2829,3 +2829,21 @@ Left as they are:
 - The settings navigation has no icons or groups and is 180 points wide (T3: 240).
 - Discarding a draft cannot be undone, so T3's "Discarded" hint is missing.
 - Every field is 32 points high; T3 uses its 28-point size for some in Settings. A rune-kit menu behind a select keeps its own row height.
+## The chat: histories, scrolling, tool output, thoughts, background work (branch `fix/chat`)
+- **A copy's index and its histories change together** (`State::put_thread_rows` and `drop_thread_rows`): never put turns or items of a thread into the maps directly. The index was trusted by its size, and a thread opened after one live turn elsewhere read as empty.
+- **A thread without its history is never called empty** (`thread_loading.rs`): it loads, and after ten seconds offers Retry. A summary that knows of a message or a finished turn is enough to tell.
+- **The timeline keeps one place in the tree** (`timeline_follow.rs`), whatever appears beside it. An element wrapped around it when a button shows gives it a new scroll state, which starts at the end. Areas that scroll inside it go through `timeline_follow::inner`.
+- **Tool output goes in `output_box`**, everywhere: a box as high as its text up to a limit, which scrolls inside. Rows and dialogs that print text of any length use it too.
+- **Background work** is state of the thread (`ThreadTrack::background`), recorded by the engine from what the provider session lists and cleared by a restart. The strip (`background_work_ui.rs`) adds delegated tasks and provider subagents from the thread list. `turn_over` says that an open turn only waits (`background_wait`): the strip stands in for "Working..." then.
+- Stop on a Claude thread at rest closes its process, as T3 does; the next message resumes the conversation.
+- **A delegated task's news is never the person's message.** Its result and its question carry a `Notification` with a `task` (`ochre_core::task_news` holds the agent's words and reads them back from threads stored before). Anything that treats a user message as written by somebody asks `task_news_ui::notice` first, or `Turn::notification` and `task_news::recognise` in the engine.
+
+Different from T3, on purpose or for now:
+- A row of a delegated task's news keeps the outcome it came with; T3 shows the child's live status again once the child was resumed. Its full text folds out under it; T3 has it only in the child.
+- News that waits behind a running turn is not listed in the queue (as in T3), and cannot be steered, edited or moved.
+- The strip stands above the composer, where Ochre's other lines are; T3 has it as the last rows of the timeline.
+- Watched pull requests keep their own line. Claude's scheduled wake-ups and cron jobs are not listed.
+- A Claude background command shows no live output (Claude Code writes it to a file); Codex commands do.
+- While an agent waits for work only the user can finish, the sidebar says "Working"; T3 says that it needs input.
+- Details is offered by the length of a label, not by whether it was really cut off.
+- A tool's input, output and error share one box; T3 has a box for each.

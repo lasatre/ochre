@@ -433,7 +433,8 @@ fn core_definitions() -> Vec<Value> {
             true,
             json!({
                 "task_ids": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1, "maxItems": 20 },
-                "waiting": { "type": "boolean", "description": "Default true; false stops waiting on them." }
+                "waiting": { "type": "boolean", "description": "Default true; false stops waiting on them." },
+                "needs_user_action": { "type": "boolean" }
             }),
             &["task_ids"],
         ),
@@ -1599,7 +1600,10 @@ pub async fn call_as(
             return Err(ToolError("`task_ids` takes 1 to 20 task ids.".into()));
         }
         let waiting = args["waiting"].as_bool().unwrap_or(true);
-        let (matched, unmatched) = ochre.await_background(me, &ids, waiting).await?;
+        let needs_user = args["needs_user_action"] == true;
+        let (matched, unmatched) = ochre
+            .await_background(me, &ids, waiting, needs_user)
+            .await?;
         if waiting && matched.is_empty() {
             return Err(ToolError(format!(
                 "None of these is background work this thread started: {}.",

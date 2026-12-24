@@ -109,6 +109,7 @@ mod notify_ui;
 mod now_rows;
 mod open_in;
 mod outage;
+mod output_box;
 #[cfg(target_arch = "wasm32")]
 mod page;
 mod page_platform;
@@ -157,6 +158,8 @@ mod scm_hosts_ui;
 
 mod scope_picker;
 mod scratch_ui;
+#[cfg(test)]
+mod scroll_tests;
 mod search;
 mod secret_card;
 mod secrets_ui;
@@ -176,6 +179,7 @@ mod snooze_ui;
 mod start_screen;
 mod status_icon;
 mod stream_filter;
+mod task_news_ui;
 mod terminal_keys;
 mod terminal_links;
 
@@ -189,11 +193,14 @@ mod theme;
 mod theme_collections;
 mod theme_editor;
 mod theme_search;
+mod thoughts;
 mod thread_find;
 mod thread_focus;
+mod thread_loading;
 mod thread_menu;
 mod thread_select;
 mod thread_source;
+mod timeline_follow;
 mod timeline_minimap;
 mod tool_diff;
 mod tool_sentences;

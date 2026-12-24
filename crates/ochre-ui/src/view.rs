@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use crate::broadcast::{TextArea, TextInput};
 use crate::dialog::Dialog;
+use crate::output_box::{self, output_box};
 use ochre_core::{
     Item, ItemId, ItemKind, Millis, Project, Request, RequestDecision, RequestKind, ThreadActivity,
     ThreadId, TurnId,
@@ -897,11 +898,16 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
     if crate::start_screen::shown(state) {
         return crate::start_screen::page(state, kit);
     }
-    let project = state.thread.as_ref().and_then(|thread| {
+    // The lists name a thread whose history is still on its way.
+    let shown = state.thread.as_ref().map(|t| &t.summary).or_else(|| {
+        let id = state.selected.as_ref()?;
+        state.threads.iter().find(|s| s.thread.id == *id)
+    });
+    let project = shown.and_then(|summary| {
         state
             .projects
             .iter()
-            .find(|project| project.id == thread.summary.thread.project_id)
+            .find(|project| project.id == summary.thread.project_id)
     });
     let draft_project = state
         .draft_project
@@ -910,10 +916,8 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
     let title = if state.draft_project.is_some() {
         t!("New thread")
     } else {
-        state
-            .thread
-            .as_ref()
-            .map(|thread| non_empty_title(&thread.summary))
+        shown
+            .map(non_empty_title)
             .unwrap_or_else(|| t!("No active thread"))
     };
     let header_project = project.or(draft_project);
@@ -1017,20 +1021,8 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
 
     let body = if state.thread.is_some() {
         timeline(state, kit)
-    } else if state.selected.is_some() {
-        // The thread's history is on its way (a host that is not in this process takes a moment).
-        col()
-            .key("thread-loading")
-            .w_full()
-            .grow(1.0)
-            .center()
-            .gap(8.0)
-            .child(Spinner::new().size(16.0).color(kit.c.icon_muted).build(kit))
-            .child(
-                text(t!("Loading messages..."))
-                    .font(kit.ty.ui)
-                    .color(kit.c.text_muted),
-            )
+    } else if let Some(id) = &state.selected {
+        crate::thread_loading::placeholder(state, id, kit)
     } else if state.draft_project.is_some() {
         crate::scratch_ui::draft_hero(state, kit, draft_project)
     } else {
@@ -1055,6 +1047,8 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
     };
 
     let mut main = col()
+        // Its place in the window would change with the sidebar, and its scroll positions with it.
+        .key("chat-page")
         .w_full()
         .h_full()
         .grow(1.0)
@@ -1310,8 +1304,8 @@ impl TimelineRow {
                 key,
                 label,
                 expanded,
-                ..
-            } => render_fold(key, label, *expanded, kit),
+                turn_id,
+            } => render_fold(key, label, *expanded, turn_id, kit),
             Self::Group { items, live } => render_group(items, *live, state, kit),
             Self::Diff(turn_id) => state.turn_diff(turn_id).map_or_else(el, |cache| {
                 let empty = matches!(&cache.load, crate::diff_sources::DiffLoad::Loaded(files) if files.is_empty());
@@ -1472,9 +1466,9 @@ pub(crate) fn last_user_row(thread: &ThreadView) -> Option<String> {
                 && thread.turns.iter().any(|turn| {
                     turn.id == item.turn_id
                         && !turn.continuation
-                        && turn.notification.is_none()
                         && turn.scheduled_task_id.is_none()
                 })
+                && crate::task_news_ui::notice(thread, item).is_none()
         })
         .map(|item| item.id.to_string())
 }
@@ -1492,6 +1486,9 @@ pub(crate) fn timeline_in(
     let now = now_millis();
     let rows = timeline_rows(thread, state);
     if rows.is_empty() {
+        if crate::thread_loading::lacks_history(thread) {
+            return crate::thread_loading::placeholder(state, &thread.summary.thread.id, kit);
+        }
         let running = thread.summary.activity != ThreadActivity::Idle;
         if running {
             return col().w_full().grow(1.0).center().padding(24.0).child(
@@ -1588,13 +1585,12 @@ pub(crate) fn timeline_in(
     };
     let rect_key = key.to_owned();
     let far_key = key.to_owned();
-    let scroller = col()
+    let scroller = crate::timeline_follow::viewport(col(), state, key)
         .key(key.to_owned())
         .w_full()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .scroll(ScrollSpec::stick_bottom())
         .on_far_from_bottom(SCROLL_TO_END_MIN, move |state: &mut AppState, far| {
             state.chat.set_scrolled_up(&far_key, far)
         })
@@ -1615,27 +1611,20 @@ pub(crate) fn timeline_in(
         .scrolled_up
         .contains(key)
         .then(|| crate::message_actions::scroll_to_end(state, key, kit));
-    let Some(items) = minimap else {
-        return match jump {
-            None => scroller,
-            Some(button) => col()
-                .w_full()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .min_h(0.0)
-                .child(scroller)
-                .child(button),
-        };
-    };
-    let rail = state.row_rects.get(key).map(|rect| {
+    let rail = minimap.and_then(|items| {
+        let rect = state.row_rects.get(key)?;
         // The lane is the chat column centred between the timeline's paddings.
         let available = rect[2] - 2.0 * side_pad - inset;
         let lane = available.min(chat_width(state));
         let lane_left = side_pad + (available - lane) / 2.0;
-        crate::timeline_minimap::overlay(state, kit, &items, *rect, lane_left)
+        Some(crate::timeline_minimap::overlay(
+            state, kit, &items, *rect, lane_left,
+        ))
     });
+    // Always in the same place of the view, whatever comes over or above it: a viewport that
+    // moves in the tree, as for "Scroll to end", is a new one and forgets where the reader was.
     col()
+        .key(format!("{key}-pane"))
         .w_full()
         .grow(1.0)
         .shrink()
@@ -1649,17 +1638,20 @@ pub(crate) fn timeline_in(
 /// What the timeline minimap shows for each user message, from the rows as drawn.
 fn minimap_items(rows: &[TimelineRow], thread: &ThreadView) -> Vec<crate::timeline_minimap::Item> {
     use crate::timeline_minimap::RowRole;
-    // A message Ochre sent itself to resume work is no message of the user's.
-    let resumed: std::collections::HashSet<&TurnId> = thread
+    // A message Ochre sent itself, to resume work or with news, is no message of the user's.
+    let own: std::collections::HashSet<&TurnId> = thread
         .turns
         .iter()
-        .filter(|turn| turn.continuation)
+        .filter(|turn| turn.continuation || turn.notification.is_some())
         .map(|turn| &turn.id)
         .collect();
     crate::timeline_minimap::derive_items(rows.iter().map(|row| {
         let role = match row {
             TimelineRow::Item(item) => match &item.kind {
-                ItemKind::UserMessage { text } if !resumed.contains(&item.turn_id) => {
+                ItemKind::UserMessage { text }
+                    if !own.contains(&item.turn_id)
+                        && ochre_core::task_news::recognise(text).is_none() =>
+                {
                     RowRole::User(text)
                 }
                 ItemKind::AssistantText { text } => RowRole::Assistant(text),
@@ -2139,11 +2131,13 @@ pub(crate) fn fold_over(thread: &ThreadView, state: &AppState, id: &ItemId) -> O
 
 fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
     let expanded = &state.expanded;
-    let continuation = state
-        .thread
-        .as_ref()
-        .and_then(|t| t.turns.iter().find(|turn| turn.id == item.turn_id))
-        .is_some_and(|turn| turn.continuation);
+    let turn = state
+        .view()
+        .and_then(|t| t.turns.iter().find(|turn| turn.id == item.turn_id));
+    let continuation = turn.is_some_and(|turn| turn.continuation);
+    let notice = state
+        .view()
+        .and_then(|t| crate::task_news_ui::notice(t, item));
     match &item.kind {
         ItemKind::UserMessage { .. } if continuation => row()
             .key(item.id.to_string())
@@ -2156,31 +2150,18 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
-        // The same news, written into the running turn.
+        // News for the agent, as a turn of its own or written into the running one.
+        ItemKind::UserMessage { text } if let Some(n) = &notice => {
+            crate::task_news_ui::notice_row(item, text, n, state, kit)
+        }
         ItemKind::NoticeMessage { text, notification } => {
-            crate::pr_watch_ui::notification_row(item.id.as_str(), text, notification, state, kit)
+            crate::task_news_ui::notice_row(item, text, notification, state, kit)
         }
         // T3's "Automation" row: the message a scheduled run sent, folded under its task.
-        // T3's monitor row: a pull request watch's wake, its message folded under it.
         ItemKind::UserMessage { text: source }
-            if let Some(n) = state.thread.as_ref().and_then(|t| {
-                t.turns
-                    .iter()
-                    .find(|turn| turn.id == item.turn_id)
-                    .and_then(|turn| turn.notification.clone())
-            }) =>
+            if let Some(task) = turn.and_then(|turn| turn.scheduled_task_id.as_ref()) =>
         {
-            crate::pr_watch_ui::notification_row(item.id.as_str(), source, &n, state, kit)
-        }
-        ItemKind::UserMessage { text: source }
-            if let Some(task) = state.thread.as_ref().and_then(|t| {
-                t.turns
-                    .iter()
-                    .find(|turn| turn.id == item.turn_id)
-                    .and_then(|turn| turn.scheduled_task_id.clone())
-            }) =>
-        {
-            crate::schedules_ui::automation_row(item.id.as_str(), source, &task, state, kit)
+            crate::schedules_ui::automation_row(item.id.as_str(), source, task, state, kit)
         }
         ItemKind::UserMessage { text: source } => {
             let (body, refs) = inline_refs(source);
@@ -2542,7 +2523,23 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
     }
 }
 
-type Marks = Vec<(Vec<std::ops::Range<usize>>, rune_kit::Highlight)>;
+pub(crate) type Marks = Vec<(Vec<std::ops::Range<usize>>, rune_kit::Highlight)>;
+
+/// The text of a message as the chat draws it. `scope` names it among the thread's messages.
+pub(crate) fn message_markdown(
+    state: &AppState,
+    scope: &str,
+    source: &str,
+    streaming: bool,
+    marks: Marks,
+    kit: &Kit,
+) -> El {
+    crate::chat_media::markdown(source, marks, scope, state, kit)
+        .streaming(streaming)
+        .selectable(true)
+        .wrap_anywhere(true)
+        .build(kit)
+}
 
 fn assistant_markdown(
     state: &AppState,
@@ -2564,13 +2561,14 @@ fn assistant_markdown(
         .on_selection_change(move |state: &mut AppState, change, _tx: &mut Tx| {
             state.assistant_selection(&message_id, change)
         })
-        .child({
-            crate::chat_media::markdown(source, marks, &item_id.to_string(), state, kit)
-                .streaming(streaming)
-                .selectable(true)
-                .wrap_anywhere(true)
-                .build(kit)
-        })
+        .child(message_markdown(
+            state,
+            &item_id.to_string(),
+            source,
+            streaming,
+            marks,
+            kit,
+        ))
         // T3's assistant meta row: copy, fork, reply and the time, on hover, once the message has
         // finished.
         .children(at.filter(|_| !streaming).map(|at| {
@@ -2632,8 +2630,8 @@ fn group_rows(entries: impl Iterator<Item = TimelineEntry>, open: bool) -> Vec<T
     rows
 }
 
-fn render_fold(key: &str, label: &str, expanded: bool, kit: &Kit) -> El {
-    let toggle = key.to_owned();
+fn render_fold(key: &str, label: &str, expanded: bool, turn: &TurnId, kit: &Kit) -> El {
+    let (toggle, turn) = (key.to_owned(), turn.clone());
     row()
         .key(key.to_owned())
         .role("button")
@@ -2647,7 +2645,9 @@ fn render_fold(key: &str, label: &str, expanded: bool, kit: &Kit) -> El {
             [0.0, 0.0, 1.0, 0.0],
             kit.c.border_base.alpha(0.6 * kit.c.border_base.a),
         )
-        .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+            state.toggle_fold(toggle.clone(), &turn, tx)
+        })
         .child(
             row()
                 .h(26.0)
@@ -2683,8 +2683,26 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
         return render_work_entry(only, live, open, state, kit).children(pictures);
     }
     let key = format!("group-{}", items[0].id);
+    if !live
+        && items
+            .iter()
+            .all(|i| matches!(i.kind, ItemKind::Reasoning { .. }))
+    {
+        let shown = crate::thoughts::run(items);
+        if shown.iter().all(|i| crate::thoughts::source(i).is_none()) {
+            return crate::thoughts::untold(key, crate::work_log::summary(items), kit);
+        }
+        return col()
+            .key(key)
+            .w_full()
+            .gap(1.0)
+            .children(shown.into_iter().map(|item| {
+                let open = expanded.contains(&item.id.to_string());
+                crate::thoughts::render(item, open, state, kit)
+            }));
+    }
     let is_open = expanded.contains(&key);
-    let toggle = key.clone();
+    let (toggle, turn) = (key.clone(), items[0].turn_id.clone());
     let label = if live {
         crate::work_log::live_item(items)
             .map(crate::work_log::live_label)
@@ -2701,7 +2719,7 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
             (live && !is_open)
                 .then(|| crate::work_log::thought(items))
                 .flatten()
-                .and_then(|t| thought_preview(t, toggle.clone(), kit)),
+                .and_then(|t| thought_preview(t, toggle.clone(), &turn, kit)),
         )
         .child(
             work_line(
@@ -2713,7 +2731,9 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
             .role("button")
             .focusable(true)
             .expanded(is_open)
-            .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.toggle_row(toggle.clone(), &turn, tx)
+            })
             .child(glyph(
                 if is_open {
                     &icons::CHEVRON_DOWN
@@ -2740,7 +2760,8 @@ fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
 
 /// T3's live thought above the running line: a brain and up to four lines of what the agent is
 /// thinking about.
-fn thought_preview(thought: &str, toggle: String, kit: &Kit) -> Option<El> {
+fn thought_preview(thought: &str, toggle: String, turn: &TurnId, kit: &Kit) -> Option<El> {
+    let turn = turn.clone();
     let line = crate::work_log::thought_line(thought);
     (!line.is_empty()).then(|| {
         row()
@@ -2752,7 +2773,9 @@ fn thought_preview(thought: &str, toggle: String, kit: &Kit) -> Option<El> {
             .gap(6.0)
             .radius(kit.radius.md)
             .hover(kit.c.hover)
-            .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.toggle_row(toggle.clone(), &turn, tx)
+            })
             .child(el().size(24.0, 20.0).center().child(glyph(
                 &icons::BRAIN,
                 16.0,
@@ -2832,10 +2855,13 @@ pub(crate) fn sent_message_of(item: &Item) -> Option<String> {
 /// One call or thought: its line, and its input and output when opened.
 fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, kit: &Kit) -> El {
     let key = item.id.to_string();
-    let toggle = key.clone();
+    let (toggle, turn) = (key.clone(), item.turn_id.clone());
     let Some(kind) = crate::work_log::kind(item) else {
         return el();
     };
+    if !live && kind == crate::work_log::Kind::Reasoning {
+        return crate::thoughts::render(item, expanded, state, kit);
+    }
     let label = if live {
         crate::work_log::live_label(item)
     } else {
@@ -2845,7 +2871,6 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
         .then(|| crate::viewed_images::opened(item, state, kit))
         .flatten();
     let detail = match &item.kind {
-        ItemKind::Reasoning { text: source } => source.clone(),
         ItemKind::ToolCall {
             input,
             output,
@@ -2890,6 +2915,9 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
         }
         _ => String::new(),
     };
+    let thinking = kind == crate::work_log::Kind::Reasoning;
+    let running = matches!(&item.kind, ItemKind::ToolCall { output: None, .. });
+    let body_key = key.clone();
     let lead = crate::work_log::page_url(item)
         .and_then(|url| state.favicon_for(&url, 16.0))
         .unwrap_or_else(|| {
@@ -2910,14 +2938,16 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
             (live && !expanded)
                 .then(|| crate::work_log::thought(std::slice::from_ref(item)))
                 .flatten()
-                .and_then(|t| thought_preview(t, toggle.clone(), kit)),
+                .and_then(|t| thought_preview(t, toggle.clone(), &turn, kit)),
         )
         .child(
             work_line(lead, label, crate::work_log::failed(item), kit)
                 .role("button")
                 .focusable(true)
                 .expanded(expanded)
-                .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.toggle_row(toggle.clone(), &turn, tx)
+                })
                 .children(created_thread(item).map(|thread| {
                     // T3's "Open chat" on a row whose tool made a thread.
                     let label = state
@@ -2940,7 +2970,14 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
                         })
                 })),
         )
-        .children(expanded.then(|| {
+        .children((expanded && thinking).then(|| {
+            let source = crate::thoughts::source(item).unwrap_or_default();
+            row()
+                .w_full()
+                .pl(32.0)
+                .child(crate::thoughts::body(&body_key, source, state, kit))
+        }))
+        .children((expanded && !thinking).then(|| {
             col()
                 .w_full()
                 .pl(32.0)
@@ -2950,7 +2987,7 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
                 .children(pictures)
                 .children(
                     (!detail.trim().is_empty())
-                        .then(|| code_block(detail.trim_start_matches('\n'), kit).max_h(256.0)),
+                        .then(|| output_box(&body_key, &detail, output_box::TOOL, running, kit)),
                 )
                 .children(crate::tool_diff::open_button(item, kit))
         }))
@@ -3183,7 +3220,7 @@ fn created_thread(item: &Item) -> Option<ThreadId> {
     Some(id)
 }
 
-fn delegated_child(item: &Item) -> Option<ThreadId> {
+pub(crate) fn delegated_child(item: &Item) -> Option<ThreadId> {
     let ItemKind::ToolCall { name, output, .. } = &item.kind else {
         return None;
     };
@@ -3225,16 +3262,35 @@ fn subagent_status(state: &AppState, child: &ThreadId) -> (&'static str, bool) {
     }
 }
 
+/// T3's `formatSubagentDisplayTitle`: without "Subagent:", and a Codex agent path by its name.
+pub(crate) fn subagent_title(title: &str) -> String {
+    let title = title.strip_prefix("Subagent:").unwrap_or(title).trim();
+    let Some(path) = title.strip_prefix("/root/") else {
+        return title.to_owned();
+    };
+    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let words: Vec<String> = name
+        .split(|c: char| c == '_' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            let first = chars.next().into_iter().flat_map(char::to_uppercase);
+            first.chain(chars).collect()
+        })
+        .collect();
+    if words.is_empty() {
+        title.to_owned()
+    } else {
+        words.join(" ")
+    }
+}
+
 fn render_delegated(item: &Item, child: &ThreadId, state: &AppState, kit: &Kit) -> El {
     let (title, detail) = state
         .summary_of(child)
         .map(|s| (s.thread.title.clone(), s.last_reply.clone()))
         .unwrap_or_else(|| (t!("Subagent"), None));
-    let title = title
-        .strip_prefix("Subagent:")
-        .map(str::trim)
-        .unwrap_or(&title)
-        .to_owned();
+    let title = subagent_title(&title);
     let (status, live) = subagent_status(state, child);
     let detail = detail
         .map(|d| {
@@ -3849,7 +3905,10 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, offline: bool, 
                         .truncate(),
                 ),
         )
-        .children(expanded.then(|| code_block(&pretty_json(input), kit)))
+        .children(expanded.then(|| {
+            let input = pretty_json(input);
+            output_box("request-input", &input, output_box::APPROVAL, false, kit)
+        }))
         .children(below)
 }
 
@@ -3968,10 +4027,18 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             );
         }
     }
-    if !embedded && let Some(banner) = crate::side_chat_ui::waiting_banner(state, kit) {
+    let [user_work, background_work] = crate::background_work_ui::banners(state, kit);
+    if user_work.is_none()
+        && !embedded
+        && let Some(banner) = crate::side_chat_ui::waiting_banner(state, kit)
+    {
         panel = panel.child(banner);
     }
-    if state.is_running() {
+    panel = panel.children(user_work);
+    let only_waits = state
+        .view()
+        .is_some_and(crate::background_work_ui::only_waits);
+    if state.is_running() && !only_waits {
         let running = state
             .view()
             .is_some_and(|thread| thread.summary.activity == ThreadActivity::Running);
@@ -4009,9 +4076,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     if let Some(goal) = crate::goal_ui::banner(state, kit) {
         panel = panel.child(goal);
     }
-    if !embedded && let Some(work) = crate::background_work_ui::banner(state, kit) {
-        panel = panel.child(work);
-    }
+    panel = panel.children(background_work);
     if !embedded && let Some(banner) = crate::branch_banner::banner(state, kit) {
         panel = panel.child(banner);
     }
@@ -4578,21 +4643,26 @@ fn composer_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bo
 
 /// T3's composer keys that scroll the timeline: Page Up and Page Down from the first or last line,
 /// Home and End with the caret at the start or the end of the draft.
-fn scroll_timeline_key(state: &AppState, key: &Key, tx: &mut Tx) -> bool {
+fn scroll_timeline_key(state: &mut AppState, key: &Key, tx: &mut Tx) -> bool {
     let (text, caret) = (&state.cs().edit.text, state.cs().edit.focus);
-    let timeline = match state.subject_pane() {
-        Some(id) => format!("side-timeline-{id}"),
-        None => "timeline".to_owned(),
-    };
+    let timeline = crate::timeline_follow::timeline_of(&state.subject_pane());
     match key {
         Key::PageUp if crate::composer_memory::caret_on_edge(text, caret, true) => {
+            state.follow.jump(&timeline);
             tx.scroll_page(timeline, -1);
         }
         Key::PageDown if crate::composer_memory::caret_on_edge(text, caret, false) => {
+            state.follow.jump(&timeline);
             tx.scroll_page(timeline, 1);
         }
-        Key::Home if caret == 0 => tx.scroll_to_y(timeline, 0.0),
-        Key::End if caret >= text.len() => tx.scroll_to_bottom(timeline),
+        Key::Home if caret == 0 => {
+            state.follow.jump(&timeline);
+            tx.scroll_to_y(timeline, 0.0)
+        }
+        Key::End if caret >= text.len() => {
+            state.follow.follow(&timeline);
+            tx.scroll_to_bottom(timeline)
+        }
         _ => return false,
     }
     true
@@ -4937,21 +5007,6 @@ pub(crate) fn active_turn_started(thread: Option<&ThreadView>) -> Option<Millis>
             .find(|turn| turn.status.is_open())
             .and_then(|turn| turn.started_at.or(Some(turn.created_at)))
     })
-}
-
-fn code_block(source: &str, kit: &Kit) -> El {
-    col()
-        .w_full()
-        .padding(10.0)
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_muted)
-        .child(
-            text(source)
-                .font(kit.ty.mono)
-                .color(kit.c.text_muted)
-                .wrap(),
-        )
 }
 
 fn pretty_json(value: &serde_json::Value) -> String {

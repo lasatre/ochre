@@ -869,6 +869,7 @@ pub(crate) struct AppState {
     pub(crate) plan_save: Option<Box<crate::plan_card::PlanSave>>,
     /// The chat view's own controls (copy ticks, folds, forks).
     pub(crate) chat: Box<crate::message_actions::ChatState>,
+    pub(crate) follow: crate::timeline_follow::TimelineFollow,
     /// Each added agent's Native sessions row and custom model field.
     pub(crate) acp_sessions: std::collections::HashMap<String, crate::acp_ui::SessionsView>,
     pub(crate) acp_custom_model_edits: std::collections::HashMap<String, TextEdit>,
@@ -1303,6 +1304,7 @@ impl AppState {
             diagram_expanded: None,
             plan_save: None,
             chat: Default::default(),
+            follow: Default::default(),
             acp_sessions: Default::default(),
             acp_custom_model_edits: Default::default(),
             schedule_editor: None,
@@ -1477,6 +1479,7 @@ impl AppState {
         changed |= self.quit_tick(clock, tx);
         self.closing_tick(clock, tx);
         changed |= self.proactive_tick(tx);
+        changed |= self.timeline_follow_tick(tx);
         changed |= self.stream_filter_tick(tx);
         changed |= self.broadcast_tick();
         changed |= self.players_tick(clock, tx);
@@ -1505,6 +1508,8 @@ impl AppState {
         changed |= self.recent_tick();
         changed |= self.setting_scroll_tick(tx);
         changed |= self.stop_watch_tick(tx);
+        changed |= self.background_work_tick(tx);
+        changed |= self.thread_loading_tick(tx);
         changed |= self.workspace_tick();
         self.agent_servers_tick();
         let before = self.toasts.len();
@@ -2886,8 +2891,14 @@ impl AppState {
             }
         }
         match self.opening_row() {
-            Some(key) => tx.scroll_key_to(key, crate::view::OPENING_ANCHOR_OFFSET),
-            None => tx.scroll_to_bottom_instant("timeline"),
+            Some(key) => {
+                self.follow.open_at_row("timeline");
+                tx.scroll_key_to(key, crate::view::OPENING_ANCHOR_OFFSET)
+            }
+            None => {
+                self.follow.follow("timeline");
+                tx.scroll_to_bottom_instant("timeline")
+            }
         }
         self.focus_thread(tx);
     }
@@ -3421,6 +3432,7 @@ impl AppState {
                         .turns
                         .iter()
                         .any(|t| t.id == i.turn_id && (t.continuation || t.waiting))
+                        && crate::task_news_ui::notice(thread, i).is_none()
                 })
                 .filter_map(|i| match &i.kind {
                     ochre_core::ItemKind::UserMessage { text } => Some(text.clone()),
@@ -4101,6 +4113,9 @@ impl AppState {
                 self.fresh_armed.insert(thread_id);
                 return;
             }
+            // T3 shows the end again on a send, wherever the reader was.
+            let timeline = crate::timeline_follow::timeline_of(&pane);
+            self.follow.come_to_end(&timeline);
             let ticket = self.hold_message(&typed, &pending);
             let client = self.client.clone();
             // A provider picked for this message: the thread switches with it.
@@ -6170,7 +6185,8 @@ impl AppState {
             .is_some_and(|thread| thread.summary.activity != ThreadActivity::Idle)
     }
 
-    /// Queued messages waiting on the open thread, oldest first.
+    /// Queued messages waiting on the open thread, oldest first; not Ochre's own news to the agent
+    /// (T3's `getUserQueuedThreadRuns`).
     pub(crate) fn queued(&self) -> Vec<(TurnId, String, bool)> {
         let Some(thread) = self.view() else {
             return Vec::new();
@@ -6181,7 +6197,10 @@ impl AppState {
             .filter(|t| t.status == ochre_core::TurnStatus::Queued && t.waiting)
             .filter_map(|t| {
                 let text = thread.items.iter().find_map(|i| match &i.kind {
-                    ochre_core::ItemKind::UserMessage { text } if i.turn_id == t.id => {
+                    ochre_core::ItemKind::UserMessage { text }
+                        if i.turn_id == t.id
+                            && crate::task_news_ui::notice(thread, i).is_none() =>
+                    {
                         Some(text.clone())
                     }
                     _ => None,
@@ -6760,6 +6779,7 @@ impl AppState {
         {
             self.expanded.insert(fold);
         }
+        self.follow.jump("timeline");
         tx.scroll_into_view(item.to_string());
     }
 

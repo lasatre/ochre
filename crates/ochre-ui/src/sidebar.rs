@@ -415,9 +415,17 @@ pub(crate) fn running_subagents(state: &AppState, parent: &ThreadId) -> usize {
         .count()
 }
 
-/// The thread's own turn is over and it waits for its subagents (T3's "Waiting").
+/// The agent has ended the open turn, and goes on when its background work does.
+pub(crate) fn rests(summary: &ThreadSummary) -> bool {
+    summary.activity == ThreadActivity::Running && summary.thread.track.background.turn_over
+}
+
+/// The thread's own turn is over and it waits for its subagents or background work (T3's
+/// "Waiting").
 pub(crate) fn waits(state: &AppState, summary: &ThreadSummary) -> bool {
-    summary.activity == ThreadActivity::Idle && running_subagents(state, &summary.thread.id) > 0
+    rests(summary)
+        || summary.activity == ThreadActivity::Idle
+            && running_subagents(state, &summary.thread.id) > 0
 }
 
 /// Every thread that has a subagent at work.
@@ -888,8 +896,8 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     for row in &mut rows {
         if let SidebarRow::Thread(thread) = row {
             let summary = &thread.summary;
-            thread.waits =
-                summary.activity == ThreadActivity::Idle && working.contains(&summary.thread.id);
+            thread.waits = rests(summary)
+                || summary.activity == ThreadActivity::Idle && working.contains(&summary.thread.id);
         }
         if let SidebarRow::Thread(thread) = row
             && !thread.slim
@@ -1418,7 +1426,7 @@ struct SidebarThread {
     pin_index: Option<usize>,
     /// A "+12 −3" line under the title (the latest run changed files).
     meta: bool,
-    /// Its own turn is over and it waits for its subagents.
+    /// Its own turn is over and it waits for its subagents or background work.
     waits: bool,
     /// A boring-sidebar folder row: `Some(multiline)`.
     folder: Option<bool>,
@@ -1883,14 +1891,6 @@ fn status(
                 None,
             )
         }
-        ThreadActivity::Running => (
-            t!(
-                "Working {elapsed}",
-                elapsed = compact_elapsed(now.saturating_sub(summary.thread.updated_at))
-            ),
-            c.info.fg,
-            None,
-        ),
         ThreadActivity::WaitingOnRequest if summary.pending_questions > 0 => (
             t!("Input", context = "thread status: needs user input"),
             input_color(),
@@ -1913,7 +1913,7 @@ fn status(
             )
         }
         // T3's "Waiting", with the time since the thread's own turn ended.
-        ThreadActivity::Idle
+        ThreadActivity::Running | ThreadActivity::Idle
             if waits && summary.thread.usage_limit.is_none() && !summary.plan_ready =>
         {
             let since = summary.timing.and_then(|t| t.end);
@@ -1928,6 +1928,14 @@ fn status(
                 None,
             )
         }
+        ThreadActivity::Running => (
+            t!(
+                "Working {elapsed}",
+                elapsed = compact_elapsed(now.saturating_sub(summary.thread.updated_at))
+            ),
+            c.info.fg,
+            None,
+        ),
         // T3's violet "Plan Ready" (`text-violet-300/90` dark, `text-violet-600` light).
         ThreadActivity::Idle if crate::shelf::woke(summary, now) => (
             t!("Woke", context = "thread status: woke from snooze"),
@@ -2204,13 +2212,13 @@ fn thread_row(
         let mut slot = row().gap(4.0).center_y();
         match summary.activity {
             _ if status_icon.is_some() => {}
+            ThreadActivity::Running | ThreadActivity::Idle if waits => {
+                let waiting = crate::projects::lucide_icon("circle-dot-dashed");
+                slot = slot.child(glyph(waiting.unwrap_or(&icons::CLOCK), 14.0, status_color))
+            }
             ThreadActivity::Running => {
                 let working = crate::projects::lucide_icon("circle-dashed");
                 slot = slot.child(glyph(working.unwrap_or(&icons::CLOCK), 14.0, status_color))
-            }
-            ThreadActivity::Idle if waits => {
-                let waiting = crate::projects::lucide_icon("circle-dot-dashed");
-                slot = slot.child(glyph(waiting.unwrap_or(&icons::CLOCK), 14.0, status_color))
             }
             ThreadActivity::Idle if summary.thread.shelf.sleeping(now) => {
                 slot = slot.child(glyph(&icons::CLOCK, 12.0, status_color))

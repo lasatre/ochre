@@ -310,6 +310,7 @@ fn news_goes_to_the_session_that_waits_for_it() {
                     outcome: "completed".into(),
                     summary: "news".into(),
                     pull_requests,
+                    task: None,
                 }),
                 selection: None,
                 output_schema: None,
@@ -519,4 +520,49 @@ fn an_older_thread_keeps_what_was_cleared_and_its_schedules_own_thread() {
     old_fresh_run(&mut s, &t, "run-2");
     send_as(&mut s, &t, "why?", None, None);
     assert_eq!(session(&s, &t).as_deref(), Some("run-2"));
+}
+
+#[test]
+fn a_tasks_result_goes_to_the_session_that_delegated_it() {
+    let (mut s, t) = setup();
+    exchange(&mut s, &t, "one", "talk");
+    let child = ThreadId::new();
+    let project_id = s.threads[&t].project_id.clone();
+    run(
+        &mut s,
+        Command::CreateThread {
+            thread_id: child.clone(),
+            project_id,
+            title: "Fix it".into(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            permission_mode: PermissionMode::Supervised,
+            worktree: None,
+            model_options: Default::default(),
+            delegated_from: Some(Delegation {
+                parent_thread_id: t.clone(),
+                wake: true,
+                delivered: false,
+            }),
+            group: None,
+        },
+    );
+    checked(&mut s, &t, "run-1");
+    // The run began after the task did.
+    s.threads.get_mut(&child).unwrap().created_at -= 1;
+    let id = TurnId::new();
+    run(
+        &mut s,
+        Command::WakeParent {
+            thread_id: child.clone(),
+            turn_id: id.clone(),
+            item_id: ItemId::new(),
+            text: task_news::result_text(&child, "Fix it", "completed", "Done."),
+            notification: task_news::notification(&child, "Fix it", "completed"),
+        },
+    );
+    assert_eq!(session(&s, &t).as_deref(), Some("talk"));
+    let news = s.turns[&id].notification.clone().unwrap();
+    assert_eq!(news.task.unwrap().thread_id, child);
 }

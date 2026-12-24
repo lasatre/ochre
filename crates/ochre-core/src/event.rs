@@ -51,6 +51,11 @@ pub enum Command {
         thread_id: ThreadId,
         ttl_ms: u64,
     },
+    /// The background tasks the agent's process has now.
+    RecordBackgroundWork {
+        thread_id: ThreadId,
+        work: BackgroundWork,
+    },
     /// The provider went on with another model than the one picked. Applies only while the
     /// thread still has `from`, so a newer pick wins.
     RecordModelChange {
@@ -235,6 +240,7 @@ pub enum Command {
         turn_id: TurnId,
         item_id: ItemId,
         text: String,
+        notification: Notification,
     },
     RenameThread {
         thread_id: ThreadId,

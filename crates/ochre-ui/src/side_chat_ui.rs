@@ -529,6 +529,14 @@ impl AppState {
         self.save_side_tabs();
     }
 
+    /// The side chats shown, each with its history once that is here.
+    pub(crate) fn side_views(&self) -> impl Iterator<Item = (&ThreadId, Option<&ThreadView>)> {
+        self.files.tabs.iter().filter_map(|tab| match tab {
+            Tab::Side(id) => Some((id, self.side_chats.panes.get(id)?.view.as_ref())),
+            _ => None,
+        })
+    }
+
     /// Reads every shown side chat again after the engine changed.
     pub(crate) fn refresh_side_chats(&mut self) {
         let shown: Vec<ThreadId> = self
@@ -879,12 +887,13 @@ pub(crate) fn waiting_banner(state: &AppState, kit: &Kit) -> Option<El> {
         } else {
             non_empty_title(summary)
         };
-        names = names.child(link(
+        let name = link(
             format!("side-waiting-{}", summary.thread.id),
             summary.thread.id.clone(),
             label,
             kit.c.text_muted,
-        ));
+        );
+        names = names.child(name.shrink().min_w(0.0));
     }
     Some(
         row()
@@ -1006,6 +1015,7 @@ pub(crate) fn pane(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
                 .on_press(move |state: &mut AppState| state.close_side_pane(&close_id)),
         );
     let body = match view {
+        None if state.thread_exists(id) => crate::thread_loading::placeholder(state, id, kit),
         None => text(if subagent {
             jsx!("This thread is no longer available.")
         } else {

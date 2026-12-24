@@ -1,0 +1,10 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},
+{"t":1.5,"type":"tap","key":"fold-FOLD_ITEM"},
+{"t":2.1,"type":"wheel","key":"timeline","dy":5000},
+{"t":2.8,"type":"tap","key":"group-THOUGHT_ITEM"},
+{"t":3.6,"type":"mark","name":"rows"},
+{"t":3.8,"type":"tap","key":"THOUGHT_ITEM-toggle"},
+{"t":4.6,"type":"mark","name":"thought"},
+{"t":4.8,"type":"tap","key":"THOUGHT_ITEM-toggle"},
+{"t":5.4,"type":"tap","key":"OUTPUT_ITEM"},
+{"t":6.2,"type":"mark","name":"output"}]}
