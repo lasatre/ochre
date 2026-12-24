@@ -890,6 +890,11 @@ mod handlers {
     }
 
     pub async fn file_list(ctx: &Ctx, p: FilePathParams) -> Result<Vec<Entry>, WireError> {
+        if ochre_wire::media::is_host_path(&p.path) {
+            let (parent, name) = crate::media_files::outside(ctx, p.path).await?;
+            let folder = parent.join(name);
+            return blocking(move || ochre_engine::workspace::list_dir(&folder, "")).await;
+        }
         let root = root_of(&ctx.ochre, &p.root)?;
         blocking(move || ochre_engine::workspace::list_dir(&root, &p.path)).await
     }
@@ -945,6 +950,14 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::workspace::PathParams,
     ) -> Result<ReadFile, WireError> {
+        if ochre_wire::media::is_host_path(&p.path) {
+            let (folder, name) = crate::media_files::outside(ctx, p.path.clone()).await?;
+            let read = blocking(move || ochre_engine::workspace::read_file(&folder, &name)).await?;
+            return Ok(ReadFile {
+                relative_path: p.path,
+                ..read
+            });
+        }
         let root = root_of(&ctx.ochre, &p.root)?;
         blocking(move || ochre_engine::workspace::read_file(&root, &p.path)).await
     }
@@ -2098,6 +2111,18 @@ mod handlers {
                 .await?;
                 (bytes.0, bytes.1)
             }
+            AssetRef::Media { path } => {
+                let (folder, name) = crate::media_files::media(ctx, path).await?;
+                let file = name.clone();
+                let bytes = blocking(move || {
+                    ochre_engine::workspace::read_bytes(&folder, &file, ASSET_MAX_BYTES)
+                })
+                .await?;
+                (name, bytes)
+            }
+            AssetRef::Remote { thread, url } => {
+                crate::media_files::remote(ctx, thread, url).await?
+            }
             AssetRef::BrowserIcon { href } => {
                 // The host fetches it, from wherever it points, so not on a remote client's word
                 // alone: a preview tab must be showing the page that named it. (The addresses are
@@ -2170,6 +2195,7 @@ mod handlers {
                 }
                 (ctx.ochre.attachments_dir(), file)
             }
+            AssetRef::Media { path } => crate::media_files::media(ctx, path).await?,
             _ => return Err(WireError::new("invalid", "Not a file asset.")),
         };
         blocking(move || ochre_engine::workspace::file_info(&root, &relative)).await

@@ -874,3 +874,93 @@ async fn sec_pasted_keys_and_agents_mcp_servers_are_not_for_every_session() {
     let listed = json!({"path": home.path().join("secrets")});
     assert!(ask(&mut reader, "folder_list", listed).await.is_err());
 }
+
+/// Any file of the owner's own disks may be shown in the owner's window; a paired session is held
+/// to the folders Ochre knows, by name and behind links, and to pictures, video and audio.
+#[tokio::test]
+async fn sec_a_session_sees_files_outside_the_workspace_only_in_known_folders() {
+    let (_home, ochre) = engine().await;
+    let known = ochre_testdir::tempdir().unwrap();
+    let other = ochre_testdir::tempdir().unwrap();
+    ochre
+        .create_project("p", known.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let mut paths = Vec::new();
+    for dir in [known.path(), other.path()] {
+        for name in ["shot one.png", "notes.txt"] {
+            std::fs::write(dir.join(name), "CANARY").unwrap();
+            paths.push(dir.join(name).to_str().unwrap().to_owned());
+        }
+    }
+    let media = |path: &str| json!({"kind": "media", "path": path});
+    let text = |path: &str| json!({"root": {}, "path": path});
+    let (out, rx) = mpsc::channel(4096);
+    let session = Session::new(ochre.clone(), Scopes::owner(), None, out);
+    let mut owner = Client { session, rx };
+    let mut c = paired(&ochre, &[Scope::Read, Scope::Files, Scope::Operate]);
+
+    for path in [&paths[0], &paths[2]] {
+        let got = ask(&mut owner, "asset_get", media(path)).await.unwrap();
+        assert_eq!(got["name"], "shot one.png");
+    }
+    let slashes = paths[2].replace('\\', "/");
+    assert!(ask(&mut owner, "asset_get", media(&slashes)).await.is_ok());
+    let stat = ask(&mut owner, "asset_stat", media(&paths[2])).await;
+    assert_eq!(stat.unwrap()["size"], 6);
+    let read = ask(&mut owner, "workspace_read", text(&paths[3])).await;
+    assert_eq!(read.unwrap()["contents"], "CANARY");
+    let gone = format!("{}.png", paths[0]);
+    let missing = ask(&mut owner, "asset_get", media(&gone))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, ochre_wire::workspace::MISSING);
+    for refused in [
+        &paths[3],
+        "\\\\server\\share\\a.png",
+        "//server/share/a.png",
+        "a.png",
+    ] {
+        assert!(
+            ask(&mut owner, "asset_get", media(refused)).await.is_err(),
+            "{refused}"
+        );
+    }
+
+    assert!(ask(&mut c, "asset_get", media(&paths[0])).await.is_ok());
+    assert!(ask(&mut c, "workspace_read", text(&paths[1])).await.is_ok());
+    let around = format!("{}/../{}", paths[0].replace("shot one.png", "."), "x.png");
+    for (method, params) in [
+        ("asset_get", media(&paths[2])),
+        ("asset_stat", media(&paths[2])),
+        ("asset_get", media(&around)),
+        ("workspace_read", text(&paths[3])),
+    ] {
+        let refused = ask(&mut c, method, params.clone()).await.unwrap_err();
+        assert_eq!(refused.code, "forbidden", "{method} {params}");
+    }
+    let mut chat = paired(&ochre, &[Scope::Read, Scope::Operate]);
+    let refused = ask(&mut chat, "asset_get", media(&paths[0])).await;
+    assert_eq!(
+        refused.unwrap_err().code,
+        "forbidden",
+        "needs the files scope"
+    );
+}
+
+#[tokio::test]
+async fn sec_a_session_has_no_web_picture_fetched_that_no_reply_shows() {
+    let (_home, ochre) = engine().await;
+    let (port, seen) = victim("<svg xmlns='http://www.w3.org/2000/svg'/>");
+    let url = format!("http://127.0.0.1:{port}/a.svg");
+    let asked = json!({"kind": "remote", "thread": "t", "url": url});
+    let mut c = paired(&ochre, &[Scope::Read, Scope::Files]);
+    let refused = ask(&mut c, "asset_get", asked.clone()).await.unwrap_err();
+    assert_eq!(refused.code, ochre_wire::workspace::MISSING);
+    assert!(seen.lock().unwrap().is_empty(), "nothing was asked");
+    let (out, rx) = mpsc::channel(4096);
+    let session = Session::new(ochre.clone(), Scopes::owner(), None, out);
+    let mut owner = Client { session, rx };
+    let got = ask(&mut owner, "asset_get", asked).await.unwrap();
+    assert_eq!(got["name"], "a.svg");
+}

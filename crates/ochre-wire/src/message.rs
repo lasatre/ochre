@@ -321,7 +321,8 @@ pub struct FilePathParams {
     /// `thread_id` still names a thread's workspace.
     #[serde(flatten)]
     pub root: crate::workspace::Root,
-    /// `/`-separated, relative to the workspace; empty is its root.
+    /// `/`-separated, relative to the workspace; empty is its root. [`crate::method::FileList`]
+    /// also lists a folder outside it, named by its whole path.
     #[serde(default)]
     pub path: String,
 }

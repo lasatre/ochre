@@ -87,6 +87,14 @@ pub enum AssetRef {
     Workspace { root: Root, path: String },
     /// The icon a page named (an http(s) or `data:` address), fetched once by the host.
     BrowserIcon { href: String },
+    /// A picture, video or audio file outside the workspace, by its absolute path: anything on
+    /// the host's own disks for the owner, only what lies in a known folder for a paired session.
+    Media { path: String },
+    /// A picture on the web that a reply of `thread` shows, fetched by the host.
+    Remote {
+        thread: Option<ochre_core::ThreadId>,
+        url: String,
+    },
 }
 
 /// `asset_get`'s answer.
@@ -135,7 +143,8 @@ pub struct Tree {
     pub ignored: Vec<Entry>,
 }
 
-/// `workspace_read`, with a path relative to the root.
+/// `workspace_read`, with a path relative to the root, or an absolute one for a file outside it
+/// (held to the rule of [`AssetRef::Media`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PathParams {
     pub root: Root,

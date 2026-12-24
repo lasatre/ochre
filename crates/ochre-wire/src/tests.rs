@@ -421,6 +421,13 @@ fn roots_and_assets_round_trip_and_the_old_thread_form_still_reads() {
         root: repo,
         path: "icon.png".into(),
     });
+    roundtrip(&AssetRef::Media {
+        path: "D:/shots/a.png".into(),
+    });
+    roundtrip(&AssetRef::Remote {
+        thread: None,
+        url: "https://example.com/a.png".into(),
+    });
     roundtrip(&AssetRef::Attachment {
         file: "a.png".into(),
     });
