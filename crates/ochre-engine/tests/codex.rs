@@ -1693,7 +1693,8 @@ async fn a_command_that_outlives_its_turn_reports_when_it_ends() {
         e.ochre.read(|s| {
             s.items_of(&thread)
                 .filter(|i| {
-                    matches!(&i.kind, ItemKind::UserMessage { text } if text.starts_with(&news))
+                    // The second may end while the turn about the first still runs.
+                    matches!(&i.kind, ItemKind::UserMessage { text } | ItemKind::NoticeMessage { text, .. } if text.starts_with(&news))
                 })
                 .count()
         })
@@ -1711,6 +1712,10 @@ async fn a_command_that_outlives_its_turn_reports_when_it_ends() {
     let notices: Vec<String> = e.ochre.read(|s| {
         s.turns_of(&thread)
             .filter_map(|t| Some(t.notification.as_ref()?.summary.clone()))
+            .chain(s.items_of(&thread).filter_map(|i| match &i.kind {
+                ItemKind::NoticeMessage { notification, .. } => Some(notification.summary.clone()),
+                _ => None,
+            }))
             .collect()
     });
     assert!(
