@@ -11,6 +11,51 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const loopback = (host) => host === 'localhost' || host === '[::1]' || /^127\./.test(host);
 
 /**
+ * While the page draws on the CPU, rune scrolls by drawing its canvas onto itself and uploads only
+ * the tiles that changed besides. Where a browser drops that copy without an error, slices of old
+ * rows stay on the screen. The rows are moved in the `ImageData` rune uploads from instead (it
+ * holds the whole last frame) and put from there, so nothing is read back from the canvas.
+ */
+function scrollFromMemory() {
+    const context = CanvasRenderingContext2D.prototype;
+    const { createImageData, drawImage } = context;
+    const frames = new WeakMap();
+    context.createImageData = function (...args) {
+        const image = createImageData.apply(this, args);
+        if (this.canvas.hasAttribute?.('data-rune-cpu')) frames.set(this, image);
+        return image;
+    };
+    context.drawImage = function (source, ...args) {
+        const image = source === this.canvas ? frames.get(this) : undefined;
+        if (!image || args.length !== 8) return drawImage.call(this, source, ...args);
+        const [sx, sy, width, height, dx, dy] = args;
+        const row = image.width * 4;
+        // Towards the side the rows come from, so none is overwritten before it is read.
+        for (let i = 0; i < height; i++) {
+            const y = dy > sy ? height - 1 - i : i;
+            const from = (sy + y) * row + sx * 4;
+            image.data.copyWithin((dy + y) * row + dx * 4, from, from + width * 4);
+        }
+        this.putImageData(image, 0, 0, dx, dy, width, height);
+    };
+}
+
+/**
+ * Without a GPU every pixel is the CPU's work: past two for each CSS pixel they cost more than
+ * they show. rune asks for the ratio as it starts, so this comes first.
+ */
+function limitPixels() {
+    if (navigator.gpu || devicePixelRatio <= 2) return;
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (gl) {
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+        return;
+    }
+    const { get } = Object.getOwnPropertyDescriptor(globalThis, 'devicePixelRatio') ?? {};
+    if (get) Object.defineProperty(globalThis, 'devicePixelRatio', { configurable: true, get: () => Math.min(get.call(globalThis), 2) });
+}
+
+/**
  * Who this browser is to the host: `{home, session}`, 'refused' when the host does not know it,
  * or null when no answer came (the host, its network or a proxy's upstream is down).
  */
@@ -98,6 +143,8 @@ async function main() {
         }).catch(replaced),
         store.load(me),
     ]);
+    scrollFromMemory();
+    limitPixels();
     app.run(BUILD, me.home, me.session, kept, store);
     status.remove();
 }
