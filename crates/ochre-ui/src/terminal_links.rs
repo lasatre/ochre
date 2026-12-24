@@ -273,7 +273,10 @@ fn file_url_target(text: &str) -> PathTarget {
 /// Reads `text` as a path under `cwd` (`~` is the home folder), splitting off its position. A
 /// `file://` link names the exact filename, so only its `#L12C3` hash is a position.
 pub fn resolve_path_target(text: &str, cwd: &Path, home: Option<&Path>) -> PathTarget {
-    if text.len() >= 7 && text[..7].eq_ignore_ascii_case("file://") {
+    if text
+        .get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"))
+    {
         return file_url_target(text);
     }
     let chars: Vec<char> = text.chars().collect();
@@ -414,6 +417,13 @@ mod tests {
         );
         assert_eq!(resolve_path_target("/etc/x:7", cwd, None).line, Some(7));
         assert_eq!(resolve_path_target("a.rs", cwd, None).line, None);
+        for text in ["12345…", "src/a…/b.rs", "→→→", "file:/…", "…"] {
+            assert_eq!(
+                resolve_path_target(text, cwd, None).path,
+                cwd.join(text),
+                "a character across the seventh byte"
+            );
+        }
     }
 
     #[test]

@@ -920,7 +920,10 @@ fn svg_root(text: &str) -> bool {
                 Some(end) => at += 4 + end + 3,
                 None => return false,
             }
-        } else if rest.len() >= 9 && rest[..9].eq_ignore_ascii_case("<!doctype") {
+        } else if rest
+            .get(..9)
+            .is_some_and(|h| h.eq_ignore_ascii_case("<!doctype"))
+        {
             match after_doctype(text, at + 9) {
                 Some(end) => at = end,
                 None => return false,

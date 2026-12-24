@@ -77,7 +77,9 @@ fn enc(s: &str) -> String {
 fn undrafted(title: &str) -> String {
     let t = title.trim_start();
     for marker in ["[draft]", "(draft)", "draft:", "[wip]", "wip:"] {
-        if t.len() >= marker.len() && t[..marker.len()].eq_ignore_ascii_case(marker) {
+        if t.get(..marker.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(marker))
+        {
             return t[marker.len()..].trim_start().to_owned();
         }
     }
@@ -1569,6 +1571,7 @@ mod tests {
     fn draft_markers_come_off_titles() {
         assert_eq!(undrafted("Draft: Add x"), "Add x");
         assert_eq!(undrafted("[draft] Add x"), "Add x");
+        assert_eq!(undrafted("1234…"), "1234…");
         assert_eq!(undrafted("wip: Add x"), "Add x");
         assert_eq!(undrafted("Drafting tools"), "Drafting tools");
         assert_eq!(project("g/s/p"), "g%2Fs%2Fp");

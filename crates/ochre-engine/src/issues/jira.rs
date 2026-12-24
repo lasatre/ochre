@@ -106,9 +106,7 @@ fn to_site(operation: &'static str, c: &Credential) -> TResult<Site> {
 /// Jira writes `+0000` where ISO 8601 has `+00:00`.
 fn iso(value: &str) -> String {
     let mut s = value.to_owned();
-    let b = s.as_bytes();
-    if b.len() > 5 {
-        let tail = &s[s.len() - 5..];
+    if let Some(tail) = s.len().checked_sub(5).and_then(|at| s.get(at..)) {
         if (tail.starts_with('+') || tail.starts_with('-'))
             && tail[1..].bytes().all(|c| c.is_ascii_digit())
         {

@@ -383,8 +383,9 @@ fn verify(sig: &Signature, secret: &str, req: &WebhookRequest) -> bool {
     let given = given.trim();
     let rest = if sig.prefix.is_empty() {
         given
-    } else if given.len() >= sig.prefix.len()
-        && given[..sig.prefix.len()].eq_ignore_ascii_case(&sig.prefix)
+    } else if given
+        .get(..sig.prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(&sig.prefix))
     {
         &given[sig.prefix.len()..]
     } else {
