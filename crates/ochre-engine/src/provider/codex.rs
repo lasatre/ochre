@@ -3510,6 +3510,7 @@ async fn run(
     out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
 ) {
     let connection = super::network_watch::Connection::new(config.network.clone());
+    let mut background = super::BackgroundWork::new(&out, &config.thread_id);
     let mut s = Session {
         tr: Translator::new(&config),
         config,
@@ -3523,6 +3524,7 @@ async fn run(
         out,
     };
     loop {
+        background.is(s.tr.has_own_work());
         if s.tr.current_turn().is_none()
             && !s.queue.is_empty()
             && s.tr.ready()

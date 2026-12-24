@@ -2287,6 +2287,7 @@ async fn run(
     let mut proc: Option<Proc> = None;
     let mut writing = super::claude_exit::Writing::new(&config);
     let mut connection = super::network_watch::Connection::new(config.network.clone());
+    let mut background = super::BackgroundWork::new(&out, &thread_id);
     let mut controls: Controls = HashMap::new();
     let mut wanted_tools: Option<crate::tools::AgentTools> = None;
     // The app notes the agent has seen, and the ones this turn sent (seen once it completes).
@@ -2330,6 +2331,7 @@ async fn run(
         };
 
     loop {
+        background.is(tr.has_own_work());
         if live.settle(&mut config, tr.has_own_work(), tr.current_turn().is_some())
             && let Some(p) = proc.take()
         {

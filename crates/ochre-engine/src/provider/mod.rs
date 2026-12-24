@@ -175,6 +175,40 @@ impl SessionConfig {
 
 pub use ochre_wire::threads::Catalog;
 
+/// Tells the engine when a session's background work starts and ends, the latest with the session.
+pub(crate) struct BackgroundWork {
+    out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
+    thread_id: ThreadId,
+    told: bool,
+}
+
+impl BackgroundWork {
+    pub(crate) fn new(
+        out: &mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
+        thread_id: &ThreadId,
+    ) -> Self {
+        Self {
+            out: out.clone(),
+            thread_id: thread_id.clone(),
+            told: false,
+        }
+    }
+
+    pub(crate) fn is(&mut self, going: bool) {
+        if self.told != going {
+            self.told = going;
+            let news = SessionOutput::BackgroundWork(going);
+            let _ = self.out.send((self.thread_id.clone(), news));
+        }
+    }
+}
+
+impl Drop for BackgroundWork {
+    fn drop(&mut self) {
+        self.is(false);
+    }
+}
+
 /// Reports a steer as settled when it is dropped, however the session came to be done with it.
 #[derive(Debug)]
 pub struct SteerReceipt {
@@ -242,6 +276,8 @@ pub enum SessionInput {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionOutput {
     SessionId(String),
+    /// Whether the agent's process has work that goes on without a turn, when that changed.
+    BackgroundWork(bool),
     /// The session took the steer or refused it: whatever it has to say of an unread one, but at
     /// the end of the turn, went ahead of this.
     SteerSettled(ItemId),

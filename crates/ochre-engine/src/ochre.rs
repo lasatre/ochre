@@ -369,6 +369,8 @@ struct Inner {
     /// Settled threads whose settle action waits for the last open thread in their worktree, by
     /// the worktree's path.
     held_settle_actions: Mutex<HashMap<ThreadId, String>>,
+    /// Threads whose agent process has background work, as its session last said.
+    background_work: Mutex<std::collections::HashSet<ThreadId>>,
     /// Threads without a project: the availability probe's answer.
     scratch: scratch::State,
     /// The `provider.turn` trace span of each open turn, closed when the turn finishes.
@@ -563,6 +565,7 @@ impl Ochre {
                 stop_on_settle: Mutex::new(HashMap::new()),
                 settle_slot: tokio::sync::Mutex::new(()),
                 held_settle_actions: Default::default(),
+                background_work: Default::default(),
                 scratch: Default::default(),
                 turn_spans: Mutex::new(HashMap::new()),
                 stops_asked: Mutex::new(HashMap::new()),
@@ -2189,6 +2192,10 @@ impl Ochre {
                 SessionOutput::Subagent { tool_use_id, event } => {
                     self.on_provider_subagent(&thread_id, &tool_use_id, event)
                         .await;
+                    continue;
+                }
+                SessionOutput::BackgroundWork(going) => {
+                    self.note_background_work(thread_id, going);
                     continue;
                 }
                 SessionOutput::SteerSettled(item_id) => {

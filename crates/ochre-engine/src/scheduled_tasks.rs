@@ -1157,6 +1157,7 @@ impl Ochre {
                 && s.pending_requests(Some(&t.id)).next().is_none()
                 && !s.turns_of(&t.id).any(|x| x.status.is_open())
                 && !t.pull_requests.iter().any(|l| l.watch.is_some())
+                && !self.works_in_background(&t.id)
         });
         if settles
             && let Err(e) = self

@@ -6095,6 +6095,18 @@ async fn a_scheduled_check_that_says_nothing_settles_its_thread_and_a_reply_does
         .read(|s| ochre_engine::thread_notify::see(s, &quiet_thread, 0));
     assert!(notice.is_some_and(|n| n.options.quiet));
 
+    // A command it left running may still have something to report.
+    let working = e.ochre.upsert_scheduled_task(make("quiet-task")).unwrap();
+    let thread = e
+        .ochre
+        .run_scheduled_task_now(&working.id)
+        .await
+        .unwrap()
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!settled(&thread), "its background work keeps the thread");
+
     let talkative = e
         .ochre
         .upsert_scheduled_task(make("say something"))
