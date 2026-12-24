@@ -335,7 +335,7 @@ fn tab_bar(state: &AppState, look: &Look) -> El {
 /// "New thread", under the thumb.
 fn compose_button(state: &AppState, look: &Look) -> Option<El> {
     let kit = &look.kit;
-    if state.projects.is_empty() {
+    if crate::start_screen::shown(state) {
         return None;
     }
     let label = t!("New thread");

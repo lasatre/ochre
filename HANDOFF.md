@@ -17,6 +17,14 @@ newest). Codex is built against a fake (see "Codex" below).
   produced a false "settings won't scroll" report; `settings_body_scrolls_with_the_wheel` covers it.
 - Release: `packaging/package.ps1` -> `dist/ochre-<version>-windows-x64.zip`; `-Msi` also builds the MSI and `SHA256SUMS`.
 
+## Start screen and first run
+- While there is no thread at all (archived ones count) the main area, and a phone's list, is `start_screen.rs`: the projects by name,
+  T3 Code's database when it is there, the agents' sessions (through Welcome's review) and Welcome itself. A window on another
+  device shows the projects only: setup belongs to the host's own window.
+- Setup counts as done when Welcome is finished, or when Ochre starts with a thread already there. Projects alone no longer count.
+- Before a T3 Code import the screen says what is copied, not how much: counting would copy the whole database first.
+- Motion: ADR-035.
+
 ## Next
 Phase 0 and Phase 1 of [ROADMAP.md](ROADMAP.md) are done; each item was compared with a live T3
 (see [dev/t3-compare](dev/t3-compare/README.md)). Phase 2 has started: work one item at a time,

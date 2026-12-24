@@ -870,8 +870,8 @@ pub(crate) fn project_chip(state: &AppState, kit: &Kit, project: &Project, size:
 }
 
 pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
-    if state.projects.is_empty() && state.thread.is_none() && state.draft_project.is_none() {
-        return crate::welcome::no_projects_hero(state, kit);
+    if crate::start_screen::shown(state) {
+        return crate::start_screen::page(state, kit);
     }
     let project = state.thread.as_ref().and_then(|thread| {
         state

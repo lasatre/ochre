@@ -163,6 +163,7 @@ mod sidebar;
 mod sleep;
 mod snap_shot_ui;
 mod snooze_ui;
+mod start_screen;
 mod status_icon;
 mod stream_filter;
 mod terminal_keys;

@@ -954,6 +954,10 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         .children(crate::connection_ui::strip(state, kit))
         .child(search_row(state, look));
 
+    if state.compact() && crate::start_screen::shown(state) {
+        // A phone shows one screen at a time: with no thread to list, this one starts the first.
+        return content.child(crate::start_screen::page(state, kit));
+    }
     if state.projects.is_empty() {
         content = content.child(empty_projects(side, look));
     } else if rows_empty {

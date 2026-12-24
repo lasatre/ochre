@@ -94,7 +94,7 @@ pub(crate) enum Incoming {
     ThemeInstalled(Box<Result<ochre_wire::themes::Installed, String>>),
     /// A system toast was clicked: show its thread.
     OpenThread(ThreadId),
-    ImportFinished(String),
+    ImportFinished(Result<ochre_wire::projects::ImportSummary, String>),
     /// A Welcome project scan finished (`seq` drops an answer to an older one).
     WelcomeScan {
         seq: u64,
@@ -747,6 +747,7 @@ pub(crate) struct AppState {
     pub(crate) branch_busy: bool,
     /// The result line of the last "Import from T3 Code".
     pub(crate) import_status: Option<String>,
+    pub(crate) start: crate::start_screen::Start,
     /// A T3 Code import is running.
     pub(crate) importing: bool,
     pub(crate) header_menu_open: bool,
@@ -1215,6 +1216,7 @@ impl AppState {
             workspace_menu_open: false,
             branch_busy: false,
             import_status: None,
+            start: Default::default(),
             importing: false,
             header_menu_open: false,
             rename: None,
@@ -1345,6 +1347,7 @@ impl AppState {
         self.host_fs.tell(self.sender.clone(), wake.clone());
         #[cfg(target_arch = "wasm32")]
         crate::page::listen_for_drops(self.sender.clone(), wake.clone());
+        self.probe_start();
         // The thread the window opens on: later ones are asked about when they are picked.
         self.sync_refs(false);
         #[cfg(target_arch = "wasm32")]
@@ -2089,10 +2092,9 @@ impl AppState {
                     changed = true;
                     self.provider_updated(total, results);
                 }
-                Incoming::ImportFinished(line) => {
+                Incoming::ImportFinished(done) => {
                     changed = true;
-                    self.importing = false;
-                    self.import_status = Some(line);
+                    self.t3_imported(done);
                 }
                 Incoming::WelcomeScan { seq, result } => {
                     changed = true;
@@ -2370,6 +2372,7 @@ impl AppState {
         let all = self.read_threads(true);
         self.threads = all.iter().filter(|s| !s.thread.archived).cloned().collect();
         self.archived = archived_of(all);
+        self.probe_start();
         self.sync_thread_watch();
         let view = self.selected.as_ref().and_then(|id| self.read_view(id));
         if let (Some(old), Some(new)) = (&self.thread, &view)
@@ -6534,29 +6537,17 @@ impl AppState {
     /// Imports T3 Code's threads (a copy of its database) and reports the counts.
     pub(crate) fn import_t3(&mut self) {
         self.importing = true;
+        self.start.importing = crate::start_screen::shown(self);
         self.import_status = None;
         let client = self.client.clone();
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         self.spawn(async move {
-            let line = match client
+            let done = client
                 .call::<ochre_wire::method::T3Import>(ochre_wire::Empty {})
                 .await
-            {
-                Ok(s) => t!(
-                    "Imported {projects} projects, {threads} threads, {turns} turns ({items} items). {skipped} rows T3 had that Ochre cannot show were skipped.",
-                    projects = s.projects,
-                    threads = s.threads,
-                    turns = s.turns,
-                    items = s.items,
-                    skipped = s.skipped_in_source
-                ),
-                Err(error) => t!(
-                    "Import failed: {error}",
-                    error = crate::client_calls::engine_text(&error)
-                ),
-            };
-            if sender.send(Incoming::ImportFinished(line)).is_ok() {
+                .map_err(|error| crate::client_calls::engine_text(&error));
+            if sender.send(Incoming::ImportFinished(done)).is_ok() {
                 wake();
             }
         });

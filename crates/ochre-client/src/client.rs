@@ -286,6 +286,11 @@ impl Client {
         self.inner.retry.notify_one();
     }
 
+    /// Whether the replica holds the host's shell.
+    pub fn is_synced(&self) -> bool {
+        *self.inner.synced.borrow()
+    }
+
     /// Resolves once the replica holds the host's shell.
     pub async fn synced(&self) {
         let mut seen = self.inner.synced.subscribe();
