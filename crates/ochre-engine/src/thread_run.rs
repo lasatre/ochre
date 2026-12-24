@@ -91,11 +91,28 @@ impl Ochre {
         options: WaitRun,
     ) -> Result<WaitOutcome, OchreError> {
         let mut rx = self.subscribe();
+        let settling = self.steers_settling();
         let deadline = tokio::time::Instant::now() + options.timeout;
+        // "Send now" moves a queued message into the running turn, which then answers it; it moves
+        // on to a turn of its own when that one ends without reading it (T3 follows it too).
+        let message = options
+            .run_id
+            .as_ref()
+            .and_then(|id| self.followed_message(id));
+        let now_in = |s: &State, id: &TurnId| match s.turns.get(id) {
+            Some(_) => Some(id.clone()),
+            None => {
+                let item = s.items.get(message.as_ref()?)?;
+                (&item.thread_id == thread_id).then(|| item.turn_id.clone())
+            }
+        };
         let target = match &options.run_id {
             Some(id) => {
-                let found =
-                    self.read(|s| s.turns.get(id).is_some_and(|t| &t.thread_id == thread_id));
+                let found = self.read(|s| {
+                    now_in(s, id)
+                        .and_then(|id| s.turns.get(&id))
+                        .is_some_and(|t| &t.thread_id == thread_id)
+                });
                 if !found {
                     return Err(
                         CommandError::NotFound(format!("run {id} of thread {thread_id}")).into(),
@@ -106,6 +123,14 @@ impl Ochre {
             None => None,
         };
         loop {
+            let settled = settling.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            // Asked before the turn is looked at: a message found unread in between has moved.
+            let in_turn = target.as_ref().and_then(|id| self.read(|s| now_in(s, id)));
+            let unsettled = message
+                .as_ref()
+                .is_some_and(|m| self.may_move_on(m, in_turn.as_ref()));
             let (activity, finished, outcome_turn) = self
                 .read(|s| {
                     if !s.threads.contains_key(thread_id) {
@@ -114,11 +139,11 @@ impl Ochre {
                     let activity = s.activity(thread_id);
                     let latest = s.turns_of(thread_id).max_by(|a, b| a.id.cmp(&b.id));
                     let watched = match &target {
-                        Some(id) => s.turns.get(id),
+                        Some(id) => now_in(s, id).and_then(|id| s.turns.get(&id)),
                         None => latest,
                     };
                     let run_done = match &target {
-                        Some(id) => s.turns.get(id).is_none_or(|t| !t.status.is_open()),
+                        Some(_) => watched.is_none_or(|t| !t.status.is_open()),
                         None => activity != ThreadActivity::Running,
                     } || activity == ThreadActivity::WaitingOnRequest;
                     // A queued message removed before it ran has no answer; another turn's reply
@@ -126,7 +151,8 @@ impl Ochre {
                     if target.is_some() && watched.is_none() {
                         return Some((activity, true, target.clone().map(|id| (id, "cancelled"))));
                     }
-                    let mut finished = run_done;
+                    let ended = watched.is_some_and(|t| !t.status.is_open());
+                    let mut finished = run_done && !(unsettled && ended);
                     if finished && options.until_output {
                         finished = output_of(s, thread_id) != Some(None);
                     }
@@ -163,14 +189,20 @@ impl Ochre {
                         result_run,
                         output: target
                             .as_ref()
-                            .and_then(|id| s.turns.get(id))
+                            .and_then(|id| s.turns.get(&now_in(s, id)?))
                             .map(|t| t.output.value.clone())
                             .unwrap_or_else(|| output_of(s, thread_id).flatten()),
                     }
                 }));
             }
+            let news = async {
+                tokio::select! {
+                    news = rx.recv() => news.map(|_| ()),
+                    () = settled => Ok(()),
+                }
+            };
             if let Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) =
-                tokio::time::timeout_at(deadline, rx.recv()).await
+                tokio::time::timeout_at(deadline, news).await
             {
                 tokio::time::sleep_until(deadline).await;
             }

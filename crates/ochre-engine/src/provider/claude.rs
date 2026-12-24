@@ -2561,7 +2561,7 @@ async fn run(
                         ended: None,
                     });
                 }
-                Some(SessionInput::Steer { turn_id, item_id, text, typed }) => {
+                Some(SessionInput::Steer { turn_id, item_id, text, typed, receipt: _receipt }) => {
                     let uuid = uuid::Uuid::new_v4().to_string();
                     let (notes, now_offered) = app_notes(&config, offered.as_ref().unwrap_or(&delivered));
                     if tr.begin_steer(&turn_id, &uuid, item_id, typed, now_ms())

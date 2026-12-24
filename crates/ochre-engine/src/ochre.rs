@@ -1543,16 +1543,23 @@ impl Ochre {
                 text,
             } => {
                 let typed = self.typed_by_a_person(&item_id);
-                let sent = sessions.get(&thread_id).is_some_and(|tx| {
-                    tx.send(SessionInput::Steer {
-                        turn_id: turn_id.clone(),
+                let steer = SessionInput::Steer {
+                    turn_id: turn_id.clone(),
+                    item_id: item_id.clone(),
+                    text,
+                    typed,
+                    receipt: provider::SteerReceipt {
+                        out: self.inner.outputs.clone(),
+                        thread_id: thread_id.clone(),
                         item_id: item_id.clone(),
-                        text,
-                        typed,
-                    })
-                    .is_ok()
-                });
-                if !sent {
+                    },
+                };
+                // What comes back unsent still holds the receipt, which goes last.
+                let unsent = match sessions.get(&thread_id) {
+                    Some(tx) => tx.send(steer).err().map(|e| e.0),
+                    None => Some(steer),
+                };
+                if unsent.is_some() {
                     let _ = self.inner.outputs.send((
                         thread_id,
                         SessionOutput::SteersUnread {
@@ -2182,6 +2189,10 @@ impl Ochre {
                 SessionOutput::Subagent { tool_use_id, event } => {
                     self.on_provider_subagent(&thread_id, &tool_use_id, event)
                         .await;
+                    continue;
+                }
+                SessionOutput::SteerSettled(item_id) => {
+                    self.steer_settled(&item_id);
                     continue;
                 }
                 SessionOutput::SteersUnread {
@@ -3592,14 +3603,17 @@ impl Ochre {
             .ok_or_else(|| CommandError::NotFound(format!("turn {turn_id}")))?;
         let turn_id = turn_id.clone();
         self.note_queued_steer(&turn_id);
-        self.dispatch(
-            if running && crate::provider::capabilities(provider).steer {
-                Command::SteerQueuedTurn { turn_id }
-            } else {
-                Command::StartQueuedTurn { turn_id }
-            },
-        )
-        .await
+        if !(running && crate::provider::capabilities(provider).steer) {
+            return self.dispatch(Command::StartQueuedTurn { turn_id }).await;
+        }
+        let item = self.note_promoted(&turn_id);
+        let sent = self.dispatch(Command::SteerQueuedTurn { turn_id }).await;
+        if sent.is_err()
+            && let Some(item) = item
+        {
+            self.steer_settled(&item);
+        }
+        sent
     }
 
     pub async fn cancel_queued(&self, turn_id: &TurnId) -> Result<(), OchreError> {

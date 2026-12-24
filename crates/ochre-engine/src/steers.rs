@@ -37,6 +37,20 @@ pub(crate) struct Book {
     restarting: HashSet<TurnId>,
     /// Queued messages nobody typed that are sent into the running turn.
     unattended: HashSet<ItemId>,
+    /// The message of each queued turn that was sent into a running one, which removed the turn:
+    /// whoever waits for that turn waits for its message.
+    promoted: HashMap<TurnId, ItemId>,
+    /// Promoted messages whose session has not said yet whether it took them.
+    on_the_way: HashSet<ItemId>,
+    settled: std::sync::Arc<tokio::sync::Notify>,
+}
+
+/// The message that starts a turn.
+fn message_of(s: &State, turn_id: &TurnId) -> Option<ItemId> {
+    let turn = s.turns.get(turn_id)?;
+    s.items_of(&turn.thread_id)
+        .find(|i| &i.turn_id == turn_id && matches!(i.kind, ItemKind::UserMessage { .. }))
+        .map(|i| i.id.clone())
 }
 
 impl Ochre {
@@ -238,6 +252,39 @@ impl Ochre {
         }
     }
 
+    /// A queued turn's message is about to go into the running turn.
+    pub(crate) fn note_promoted(&self, turn_id: &TurnId) -> Option<ItemId> {
+        let item = self.read(|s| message_of(s, turn_id))?;
+        let mut book = self.steer_book();
+        book.promoted.insert(turn_id.clone(), item.clone());
+        book.on_the_way.insert(item.clone());
+        Some(item)
+    }
+
+    pub(crate) fn steer_settled(&self, item_id: &ItemId) {
+        let mut book = self.steer_book();
+        if book.on_the_way.remove(item_id) {
+            book.settled.notify_waiters();
+        }
+    }
+
+    /// The message a wait for `turn_id` follows: the turn's own, or the one that left it.
+    pub(crate) fn followed_message(&self, turn_id: &TurnId) -> Option<ItemId> {
+        self.read(|s| message_of(s, turn_id))
+            .or_else(|| self.steer_book().promoted.get(turn_id).cloned())
+    }
+
+    /// Whether the message may still get a turn of its own though the one it is in, `turn_id`, is
+    /// over: its session has yet to say whether it took it, or what its agent left unread.
+    pub(crate) fn may_move_on(&self, item_id: &ItemId, turn_id: Option<&TurnId>) -> bool {
+        let book = self.steer_book();
+        book.on_the_way.contains(item_id) || turn_id.is_some_and(|t| book.restarting.contains(t))
+    }
+
+    pub(crate) fn steers_settling(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        self.steer_book().settled.clone()
+    }
+
     /// Whether a person wrote this steer (T3's `direct`), asked once as it goes to the agent.
     pub(crate) fn typed_by_a_person(&self, item_id: &ItemId) -> bool {
         let mut book = self.steer_book();
@@ -261,7 +308,9 @@ impl Ochre {
         book.steers
             .retain(|_, (thread, turn, _)| thread != thread_id || turn == turn_id);
         book.agent_turns.remove(turn_id);
-        book.restarting.remove(turn_id);
+        if book.restarting.remove(turn_id) {
+            book.settled.notify_waiters();
+        }
     }
 
     /// Whether an agent's automatic message has to wait for the queue: its own earlier message

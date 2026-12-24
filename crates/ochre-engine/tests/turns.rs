@@ -4,8 +4,8 @@
 
 use ochre_core::*;
 use ochre_engine::delegation::DelegateTask;
-use ochre_engine::thread_run::{SendMode, WaitRun};
-use ochre_engine::{Config, LaunchThread, Ochre};
+use ochre_engine::thread_run::{SendMode, WaitOutcome, WaitRun};
+use ochre_engine::{Config, LaunchThread, Ochre, OchreError};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -674,6 +674,88 @@ async fn waiting_on_a_removed_follow_up_says_so() {
     assert_eq!(waited.status, "cancelled");
     assert_eq!(waited.run_id, Some(queued.clone()));
     assert_eq!(waited.result_run, Some((queued, "cancelled")));
+}
+
+/// A wait for one run of the thread, as `thread_wait` with a `run_id` does it.
+fn waits(
+    e: &Env,
+    thread: &ThreadId,
+    run: &TurnId,
+    until_delegated_work_settled: bool,
+) -> tokio::task::JoinHandle<Result<WaitOutcome, OchreError>> {
+    let (ochre, thread, run) = (e.ochre.clone(), thread.clone(), run.clone());
+    tokio::spawn(async move {
+        ochre
+            .wait_run(
+                &thread,
+                WaitRun {
+                    run_id: Some(run),
+                    timeout: WAIT,
+                    until_delegated_work_settled,
+                    until_output: false,
+                },
+            )
+            .await
+    })
+}
+
+#[tokio::test]
+async fn a_wait_follows_a_queued_message_sent_into_the_running_turn() {
+    for settled in [false, true] {
+        let e = env().await;
+        let thread = e.start("slow", None).await;
+        e.until_running(&thread).await;
+        let running = e.turns(&thread)[0].id.clone();
+        let queued = e.queue(&thread, "and this").await;
+        let before = waits(&e, &thread, &queued, settled);
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        e.ochre.send_queued_now(&queued).await.unwrap();
+        // The agent may ask only after the user pressed the button.
+        let after = waits(&e, &thread, &queued, settled);
+        for waited in [before, after] {
+            let waited = waited.await.unwrap().unwrap();
+            assert_eq!(
+                (waited.run_id, waited.status),
+                (Some(running.clone()), "completed")
+            );
+            if settled {
+                assert_eq!(waited.result_run, Some((running.clone(), "completed")));
+            }
+        }
+        assert_eq!(e.last_text(&thread), "steered: and this");
+    }
+}
+
+#[tokio::test]
+async fn a_wait_goes_on_while_the_message_sent_into_a_turn_is_unread() {
+    for settled in [false, true] {
+        let e = env().await;
+        let thread = e.start("hang", None).await;
+        e.until_running(&thread).await;
+        let queued = e.queue(&thread, "later").await;
+        e.ochre.send_queued_now(&queued).await.unwrap();
+        // The turn is stopped for a more urgent message before the agent read this one.
+        e.ochre
+            .send_in_mode(&thread, "urgent", SendMode::Restart, false, None)
+            .await
+            .unwrap();
+        let waited = waits(&e, &thread, &queued, settled).await.unwrap().unwrap();
+        e.idle(&thread).await;
+        let last = e.ochre.read(|s| {
+            let later =
+                |i: &&Item| matches!(&i.kind, ItemKind::UserMessage { text } if text == "later");
+            let item = s.items_of(&thread).find(later).unwrap();
+            s.turns[&item.turn_id].clone()
+        });
+        assert_eq!(
+            (waited.run_id, waited.status),
+            (Some(last.id), "completed"),
+            "settled: {settled}"
+        );
+        assert!(last.started_at.is_some(), "a turn of its own");
+    }
 }
 
 #[tokio::test]
