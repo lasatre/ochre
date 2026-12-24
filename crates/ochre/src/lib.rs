@@ -158,10 +158,11 @@ pub fn desktop(
     ochre_client::trace::mark("refreshed");
     client.synced_blocking(Duration::from_secs(10));
     ochre_client::trace::mark("synced");
-    let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(
-        ochre.config().home.clone(),
-        handle,
-    ));
+    let engine = ochre.clone();
+    let platform = std::sync::Arc::new(
+        ochre_ui::NativePlatform::new(ochre.config().home.clone(), handle)
+            .with_closing(std::sync::Arc::new(move || Some(engine.work_in_progress()))),
+    );
     let ran = ochre_ui::run(client, platform, ui_args);
     rt.block_on(ochre.reach().close());
     ran.map(|()| ExitCode::SUCCESS)
@@ -214,6 +215,17 @@ fn keep_owner(ochre: ochre_engine::Ochre, lock: std::fs::File) {
         .push((ochre, lock));
 }
 
+/// The work that ends with this process: `None` while another process is the owner, so closing
+/// an attached window stops nothing.
+#[cfg(feature = "ui")]
+fn owned_work() -> Option<Vec<ochre_wire::closing::Work>> {
+    let ochre = {
+        let owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
+        owned.last()?.0.clone()
+    };
+    Some(ochre.work_in_progress())
+}
+
 /// What a window attached to another owner asks when that link has been down a while: take the
 /// home over when its lock is free, and carry the same client on over the in-process link. The
 /// background service restarts its own owner, so a home it manages is left to it.
@@ -262,7 +274,9 @@ fn attach(
         client.refresh_blocking();
     }
     ochre_client::trace::mark("refreshed");
-    let platform = std::sync::Arc::new(ochre_ui::NativePlatform::new(home, handle));
+    let platform = std::sync::Arc::new(
+        ochre_ui::NativePlatform::new(home, handle).with_closing(std::sync::Arc::new(owned_work)),
+    );
     let ran = ochre_ui::run(client, platform, ui_args);
     let owned: Vec<_> = {
         let owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());

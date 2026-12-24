@@ -9,6 +9,7 @@ pub mod background;
 pub mod browser_profile;
 pub mod checkpoints;
 pub mod clone_layout;
+mod closing;
 pub mod doctor;
 pub mod favicon;
 pub mod feeds;

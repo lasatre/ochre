@@ -287,6 +287,20 @@ pub(crate) fn confirmations_section(state: &AppState, kit: &Kit) -> El {
                 true,
                 |s, v| s.confirm_terminal_close = v,
             ),
+            switch_setting(
+                state,
+                kit,
+                None,
+                &t!("Close confirmation"),
+                &jsx!(
+                    "Ask before closing Ochre while that would stop agents, terminal commands or workflow runs."
+                ),
+                &t!("Confirm closing while work runs"),
+                &t!("Reset close confirmation to default"),
+                s.confirm_close_while_working,
+                true,
+                |s, v| s.confirm_close_while_working = v,
+            ),
             choice_setting(
                 state,
                 kit,

@@ -33,6 +33,8 @@ every_screen() {
   # German's long tab names scroll the last tab out of reach of a script.
   narrow_run pulls "$home5" "$project5" "$thread8" pulls pull $([ -n "$language" ] || echo pull-code)
   narrow_run groups "$home11" "$project11" "$loose11"
+  # A window over the WebSocket stops nothing when it closes, and does not ask.
+  [ "${OCHRE_PARITY:-}" = ws ] || narrow_run close "$home8" "$project8" "$thread8" asks
 }
 mkdir -p "$run/narrow"
 # The file row of the first turn's changes, which comes after the thread: its key holds the turn.

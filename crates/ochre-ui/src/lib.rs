@@ -80,6 +80,7 @@ mod layout;
 mod licenses_ui;
 
 mod cli_path;
+mod close_ui;
 mod link_pr_ui;
 mod linked_search;
 mod links_ui;
@@ -217,7 +218,7 @@ use rune::AppSpec;
 
 use app::AppState;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::NativePlatform;
+pub use native::{ClosingStops, NativePlatform};
 pub use notify_ui::{Activation, SystemToast};
 #[cfg(target_arch = "wasm32")]
 pub use page::{forget_page_key, page_key_header};
@@ -273,7 +274,18 @@ fn app(
     // The window handle is for the web views' parent; a page has neither (and rune's web target
     // refuses an app that asks for native window hooks).
     #[cfg(not(target_arch = "wasm32"))]
-    let app = app.on_window(browser_ui::register_window);
+    let app = app
+        .on_window(browser_ui::register_window)
+        .on_close_request(|state, tx| {
+            // Windows ending the session, or an installer, is never held up. It does not come
+            // this way (rune answers `WM_QUERYENDSESSION` and quits), but a close it sends
+            // after that would.
+            if !rune::quitting() && state.ask_before_close(tx) {
+                rune::CloseResponse::Defer
+            } else {
+                rune::CloseResponse::Close
+            }
+        });
     app
 }
 

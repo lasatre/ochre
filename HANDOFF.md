@@ -2742,3 +2742,21 @@ Each bug was seen in a failing test first. Tests: `ochre-core/src/scheduled_sess
 **Agent text**: T3's sentence on looking back past a compaction (#63242). That commit also shortened T3's lines on reviewers; Ochre has the older wording of those and was left as it is.
 
 **Machine load** is the CPU's share since the last reading; the 200 ms look is taken only without one from the last 30 s.
+
+## Asking before the window closes (branch `feat/close`)
+Ochre only: T3 asks about its quit shortcut and nothing else. Closing the main window (X, Alt+F4, the taskbar's Close, Ctrl+Q) asks first when that would stop work. Setting: `confirm_close_while_working`, Settings > General > Confirmations, on by default.
+
+**The rule** is `ochre_wire::closing::asks_first`: the setting is on, this process owns the engine, and `Ochre::work_in_progress` (`ochre-engine/src/closing.rs`, its `collect` is pure) is not empty.
+- Work: an open turn, also one that waits for an answer; a queued message that will start by itself; a provider's subagent or background command (`SessionOutput::BackgroundWork`, Claude and Codex, as for auto-settle); a workflow run with a step or its cleanup running; a terminal with a program below its shell, or one started for a single command. A subagent is named as the thread that started it, a workflow's agent step as its run.
+- No work: idle threads, messages held after a Stop, workflow runs that sleep, wait for an answer or are paused (all of these are stored and carry on), idle shells, scheduled tasks that are not due.
+- **Who owns the engine** decides, not how the window talks to it. `NativePlatform::with_closing` gets the answer from `ochre::desktop`: a window that owns its engine reports its work; an attached one (background service, `ochre serve`, another window) reports `None` and closes at once; one that took a lost owner's place, or runs with `OCHRE_UI_LINK=ws` and started the owner itself, reports its work (`OWNED`). When an owner ends, its job object ends every agent and terminal, so nothing survives it.
+- Terminals are read from the owner's own job object, so no foreign process is opened. Not seen: a command built into the shell (`Start-Sleep`, a script loop without a program), and what runs inside WSL. When the processes cannot be listed, an open terminal counts as work.
+- Not counted: clones, pushes and other Git work Ochre itself runs, and background work of other providers, which do not report it.
+
+**The question** (`ochre-ui/src/close_ui.rs`): up to three names, then "and N more". "Keep open" has the focus and is the default button; Escape and the X keep the window open too. A minimized window is restored and brought forward (`ochre_os::focus_own_window`, which now skips tool windows: a popped-out page is always on top and was found first). Another close request or Ctrl+Q while it shows does nothing. It looks again every second; when the work has ended it stays, says so, and offers "Close Ochre": a window that vanished by itself a while after the click would be the bigger surprise.
+
+**Ctrl+Q**: while work would stop, the first press opens this question in every mode of the quit shortcut, in place of the hold or second press. Otherwise the modes work as before.
+
+**Shutdown, sign-out, installers.** rune answers `WM_QUERYENDSESSION` and `WM_ENDSESSION` in a hidden window of its own (`rune/src/quit/win32.rs`), also for the Restart Manager (`ENDSESSION_CLOSEAPP`, what the MSI uses): it always agrees and quits without `on_close_request`. The hook also lets every close through once `rune::quitting()` holds. No `ochre` command closes a window. A plain `WM_CLOSE` from another program (`taskkill` without `/F`) looks the same as the taskbar's Close and is asked about.
+
+**Popped-out pages** close as before. **Browser client**: nothing to do, since closing a tab stops nothing; the leave warning would be untrue.

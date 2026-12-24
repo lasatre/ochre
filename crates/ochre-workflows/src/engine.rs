@@ -431,6 +431,33 @@ impl Engine {
         self.core.run_view(id)
     }
 
+    /// The runs that have not ended, and whether each has a step or its cleanup running now.
+    /// The others sleep, wait for an answer or are paused, and carry on after a restart.
+    pub fn unfinished(&self) -> Vec<(Run, bool)> {
+        let runs = self
+            .core
+            .db
+            .runs_where(
+                "status NOT IN ('completed','stopped','skipped','cancelled') OR end_state = 'pending'",
+                &[],
+            )
+            .unwrap_or_default();
+        let step_runs = |run: &Run| {
+            self.core
+                .db
+                .entries(&run.id)
+                .is_ok_and(|entries| entries.iter().any(|e| e.status == "running"))
+        };
+        runs.into_iter()
+            .map(|run| {
+                let busy = run.status == "running"
+                    || run.end_state.as_deref() == Some("pending")
+                    || step_runs(&run);
+                (run, busy)
+            })
+            .collect()
+    }
+
     pub fn list(&self, filter: &RunFilter) -> Result<Vec<Run>, String> {
         self.core.list_runs(filter)
     }

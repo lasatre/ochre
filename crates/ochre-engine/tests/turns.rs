@@ -981,3 +981,27 @@ async fn a_sender_hears_when_stop_dropped_its_steer() {
         "both steers may never have reached the agent"
     );
 }
+
+#[tokio::test]
+async fn what_closing_would_stop_is_listed_by_thread() {
+    use ochre_wire::closing::WorkKind;
+    let e = env().await;
+    let kinds = || -> Vec<WorkKind> {
+        let work = e.ochre.work_in_progress();
+        work.into_iter().map(|w| w.kind).collect()
+    };
+    let done = e.start("hello", None).await;
+    e.idle(&done).await;
+    assert_eq!(kinds(), [], "an idle thread");
+    let thread = e.start("hang", None).await;
+    e.until_running(&thread).await;
+    e.queue(&thread, "later").await;
+    assert_eq!(kinds(), [WorkKind::Turn], "one thread, named once");
+    // Stop holds the queued message for the user; it is kept, so nothing is lost.
+    e.ochre.interrupt(&thread).await.unwrap();
+    e.idle(&thread).await;
+    assert_eq!(kinds(), [], "a held message");
+    let left = e.start("quiet-task", None).await;
+    e.idle(&left).await;
+    assert_eq!(kinds(), [WorkKind::Background], "a command left running");
+}
