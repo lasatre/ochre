@@ -132,12 +132,20 @@ def prepare_t3(run, claude=None):
     (state / "cli-command-first-launch").write_text("", encoding="utf-8")
     write_json(state / "settings.json", {
         "sidebarAutoSettleAfterDays": None,
+        "responseStreamingMode": "paragraph",
         "telemetryTier": "off",
         "enableProviderUpdateChecks": False,
         "textGenerationModelSelection": {"instanceId": "claudeAgent", "model": "claude-haiku-4-5"},
         "providers": {"claudeAgent": {"binaryPath": str(claude)} if claude else {}, "codex": {"enabled": False}},
     })
     return state
+
+
+def prepare_ochre(run):
+    """Settings before the import: Ochre would otherwise settle most made-up threads out of the list."""
+    home = Path(run).resolve() / "ochre"
+    write_json(home / "settings.json", {"auto_settle_after_days": None, "response_streaming": "paragraph", "provider_update_checks": False})
+    return home
 
 
 def assert_isolated(env, run):

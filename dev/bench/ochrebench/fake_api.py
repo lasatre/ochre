@@ -180,7 +180,10 @@ class Api:
                 if wait > 0:
                     await asyncio.sleep(wait / 1000)
                 now = ms()
-                first = first or now
+                if first is None:
+                    first = now
+                    if len(text) > 2:
+                        self.write(e="begin", n=number, t=now, round=plan(body)[1])
                 late = max(late, now - begin - i * gap)
                 send("content_block_delta", index=0, delta={"type": "text_delta", "text": piece})
                 await writer.drain()

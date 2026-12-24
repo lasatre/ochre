@@ -21,7 +21,9 @@ use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, GetDC, GetDeviceCaps, ReleaseDC, ScreenToClient, VREFRESH,
+};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
@@ -250,6 +252,15 @@ fn post_key(window: HWND, key: u16) -> windows::core::Result<()> {
     }
 }
 
+/// Finished characters, as an input method posts them; both apps take these as typed text.
+fn post_text(window: HWND, text: &str) -> windows::core::Result<()> {
+    for unit in text.encode_utf16() {
+        // SAFETY: as in `post_mouse`.
+        unsafe { PostMessageW(Some(window), WM_CHAR, WPARAM(unit as usize), LPARAM(1)) }?;
+    }
+    Ok(())
+}
+
 fn send(inputs: &[INPUT]) -> Result<(), String> {
     // SAFETY: a slice of initialized structures and their size.
     let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
@@ -379,6 +390,29 @@ impl Driver {
                         .collect::<Vec<_>>(),
                 )
             }
+            "text" => {
+                let text = command["text"].as_str().ok_or("no text")?;
+                if !real {
+                    return plain(post_text(self.window, text));
+                }
+                self.check_front()?;
+                let one = |unit: u16, up: KEYBD_EVENT_FLAGS| INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wScan: unit,
+                            dwFlags: KEYEVENTF_UNICODE | up,
+                            ..Default::default()
+                        },
+                    },
+                };
+                send(
+                    &text
+                        .encode_utf16()
+                        .flat_map(|u| [one(u, KEYBD_EVENT_FLAGS(0)), one(u, KEYEVENTF_KEYUP)])
+                        .collect::<Vec<_>>(),
+                )
+            }
             "minimize" | "restore" => {
                 let how = if op == "minimize" {
                     SW_MINIMIZE
@@ -444,13 +478,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let shown = now_ms();
     let mut rect = RECT::default();
     // SAFETY: queries with live out pointers.
-    let dpi = unsafe {
+    let (dpi, client, hz) = unsafe {
         let _ = GetWindowRect(window, &mut rect);
-        GetDpiForWindow(window)
+        let (mut inner, mut origin) = (RECT::default(), POINT::default());
+        let _ = GetClientRect(window, &mut inner);
+        let _ = ClientToScreen(window, &mut origin);
+        let screen = GetDC(None);
+        let hz = GetDeviceCaps(Some(screen), VREFRESH);
+        ReleaseDC(None, screen);
+        (
+            GetDpiForWindow(window),
+            [origin.x, origin.y, inner.right, inner.bottom],
+            hz,
+        )
     };
     emit(
         &*out,
-        &json!({"e": "window", "t": shown, "hwnd": window.0 as usize, "rect": [rect.left, rect.top, rect.right, rect.bottom], "dpi": dpi}),
+        &json!({"e": "window", "t": shown, "hwnd": window.0 as usize, "rect": [rect.left, rect.top, rect.right, rect.bottom], "dpi": dpi, "client": client, "hz": hz}),
     );
     let _capture =
         capture(window, out.clone()).map_err(|e| format!("cannot capture the window: {e}"))?;
@@ -516,6 +560,7 @@ mod tests {
             post_mouse(window, 30, 40, None).unwrap();
             post_mouse(window, 30, 40, Some(-120)).unwrap();
             post_key(window, 0x41).unwrap();
+            post_text(window, "[é").unwrap();
             let mut got = Vec::new();
             let mut m = MSG::default();
             while PeekMessageW(&mut m, Some(window), 0, 0, PM_REMOVE).as_bool() {
@@ -532,12 +577,14 @@ mod tests {
                     WM_MOUSEMOVE,
                     WM_MOUSEWHEEL,
                     WM_KEYDOWN,
-                    WM_KEYUP
+                    WM_KEYUP,
+                    WM_CHAR,
+                    WM_CHAR
                 ]
             );
             assert_eq!(got[1].2, (40 << 16) | 30);
             assert_eq!((got[4].1 >> 16) as u16 as i16, -120);
-            assert_eq!(got[5].1, 0x41);
+            assert_eq!((got[5].1, got[8].1), (0x41, 0xe9));
         }
     }
 }

@@ -100,7 +100,9 @@ class Timing(unittest.TestCase):
             answers = asyncio.run(ten(s.port))
         for data in answers:
             self.assertEqual(data.count(b'"text_delta"'), 100)
-        for r in s.lines():
+        done = [r for r in s.lines() if r["e"] == "request"]
+        self.assertEqual(len(done), 10)
+        for r in done:
             self.assertAlmostEqual(r["last"] - r["first"], 99 * 20, delta=60)
             self.assertLess(r["late"], 60)
 

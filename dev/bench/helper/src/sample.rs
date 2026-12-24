@@ -35,6 +35,8 @@ struct Options {
     /// The benchmark's own processes: not the app and not an outsider.
     ignore: HashSet<u32>,
     limit: Option<Duration>,
+    /// Name other programs on the console above this load, in percent of one core.
+    busy: f64,
     command: Vec<String>,
 }
 
@@ -46,6 +48,7 @@ fn options(args: &[String]) -> Result<Options, String> {
         claim: Vec::new(),
         ignore: HashSet::from([std::process::id()]),
         limit: None,
+        busy: 50.0,
         command: Vec::new(),
     };
     let mut args = args.iter();
@@ -68,6 +71,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--ignore" => {
                 o.ignore.insert(number()? as u32);
             }
+            "--busy" => o.busy = number()? as f64,
             "--limit" => o.limit = Some(Duration::from_secs(number()?)),
             _ => return Err(format!("unknown option {name}")),
         }
@@ -242,20 +246,20 @@ impl Sampler {
                 if times.as_ref().is_some_and(|t| t.exited == 0) {
                     continue;
                 }
-                k.held = None;
+                let code = k.held.take().and_then(|h| h.code());
                 let exact = times.is_some();
                 let (exited, cpu) = times.map_or((k.created, k.cpu), |t| (t.exited, t.cpu));
                 k.exited = Some(exited);
                 self.known_cpu += cpu;
-                ended.push((*pid, k.created, exited, cpu, k.switches.total, exact));
+                ended.push((*pid, k.created, exited, cpu, k.switches.total, exact, code));
             }
         }
-        for (pid, created, exited, cpu, switches, exact) in ended {
+        for (pid, created, exited, cpu, switches, exact, code) in ended {
             emit(
                 &*self.out,
                 &json!({
                     "e": "exit", "t": now_ms(), "pid": pid, "created": created, "at": self.at(exited),
-                    "cpu_ms": cpu_ms(cpu), "switches": switches, "exact": exact,
+                    "cpu_ms": cpu_ms(cpu), "switches": switches, "exact": exact, "code": code,
                 }),
             );
         }
@@ -617,7 +621,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if beat || stopping || marked {
             let (total, top) = outside.measure(&rows, &s.tree, &o.ignore);
             s.sample(begin, &rows, total);
-            if total > 5.0 {
+            if total > o.busy {
                 let names: Vec<_> = top.iter().map(|(n, p)| format!("{n} {p:.0} %")).collect();
                 eprintln!(
                     "other programs use {total:.0} % of a core: {}",

@@ -8,8 +8,8 @@ use windows::Wdk::System::Threading::{
 };
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, UNICODE_STRING};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_BASIC_INFORMATION,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::System::WindowsProgramming::{
     SYSTEM_PROCESS_INFORMATION, SYSTEM_THREAD_INFORMATION,
@@ -151,6 +151,14 @@ impl Held {
             exited: ft(t[1]),
             cpu: ft(t[2]) + ft(t[3]),
         })
+    }
+
+    /// The exit code; meaningless while the process runs.
+    pub fn code(&self) -> Option<u32> {
+        let mut code = 0;
+        // SAFETY: writes one u32.
+        unsafe { GetExitCodeProcess(self.0, &mut code) }.ok()?;
+        Some(code)
     }
 
     pub fn parent(&self) -> Option<u32> {

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from ochrebench import isolate, seed
+from ochrebench import helper, isolate, seed
 
 
 class Seed(unittest.TestCase):
@@ -44,9 +44,14 @@ class Seed(unittest.TestCase):
         run = Path(os.environ["OCHRE_BENCH_SCRATCH"]) / f"import-{os.getpid()}"
         env = isolate.ochre_env(run, 9)
         isolate.assert_isolated(env, run)
-        done = subprocess.run([os.environ["OCHRE_BENCH_OCHRE"], "import-t3", "--path", self.root / "a/t3home/userdata/statev2.sqlite"], env=env, capture_output=True, text=True, creationflags=0x08000000)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        got = json.loads(done.stdout)
+        out = run / "import.json"
+        # Through the sampler, whose job also ends the host that an import leaves running.
+        line = f'"{os.environ["OCHRE_BENCH_OCHRE"]}" import-t3 --path "{self.root / "a/t3home/userdata/statev2.sqlite"}" > "{out}"'
+        (run / "import.cmd").write_text(line, encoding="utf-8")
+        with helper.Sampler([env["ComSpec"], "/d", "/c", str(run / "import.cmd")], env=env, quiet=True) as s:
+            ended = s.wait(lambda e: e["e"] == "exit" and e["pid"] == s.started["pid"], 60)
+        self.assertEqual(ended["code"], 0)
+        got = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(got["skipped_in_source"], 0)
         self.assertEqual((got["projects"], got["threads"], got["items"]), (2, 6, 120))
 
