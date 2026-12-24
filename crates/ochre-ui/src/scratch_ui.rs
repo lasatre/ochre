@@ -291,11 +291,15 @@ pub(crate) fn draft_hero(state: &AppState, kit: &Kit, project: Option<&Project>)
     hero.child(link)
 }
 
-/// T3's `NoProjectsHero` buttons: Add project, and Start without a project where it works.
-pub(crate) fn start_without_button(kit: &Kit) -> El {
+/// T3's `NoProjectsHero` second button; quiet beside a list of projects.
+pub(crate) fn start_without_button(kit: &Kit, no_projects: bool) -> El {
     Button::new(jsx!("Start without a project"))
         .control_size(ControlSize::Small)
-        .variant(ButtonVariant::Outline)
+        .variant(if no_projects {
+            ButtonVariant::Outline
+        } else {
+            ButtonVariant::GhostMuted
+        })
         .icon(dashed_message())
         .on_press(|state: &mut AppState| {
             state.start_scratch_thread();

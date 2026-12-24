@@ -403,7 +403,7 @@ impl Outcome {
 impl AppState {
     /// The agents whose history is read, named for the copy ("Claude Code and Codex"); `None`
     /// when none is turned on, which leaves the band out.
-    fn welcome_sources(&self) -> Option<String> {
+    pub(crate) fn welcome_sources(&self) -> Option<String> {
         let names: Vec<String> = SOURCES
             .into_iter()
             .filter(|p| self.settings.provider(*p).enabled)
@@ -717,9 +717,18 @@ impl AppState {
     }
 
     pub(crate) fn welcome_imported(&mut self, outcome: Outcome) {
+        let nothing_new = outcome.imported() == 0 && outcome.warning().is_none();
         let landing = outcome.landing();
         let warning = outcome.warning();
         self.welcome_finish(landing, warning, outcome.imported());
+        if nothing_new {
+            self.toast(
+                t!("Nothing new to import."),
+                None,
+                false,
+                ochre_wire::source_control::Cta::None,
+            );
+        }
     }
 
     /// T3's `finish`: saves that setup is done, opens a new thread in `landing` (or goes home),
@@ -787,7 +796,7 @@ fn description(kit: &Kit, line: String) -> El {
 }
 
 /// A band row: its icon, a title with a line under it, and a trailing control.
-fn lead_row(
+pub(crate) fn lead_row(
     kit: &Kit,
     key: &'static str,
     icon: &'static rune::Icon,
@@ -811,7 +820,8 @@ fn lead_row(
                 .child(
                     text(title.to_owned())
                         .font(kit.ty.ui_medium)
-                        .color(kit.c.text_base),
+                        .color(kit.c.text_base)
+                        .wrap(),
                 )
                 .child(description(kit, line)),
         )
@@ -946,7 +956,14 @@ fn projects_rows(state: &AppState, kit: &Kit, sources: &str) -> Vec<El> {
         return if truncated {
             vec![note(kit, &SCAN_LIMIT_MESSAGE.text(), true)]
         } else {
-            Vec::new()
+            vec![note(
+                kit,
+                &t!(
+                    "No projects found in your {sources} history.",
+                    sources = sources
+                ),
+                true,
+            )]
         };
     }
     let Some(m) = state.welcome_model() else {
@@ -1438,7 +1455,7 @@ fn other_folders(
     out
 }
 
-fn t3_rows(state: &AppState, kit: &Kit) -> Vec<El> {
+pub(crate) fn t3_rows(state: &AppState, kit: &Kit) -> Vec<El> {
     let busy = state.importing;
     let button = Button::new(if busy {
         t!("Importing…")

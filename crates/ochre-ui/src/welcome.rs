@@ -36,12 +36,15 @@ pub(crate) enum FirstRun {
 }
 
 /// T3's `resolveFirstRunDecision`. Ochre has no bootstrap project, so a workspace is fresh when
-/// it has no project and no thread (archived ones count).
+/// it has no project and no thread (archived ones count). Only a thread shows that someone works
+/// here already: with projects alone setup stays open, and the start screen offers it.
 pub(crate) fn first_run(completed: bool, projects: usize, threads: usize) -> FirstRun {
     if completed {
         FirstRun::App
     } else if projects == 0 && threads == 0 {
         FirstRun::Welcome
+    } else if threads == 0 {
+        FirstRun::App
     } else {
         FirstRun::AppAndComplete
     }
@@ -506,61 +509,6 @@ fn agents_band(state: &AppState, kit: &Kit, groups: &Groups) -> El {
     band(kit, &t!("Agents"), rows)
 }
 
-/// T3's `NoProjectsHero`, the home page while there is no project and Welcome is closed.
-pub(crate) fn no_projects_hero(state: &AppState, kit: &Kit) -> El {
-    let scratch = state.scratch.available;
-    col()
-        .key("no-projects-hero")
-        .w_full()
-        .h_full()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .min_h(0.0)
-        .fill(kit.c.bg_base)
-        .center()
-        .child(
-            col()
-                .w_full()
-                .max_w(512.0)
-                .px(32.0)
-                .py(48.0)
-                .items_center()
-                .child(
-                    text(jsx!("What should we work on?"))
-                        .font(TextStyle::new(30.0, 600.0).lh(36.0))
-                        .color(kit.c.text_base),
-                )
-                .child(
-                    text(if scratch {
-                        t!("Add a project, or start without one.")
-                    } else {
-                        t!("Add a project to start your first thread.")
-                    })
-                    .font(kit.ty.ui)
-                    .color(kit.c.text_muted)
-                    .pt(4.0),
-                )
-                .child(
-                    row()
-                        .mt(24.0)
-                        .gap(8.0)
-                        .child(
-                            Button::new(t!("Add project"))
-                                .control_size(ControlSize::Small)
-                                .variant(ButtonVariant::Submit)
-                                .icon(&icons::PLUS)
-                                .on_press_tx(|state: &mut AppState, tx: &mut rune::Tx| {
-                                    state.open_add_project(tx)
-                                })
-                                .build(kit)
-                                .key("no-projects-add"),
-                        )
-                        .children(scratch.then(|| crate::scratch_ui::start_without_button(kit))),
-                ),
-        )
-}
-
 pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
     let groups = group(state.welcome_agents());
     let ready = groups.ready_count > 0;
@@ -855,7 +803,8 @@ mod tests {
     #[test]
     fn first_run_shows_welcome_only_for_a_fresh_uncompleted_workspace() {
         assert_eq!(first_run(false, 0, 0), FirstRun::Welcome);
-        assert_eq!(first_run(false, 1, 0), FirstRun::AppAndComplete);
+        assert_eq!(first_run(false, 1, 0), FirstRun::App, "setup is not done");
+        assert_eq!(first_run(false, 1, 1), FirstRun::AppAndComplete);
         assert_eq!(first_run(false, 0, 3), FirstRun::AppAndComplete);
         assert_eq!(first_run(true, 0, 0), FirstRun::App);
         assert_eq!(first_run(true, 2, 5), FirstRun::App);

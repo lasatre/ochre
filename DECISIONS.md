@@ -425,3 +425,14 @@ Decision:
    network settings), queued settle, snooze, pin and approvals while offline, and push while the page is closed.
 Consequences: A release build of the page is about 12 MB gzipped, fetched once per version. Packaging needs Git Bash, Python, the
 wasm32 target and the exact `wasm-bindgen` CLI; `-NoWeb` leaves the page out. CJK and emoji have no font in a page.
+
+## ADR-035: The window is still; only what floats or is dragged moves
+Decided 2026-12-24. rune springs every layout change and fades every new element for about a third of a second unless told not
+to, so switching a thread, a page or a Settings section moved for 0.3 to 0.8 s. T3's switches are instant.
+1. `ochre-ui` `motion.rs` is the one place that decides. The window's content is `still`: layout, rows, colours, and what appears or
+   goes land at once. Hover colours keep rune's 0.1 s fade out.
+2. What opens over the window (menus, dialogs, the palette, toasts) is `floating`: `view.rs` gives every overlay a 120 ms fade in
+   and a 100 ms fade out. A new dialog needs nothing of its own. rune draws its own tooltips.
+3. What explains itself by moving says so where it is drawn: `following` for a dragged sidebar row and a swiped one, `panel`,
+   `beside` and `over_drawer` for T3's panel animation setting, and the switch that was just pressed.
+4. The numbers are one constant (`PACE`), so they could become a setting. The system's Reduce Motion wins over all of it, in rune.

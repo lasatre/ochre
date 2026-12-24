@@ -4,10 +4,11 @@
 
 use crate::broadcast::TextInput;
 use crate::dialog::Dialog;
+use crate::motion::Switch;
 use ochre_i18n::{jsx, t};
 use ochre_wire::text_generators::{GeneratorKind, SERVICES, TextGenerator};
 use rune::{El, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;

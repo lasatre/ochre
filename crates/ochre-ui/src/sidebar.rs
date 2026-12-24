@@ -912,6 +912,9 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
             );
             let mut row =
                 crate::broadcast::hide(row).offset(0.0, shifts.get(&key).copied().unwrap_or(0.0));
+            if state.drag.is_some() {
+                row = crate::motion::following(row);
+            }
             if follow.contains(&key) {
                 row = row.offset_motion(rune::Anim::INSTANT).raise();
             }
@@ -951,6 +954,10 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         .children(crate::connection_ui::strip(state, kit))
         .child(search_row(state, look));
 
+    if state.compact() && crate::start_screen::shown(state) {
+        // A phone shows one screen at a time: with no thread to list, this one starts the first.
+        return content.child(crate::start_screen::page(state, kit));
+    }
     if state.projects.is_empty() {
         content = content.child(empty_projects(side, look));
     } else if rows_empty {

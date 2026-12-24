@@ -4,6 +4,7 @@
 
 use crate::broadcast::{TextArea, TextInput};
 use crate::dialog::Dialog;
+use crate::motion::Switch;
 use ochre_core::{Millis, ProjectId, ProviderKind, ThreadId};
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::scheduled::{
@@ -11,9 +12,7 @@ use ochre_wire::scheduled::{
     Signature, SignatureEncoding, TaskInput, ThreadMode, WebhookConfig, Workspace,
 };
 use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch,
-};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, SegmentedControl};
 
 use crate::client_calls::engine_text;
 use crate::layout::tap;

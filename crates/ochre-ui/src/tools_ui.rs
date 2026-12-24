@@ -3,10 +3,11 @@
 
 use crate::broadcast::{TextArea, TextInput};
 use crate::dialog::Dialog;
+use crate::motion::Switch;
 use ochre_i18n::{jsx, t};
 use ochre_wire::tools::{AgentMcpServer, DefinedBy, McpTransport};
 use rune::{El, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl};
 use serde_json::{Value, json};
 
 use crate::app::{AppState, Incoming};

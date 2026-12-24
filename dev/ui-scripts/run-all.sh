@@ -403,7 +403,7 @@ for script in "$here"/*.json; do
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   # These need a home or a stand-in of their own, below.
-  case "$name" in add-project|forge-azure|forge-forgejo|network-access|palette-views|theme-search) continue ;; esac
+  case "$name" in add-project|start-screen|start-import|start-sessions|forge-azure|forge-forgejo|network-access|palette-views|theme-search) continue ;; esac
   # These two run against the second home, below.
   case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|broadcast|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches|close-work|close-ended) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
@@ -506,6 +506,39 @@ for mark in $(marks_of add-project); do
   printf '{"onboarding_completed_at":"2026-12-01T00:00:00.000Z"}' > "$run/home0x/settings.json"
   run_script "$here/add-project.json" "$run/home0x" no-project no-thread "$mark"
 done
+# The start screen: no thread, and none, one or several projects. Its profile holds a made-up T3
+# Code database and made-up Claude Code sessions; every home and profile is copied fresh.
+if [[ "start-screen start-import start-sessions" =~ ${OCHRE_ONLY:-start} ]]; then
+  python3 -I "$here/seed/newcomer.py" "$(winpath "$run/newcomer")" "$(winpath "$run/newcomer-work")"
+  long="a-very-long-project-name-that-nobody-thought-about-in-a-list-of-projects"
+  for home in 12 13; do
+    names="garden-planner"
+    [ $home = 13 ] && names="recipe-box old-experiment $long tiny-synth notes photo-sorter"
+    mkdir -p "$run/home$home"
+    for n in $names; do
+      mkdir -p "$run/newcomer-work/$n"
+      started="$(OCHRE_HOME="$(winpath "$run/home$home")" env "${iso[@]}" "$exe" project create "$(winpath "$run/newcomer-work/$n")" 2>/dev/null | field project_id)"
+      [ "$n" = notes ] && notes13="$started"
+    done
+    stop_owner "$run/home$home"
+  done
+  rm -r "$run/newcomer-work/photo-sorter" # a project whose folder is gone
+  iso_was=("${iso[@]}")
+  iso+=(USERPROFILE="$(winpath "$run/newcomerx")" HOME="$(winpath "$run/newcomerx")")
+  for name in start-import start-sessions start-screen; do
+    for mark in $(marks_of "$name"); do
+      clear_dir "$run/homestart" "$run/newcomerx"; mkdir -p "$run/homestart"
+      cp -r "$run/newcomer" "$run/newcomerx"
+      case "$name" in
+        start-import) printf '{"onboarding_completed_at":"2026-12-01T00:00:00.000Z"}' > "$run/homestart/settings.json" ;;
+        start-sessions) cp -r "$run/home12/." "$run/homestart" ;;
+        start-screen) cp -r "$run/home13/." "$run/homestart" ;;
+      esac
+      run_script "$here/$name.json" "$run/homestart" "${notes13:-no-project}" no-thread "$mark"
+    done
+  done
+  iso=("${iso_was[@]}")
+fi
 for mark in $(marks_of palette-views); do
   fresh_copy "$home8" "$run/home8x"
   run_script "$here/palette-views.json" "$run/home8x" "$project8" "$thread8" "$mark"

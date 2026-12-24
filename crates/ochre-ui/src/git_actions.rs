@@ -1756,7 +1756,7 @@ fn menu_scoped(state: &AppState, kit: &Kit) -> El {
     list
 }
 
-/// The menu, dialogs and toasts, in the overlay layer.
+/// The menu and dialogs, in the overlay layer.
 pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let menu_from = overlays.len();
     if state.git.menu {
@@ -1789,7 +1789,6 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     part(overlays, "git-commit-dialog", true, commit_dialog);
     part(overlays, "git-confirm-dialog", true, confirm_dialog);
     part(overlays, "git-publish-dialog", true, publish_dialog);
-    part(overlays, "toasts", false, toasts);
 }
 
 /// T3's `ChangeBreakdownGrid`: a row per kind of changed file with lines added and removed,
@@ -2934,7 +2933,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .build(kit, overlays);
 }
 
-fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+pub(crate) fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     if state.toasts.is_empty() {
         return;
     }
@@ -3035,9 +3034,9 @@ fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 t.copied,
             ));
         }
-        region = region.child(built);
+        region = region.child(crate::motion::floating(built));
     }
-    overlays.push(region);
+    overlays.push(crate::motion::list(region));
 }
 
 /// An error toast's "Show details" / "Hide details" toggle, its full text, and "Copy error".

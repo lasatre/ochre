@@ -94,6 +94,7 @@ mod md;
 mod md_marks;
 mod message_actions;
 mod model_picker;
+mod motion;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod network_ui;
@@ -164,6 +165,7 @@ mod sidebar;
 mod sleep;
 mod snap_shot_ui;
 mod snooze_ui;
+mod start_screen;
 mod status_icon;
 mod stream_filter;
 mod terminal_keys;

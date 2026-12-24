@@ -4,12 +4,13 @@
 
 use crate::broadcast::{TextArea, TextInput};
 use crate::dialog::Dialog;
+use crate::motion::Switch;
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::themes::{self, Colors, Mode, palette, vscode};
 use rune::{El, Phase, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ColorPicker, ControlSize, Hsv, IconButton, IconButtonVariant, Kit,
-    SegmentedControl, Switch,
+    SegmentedControl,
 };
 use serde_json::json;
 
