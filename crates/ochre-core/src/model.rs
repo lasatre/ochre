@@ -375,6 +375,10 @@ pub struct Thread {
     /// `provider_session_id` and its siblings above; a switch swaps them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parked_sessions: Vec<ProviderSession>,
+    /// The running session is a scheduled run's own: what the thread's conversation left behind
+    /// for the next message that continues it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_aside: Option<Box<SetAside>>,
     /// A `/clear` left turns up to this one out of what providers are shown (T3's context
     /// boundary): a handoff covers only later turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -523,6 +527,36 @@ pub struct ProviderSession {
     pub context: Option<ContextUsage>,
 }
 
+/// The thread's conversation while a scheduled run has a session of its own (T3 keeps one
+/// provider thread per session and finds the conversation's again, `conversationProviderThread`).
+/// The fields are the thread's own of the same names.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SetAside {
+    /// When the latest run took its session.
+    pub since: Millis,
+    /// Nobody has talked in the thread but its schedule: a message continues the latest run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_resume_at: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provider_fork: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parked_sessions: Vec<ProviderSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_boundary: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recover_context: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_context: Option<PendingContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<crate::goal::ProviderGoal>,
+}
+
 /// A provider and model a message or a switch asks for (T3's `ModelSelection`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderSelection {
@@ -542,6 +576,32 @@ impl Thread {
         self.delegated_from.is_none()
             && self.provider_subagent.is_none()
             && self.side_chat.is_none()
+    }
+
+    /// The conversation waiting behind a scheduled run's own session.
+    pub fn conversation_aside(&self) -> Option<&SetAside> {
+        self.set_aside.as_deref().filter(|a| !a.empty)
+    }
+
+    /// Every provider conversation the thread holds: provider, added agent and session id.
+    pub fn native_sessions(&self) -> impl Iterator<Item = (ProviderKind, Option<&str>, &str)> {
+        let aside = self.set_aside.as_deref();
+        let running = [
+            self.provider_session_id.as_deref(),
+            aside.and_then(|a| a.provider_session_id.as_deref()),
+        ];
+        running
+            .into_iter()
+            .flatten()
+            .map(|id| (self.provider, self.provider_instance.as_deref(), id))
+            .chain(
+                self.parked_sessions
+                    .iter()
+                    .chain(aside.into_iter().flat_map(|a| &a.parked_sessions))
+                    .filter_map(|s| {
+                        Some((s.provider, s.instance.as_deref(), s.session_id.as_deref()?))
+                    }),
+            )
     }
 }
 
@@ -993,6 +1053,9 @@ pub struct Turn {
     /// A pull request watch's wake sent this turn's message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notification: Option<Notification>,
+    /// The turn ran in a scheduled run's session of its own, not in the thread's conversation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_session: bool,
     /// The provider that ran the turn, set when it was handed over (T3's run `providerInstanceId`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<ProviderKind>,

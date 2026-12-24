@@ -4,7 +4,7 @@
 use crate::handoff::{self, Delivery};
 use crate::*;
 
-fn run(state: &mut State, cmd: Command) -> Decision {
+pub(crate) fn run(state: &mut State, cmd: Command) -> Decision {
     let d = decide(state, &cmd, 1).unwrap();
     for e in &d.events {
         state.apply(e);
@@ -12,7 +12,7 @@ fn run(state: &mut State, cmd: Command) -> Decision {
     d
 }
 
-fn setup() -> (State, ThreadId) {
+pub(crate) fn setup() -> (State, ThreadId) {
     let mut s = State::default();
     let (p, t) = (ProjectId::new(), ThreadId::new());
     run(
@@ -42,7 +42,7 @@ fn setup() -> (State, ThreadId) {
     (s, t)
 }
 
-fn send_as(
+pub(crate) fn send_as(
     s: &mut State,
     t: &ThreadId,
     text: &str,
@@ -71,7 +71,7 @@ fn send_as(
     (id, d)
 }
 
-fn record(s: &mut State, t: &ThreadId, turn: &TurnId, kind: ItemKind) {
+pub(crate) fn record(s: &mut State, t: &ThreadId, turn: &TurnId, kind: ItemKind) {
     run(
         s,
         Command::RecordItem {
@@ -86,7 +86,7 @@ fn record(s: &mut State, t: &ThreadId, turn: &TurnId, kind: ItemKind) {
     );
 }
 
-fn start(s: &mut State, turn: &TurnId) {
+pub(crate) fn start(s: &mut State, turn: &TurnId) {
     run(
         s,
         Command::MarkTurnStarted {
@@ -95,7 +95,7 @@ fn start(s: &mut State, turn: &TurnId) {
     );
 }
 
-fn end(s: &mut State, turn: &TurnId, status: TurnStatus) -> Decision {
+pub(crate) fn end(s: &mut State, turn: &TurnId, status: TurnStatus) -> Decision {
     run(
         s,
         Command::FinishTurn {
@@ -105,14 +105,14 @@ fn end(s: &mut State, turn: &TurnId, status: TurnStatus) -> Decision {
     )
 }
 
-fn failed() -> TurnStatus {
+pub(crate) fn failed() -> TurnStatus {
     TurnStatus::Failed {
         message: "API Error: 529 Overloaded".into(),
     }
 }
 
 /// A whole turn: the message, its reply, the provider's session and where the turn ended in it.
-fn exchange(s: &mut State, t: &ThreadId, text: &str, session: &str) -> TurnId {
+pub(crate) fn exchange(s: &mut State, t: &ThreadId, text: &str, session: &str) -> TurnId {
     let (id, _) = send_as(s, t, text, None, None);
     start(s, &id);
     run(
@@ -141,7 +141,7 @@ fn exchange(s: &mut State, t: &ThreadId, text: &str, session: &str) -> TurnId {
     id
 }
 
-fn compaction() -> ItemKind {
+pub(crate) fn compaction() -> ItemKind {
     ItemKind::Compaction {
         before: Some(180_000),
         after: Some(20_000),
@@ -152,7 +152,7 @@ fn compaction() -> ItemKind {
 }
 
 /// What leads the prompt of `turn`.
-fn context_of(s: &State, turn: &TurnId, text: &str) -> String {
+pub(crate) fn context_of(s: &State, turn: &TurnId, text: &str) -> String {
     let turn = &s.turns[turn];
     match handoff::deliver_for_turn(s, &s.threads[&turn.thread_id], turn, text) {
         Delivery::Context { context, .. } => context,
@@ -299,7 +299,7 @@ fn exchange_on(s: &mut State, t: &ThreadId, provider: ProviderKind, session: &st
     end(s, &id, TurnStatus::Completed);
 }
 
-fn rollback(s: &mut State, t: &ThreadId, turn: &TurnId) {
+pub(crate) fn rollback(s: &mut State, t: &ThreadId, turn: &TurnId) {
     run(
         s,
         Command::RollbackThread {
@@ -381,7 +381,6 @@ fn a_rewind_past_a_new_conversation_starts_over_with_the_kept_turns() {
         Command::ResetProviderSession {
             thread_id: t.clone(),
             clear: false,
-            scheduled: false,
         },
     );
     let second = exchange(&mut s, &t, "two", "new");

@@ -1296,7 +1296,6 @@ impl Ochre {
         let reset = Command::ResetProviderSession {
             thread_id,
             clear: false,
-            scheduled: false,
         };
         // Held to the end: that message's turn must not start in the session about to be stopped.
         let mut store = self.inner.store.lock().await;
@@ -2051,7 +2050,6 @@ impl Ochre {
                     Command::ResetProviderSession {
                         thread_id,
                         clear: false,
-                        scheduled: false,
                     }
                 }
                 SessionOutput::TurnStarted(turn_id) => {
@@ -4642,7 +4640,6 @@ impl Ochre {
         self.dispatch(Command::ResetProviderSession {
             thread_id: thread_id.clone(),
             clear: true,
-            scheduled: false,
         })
         .await?;
         self.inner.mcp_app_context.clear_thread(thread_id.as_str());

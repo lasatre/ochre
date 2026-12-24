@@ -5,6 +5,7 @@
 //! it was delivered.
 
 use crate::model::*;
+use crate::scheduled_session::{conversation, in_session};
 use crate::state::State;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -872,7 +873,7 @@ fn same_provider(thread: &Thread, turn: &Turn) -> bool {
         .is_none_or(|p| p == thread.provider && turn.provider_instance == thread.provider_instance)
 }
 
-fn in_context(thread: &Thread, id: &TurnId) -> bool {
+pub(crate) fn in_context(thread: &Thread, id: &TurnId) -> bool {
     thread.context_boundary.as_ref().is_none_or(|b| id > b)
 }
 
@@ -896,6 +897,11 @@ fn status_of<'a>(turn: &'a Turn, ended: Option<(&'a TurnId, &'a TurnStatus)>) ->
         Some((id, status)) if *id == turn.id => status,
         _ => &turn.status,
     }
+}
+
+/// [`in_session`] for the turn an item is in.
+fn item_in_session(state: &State, thread: &Thread, turn: &TurnId) -> bool {
+    state.turns.get(turn).is_none_or(|t| in_session(thread, t))
 }
 
 fn turn_message(state: &State, turn: &TurnId) -> Option<(ItemId, String)> {
@@ -929,6 +935,7 @@ pub fn pending<'s>(
                     && h.delivery.is_none()
                     && h.to.provider == thread.provider
                     && h.to.instance == thread.provider_instance
+                    && item_in_session(state, thread, &i.turn_id)
                     && in_context(thread, &i.turn_id) =>
             {
                 let source = state.turns.get(&i.turn_id)?;
@@ -963,7 +970,10 @@ fn native_estimate(state: &State, thread: &Thread) -> u64 {
     let turns: Vec<&Turn> = state
         .turns_of(&thread.id)
         .filter(|t| {
-            in_context(thread, &t.id) && same_provider(thread, t) && was_delivered(t, &t.status)
+            in_context(thread, &t.id)
+                && in_session(thread, t)
+                && same_provider(thread, t)
+                && was_delivered(t, &t.status)
         })
         .collect();
     state
@@ -985,6 +995,7 @@ fn delivered_item_ids(state: &State, thread: &Thread) -> HashSet<String> {
                 if !h.superseded
                     && h.to.provider == thread.provider
                     && h.to.instance == thread.provider_instance
+                    && item_in_session(state, thread, &i.turn_id)
                     && in_context(thread, &i.turn_id) =>
             {
                 h.delivery.as_ref().map(|d| d.item_ids.clone())
@@ -1042,7 +1053,11 @@ pub fn prepare(
         .iter()
         .copied()
         .filter(|t| {
-            &t.id < turn_id && in_context(thread, &t.id) && is_source(t, status_of(t, ended))
+            &t.id < turn_id
+                && in_context(thread, &t.id)
+                // A scheduled run's own session knows only itself; the conversation is told of it.
+                && (thread.set_aside.is_none() || t.own_session)
+                && is_source(t, status_of(t, ended))
         })
         .collect();
     let switched = source.iter().any(|t| !same_provider(thread, t));
@@ -1052,10 +1067,11 @@ pub fn prepare(
         return None;
     }
     let last_seen = if native {
-        source
-            .iter()
-            .rev()
-            .find(|t| was_delivered(t, status_of(t, ended)) && same_provider(thread, t))
+        source.iter().rev().find(|t| {
+            was_delivered(t, status_of(t, ended))
+                && same_provider(thread, t)
+                && in_session(thread, t)
+        })
     } else {
         None
     };
@@ -1188,7 +1204,7 @@ fn prepare_side_chat(
 ) -> Option<Item> {
     let side = thread.side_chat.as_ref()?;
     let through = side.source_turn_id.as_ref()?;
-    let parent = state.threads.get(&side.parent_thread_id)?;
+    let parent = &conversation(state, state.threads.get(&side.parent_thread_id)?);
     let turns: Vec<&Turn> = state.turns_of(&parent.id).collect();
     let covered: Vec<&Turn> = turns
         .iter()
@@ -1336,6 +1352,7 @@ pub fn live_for_active(state: &State, thread: &Thread) -> Vec<Item> {
         .filter(|i| {
             matches!(&i.kind, ItemKind::Handoff { handoff: h }
                 if !h.superseded && h.to.provider == thread.provider && h.to.instance == thread.provider_instance)
+                && item_in_session(state, thread, &i.turn_id)
         })
         .cloned()
         .collect()

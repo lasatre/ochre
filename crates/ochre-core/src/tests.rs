@@ -633,6 +633,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             provider_resume_at: None,
             provider_fork: false,
             parked_sessions: Vec::new(),
+            set_aside: None,
             context_boundary: None,
             recover_context: false,
             pending_context: None,
@@ -679,6 +680,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             selection: None,
             folder_checkpoints: Default::default(),
             checkpoint_root: None,
+            own_session: false,
         }],
         items: vec![Item {
             id: ItemId::new(),
@@ -1601,7 +1603,6 @@ fn an_empty_parent_still_gets_the_framing_note_and_a_reset_retires_the_context()
         Command::ResetProviderSession {
             thread_id: side.clone(),
             clear: true,
-            scheduled: false,
         },
     );
     assert_eq!(

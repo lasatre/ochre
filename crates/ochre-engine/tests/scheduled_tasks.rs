@@ -239,3 +239,53 @@ async fn a_daily_run_missed_by_hours_is_skipped_and_said() {
     e.until(&task.id, "the on-time run", |t| t.run_count == 1)
         .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_after_fresh_runs_goes_on_in_the_threads_own_conversation() {
+    async fn say(ochre: &Ochre, thread: &ThreadId, text: &str) -> Option<String> {
+        ochre.send(thread, text).await.unwrap();
+        ochre.wait(thread, WAIT).await.unwrap();
+        session(ochre, thread)
+    }
+    fn session(ochre: &Ochre, thread: &ThreadId) -> Option<String> {
+        ochre.read(|s| s.threads[thread].provider_session_id.clone())
+    }
+    let e = env().await;
+    let task = e.task("hello", hourly(), ThreadMode::FreshSession);
+    let thread = e
+        .ochre
+        .run_scheduled_task_now(&task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    // Somebody replies to the first run: a conversation of the thread's own.
+    let talk = say(&e.ochre, &thread, "remember 7319").await;
+    assert!(talk.is_some());
+    let mut runs = vec![talk.clone()];
+    for _ in 0..2 {
+        e.ochre.run_scheduled_task_now(&task.id).await.unwrap();
+        e.ochre.wait(&thread, WAIT).await.unwrap();
+        let own = session(&e.ochre, &thread);
+        assert!(own.is_some() && !runs.contains(&own), "{own:?} in {runs:?}");
+        runs.push(own);
+    }
+    // Ochre closes in between.
+    let (_copy, again) = e.after_crash(|_| {}).await;
+    assert_eq!(say(&again, &thread, "what was it?").await, talk);
+    assert_eq!(say(&e.ochre, &thread, "what was it?").await, talk);
+    // A run that goes on when the message is sent, and one that is stopped.
+    e.ochre
+        .upsert_scheduled_task(TaskInput {
+            id: Some(task.id.clone()),
+            prompt: Some("hang".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    e.ochre.run_scheduled_task_now(&task.id).await.unwrap();
+    e.ochre.send(&thread, "and now?").await.unwrap();
+    e.ochre.interrupt(&thread).await.unwrap();
+    e.ochre.resume_queue(&thread).await.unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(session(&e.ochre, &thread), talk);
+}

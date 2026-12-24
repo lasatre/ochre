@@ -3,6 +3,7 @@ use crate::handoff;
 use crate::merge;
 use crate::model::*;
 use crate::queue;
+use crate::scheduled_session;
 use crate::side_chat;
 use crate::state::State;
 use crate::thread_group;
@@ -283,6 +284,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     provider_resume_at: None,
                     provider_fork: false,
                     parked_sessions: Vec::new(),
+                    set_aside: None,
                     context_boundary: None,
                     recover_context: false,
                     pending_context: None,
@@ -512,6 +514,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     c.provider_resume_at = None;
                     c.provider_fork = false;
                     c.parked_sessions = Vec::new();
+                    c.set_aside = None;
                     c.context_boundary = None;
                     c.recover_context = false;
                     c.forked_from = None;
@@ -560,6 +563,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     selection: None,
                     folder_checkpoints: Default::default(),
                     checkpoint_root: None,
+                    own_session: false,
                 },
             });
             if !prompt.trim().is_empty() {
@@ -658,7 +662,8 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             let parent = delegation.parent_thread_id.clone();
             keep_waiting_follow_ups(state, &mut t);
             t.track.task.wakes.push(turn_id.clone());
-            let mut sent = decide(
+            let since = t.created_at;
+            let mut sent = send_message(
                 state,
                 &Command::SendMessage {
                     thread_id: parent,
@@ -671,6 +676,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     output_schema: None,
                 },
                 now,
+                SentAs::Report { since },
             )?;
             sent.events.push(Event::ThreadUpserted { thread: t });
             return Ok(sent);
@@ -765,119 +771,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 delete_with_cascade(state, thread_id, &mut d);
             }
         }
-        Command::SendMessage {
-            thread_id,
-            turn_id,
-            item_id,
-            text,
-            scheduled_task_id,
-            notification,
-            selection,
-            output_schema,
-        } => {
-            let mut t = thread(state, thread_id)?.clone();
-            if t.provider_subagent.is_some() {
-                return Err(CommandError::Invalid(
-                    "A provider's subagent runs on its own and takes no messages.".into(),
-                ));
-            }
-            if text.trim().is_empty() {
-                return Err(CommandError::Invalid("message is empty".into()));
-            }
-            if state.turns.contains_key(turn_id) {
-                return Err(CommandError::Conflict(format!("turn {turn_id} exists")));
-            }
-            // A message that names another provider switches the thread first (T3 does so in
-            // dispatch when the run's selection is not the thread's native one).
-            if let Some(sel) = selection
-                && (sel.provider, sel.instance.as_deref())
-                    != (t.provider, t.provider_instance.as_deref())
-            {
-                switch_provider(state, &mut t, sel, &mut d)?;
-            }
-            t.updated_at = now;
-            t.archived = false;
-            if let Some(side) = t.side_chat.as_mut() {
-                side.archived_with_parent = false;
-            }
-            t.usage_limit = None;
-            // A new message brings a settled or snoozed thread back.
-            t.shelf.settled_at = None;
-            t.shelf.snooze = None;
-            // T3: a message clears a hand-made "active" override, so auto-settle applies again.
-            t.shelf.unsettled_at = None;
-            // Behind a running turn or other queued messages, a message waits its turn; it
-            // joins a held queue held.
-            let waiting = busy(state, thread_id, None)
-                || next_waiting(state, thread_id).is_some()
-                || state.turns_of(thread_id).any(|t| t.waiting && t.held);
-            let held = state.turns_of(thread_id).any(|t| t.waiting && t.held);
-            let handoff = if waiting {
-                None
-            } else {
-                handoff_item(state, &mut t, turn_id, item_id, now, None, &mut d)
-                    .map(|item| Event::ItemUpserted { item })
-            };
-            let (provider, provider_instance) = if waiting {
-                (None, None)
-            } else {
-                (Some(t.provider), t.provider_instance.clone())
-            };
-            let sent_with = ProviderSelection {
-                provider: t.provider,
-                instance: t.provider_instance.clone(),
-                model: t.model.clone(),
-                model_options: t.model_options.clone(),
-            };
-            d.events.push(Event::ThreadUpserted { thread: t });
-            d.events.push(Event::TurnUpserted {
-                turn: Turn {
-                    id: turn_id.clone(),
-                    thread_id: thread_id.clone(),
-                    status: TurnStatus::Queued,
-                    created_at: now,
-                    started_at: None,
-                    ended_at: None,
-                    checkpoint_before: None,
-                    checkpoint_after: None,
-                    cancelled_steers: Vec::new(),
-                    provider_cursor: None,
-                    continuation: false,
-                    waiting,
-                    held: waiting && held,
-                    queue_order: None,
-                    idle_compaction: None,
-                    scheduled_task_id: scheduled_task_id.clone(),
-                    notification: notification.clone(),
-                    provider,
-                    provider_instance,
-                    selection: Some(sent_with),
-                    output: TurnOutput {
-                        schema: output_schema.clone(),
-                        ..Default::default()
-                    },
-                    folder_checkpoints: Default::default(),
-                    checkpoint_root: None,
-                },
-            });
-            d.events.extend(handoff);
-            d.events.push(Event::ItemUpserted {
-                item: Item {
-                    id: item_id.clone(),
-                    thread_id: thread_id.clone(),
-                    turn_id: turn_id.clone(),
-                    kind: ItemKind::UserMessage { text: text.clone() },
-                    created_at: now,
-                },
-            });
-            if !waiting {
-                d.effects.push(Effect::StartTurn {
-                    thread_id: thread_id.clone(),
-                    turn_id: turn_id.clone(),
-                    text: text.clone(),
-                });
-            }
-        }
+        Command::SendMessage { .. } => return send_message(state, command, now, SentAs::Message),
         Command::SwitchProvider {
             thread_id,
             selection,
@@ -980,11 +874,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 d.events.push(Event::ItemUpserted { item });
             }
         }
-        Command::ResetProviderSession {
-            thread_id,
-            clear,
-            scheduled,
-        } => {
+        Command::ResetProviderSession { thread_id, clear } => {
             let mut t = thread(state, thread_id)?.clone();
             if state.open_turn(thread_id).is_some() {
                 return Err(CommandError::Conflict(
@@ -1008,8 +898,8 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 drop_native_session(state, &mut t, &mut d);
                 t.recover_context = state.turns_of(thread_id).any(|x| !x.status.is_open());
             }
-            // A fresh session starts without the parent's context, unless a schedule made it.
-            if !scheduled && let Some(side) = t.side_chat.as_mut() {
+            // A fresh session starts without the parent's context.
+            if let Some(side) = t.side_chat.as_mut() {
                 side.context_pending = false;
             }
             d.events.push(Event::ThreadUpserted { thread: t });
@@ -1365,7 +1255,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             } else {
                 format!("{note}\n\n{CONTINUE_PROMPT}")
             };
-            let mut d2 = decide(
+            let mut d2 = send_message(
                 state,
                 &Command::SendMessage {
                     thread_id: thread_id.clone(),
@@ -1378,6 +1268,8 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     output_schema: None,
                 },
                 now,
+                // The turn cut short was the latest one.
+                SentAs::Report { since: now },
             )?;
             for e in &mut d2.events {
                 if let Event::TurnUpserted { turn } = e {
@@ -1556,7 +1448,14 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                         output_schema: None,
                     }
                 };
-                let mut sent = decide(state, &send, now)?;
+                let mut sent = match &send {
+                    // The answer goes to the session that asked.
+                    Command::SendMessage { .. } => {
+                        let since = turn(state, &r.turn_id)?.created_at;
+                        send_message(state, &send, now, SentAs::Report { since })?
+                    }
+                    _ => decide(state, &send, now)?,
+                };
                 // Sending wakes a snoozed thread already.
                 sent.events.push(Event::RequestUpserted { request: r });
                 return Ok(sent);
@@ -1600,6 +1499,12 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 let merged = turn_message(state, turn_id)
                     .map(|(_, text)| !handoff::is_slash_command(&text))
                     .unwrap_or(true);
+                // Neither is for a scheduled run beside the conversation.
+                let beside = state
+                    .threads
+                    .get(&turn.thread_id)
+                    .is_some_and(|t| t.conversation_aside().is_some());
+                let (delivered, merged) = (delivered && !beside, merged && !beside);
                 if let Some(t) = state.threads.get(&turn.thread_id)
                     && (t.provider_resume_at.is_some()
                         || t.provider_fork
@@ -1687,6 +1592,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     output: TurnOutput::default(),
                     folder_checkpoints: Default::default(),
                     checkpoint_root: None,
+                    own_session: t.set_aside.is_some(),
                 },
             });
         }
@@ -1907,7 +1813,15 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             // provider that runs it now ran a completed turn, the provider can branch there and
             // the conversation has a session and a cursor for it; otherwise it starts a fresh
             // session handed the copied history ("Fork context").
+            let from_run =
+                src.set_aside.is_some() && cut.own_session && handoff::in_context(src, &cut.id);
+            let talk = scheduled_session::conversation(state, src);
+            let source_thread = src;
+            let src = if from_run { source_thread } else { &talk };
+            let in_context = handoff::in_context(src, &cut.id);
             let native = src.provider.can_rewind()
+                && in_context
+                && scheduled_session::in_session(src, cut)
                 && ran_on_active(cut, src)
                 && cut.status == TurnStatus::Completed
                 && src.provider_session_id.is_some()
@@ -1918,9 +1832,15 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 .filter(|t| t.id <= *up_to)
                 .map(|t| (t, TurnId::new()))
                 .collect();
+            // A turn from before a `/clear` brings what the thread had then.
+            let boundary = if in_context {
+                src.context_boundary.clone()
+            } else {
+                scheduled_session::cleared_before(state, src, &cut.id)
+            };
             let boundary = copies
                 .iter()
-                .rfind(|(old, _)| src.context_boundary.as_ref().is_some_and(|b| old.id <= *b))
+                .rfind(|(old, _)| boundary.as_ref().is_some_and(|b| old.id <= *b))
                 .map(|(_, id)| id.clone());
             let title = if title.trim().is_empty() {
                 format!("{} (fork)", src.title)
@@ -1944,6 +1864,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     provider_resume_at: cursor,
                     provider_fork: native,
                     parked_sessions: Vec::new(),
+                    set_aside: None,
                     context_boundary: boundary,
                     recover_context: false,
                     pending_context: (!native).then_some(PendingContext::Fork),
@@ -1980,7 +1901,11 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                         thread_id: new_thread_id.clone(),
                         checkpoint_before: None,
                         checkpoint_after: None,
+                        cancelled_steers: Vec::new(),
                         checkpoint_root: None,
+                        // A fork of a run's own session goes on in it: that is its conversation.
+                        own_session: old.own_session
+                            && !(from_run && handoff::in_context(src, &old.id)),
                         ..old.clone()
                     },
                 });
@@ -2028,9 +1953,13 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             // The conversation branches at the parent's latest stable turn when the provider
             // can; otherwise a fresh session is handed the parent's history through that turn
             // (T3's portable fork). Without a stable turn the digest is the whole context.
+            // It branches from the conversation, and the digest tells of later scheduled runs.
+            let talk = scheduled_session::conversation(state, src);
+            let src = &talk;
             let stable = state
                 .turns_of(source)
                 .filter(|t| t.status == TurnStatus::Completed)
+                .filter(|t| scheduled_session::in_session(src, t))
                 .last();
             let cursor = stable.and_then(|t| t.provider_cursor.clone());
             let native = *can_fork
@@ -2062,6 +1991,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     provider_resume_at: if native { cursor } else { None },
                     provider_fork: native,
                     parked_sessions: Vec::new(),
+                    set_aside: None,
                     context_boundary: None,
                     recover_context: false,
                     pending_context: (!native && stable.is_some()).then_some(PendingContext::Fork),
@@ -2109,11 +2039,25 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     "stop the running turn before rolling back".into(),
                 ));
             }
-            let previous = state.turns_of(thread_id).filter(|x| x.id < *turn_id).last();
+            // Without its first turn a scheduled run's own session is gone, and the thread is
+            // back in its conversation, which never saw the run.
+            let run_start = scheduled_session::run_start(state, &t);
+            let left = run_start.as_ref().is_some_and(|first| turn_id <= first)
+                && scheduled_session::leave(state, &mut t);
+            let in_talk = |x: &&Turn| {
+                scheduled_session::in_session(&t, x)
+                    && !(left && run_start.as_ref().is_some_and(|first| x.id >= *first))
+            };
+            let previous = state
+                .turns_of(thread_id)
+                .filter(|x| x.id < *turn_id && handoff::in_context(&t, &x.id))
+                .filter(in_talk)
+                .last();
             // A parked session that ran a removed turn holds it: it cannot be switched back to.
             let removed: Vec<&Turn> = state
                 .turns_of(thread_id)
                 .filter(|x| x.id >= *turn_id)
+                .filter(in_talk)
                 .collect();
             t.parked_sessions.retain(|s| {
                 !removed
@@ -2122,10 +2066,19 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             });
             let begun_from = begun_from_history(state, &t, &removed);
             match previous {
+                // Only scheduled runs of their own go.
+                _ if removed.is_empty() => {}
                 None => {
                     drop_native_session(state, &mut t, &mut d);
+                    // The `/clear` goes with its message: what came before counts again.
+                    let kept = state.turns_of(thread_id).filter(|x| x.id < *turn_id).last();
+                    let cleared = t.context_boundary.take();
+                    t.context_boundary =
+                        kept.and_then(|k| scheduled_session::cleared_before(state, &t, &k.id));
+                    t.recover_context = cleared.is_some() && kept.is_some();
                     // A side chat still starts from its parent's conversation.
-                    if let Some(side) = t.side_chat.as_mut()
+                    if kept.is_none()
+                        && let Some(side) = t.side_chat.as_mut()
                         && side.source_turn_id.is_some()
                     {
                         side.context_pending = true;
@@ -2162,7 +2115,9 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 },
             }
             // It counted the removed turns too.
-            t.context = None;
+            if !removed.is_empty() {
+                t.context = None;
+            }
             t.updated_at = now;
             let turn_ids = state
                 .turns_of(thread_id)
@@ -2424,9 +2379,11 @@ fn retired_by_compaction(state: &State, t: &Thread, session: &ProviderSession) -
     let ran_on = |turn: &Turn| {
         turn.provider == Some(session.provider) && turn.provider_instance == session.instance
     };
+    // A scheduled run of its own compacts nothing but itself.
+    let in_talk = |turn: &Turn| scheduled_session::in_session(t, turn);
     let last = state
         .turns_of(&t.id)
-        .filter(|turn| !turn.waiting && ran_on(turn))
+        .filter(|turn| !turn.waiting && ran_on(turn) && in_talk(turn))
         .last()
         .map(|turn| &turn.id);
     state.items_of(&t.id).any(|i| {
@@ -2439,7 +2396,10 @@ fn retired_by_compaction(state: &State, t: &Thread, session: &ProviderSession) -
                 ..
             }
         ) && last.is_none_or(|last| i.turn_id > *last)
-            && state.turns.get(&i.turn_id).is_some_and(|x| !ran_on(x))
+            && state
+                .turns
+                .get(&i.turn_id)
+                .is_some_and(|x| !ran_on(x) && in_talk(x))
     })
 }
 
@@ -2472,6 +2432,7 @@ fn clear_session(state: &State, t: &mut Thread, boundary: Option<TurnId>, d: &mu
     t.context_boundary = boundary;
     // No session of another provider may be switched back to.
     t.parked_sessions.clear();
+    t.set_aside = None;
     t.recover_context = false;
     t.pending_context = None;
     // The goal lived in the session that was dropped.
@@ -2515,6 +2476,173 @@ fn handoff_item(
     Some(item)
 }
 
+/// How a message reaches a thread whose latest scheduled run took a session of its own.
+#[derive(Clone, Copy)]
+pub(crate) enum SentAs<'a> {
+    /// Sent to the thread: [`scheduled_session::stays`] tells which session it is for.
+    Message,
+    /// Comes from work begun `since` then, and goes to the session that began it.
+    Report { since: Millis },
+    /// A scheduled run that takes a session of its own, shown by the divider `marker`.
+    FreshRun { marker: &'a ItemId },
+}
+
+/// [`Command::SendMessage`], `cmd` being one.
+pub(crate) fn send_message(
+    state: &State,
+    cmd: &Command,
+    now: Millis,
+    sent_as: SentAs,
+) -> Result<Decision, CommandError> {
+    let Command::SendMessage {
+        thread_id,
+        turn_id,
+        item_id,
+        text,
+        scheduled_task_id,
+        notification,
+        selection,
+        output_schema,
+    } = cmd
+    else {
+        return Err(CommandError::Invalid("not a message".into()));
+    };
+    let mut d = Decision::default();
+    let mut t = thread(state, thread_id)?.clone();
+    if t.provider_subagent.is_some() {
+        return Err(CommandError::Invalid(
+            "A provider's subagent runs on its own and takes no messages.".into(),
+        ));
+    }
+    if text.trim().is_empty() {
+        return Err(CommandError::Invalid("message is empty".into()));
+    }
+    if state.turns.contains_key(turn_id) {
+        return Err(CommandError::Conflict(format!("turn {turn_id} exists")));
+    }
+    // A message that names another provider switches the thread first (T3 does so in
+    // dispatch when the run's selection is not the thread's native one).
+    if let Some(sel) = selection
+        && (sel.provider, sel.instance.as_deref()) != (t.provider, t.provider_instance.as_deref())
+    {
+        switch_provider(state, &mut t, sel, &mut d)?;
+    }
+    t.updated_at = now;
+    t.archived = false;
+    if let Some(side) = t.side_chat.as_mut() {
+        side.archived_with_parent = false;
+    }
+    t.usage_limit = None;
+    // A new message brings a settled or snoozed thread back.
+    t.shelf.settled_at = None;
+    t.shelf.snooze = None;
+    // T3: a message clears a hand-made "active" override, so auto-settle applies again.
+    t.shelf.unsettled_at = None;
+    // Behind a running turn or other queued messages, a message waits its turn; it
+    // joins a held queue held.
+    let waiting = busy(state, thread_id, None)
+        || next_waiting(state, thread_id).is_some()
+        || state.turns_of(thread_id).any(|t| t.waiting && t.held);
+    let held = state.turns_of(thread_id).any(|t| t.waiting && t.held);
+    let mut turn = Turn {
+        id: turn_id.clone(),
+        thread_id: thread_id.clone(),
+        status: TurnStatus::Queued,
+        created_at: now,
+        started_at: None,
+        ended_at: None,
+        checkpoint_before: None,
+        checkpoint_after: None,
+        cancelled_steers: Vec::new(),
+        provider_cursor: None,
+        continuation: false,
+        waiting,
+        held: waiting && held,
+        queue_order: None,
+        idle_compaction: None,
+        scheduled_task_id: scheduled_task_id.clone(),
+        notification: notification.clone(),
+        own_session: false,
+        provider: None,
+        provider_instance: None,
+        selection: Some(ProviderSelection {
+            provider: t.provider,
+            instance: t.provider_instance.clone(),
+            model: t.model.clone(),
+            model_options: t.model_options.clone(),
+        }),
+        output: TurnOutput {
+            schema: output_schema.clone(),
+            ..Default::default()
+        },
+        folder_checkpoints: Default::default(),
+        checkpoint_root: None,
+    };
+    if !waiting {
+        let stop = Effect::StopSession {
+            thread_id: thread_id.clone(),
+        };
+        let stays = match sent_as {
+            SentAs::Message => scheduled_session::stays(state, &t, &turn, text),
+            SentAs::Report { since } => t.set_aside.as_deref().is_none_or(|a| since >= a.since),
+            SentAs::FreshRun { .. } => {
+                let boundary = state
+                    .turns_of(thread_id)
+                    .filter(|x| !x.status.is_open())
+                    .last()
+                    .map(|x| x.id.clone());
+                let task = scheduled_task_id.as_deref();
+                scheduled_session::begin(state, &mut t, turn_id, task, boundary, now);
+                d.effects.push(stop.clone());
+                true
+            }
+        };
+        if !stays && scheduled_session::go_back(state, &mut t) {
+            d.effects.push(stop);
+        }
+        turn.own_session = t.set_aside.is_some();
+        turn.provider = Some(t.provider);
+        turn.provider_instance = t.provider_instance.clone();
+    }
+    let handoff = if waiting || matches!(sent_as, SentAs::FreshRun { .. }) {
+        None
+    } else {
+        handoff_item(state, &mut t, turn_id, item_id, now, None, &mut d)
+            .map(|item| Event::ItemUpserted { item })
+    };
+    d.events.push(Event::ThreadUpserted { thread: t });
+    d.events.push(Event::TurnUpserted { turn });
+    d.events.extend(handoff);
+    d.events.push(Event::ItemUpserted {
+        item: Item {
+            id: item_id.clone(),
+            thread_id: thread_id.clone(),
+            turn_id: turn_id.clone(),
+            kind: ItemKind::UserMessage { text: text.clone() },
+            created_at: now,
+        },
+    });
+    if !waiting {
+        d.effects.push(Effect::StartTurn {
+            thread_id: thread_id.clone(),
+            turn_id: turn_id.clone(),
+            text: text.clone(),
+        });
+    }
+    if let SentAs::FreshRun { marker } = sent_as {
+        d.events.push(Event::ItemUpserted {
+            item: Item {
+                id: marker.clone(),
+                thread_id: thread_id.clone(),
+                turn_id: turn_id.clone(),
+                kind: ItemKind::NewSession,
+                created_at: now,
+            },
+        });
+    }
+    Ok(d)
+}
+
 /// T3's `provider.switch` on a thread: its running session is set aside (to switch back to)
 /// and released, the target's own session, if one is parked, comes forward. The target is
 /// handed the conversation by its next prompt.
@@ -2544,6 +2672,7 @@ fn switch_provider(
         handoff::Transition::Reuse | handoff::Transition::SwitchModelInSession => return Ok(()),
         handoff::Transition::CreateWithHandoff => {}
     }
+    scheduled_session::leave(state, t);
     // Turns from before providers were recorded ran on the one that leaves.
     for old in state
         .turns_of(&t.id)
@@ -2694,7 +2823,10 @@ fn dispatch(
         let planned = state
             .items_of(&turn.thread_id)
             .any(|i| i.turn_id == turn.id && matches!(i.kind, ItemKind::Handoff { .. }));
-        if starts_fresh(state, turn) && !thread.provider_fork {
+        let mut now_on = thread.clone();
+        let fresh = starts_fresh(state, turn);
+        let mut stop = false;
+        if fresh && (turn.scheduled_task_id.is_some() || !thread.provider_fork) {
             let boundary = state
                 .turns_of(&turn.thread_id)
                 .filter(|x| {
@@ -2703,21 +2835,32 @@ fn dispatch(
                 })
                 .last()
                 .map(|x| x.id.clone());
-            let mut thread = thread.clone();
-            clear_session(state, &mut thread, boundary, d);
+            stop = true;
+            match turn.scheduled_task_id.as_deref() {
+                Some(task) => {
+                    let task = Some(task);
+                    scheduled_session::begin(state, &mut now_on, &turn.id, task, boundary, now);
+                }
+                None => clear_session(state, &mut now_on, boundary, d),
+            }
+        } else {
+            if !scheduled_session::stays(state, thread, turn, &text) {
+                stop = scheduled_session::go_back(state, &mut now_on);
+            }
+            if !planned {
+                let item = handoff_item(state, &mut now_on, &turn.id, &user_item.id, now, ended, d);
+                d.events
+                    .extend(item.map(|item| Event::ItemUpserted { item }));
+            }
+        }
+        if stop {
             d.effects.push(Effect::StopSession {
                 thread_id: turn.thread_id.clone(),
             });
-            d.events.push(Event::ThreadUpserted { thread });
-        } else if !planned {
-            let mut thread = thread.clone();
-            let waiting = (thread.recover_context, thread.pending_context);
-            let item = handoff_item(state, &mut thread, &turn.id, &user_item.id, now, ended, d);
-            if (thread.recover_context, thread.pending_context) != waiting {
-                d.events.push(Event::ThreadUpserted { thread });
-            }
-            d.events
-                .extend(item.map(|item| Event::ItemUpserted { item }));
+        }
+        t.own_session = now_on.set_aside.is_some();
+        if now_on != *thread {
+            d.events.push(Event::ThreadUpserted { thread: now_on });
         }
     }
     d.events.push(Event::TurnUpserted { turn: t });

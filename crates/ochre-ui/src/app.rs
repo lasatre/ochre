@@ -6865,6 +6865,7 @@ mod tests {
             selection: None,
             folder_checkpoints: Default::default(),
             checkpoint_root: None,
+            own_session: false,
         };
         assert_eq!(
             turn_signature(&turn).as_deref(),

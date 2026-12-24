@@ -172,7 +172,7 @@ pub fn prompt_context(
     thread: &Thread,
     message: &str,
 ) -> Option<(String, Vec<String>)> {
-    if handoff::is_slash_command(message) {
+    if handoff::is_slash_command(message) || thread.conversation_aside().is_some() {
         return None;
     }
     let pending: Vec<&ContextMerge> = thread

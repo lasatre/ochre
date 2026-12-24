@@ -790,27 +790,7 @@ impl Ochre {
         if let (Some(thread), mode) = (&task.thread_id, task.thread_mode)
             && self.read(|s| s.threads.contains_key(thread))
         {
-            let busy = self.read(|s| s.open_turn(thread).is_some());
-            let turn = if mode == ThreadMode::FreshSession && !busy {
-                self.dispatch(Command::ResetProviderSession {
-                    thread_id: thread.clone(),
-                    clear: true,
-                    scheduled: true,
-                })
-                .await?;
-                let turn = self.send_as(thread, prompt, marker).await?;
-                self.dispatch(Command::RecordItem {
-                    item: ochre_core::Item {
-                        id: ochre_core::ItemId::new(),
-                        thread_id: thread.clone(),
-                        turn_id: turn.clone(),
-                        kind: ochre_core::ItemKind::NewSession,
-                        created_at: crate::provider::now_ms(),
-                    },
-                })
-                .await?;
-                turn
-            } else if mode == ThreadMode::FreshSession {
+            let turn = if mode == ThreadMode::FreshSession {
                 let turn = TurnId::new();
                 self.dispatch(Command::QueueFreshRun {
                     thread_id: thread.clone(),

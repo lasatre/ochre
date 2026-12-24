@@ -355,6 +355,7 @@ impl Import<'_> {
                 provider_resume_at: None,
                 provider_fork: false,
                 parked_sessions: Vec::new(),
+                set_aside: None,
                 context_boundary: None,
                 recover_context: false,
                 pending_context: None,
@@ -557,6 +558,7 @@ impl Import<'_> {
                 selection: None,
                 folder_checkpoints: Default::default(),
                 checkpoint_root: None,
+                own_session: false,
             });
             self.stats().turns_imported += 1;
         }

@@ -402,7 +402,6 @@ async fn an_agent_that_lost_its_session_gets_the_thread_back_as_recovered_contex
         .dispatch(Command::ResetProviderSession {
             thread_id: thread.clone(),
             clear: false,
-            scheduled: false,
         })
         .await
         .unwrap();

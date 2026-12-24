@@ -653,6 +653,7 @@ mod tests {
             selection,
             folder_checkpoints: Default::default(),
             checkpoint_root: None,
+            own_session: false,
         }
     }
 

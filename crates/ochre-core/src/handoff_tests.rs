@@ -656,7 +656,6 @@ fn clear_keeps_earlier_turns_out_of_every_handoff() {
         Command::ResetProviderSession {
             thread_id: thread_id(),
             clear: true,
-            scheduled: false,
         },
     );
     let t = thread(&s);
@@ -684,7 +683,6 @@ fn a_lost_session_without_clear_recovers_the_thread() {
         Command::ResetProviderSession {
             thread_id: thread_id(),
             clear: false,
-            scheduled: false,
         },
     );
     assert_eq!(thread(&s).context_boundary, None);
@@ -958,7 +956,6 @@ fn a_fresh_session_cannot_start_while_a_fork_waits_to_branch() {
         Command::ResetProviderSession {
             thread_id: f.clone(),
             clear: true,
-            scheduled: false,
         },
     );
     assert_eq!(
@@ -986,19 +983,23 @@ fn a_scheduled_fresh_session_keeps_a_side_chats_context_and_a_clear_retires_it()
     s.threads.get_mut(&side).unwrap().pending_context = None;
     run(
         &mut s,
-        Command::ResetProviderSession {
+        Command::QueueFreshRun {
             thread_id: side.clone(),
-            clear: true,
-            scheduled: true,
+            turn_id: tid(50),
+            item_id: iid(5000),
+            marker_id: iid(5001),
+            text: "check".into(),
+            scheduled_task_id: "task".into(),
         },
     );
+    start(&mut s, 50);
+    finish(&mut s, 50);
     assert!(s.threads[&side].side_chat.as_ref().unwrap().context_pending);
     run(
         &mut s,
         Command::ResetProviderSession {
             thread_id: side.clone(),
             clear: true,
-            scheduled: false,
         },
     );
     assert!(!s.threads[&side].side_chat.as_ref().unwrap().context_pending);

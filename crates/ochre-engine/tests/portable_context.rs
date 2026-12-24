@@ -404,6 +404,7 @@ async fn an_imported_thread_without_a_session_gets_its_history_as_imported_conte
         provider_resume_at: None,
         provider_fork: false,
         parked_sessions: Vec::new(),
+        set_aside: None,
         context_boundary: None,
         recover_context: false,
         pending_context: Some(PendingContext::Imported),
@@ -450,6 +451,7 @@ async fn an_imported_thread_without_a_session_gets_its_history_as_imported_conte
         selection: None,
         folder_checkpoints: Default::default(),
         checkpoint_root: None,
+        own_session: false,
     };
     let (user_id, reply_id) = (ItemId::new(), ItemId::new());
     let item = |id: &ItemId, kind| Item {
