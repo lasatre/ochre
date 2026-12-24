@@ -668,3 +668,50 @@ fn a_file_outside_the_sparse_cone_is_captured_and_nothing_reads_as_deleted() {
     assert_eq!(read_file(&ws, "out/loose.txt"), "loose\n");
     assert!(!ws.join("out/later.txt").exists());
 }
+
+/// The tree of the repository names only a submodule's commit, so a turn's edits inside one need a
+/// checkpoint of their own to be reverted (T3 #30829).
+#[test]
+fn restore_reverts_edits_inside_a_submodule() {
+    let (_inner_dir, inner) = repo();
+    write_file(&inner, "lib.txt", "one\n");
+    commit_all(&inner);
+    let (_dir, ws) = repo();
+    write_file(&ws, "a.txt", "a\n");
+    let url = inner.to_string_lossy().into_owned();
+    run_git(
+        &ws,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &url,
+            "lib",
+        ],
+    );
+    commit_all(&ws);
+    run_git(&ws.join("lib"), &["config", "core.autocrlf", "false"]);
+    let committed = read_file(&ws, "lib/lib.txt");
+    write_file(&ws, "lib/mine.txt", "mine\n");
+    let before = snap(&ws, "t1");
+    write_file(&ws, "lib/lib.txt", "turn\n");
+    write_file(&ws, "lib/new.txt", "turn\n");
+    remove_file(&ws, "lib/mine.txt");
+    restore(&ws, &before).expect("restore");
+    assert_eq!(read_file(&ws, "lib/lib.txt"), committed);
+    assert_eq!(read_file(&ws, "lib/mine.txt"), "mine\n");
+    assert!(!ws.join("lib/new.txt").exists());
+
+    // One that was not captured is left alone, not put back to its commit.
+    delete_refs(&ws.join("lib"), "refs/ochre/checkpoints").expect("delete");
+    write_file(&ws, "lib/lib.txt", "kept\n");
+    restore(&ws, &before).expect("restore");
+    assert_eq!(read_file(&ws, "lib/lib.txt"), "kept\n");
+
+    snap(&ws, "t2");
+    delete_refs(&ws, "refs/ochre/checkpoints").expect("delete");
+    let left = run_git(&ws.join("lib"), &["for-each-ref", "refs/ochre"]);
+    assert_eq!(left, "");
+}

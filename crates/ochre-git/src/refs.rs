@@ -1,6 +1,6 @@
 //! Hidden ref helpers: validation, resolution, listing and deletion.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::CheckpointError;
 use crate::process::git;
@@ -69,6 +69,23 @@ pub fn resolve_commit(workspace: &Path, ref_name: &str) -> Result<String, Checkp
     Ok(out.text())
 }
 
+/// The checked out submodules inside `workspace`, whose checkpoints are refs of their own.
+pub(crate) fn submodules(workspace: &Path) -> Result<Vec<PathBuf>, CheckpointError> {
+    let run = |args: &[&str]| git(workspace, &crate::process::os_args(args), &[], None, true);
+    let top = run(&["rev-parse", "--show-toplevel"])?.text();
+    if !Path::new(&top).join(".gitmodules").exists() {
+        return Ok(Vec::new());
+    }
+    // `$displaypath` is relative to the workspace: `../` is a submodule outside it.
+    let list = r#"printf "%s\\0" "$displaypath""#;
+    let out = run(&["submodule", "foreach", "--quiet", list])?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|path| !path.is_empty() && !path.starts_with("../"))
+        .map(|path| workspace.join(path))
+        .collect())
+}
+
 /// Deletes every checkpoint ref under `prefix`, e.g. when a thread is deleted. Missing refs are
 /// ignored; only refs under the prefix are touched.
 pub fn delete_refs(workspace: &Path, prefix: &str) -> Result<(), CheckpointError> {
@@ -94,6 +111,9 @@ pub fn delete_refs(workspace: &Path, prefix: &str) -> Result<(), CheckpointError
             None,
             true,
         )?;
+    }
+    for submodule in submodules(workspace).unwrap_or_default() {
+        delete_refs(&submodule, prefix)?;
     }
     Ok(())
 }

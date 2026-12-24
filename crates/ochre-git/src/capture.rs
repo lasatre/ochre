@@ -32,6 +32,7 @@ const RECOVERY_MAX_CANDIDATES: usize = 100;
 /// Snapshots the full working tree under `workspace` — tracked, staged and untracked non-ignored
 /// files, `.gitignore` respected — and stores the commit at the hidden ref `ref_name`, e.g.
 /// `refs/ochre/checkpoints/<thread>/<turn>`. The user's index, HEAD, branch and stash are untouched.
+/// Submodules get the same ref.
 pub fn capture(workspace: &Path, ref_name: &str) -> Result<Checkpoint, CheckpointError> {
     crate::refs::validate_ref_name(ref_name)?;
     let info = RepoInfo::resolve(workspace)?;
@@ -101,6 +102,14 @@ pub fn capture(workspace: &Path, ref_name: &str) -> Result<Checkpoint, Checkpoin
     update_ref.push(OsString::from(ref_name));
     update_ref.push(OsString::from(&commit));
     git(workspace, &update_ref, &[], None, false)?;
+
+    // The tree names only their commits (T3 #30829). One that cannot be captured loses its ref, so
+    // that a restore leaves it alone.
+    for submodule in crate::refs::submodules(workspace).unwrap_or_default() {
+        if capture(&submodule, ref_name).is_err() {
+            let _ = crate::refs::delete_refs(&submodule, ref_name);
+        }
+    }
 
     Ok(Checkpoint {
         ref_name: ref_name.to_owned(),

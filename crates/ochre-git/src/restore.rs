@@ -74,6 +74,12 @@ pub fn restore(workspace: &Path, checkpoint: &Checkpoint) -> Result<(), Checkpoi
         return Err(CheckpointError::RestoreIncomplete(workspace.to_path_buf()));
     }
     remove_empty_dirs(workspace)?;
+    // The files here are back already, which a submodule that fails must not hide.
+    for submodule in crate::refs::submodules(workspace).unwrap_or_default() {
+        if resolve_commit(&submodule, &checkpoint.ref_name).is_ok() {
+            let _ = restore(&submodule, checkpoint);
+        }
+    }
     Ok(())
 }
 
