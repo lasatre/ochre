@@ -633,3 +633,97 @@ async fn a_review_takes_reactions_through_graphql() {
     let after = e.ochre.pr_page_reactions(&r, vec![review()]).await.unwrap();
     assert!(after[0].1.is_empty());
 }
+
+/// A pull request of the repository a fork came from is not the fork's of the same number.
+#[tokio::test]
+async fn a_checkout_fetches_from_the_pull_requests_own_repository() {
+    let e = env(json!([pull(1, "Add feature")])).await;
+    let r = &e.repo;
+    let upstream = ochre_testdir::tempdir().unwrap();
+    git(upstream.path(), &["init", "-q", "--bare"]);
+    let bare = upstream.path().to_string_lossy().replace('\\', "/");
+    let url = "https://github.com/team/r.git";
+    git(r, &["config", &format!("url.{bare}.insteadOf"), url]);
+    git(r, &["remote", "add", "team", url]);
+    git(r, &["checkout", "-q", "-b", "theirs"]);
+    std::fs::write(r.join("theirs.txt"), "t\n").unwrap();
+    git(r, &["add", "."]);
+    git(r, &["commit", "-qm", "theirs"]);
+    git(r, &["push", "-q", "team", "theirs:refs/pull/1/head"]);
+    git(r, &["checkout", "-q", "main"]);
+    let of = |repository: &str| PageRef {
+        repository: repository.into(),
+        ..e.page_ref(1)
+    };
+    let made = e
+        .ochre
+        .pr_page_checkout(&of("team/r"), CheckoutMode::Worktree)
+        .await
+        .unwrap();
+    let folder = PathBuf::from(made.worktree.unwrap());
+    assert!(folder.join("theirs.txt").exists());
+    // A repository no remote names cannot be fetched from another.
+    let err = e
+        .ochre
+        .pr_page_checkout(&of("else/r"), CheckoutMode::Worktree)
+        .await
+        .unwrap_err();
+    assert!(err.contains("else/r"), "{err}");
+}
+
+/// Opening a pull request again shows what was pushed to it since, unless there is work in its
+/// worktree.
+#[tokio::test]
+async fn a_reused_worktree_follows_the_pull_request() {
+    let e = env(json!([pull(1, "Add feature")])).await;
+    let r = &e.repo;
+    // The name is taken by a branch of the project's own.
+    git(r, &["branch", "feature"]);
+    let open = || async {
+        let made = e
+            .ochre
+            .pr_page_checkout(&e.page_ref(1), CheckoutMode::Worktree)
+            .await
+            .unwrap();
+        assert_eq!(made.branch, "pr-1-feature");
+        PathBuf::from(made.worktree.unwrap())
+    };
+    let folder = open().await;
+    let push = |name: &str| {
+        git(
+            &e.bare,
+            &["update-ref", "refs/heads/work", "refs/pull/1/head"],
+        );
+        git(r, &["fetch", "-q", "origin", "+work:work"]);
+        git(r, &["checkout", "-q", "work"]);
+        std::fs::write(r.join(name), "x\n").unwrap();
+        git(r, &["add", "."]);
+        git(r, &["commit", "-qm", name]);
+        git(r, &["push", "-q", "origin", "work:refs/pull/1/head"]);
+        git(r, &["checkout", "-q", "main"]);
+    };
+    push("second.txt");
+    assert_eq!(open().await, folder);
+    assert!(folder.join("second.txt").exists());
+    std::fs::write(folder.join("readme.txt"), "mine\n").unwrap();
+    push("third.txt");
+    open().await;
+    assert!(!folder.join("third.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(folder.join("readme.txt")).unwrap(),
+        "mine\n"
+    );
+}
+
+/// The project's own folder is no worktree to start a thread in.
+#[tokio::test]
+async fn a_pull_request_checked_out_here_has_no_worktree_to_open() {
+    let e = env(json!([pull(1, "Add feature")])).await;
+    git(&e.repo, &["checkout", "-q", "-b", "feature"]);
+    let err = e
+        .ochre
+        .pr_page_checkout(&e.page_ref(1), CheckoutMode::Worktree)
+        .await
+        .unwrap_err();
+    assert!(err.contains("already checked out"), "{err}");
+}

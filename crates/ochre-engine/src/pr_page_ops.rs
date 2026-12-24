@@ -802,11 +802,17 @@ impl Ochre {
             .is_some_and(|h| h.eq_ignore_ascii_case(&r.repository));
         let mut branch = local_branch_name(&detail.head_branch, same_repository, number);
         let refspec = detail.forge.fetch_refspec(number, &detail.head_branch);
+        let (host, repository) = (r.host.clone(), r.repository.clone());
         let ochre = self.clone();
         tokio::task::spawn_blocking(move || {
-            let remote = vcs::primary_remote(&root)
-                .map_err(|e| e.0)?
-                .ok_or("This project has no remote to fetch the pull request from.")?;
+            let named = vcs::remote_for_repo(&root, &host, &repository).map_err(|e| e.0)?;
+            let is_named = named.is_some();
+            let remote = match named {
+                Some(remote) => remote,
+                None => vcs::primary_remote(&root)
+                    .map_err(|e| e.0)?
+                    .ok_or("This project has no remote to fetch the pull request from.")?,
+            };
             if mode == CheckoutMode::Local && vcs::has_tracked_changes(&root).map_err(|e| e.0)? {
                 return Err(format!(
                     "This repository has uncommitted changes. Commit or stash them before checking out pull request #{number} here, or check it out in its own folder."
@@ -814,6 +820,12 @@ impl Ochre {
             }
             let sha = vcs::fetch_change_request_head(&root, &remote, number, &refspec)
                 .map_err(|e| e.0)?;
+            // A renamed repository, or another one, whose request of this number is another too.
+            if !is_named && detail.head_sha.as_deref() != Some(&sha) {
+                return Err(format!(
+                    "This project has no remote for {repository}. Add one to check out pull request #{number}."
+                ));
+            }
             match mode {
                 CheckoutMode::Local => {
                     ochre.assert_checkout_idle(&root)?;
@@ -824,19 +836,47 @@ impl Ochre {
                     })
                 }
                 CheckoutMode::Worktree => {
-                    let existing = ochre_git::list_worktrees(&root)
-                        .map_err(|e| e.to_string())?
-                        .into_iter()
-                        .find(|w| w.branch.as_deref() == Some(branch.as_str()));
-                    if let Some(w) = existing {
+                    let text = |e: ochre_git::WorktreeError| e.to_string();
+                    let worktrees = ochre_git::list_worktrees(&root).map_err(text)?;
+                    let held = |branch: &str| {
+                        let mut all = worktrees.iter();
+                        all.find(|w| w.branch.as_deref() == Some(branch))
+                            .map(|w| w.path.clone())
+                    };
+                    let mut existing = held(&branch);
+                    let mut taken = vcs::local_branch_exists(&root, &branch).map_err(|e| e.0)?;
+                    if existing.is_none() && taken {
+                        // By work that is not in a worktree.
+                        branch = format!("pr-{number}-{branch}");
+                        existing = held(&branch);
+                        taken = vcs::local_branch_exists(&root, &branch).map_err(|e| e.0)?;
+                    }
+                    let path = match existing {
+                        Some(path) => {
+                            if !ochre_git::is_linked_worktree_of(&root, &path).map_err(text)? {
+                                return Err("This PR branch is already checked out in the main repo. Use Local, or switch the main repo off that branch before creating a worktree thread.".into());
+                            }
+                            Some(path)
+                        }
+                        // Cleanup removes a worktree and keeps its branch.
+                        None if taken => {
+                            let path = ochre_git::worktree_path(&root, &worktrees_dir, &branch)
+                                .map_err(text)?;
+                            ochre_git::add_worktree_at(&root, &path, &branch, None)
+                                .map_err(text)?;
+                            Some(path)
+                        }
+                        None => None,
+                    };
+                    if let Some(path) = path {
+                        // It can be from before the last push.
+                        if ochre.assert_checkout_idle(&path).is_ok() {
+                            let _ = vcs::follow(&path, &sha);
+                        }
                         return Ok(Checkout {
                             branch,
-                            worktree: Some(w.path.to_string_lossy().into_owned()),
+                            worktree: Some(path.to_string_lossy().into_owned()),
                         });
-                    }
-                    if vcs::local_branch_exists(&root, &branch).map_err(|e| e.0)? {
-                        // The name is taken by work that is not in a worktree.
-                        branch = format!("pr-{number}-{branch}");
                     }
                     let made = ochre_git::create_worktree(&root, &worktrees_dir, &sha, Some(&branch))
                         .map_err(|e| e.to_string())?;
