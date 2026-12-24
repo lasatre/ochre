@@ -216,6 +216,7 @@ pub(crate) fn markdown(source: &str, emoji: bool, kit: &Kit) -> El {
     };
     let source = shown.as_ref();
     Markdown::new(source)
+        .style(crate::md::style(kit))
         .highlights(crate::broadcast::marks(source, Vec::new()))
         .selectable(true)
         .wrap_anywhere(true)
@@ -923,6 +924,7 @@ pub(crate) fn summary(
             (description.as_str().into(), Vec::new())
         };
         let md = Markdown::new(shown.as_ref())
+            .style(crate::md::style(kit))
             .highlights(crate::broadcast::marks(&shown, Vec::new()))
             .selectable(true)
             .wrap_anywhere(true);

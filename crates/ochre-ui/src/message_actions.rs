@@ -482,6 +482,12 @@ pub(crate) fn user_body(
         to_source(r.start, false)..to_source(r.end, true)
     });
     let marks = crate::broadcast::marks(&source, marks);
+    // Links read against the bubble, not the page.
+    let kit = &{
+        let mut on_bubble = kit.clone();
+        on_bubble.c.bg_base = kit.c.layer_02;
+        on_bubble
+    };
     let markdown = crate::md::with_fence_titles(
         rune_kit::Markdown::new(source.as_str()).hard_breaks(true),
         &source,

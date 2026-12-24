@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use crate::dialog::Dialog;
 use ochre_i18n::t;
-use rune::{El, Tx, col, row, text};
+use rune::{Color, El, TextStyle, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, MarkdownStyle};
 
 use crate::app::AppState;
@@ -300,7 +300,7 @@ pub(crate) fn with_fence_titles(
     let (help_root, help_fs) = (root.clone(), state.host_fs.clone());
     let (code_root, code_fs) = (root.clone(), state.host_fs.clone());
     let (text_base, accent, muted_link) = (kit.c.text_base, kit.c.text_accent, kit.c.text_muted);
-    let (chip_fill, chip_hover) = (kit.c.layer_02, kit.c.hover);
+    let file_ink = file_link_ink(kit);
     let markdown = markdown
         .wrap_code(state.settings.appearance.typography.word_wrap)
         .link_style(move |url| {
@@ -324,12 +324,13 @@ pub(crate) fn with_fence_titles(
                     .bg(text_base.alpha(0.1 * text_base.a), 3.0);
                 return Some((span, paint));
             }
-            // T3's file link chip.
+            // T3's file link: colored text without a box, underlined under the pointer. Its file
+            // icon is missing: rune draws one only in place of text, which a copy would carry.
             let root = look_root.as_deref()?;
             crate::chat_links::resolve(&look_fs, root, url)?;
             Some((
-                rune::Span::new(0, 0).color(text_base).bg(chip_fill, 3.0),
-                paint.bg(chip_hover),
+                rune::Span::new(0, 0).color(file_ink).weight(500.0),
+                paint.underline(file_ink),
             ))
         })
         .link_help(move |url| {
@@ -385,10 +386,7 @@ pub(crate) fn with_fence_titles(
     let copied = state.chat.copied.clone();
     let kit_for_code = kit.clone();
     let markdown = markdown
-        .style(
-            MarkdownStyle::from_kit(kit)
-                .code_block(kit.c.layer_01.alpha(0.0), kit.c.border_muted.alpha(0.0)),
-        )
+        .style(style(kit).code_block(kit.c.layer_01.alpha(0.0), kit.c.border_muted.alpha(0.0)))
         .code_wrap(move |index, _| {
             wraps
                 .get(&format!("{wrap_scope}#{index}"))
@@ -459,6 +457,86 @@ pub(crate) fn with_fence_titles(
         };
         col().w_full().gap(4.0).child(bar).child(body)
     })
+}
+
+/// T3's `--context-chip-file`: one blue, as light or dark as it takes to read on the page (a
+/// contrast of 5).
+fn file_link_ink(kit: &Kit) -> Color {
+    let page = kit.c.bg_base.luminance();
+    let contrast = |c: Color| {
+        let (a, b) = (c.luminance() + 0.05, page + 0.05);
+        a.max(b) / a.min(b)
+    };
+    let hue = 237.0_f32.to_radians();
+    let at = |l: f32| Color::from_oklab([l, 0.136 * hue.cos(), 0.136 * hue.sin(), 1.0]);
+    let step = if page < 0.18 { 0.01 } else { -0.01 };
+    let mut l = 0.62;
+    while contrast(at(l)) < 5.0 && (0.2..0.95).contains(&l) {
+        l += step;
+    }
+    at(l)
+}
+
+/// How messages and other Markdown look: T3's `.chat-markdown`, whose sizes are in rems and so
+/// follow the interface size.
+pub(crate) fn style(kit: &Kit) -> MarkdownStyle {
+    let rem = kit.ty.ui.size / 0.875;
+    let em = kit.ty.ui.size;
+    let ink = kit.c.text_base;
+    let prose = ink.alpha(0.9 * ink.a);
+    let block = 0.65 * rem;
+    let rule = kit.c.border_base.alpha(0.6 * kit.c.border_base.a);
+    let mut style = MarkdownStyle::from_kit(kit)
+        .text(prose)
+        .muted(prose)
+        .body_font(kit.ty.ui.lh(1.625 * em))
+        .heading_color(ink)
+        .strong_weight(700.0)
+        .paragraph_margin(block, block)
+        .list_margin(block, block)
+        .quote_margin(block, block)
+        .code_margin(block, block)
+        .table_margin(block, block)
+        .rule_margin(0.0, 0.0)
+        .list(1.25 * rem, 0.25 * rem)
+        .list_markers_outside(true)
+        .quote(prose.alpha(0.35 * prose.a), 2.0, 0.8 * rem, prose)
+        .inline_code_bg(ink.alpha(0.1 * ink.a))
+        .inline_code_text(ink)
+        .inline_code_font(0.85, 400.0)
+        .inline_code_pad(0.35 * 0.85 * em)
+        .link(kit.c.info.fg)
+        .link_underline(kit.c.info.fg.alpha(0.0))
+        .link_hover(kit.c.info.fg)
+        .code_block_font({
+            // `--font-size-code`, 13 by default, one more than the work log's code.
+            let size = kit.ty.mono.size + 1.0;
+            TextStyle {
+                size,
+                line_height: 1.375 * size,
+                ..kit.ty.mono
+            }
+        })
+        .code_block_padding(0.9 * rem, 0.8 * rem)
+        .code_block_radius(kit.radius.lg)
+        .table_outline(None)
+        .table_header_fill(kit.c.layer_01.alpha(0.0))
+        .table_header_weight(600.0)
+        .table_header_rule(rule)
+        .table_rules(rule)
+        .table_font(kit.ty.ui.lh(1.625 * em))
+        .table_cell_padding(0.75 * rem, 0.45 * rem)
+        .table_header_pad(0.75 * rem, 0.55 * rem)
+        .table_flush_left(true)
+        .table_full_width(true);
+    for (level, size) in [(1, 1.25), (2, 1.125), (3, 1.0), (4, 0.875)] {
+        let size = size * rem;
+        let font = TextStyle::new(size, 600.0).lh(1.3 * size);
+        style = style
+            .heading_font(level, font)
+            .heading_margin(level, 1.25 * rem, 0.5 * rem);
+    }
+    style
 }
 
 fn is_web(url: &str) -> bool {
@@ -540,6 +618,30 @@ mod tests {
     }
 
     use super::*;
+
+    /// Reads as well as T3 asks of its chips, on the page and on a message's bubble.
+    #[test]
+    fn file_links_can_be_read_in_every_theme() {
+        let contrast = |a: Color, b: Color| {
+            let (a, b) = (a.luminance() + 0.05, b.luminance() + 0.05);
+            a.max(b) / a.min(b)
+        };
+        for theme in ["default", "blossom", "grove", "ocean", "ember", "iris"] {
+            for dark in [true, false] {
+                let appearance = ochre_wire::settings::Appearance {
+                    dark_theme: theme.into(),
+                    light_theme: theme.into(),
+                    ..Default::default()
+                };
+                let mut kit = crate::theme::look(&appearance, dark).kit.clone();
+                for page in [kit.c.bg_base, kit.c.layer_02] {
+                    kit.c.bg_base = page;
+                    let on = contrast(file_link_ink(&kit), page);
+                    assert!(on >= 4.9, "{theme} dark={dark}: {on}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn math_off_keeps_code_and_moves_ranges() {

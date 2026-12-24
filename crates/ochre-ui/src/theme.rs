@@ -472,6 +472,14 @@ fn cjk_families(locale: &str) -> &'static str {
     }
 }
 
+/// The default code font. T3's stack starts with `ui-monospace`, which its browser engine does not
+/// know on Windows, so there it is Consolas; rune would take Cascadia Mono for that name.
+const MONO: &str = if cfg!(windows) {
+    "Consolas, ui-monospace"
+} else {
+    "ui-monospace"
+};
+
 /// The sans and mono slots' families: the user's ahead of the defaults, then the locale's CJK font.
 pub(crate) fn families(t: &ochre_wire::settings::Typography, locale: &str) -> (String, String) {
     let cjk = cjk_families(locale);
@@ -486,10 +494,7 @@ pub(crate) fn families(t: &ochre_wire::settings::Typography, locale: &str) -> (S
         }
         list
     };
-    (
-        with(&t.interface_font, "Inter"),
-        with(&t.code_font, "ui-monospace"),
-    )
+    (with(&t.interface_font, "Inter"), with(&t.code_font, MONO))
 }
 
 /// The composer's text: the prompt font with separate fonts, else the interface font.
@@ -574,13 +579,10 @@ mod tests {
         let t = ochre_wire::settings::Typography::default();
         let (sans, mono) = families(&t, "ja");
         let (en_sans, en_mono) = families(&t, "en");
-        assert_eq!(
-            (en_sans.as_str(), en_mono.as_str()),
-            ("Inter", "ui-monospace")
-        );
+        assert_eq!((en_sans.as_str(), en_mono.as_str()), ("Inter", MONO));
         if cfg!(windows) {
             assert_eq!(sans, "Inter, Yu Gothic UI, Meiryo UI");
-            assert!(mono.starts_with("ui-monospace, Yu Gothic UI"));
+            assert!(mono.starts_with("Consolas, ui-monospace, Yu Gothic UI"));
             assert!(families(&t, "zh").0.ends_with("Microsoft YaHei UI"));
             assert!(families(&t, "ko").0.ends_with("Malgun Gothic"));
         } else {

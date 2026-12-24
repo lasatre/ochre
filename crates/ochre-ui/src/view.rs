@@ -1251,6 +1251,39 @@ impl TimelineRow {
         }
     }
 
+    /// A tool call or a thought: T3's work log, whose lines stand close together.
+    fn is_work(&self) -> bool {
+        match self {
+            Self::Group { .. } => true,
+            Self::Item(item) => matches!(
+                item.kind,
+                ItemKind::ToolCall { .. } | ItemKind::Reasoning { .. }
+            ),
+            _ => false,
+        }
+    }
+
+    fn is_reply(&self) -> bool {
+        match self {
+            Self::Item(item) => matches!(item.kind, ItemKind::AssistantText { .. }),
+            Self::Streaming { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// The room under a row before `next` (T3's `TimelineRowContent` and `WorkLogBlock`).
+    fn space_after(&self, next: Option<&Self>) -> f32 {
+        match self {
+            Self::Item(item) if matches!(item.kind, ItemKind::UserMessage { .. }) => 16.0,
+            Self::Diff(_) => 16.0,
+            Self::Fold { .. } => 6.0,
+            _ if self.is_work() && next.is_some_and(Self::is_work) => 0.0,
+            // The turn's last words carry its buttons and time.
+            _ if self.is_reply() && !next.is_some_and(|n| n.is_work() || n.is_reply()) => 16.0,
+            _ => 8.0,
+        }
+    }
+
     fn render(&self, state: &AppState, _now: Millis, kit: &Kit) -> El {
         match self {
             Self::Item(item) => render_item(item, state, kit),
@@ -1511,7 +1544,6 @@ pub(crate) fn timeline_in(
         .max_w(chat_width(state))
         .px(side_pad)
         .py(16.0)
-        .gap(10.0)
         .growth(GrowthSpec::default())
         .virtual_rows(
             rows.len(),
@@ -1519,12 +1551,15 @@ pub(crate) fn timeline_in(
             move |_: &AppState, index| key_rows[index].key().into(),
             move |state: &AppState, index| {
                 let row_key = format!("{rect_key}/{}", rows[index].key());
-                crate::broadcast::hide(rows[index].render(state, now, &list_kit)).on_layout_tx(
-                    move |state: &mut AppState, rect, tx: &mut Tx| {
+                let shown = crate::broadcast::hide(rows[index].render(state, now, &list_kit))
+                    .on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
                         state.row_rects.insert(row_key.clone(), rect);
                         tx.live_only();
-                    },
-                )
+                    });
+                col()
+                    .w_full()
+                    .pb(rows[index].space_after(rows.get(index + 1)))
+                    .child(shown)
             },
         );
     let list = match &minimap {
