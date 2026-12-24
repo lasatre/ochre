@@ -877,3 +877,13 @@ In a real window that owns its engine (no background service, no `ochre serve`),
 - **On Windows**: install or unzip a new build and look at the taskbar, Alt+Tab, Explorer, the Start menu, Installed apps and a notification's header: the O on an ochre tile everywhere, readable at the smallest size on a light and a dark taskbar. Explorer can keep showing a cached old icon until it rebuilds its cache.
 - **An installed phone page** may keep its old home-screen icon: remove it and add it again.
 - **On the repository page**: the README header in the light and the dark theme.
+
+## Run for real on 2026-12-24 (Claude Code 2.1.357 with Haiku 5.5, gh 2.104.0, a private GitHub repository)
+Seen working, from the command line and in headless pictures of the pull request page:
+- Turns, memory across an engine restart (84 tokens written to the cache, the rest read), supervised approval and refusal, a question answered with an attached file, `/clear`, `/compact`, `/goal`, a model and an effort change.
+- Stop (the running command ended with it), a steer into a running command, background commands that report back, queued messages, `submit_output`, `delegate_task`, fork, rollback in a worktree, a scheduled task run by hand.
+- Commit with a generated message, one-step commit, push and pull request, labels, draft to ready, a watch that woke the agent on a failed check, job logs, a review with a line comment, replying to and resolving a thread, the refusal of a stale head, squash merge, settling after the merge, a stacked pull request, a review guide.
+
+Still open from those sections: a pull request from a fork, another person's reviews and approvals, GitHub's own stacks, auto-merge where the repository allows it, merge queues, rate limits, and everything that needs a mouse or a real window.
+- A thread's linked pull request keeps the state "open" after a merge when nothing watches it (`ochre pr list`); the page itself reads it fresh.
+- `ochre pr create` on a branch without commits of its own says only "head: invalid".
