@@ -3,7 +3,7 @@
 //! worktree, its removal, and recreating a thread's worktree whose folder is gone.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::process::{git, os_args};
 pub use ochre_wire::git::KeepWhen;
@@ -80,6 +80,9 @@ pub fn local_changes_reason_beside(
     if let Some(hidden) = hidden_tracked_change(cwd) {
         return Some(hidden);
     }
+    if let Some(repository) = nested_repository(cwd, nested) {
+        return Some(repository);
+    }
     if keep_when != KeepWhen::AnyLocalFiles {
         return None;
     }
@@ -143,6 +146,67 @@ fn hidden_tracked_change(cwd: &Path) -> Option<String> {
         .enumerate()
         .find(|(i, (id, _))| hashes.get(*i).is_none_or(|h| h.trim() != id))
         .map(|(_, (_, file))| reason(file))
+}
+
+/// A Git repository in an ignored folder, or in an untracked one the rules let go: status does not
+/// name it, and its commits may be nowhere else (T3 #25241). Submodules and the checkouts at
+/// `nested` are looked at on their own.
+fn nested_repository(cwd: &Path, nested: &[String]) -> Option<String> {
+    let unknown = || Some("worktree could not be fully inspected".to_owned());
+    let Some(index) = run_ok(cwd, &["ls-files", "--stage", "-z"]) else {
+        return unknown();
+    };
+    let mut own: std::collections::HashSet<PathBuf> = nested.iter().map(|n| cwd.join(n)).collect();
+    let mut tracked_heads = std::collections::HashSet::new();
+    for entry in index.split('\0') {
+        let Some((head, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        if head.starts_with("160000 ") {
+            own.insert(cwd.join(path));
+        } else if path.ends_with("/HEAD") {
+            tracked_heads.insert(cwd.join(path));
+        }
+    }
+    let mut stack = vec![cwd.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return unknown();
+        };
+        let mut names = std::collections::HashSet::new();
+        let mut folders = vec![];
+        for entry in entries.flatten() {
+            names.insert(entry.file_name().to_string_lossy().to_lowercase());
+            if entry.file_type().is_ok_and(|t| t.is_dir()) && !own.contains(&entry.path()) {
+                folders.push(entry.path());
+            }
+        }
+        // A bare repository the checkout tracks is a test's data.
+        let bare = ["head", "objects", "refs"]
+            .iter()
+            .all(|n| names.contains(*n))
+            && !tracked_heads.contains(&dir.join("HEAD"));
+        if dir != cwd && (bare || names.contains(".git") && !is_dangling(&dir.join(".git"))) {
+            return Some("contains a nested Git repository".into());
+        }
+        stack.extend(folders);
+    }
+    None
+}
+
+/// Whether `.git` is a file that leads to a folder which is gone, so that nothing is lost with it.
+fn is_dangling(git_file: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(git_file) else {
+        return false;
+    };
+    let Some(target) = text.trim_end_matches(['\r', '\n']).strip_prefix("gitdir: ") else {
+        return false;
+    };
+    // Windows signs the user in to the server of a network path it looks at.
+    if target.starts_with("//") || target.starts_with(r"\\") {
+        return false;
+    }
+    !git_file.with_file_name("").join(target).exists()
 }
 
 /// Whether a merge, rebase, bisect or a paused merge's autostash is under way: even on a branch,
@@ -329,6 +393,36 @@ pub enum RecreateError {
     NoBase { branch: String, path: String },
 }
 
+/// Where the work of a deleted local branch was pushed (T3's `resolvePublishedBranchRef`). The
+/// branch's own push remote went with it, so every remote is looked at: the newest commit wins,
+/// and of two that went apart the one on the push remote, then the primary one.
+fn published_branch(repo: &Path, branch: &str, primary: Option<&str>) -> Option<String> {
+    let push_default = run_ok(repo, &["config", "--get", "remote.pushDefault"]);
+    let listed = run_ok(repo, &["remote"]).unwrap_or_default();
+    let mut remotes: Vec<&str> = listed.lines().collect();
+    remotes.sort_by_key(|r| (push_default.as_deref() != Some(*r), primary != Some(*r)));
+    let mut found: Option<(String, String)> = None;
+    for remote in remotes {
+        let name = branch
+            .strip_prefix(remote)
+            .and_then(|b| b.strip_prefix('/'))
+            .filter(|b| !b.is_empty());
+        for name in [Some(branch), name].into_iter().flatten() {
+            let full = format!("refs/remotes/{remote}/{name}");
+            let Some(commit) = resolve_commit(repo, &full) else {
+                continue;
+            };
+            let newer = found.as_ref().is_none_or(|(_, best)| {
+                *best != commit && succeeds(repo, &["merge-base", "--is-ancestor", best, &commit])
+            });
+            if newer {
+                found = Some((full, commit));
+            }
+        }
+    }
+    found.map(|(full, _)| full)
+}
+
 /// Recreates the worktree of `branch` at `path` (T3's `recreateMissingWorktree`): from the local
 /// branch, else the pushed remote-tracking branch, else a new branch from the project's current
 /// branch, the remote's `HEAD`, or `HEAD`.
@@ -367,11 +461,8 @@ pub fn recreate_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), R
         return run(add(&[]), branch);
     }
     let remote = crate::vcs::primary_remote(repo).ok().flatten();
-    if let Some(remote) = &remote {
-        let pushed = format!("refs/remotes/{remote}/{branch}");
-        if resolve_commit(repo, &pushed).is_some() {
-            return run(add(&["-b", branch]), &pushed);
-        }
+    if let Some(pushed) = published_branch(repo, branch, remote.as_deref()) {
+        return run(add(&["-b", branch]), &pushed);
     }
     // A project folder on a branch without commits says nothing (T3 #62016).
     let current = crate::vcs::current_branch(repo)

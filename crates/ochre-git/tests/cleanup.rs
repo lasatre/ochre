@@ -169,3 +169,49 @@ fn a_folder_named_with_a_separator_at_the_end_goes_whole() {
     ochre_git::cleanup::remove_folder(&folder.join("")).expect("ok");
     assert_eq!(fs::read_dir(dir.path()).expect("ok").count(), 0);
 }
+
+/// The work of a thread whose branch was pushed only to a fork comes back from there, not as an
+/// empty branch (T3 #35769, #47709).
+#[test]
+fn a_worktree_is_recreated_from_the_remote_that_has_its_branch() {
+    let (dir, main, wt) = repo_with_worktree();
+    fs::write(wt.join("work.txt"), "work\n").expect("ok");
+    git(&wt, &["add", "-A"]);
+    git(&wt, &["commit", "-q", "-m", "work"]);
+    let work = text(&wt, &["rev-parse", "HEAD"]);
+    for (name, branch) in [("origin", "main"), ("fork", "feat")] {
+        let bare = dir.path().join(name);
+        fs::create_dir_all(&bare).expect("ok");
+        git(&bare, &["init", "-q", "--bare"]);
+        git(&main, &["remote", "add", name, bare.to_str().expect("ok")]);
+        git(&main, &["push", "-q", name, branch]);
+    }
+    git(
+        &main,
+        &["worktree", "remove", "--force", wt.to_str().expect("ok")],
+    );
+    git(&main, &["branch", "-q", "-D", "feat"]);
+    ochre_git::cleanup::recreate_worktree(&main, &wt, "feat").expect("recreated");
+    assert_eq!(text(&wt, &["rev-parse", "HEAD"]), work);
+}
+
+/// Git's status says nothing of a repository in an ignored folder, whose commits may be nowhere
+/// else (T3 #25241).
+#[test]
+fn an_ignored_repository_inside_keeps_the_worktree() {
+    let (_dir, _main, wt) = repo_with_worktree();
+    fs::write(wt.join(".gitignore"), "scratch/\n").expect("ok");
+    git(&wt, &["add", "-A"]);
+    git(&wt, &["commit", "-q", "-m", "ignore"]);
+    let keep = |when| local_changes_reason(&wt, when);
+    assert_eq!(keep(KeepWhen::UncommittedChanges), None);
+    let inner = wt.join("scratch/clone");
+    fs::create_dir_all(&inner).expect("ok");
+    git(&inner, &["init", "-q"]);
+    for when in [KeepWhen::TrackedChanges, KeepWhen::UncommittedChanges] {
+        assert_eq!(
+            keep(when).as_deref(),
+            Some("contains a nested Git repository")
+        );
+    }
+}
