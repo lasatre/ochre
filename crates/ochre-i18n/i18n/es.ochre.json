@@ -442,7 +442,6 @@
   "b4e6c689557f43cf": "Mostrar el token del webhook",
   "b4fc1c7df51bc7cd": "Esto elimina la clave de API guardada en este equipo. Todo lo que use este generador volverá al modelo de generación de texto.",
   "b55e8e2302d89d33": "{description} Ejecuta {command} en un terminal en su lugar.",
-  "b5611e373dbd6da8": "Vista previa de imagen",
   "b5834f060b3ba778": "Añadir resaltado",
   "b5ca978880f62026": "Vuelve a introducir estos valores; se quedan en la configuración del agente: {names}.",
   "b63b6faa0c48a8c4": "Salida del terminal. Escribe para enviar teclas al shell.",

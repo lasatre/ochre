@@ -442,7 +442,6 @@
   "b4e6c689557f43cf": "Webhook-Token anzeigen",
   "b4fc1c7df51bc7cd": "Dadurch wird der auf diesem Computer gespeicherte API-Schlüssel gelöscht. Alles, was diesen Generator nutzt, fällt auf das Textgenerierungsmodell zurück.",
   "b55e8e2302d89d33": "{description} Führe stattdessen {command} in einem Terminal aus.",
-  "b5611e373dbd6da8": "Bildvorschau",
   "b5834f060b3ba778": "Markierten hinzufügen",
   "b5ca978880f62026": "Gib diese Werte erneut ein, sie bleiben in der Konfiguration des Agenten: {names}.",
   "b63b6faa0c48a8c4": "Terminal-Ausgabe. Tippe, um Tasten an die Shell zu senden.",
