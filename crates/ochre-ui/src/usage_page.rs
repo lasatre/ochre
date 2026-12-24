@@ -612,6 +612,7 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
             .child(
                 row()
                     .w_full()
+                    .flex_wrap()
                     .gap(16.0)
                     .child(stat(&t!("Processed tokens"), tokens(v.total_tokens as f64)))
                     .child(stat(
@@ -700,7 +701,7 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
             .child(if state.usage_page.breakdown_time {
                 time_table(&v, hourly, kit)
             } else {
-                model_table(&v, cost, kit)
+                model_table(&v, cost, state.compact(), kit)
             }),
     );
     page
@@ -1161,6 +1162,10 @@ fn screen_reader_table(
 }
 
 fn cell(t: String, kit: &Kit, right: bool, w: Option<f32>) -> El {
+    cell_frame(right, w).child(text(t).font(kit.ty.small).color(kit.c.text_base))
+}
+
+fn cell_frame(right: bool, w: Option<f32>) -> El {
     let mut c = row().px(8.0).py(6.0).center_y();
     c = match w {
         Some(w) => c.w(w),
@@ -1169,7 +1174,12 @@ fn cell(t: String, kit: &Kit, right: bool, w: Option<f32>) -> El {
     if right {
         c = c.justify_end();
     }
-    c.child(text(t).font(kit.ty.small).color(kit.c.text_base))
+    c
+}
+
+/// A right-aligned cell for a value that is not there.
+fn muted_cell(t: String, kit: &Kit, w: Option<f32>) -> El {
+    cell_frame(true, w).child(text(t).font(kit.ty.small).color(kit.c.text_muted))
 }
 
 fn head_cell(t: &str, kit: &Kit, right: bool, w: Option<f32>) -> El {
@@ -1188,7 +1198,15 @@ fn head_cell(t: &str, kit: &Kit, right: bool, w: Option<f32>) -> El {
     )
 }
 
-fn model_table(v: &View, cost: bool, kit: &Kit) -> El {
+fn model_table(v: &View, cost: bool, compact: bool, kit: &Kit) -> El {
+    // The fixed columns of a phone leave the model its name.
+    let [number_w, cost_w, share_w, tokens_w] = if compact {
+        [32.0, 76.0, 58.0, 64.0]
+    } else {
+        [40.0, 110.0, 80.0, 90.0]
+    };
+    // The longest share bar; it must not reach into the next column.
+    let bar_w = if compact { 100.0 } else { 192.0 };
     let mut rows: Vec<&ModelRow> = v.models.iter().collect();
     if !cost {
         rows.sort_by(|a, b| {
@@ -1209,16 +1227,16 @@ fn model_table(v: &View, cost: bool, kit: &Kit) -> El {
         row()
             .w_full()
             .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
-            .child(head_cell("#", kit, false, Some(40.0)))
+            .child(head_cell("#", kit, false, Some(number_w)))
             .child(head_cell(&jsx!("Model"), kit, false, None))
-            .child(head_cell(&jsx!("Cost"), kit, true, Some(110.0)))
+            .child(head_cell(&jsx!("Cost"), kit, true, Some(cost_w)))
             .child(head_cell(
                 &jsx!("Share", context = "column heading, percentage share"),
                 kit,
                 true,
-                Some(80.0),
+                Some(share_w),
             ))
-            .child(head_cell(&jsx!("Tokens"), kit, true, Some(90.0))),
+            .child(head_cell(&jsx!("Tokens"), kit, true, Some(tokens_w))),
     );
     if rows.is_empty() {
         return table.child(muted_center(jsx!("No activity in this window."), kit));
@@ -1245,7 +1263,7 @@ fn model_table(v: &View, cost: bool, kit: &Kit) -> El {
                 .on_press(move |state: &mut AppState| {
                     state.usage_page.model = Some((mp, mm.clone()));
                 })
-                .child(cell((i + 1).to_string(), kit, false, Some(40.0)))
+                .child(cell((i + 1).to_string(), kit, false, Some(number_w)))
                 .child(
                     col()
                         .grow(1.0)
@@ -1255,16 +1273,24 @@ fn model_table(v: &View, cost: bool, kit: &Kit) -> El {
                         .py(6.0)
                         .gap(4.0)
                         .child(
-                            row().gap(6.0).center_y().child(logo(p, 14.0, kit)).child(
-                                text(m.model.clone())
-                                    .font(kit.ty.small)
-                                    .color(kit.c.text_base),
-                            ),
+                            row()
+                                .gap(6.0)
+                                .center_y()
+                                .min_w(0.0)
+                                .child(logo(p, 14.0, kit))
+                                .child(
+                                    text(m.model.clone())
+                                        .font(kit.ty.small)
+                                        .color(kit.c.text_base)
+                                        .shrink()
+                                        .min_w(0.0)
+                                        .truncate(),
+                                ),
                         )
                         .child(
-                            row().w(192.0).h(2.0).child(
+                            row().w(bar_w).h(2.0).child(
                                 el().h(2.0)
-                                    .w((frac * 192.0).max(8.0))
+                                    .w((frac * bar_w).max(8.0))
                                     .fill(if value(m) > 0.0 {
                                         provider_color(p, kit)
                                     } else {
@@ -1274,13 +1300,9 @@ fn model_table(v: &View, cost: bool, kit: &Kit) -> El {
                         ),
                 )
                 .child(if unknown {
-                    row().w(110.0).px(8.0).justify_end().child(
-                        text(jsx!("Unpriced"))
-                            .font(kit.ty.small)
-                            .color(kit.c.text_muted),
-                    )
+                    muted_cell(jsx!("Unpriced"), kit, Some(cost_w))
                 } else {
-                    cell(usd(m.cost_usd), kit, true, Some(110.0))
+                    cell(usd(m.cost_usd), kit, true, Some(cost_w))
                 })
                 .child(cell(
                     if cost && unknown {
@@ -1290,9 +1312,14 @@ fn model_table(v: &View, cost: bool, kit: &Kit) -> El {
                     },
                     kit,
                     true,
-                    Some(80.0),
+                    Some(share_w),
                 ))
-                .child(cell(tokens(m.total_tokens as f64), kit, true, Some(90.0))),
+                .child(cell(
+                    tokens(m.total_tokens as f64),
+                    kit,
+                    true,
+                    Some(tokens_w),
+                )),
         );
     }
     table
