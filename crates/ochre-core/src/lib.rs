@@ -12,6 +12,7 @@ pub mod queue;
 mod scheduled_session;
 pub mod side_chat;
 mod state;
+pub mod task_news;
 mod thread_group;
 pub mod time;
 pub mod workspace;

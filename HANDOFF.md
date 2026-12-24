@@ -2808,8 +2808,11 @@ Popped-out pages have a bar of 32 points with the title and one close button. It
 - **Tool output goes in `output_box`**, everywhere: a box as high as its text up to a limit, which scrolls inside. Rows and dialogs that print text of any length use it too.
 - **Background work** is state of the thread (`ThreadTrack::background`), recorded by the engine from what the provider session lists and cleared by a restart. The strip (`background_work_ui.rs`) adds delegated tasks and provider subagents from the thread list. `turn_over` says that an open turn only waits (`background_wait`): the strip stands in for "Working..." then.
 - Stop on a Claude thread at rest closes its process, as T3 does; the next message resumes the conversation.
+- **A delegated task's news is never the person's message.** Its result and its question carry a `Notification` with a `task` (`ochre_core::task_news` holds the agent's words and reads them back from threads stored before). Anything that treats a user message as written by somebody asks `task_news_ui::notice` first, or `Turn::notification` and `task_news::recognise` in the engine.
 
 Different from T3, on purpose or for now:
+- A row of a delegated task's news keeps the outcome it came with; T3 shows the child's live status again once the child was resumed. Its full text folds out under it; T3 has it only in the child.
+- News that waits behind a running turn is not listed in the queue (as in T3), and cannot be steered, edited or moved.
 - The strip stands above the composer, where Ochre's other lines are; T3 has it as the last rows of the timeline.
 - Watched pull requests keep their own line. Claude's scheduled wake-ups and cron jobs are not listed.
 - A Claude background command shows no live output (Claude Code writes it to a file); Codex commands do.

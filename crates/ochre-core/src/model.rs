@@ -856,15 +856,28 @@ pub enum WatchBaseline {
     Checks,
 }
 
-/// Why a message woke the thread (T3's message `notification`): a pull request watch's news.
+/// Why a message woke the thread (T3's message `notification`): a pull request watch's news, a
+/// delegated task's result or question ([`crate::task_news`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notification {
-    /// `failed`, `completed` or `updated`.
+    /// `failed`, `completed` or `updated`; a delegated task's also `cancelled`, `interrupted` or
+    /// `question`.
     pub outcome: String,
     pub summary: String,
     /// The watched pull requests it reports on.
     #[serde(default)]
     pub pull_requests: Vec<NotifiedPullRequest>,
+    /// The delegated task it tells of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<NotifiedTask>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifiedTask {
+    /// The child thread that runs it.
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub title: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

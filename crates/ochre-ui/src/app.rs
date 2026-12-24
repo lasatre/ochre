@@ -3419,6 +3419,7 @@ impl AppState {
                         .turns
                         .iter()
                         .any(|t| t.id == i.turn_id && (t.continuation || t.waiting))
+                        && crate::task_news_ui::notice(thread, i).is_none()
                 })
                 .filter_map(|i| match &i.kind {
                     ochre_core::ItemKind::UserMessage { text } => Some(text.clone()),
@@ -6182,7 +6183,8 @@ impl AppState {
             .is_some_and(|thread| thread.summary.activity != ThreadActivity::Idle)
     }
 
-    /// Queued messages waiting on the open thread, oldest first.
+    /// Queued messages waiting on the open thread, oldest first; not Ochre's own news to the agent
+    /// (T3's `getUserQueuedThreadRuns`).
     pub(crate) fn queued(&self) -> Vec<(TurnId, String, bool)> {
         let Some(thread) = self.view() else {
             return Vec::new();
@@ -6193,7 +6195,10 @@ impl AppState {
             .filter(|t| t.status == ochre_core::TurnStatus::Queued && t.waiting)
             .filter_map(|t| {
                 let text = thread.items.iter().find_map(|i| match &i.kind {
-                    ochre_core::ItemKind::UserMessage { text } if i.turn_id == t.id => {
+                    ochre_core::ItemKind::UserMessage { text }
+                        if i.turn_id == t.id
+                            && crate::task_news_ui::notice(thread, i).is_none() =>
+                    {
                         Some(text.clone())
                     }
                     _ => None,

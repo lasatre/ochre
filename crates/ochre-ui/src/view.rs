@@ -1421,9 +1421,9 @@ pub(crate) fn last_user_row(thread: &ThreadView) -> Option<String> {
                 && thread.turns.iter().any(|turn| {
                     turn.id == item.turn_id
                         && !turn.continuation
-                        && turn.notification.is_none()
                         && turn.scheduled_task_id.is_none()
                 })
+                && crate::task_news_ui::notice(thread, item).is_none()
         })
         .map(|item| item.id.to_string())
 }
@@ -1588,17 +1588,20 @@ pub(crate) fn timeline_in(
 /// What the timeline minimap shows for each user message, from the rows as drawn.
 fn minimap_items(rows: &[TimelineRow], thread: &ThreadView) -> Vec<crate::timeline_minimap::Item> {
     use crate::timeline_minimap::RowRole;
-    // A message Ochre sent itself to resume work is no message of the user's.
-    let resumed: std::collections::HashSet<&TurnId> = thread
+    // A message Ochre sent itself, to resume work or with news, is no message of the user's.
+    let own: std::collections::HashSet<&TurnId> = thread
         .turns
         .iter()
-        .filter(|turn| turn.continuation)
+        .filter(|turn| turn.continuation || turn.notification.is_some())
         .map(|turn| &turn.id)
         .collect();
     crate::timeline_minimap::derive_items(rows.iter().map(|row| {
         let role = match row {
             TimelineRow::Item(item) => match &item.kind {
-                ItemKind::UserMessage { text } if !resumed.contains(&item.turn_id) => {
+                ItemKind::UserMessage { text }
+                    if !own.contains(&item.turn_id)
+                        && ochre_core::task_news::recognise(text).is_none() =>
+                {
                     RowRole::User(text)
                 }
                 ItemKind::AssistantText { text } => RowRole::Assistant(text),
@@ -2078,11 +2081,13 @@ pub(crate) fn fold_over(thread: &ThreadView, state: &AppState, id: &ItemId) -> O
 
 fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
     let expanded = &state.expanded;
-    let continuation = state
-        .thread
-        .as_ref()
-        .and_then(|t| t.turns.iter().find(|turn| turn.id == item.turn_id))
-        .is_some_and(|turn| turn.continuation);
+    let turn = state
+        .view()
+        .and_then(|t| t.turns.iter().find(|turn| turn.id == item.turn_id));
+    let continuation = turn.is_some_and(|turn| turn.continuation);
+    let notice = state
+        .view()
+        .and_then(|t| crate::task_news_ui::notice(t, item));
     match &item.kind {
         ItemKind::UserMessage { .. } if continuation => row()
             .key(item.id.to_string())
@@ -2095,31 +2100,18 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
-        // The same news, written into the running turn.
+        // News for the agent, as a turn of its own or written into the running one.
+        ItemKind::UserMessage { text } if let Some(n) = &notice => {
+            crate::task_news_ui::notice_row(item, text, n, state, kit)
+        }
         ItemKind::NoticeMessage { text, notification } => {
-            crate::pr_watch_ui::notification_row(item.id.as_str(), text, notification, state, kit)
+            crate::task_news_ui::notice_row(item, text, notification, state, kit)
         }
         // T3's "Automation" row: the message a scheduled run sent, folded under its task.
-        // T3's monitor row: a pull request watch's wake, its message folded under it.
         ItemKind::UserMessage { text: source }
-            if let Some(n) = state.thread.as_ref().and_then(|t| {
-                t.turns
-                    .iter()
-                    .find(|turn| turn.id == item.turn_id)
-                    .and_then(|turn| turn.notification.clone())
-            }) =>
+            if let Some(task) = turn.and_then(|turn| turn.scheduled_task_id.as_ref()) =>
         {
-            crate::pr_watch_ui::notification_row(item.id.as_str(), source, &n, state, kit)
-        }
-        ItemKind::UserMessage { text: source }
-            if let Some(task) = state.thread.as_ref().and_then(|t| {
-                t.turns
-                    .iter()
-                    .find(|turn| turn.id == item.turn_id)
-                    .and_then(|turn| turn.scheduled_task_id.clone())
-            }) =>
-        {
-            crate::schedules_ui::automation_row(item.id.as_str(), source, &task, state, kit)
+            crate::schedules_ui::automation_row(item.id.as_str(), source, task, state, kit)
         }
         ItemKind::UserMessage { text: source } => {
             let (body, refs) = inline_refs(source);

@@ -240,6 +240,7 @@ pub enum Command {
         turn_id: TurnId,
         item_id: ItemId,
         text: String,
+        notification: Notification,
     },
     RenameThread {
         thread_id: ThreadId,

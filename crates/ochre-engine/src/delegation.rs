@@ -10,7 +10,7 @@ use ochre_core::{
     Command, Delegation, Event, ItemKind, PermissionMode, ProviderKind, RequestKind, ThreadId,
     TurnStatus,
 };
-use ochre_core::{ItemId, Millis, State, Turn, TurnId};
+use ochre_core::{ItemId, Millis, State, Turn, TurnId, task_news};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -571,10 +571,7 @@ impl Ochre {
                 "…. Use task_status with task_id {child} to read the result."
             ));
         }
-        let text = format!(
-            "Delegated task {child} ({title}) in child thread {child} [{}]:\n{result}",
-            view.status
-        );
+        let text = task_news::result_text(child, &title, view.status, &result);
         // One commit: a result is never noted as handed over without its message, nor sent
         // without the note.
         let woken = self
@@ -583,6 +580,7 @@ impl Ochre {
                 turn_id: TurnId::new(),
                 item_id: ItemId::new(),
                 text,
+                notification: task_news::notification(child, &title, view.status),
             })
             .await;
         if let Err(e) = woken {
@@ -695,20 +693,29 @@ impl Ochre {
     /// A child asks a question it cannot go on without: its parent is told (T3's
     /// `DelegatedTaskQuestionReactor`).
     async fn tell_parent_of_question(&self, child: &ThreadId, request: &ochre_core::RequestId) {
-        let Some(parent) = self.read(|s| {
+        let Some((parent, title)) = self.read(|s| {
             let t = s.threads.get(child)?;
             let d = t.delegated_from.as_ref()?;
             s.threads
                 .get(&d.parent_thread_id)
                 .filter(|p| !p.archived)
-                .map(|p| p.id.clone())
+                .map(|p| (p.id.clone(), t.title.clone()))
         }) else {
             return;
         };
-        let text = format!(
-            "Delegated task {child} is blocked on a question and cannot continue until it is answered. Read it with request_list, thread_id {child}, request {request}. Answer it with request_respond when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed."
-        );
-        if let Err(e) = self.send(&parent, &text).await {
+        let sent = self
+            .dispatch(Command::SendMessage {
+                thread_id: parent,
+                turn_id: TurnId::new(),
+                item_id: ItemId::new(),
+                text: task_news::question_text(child, request),
+                scheduled_task_id: None,
+                notification: Some(task_news::notification(child, &title, task_news::QUESTION)),
+                selection: None,
+                output_schema: None,
+            })
+            .await;
+        if let Err(e) = sent {
             tracing::warn!(error = %e, "could not tell the parent of a delegated task's question");
         }
     }

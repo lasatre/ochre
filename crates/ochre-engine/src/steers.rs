@@ -232,6 +232,7 @@ impl Ochre {
                     outcome: "updated".into(),
                     summary: "Steer delivery not confirmed".into(),
                     pull_requests: Vec::new(),
+                    task: None,
                 }),
                 selection: None,
             })

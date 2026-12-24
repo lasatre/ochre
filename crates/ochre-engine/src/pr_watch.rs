@@ -858,6 +858,7 @@ pub fn watch_message(
             .into(),
             summary: format!("#{}: {}", link.number, summary.join(", ")),
             pull_requests: vec![stamp(link, report.exhausted)],
+            task: None,
         },
     }
 }
@@ -897,6 +898,7 @@ pub fn end_message(link: &PullRequestLink, read: &WatchRead) -> Wake {
                 if merged { "merged" } else { "closed" }
             ),
             pull_requests: vec![stamp(link, true)],
+            task: None,
         },
     }
 }
@@ -911,6 +913,7 @@ fn give_up_message(link: &PullRequestLink) -> Wake {
             outcome: "failed".into(),
             summary: format!("#{}: could not be read, stopped watching", link.number),
             pull_requests: vec![stamp(link, true)],
+            task: None,
         },
     }
 }
@@ -953,6 +956,7 @@ pub fn combine(mut wakes: Vec<Wake>) -> Option<Wake> {
                 .into_iter()
                 .flat_map(|w| w.notification.pull_requests)
                 .collect(),
+            task: None,
         },
     })
 }
@@ -2038,6 +2042,7 @@ mod tests {
                 outcome: "completed".into(),
                 summary: "#1: x".into(),
                 pull_requests: vec![],
+                task: None,
             },
         };
         let both = combine(vec![a.clone(), end]).expect("one wake");

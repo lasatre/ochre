@@ -405,6 +405,7 @@ impl Ochre {
                 outcome: outcome.into(),
                 summary: format!("Launched thread {status}"),
                 pull_requests: Vec::new(),
+                task: None,
             };
             let sent = ochre.send_notice(&caller, &text, notification, false).await;
             if let Err(e) = sent {

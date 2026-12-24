@@ -171,6 +171,7 @@ mod snooze_ui;
 mod start_screen;
 mod status_icon;
 mod stream_filter;
+mod task_news_ui;
 mod terminal_keys;
 mod terminal_links;
 
