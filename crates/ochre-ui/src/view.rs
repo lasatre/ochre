@@ -4129,7 +4129,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         } else {
             queued.len()
         };
-        let mut list = col().w_full().items_end().gap(12.0).pb(8.0);
+        let mut list = col().w_full().items_end().gap(12.0);
         for (position, (turn_id, message, _)) in queued.iter().enumerate().take(shown) {
             let (send_id, edit_id, remove_id) = (turn_id.clone(), turn_id.clone(), turn_id.clone());
             let editing = state
@@ -4278,7 +4278,18 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                     )),
             );
         }
-        panel = panel.child(list);
+        let viewport = col()
+            .key(crate::composer::key(pane, "queued-messages"))
+            .w_full()
+            .max_h(crate::layout::queue_height())
+            .scroll(ScrollSpec::default())
+            .child(list);
+        panel = panel.child(
+            col()
+                .w_full()
+                .pb(8.0)
+                .child(crate::timeline_follow::inner(viewport).scroll_bar(kit)),
+        );
     }
     if !state.memory.stash.is_empty() {
         panel = panel.child(stash_badge(state, kit, pane));

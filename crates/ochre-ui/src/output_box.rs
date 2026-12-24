@@ -130,6 +130,60 @@ mod tests {
     }
 
     #[test]
+    fn long_queued_messages_leave_the_chat_and_the_text_box_in_view() {
+        let long = "a line of a long message\n".repeat(300);
+        for size in [(1280.0, 900.0), (1280.0, 500.0), (400.0, 800.0)] {
+            for count in [1, 3] {
+                let history = (0..60).map(|n| say(&format!("say-{n}"), n)).collect();
+                let mut ui = window(size, history, &[]);
+                let text = long.clone();
+                ui.update(move |state, _| {
+                    let thread = state.thread.as_mut().expect("a thread");
+                    for n in 0..count {
+                        let mut waits = turn(ochre_core::TurnStatus::Queued);
+                        waits.id = format!("waits-{n}").as_str().into();
+                        waits.waiting = true;
+                        waits.ended_at = None;
+                        let kind = ItemKind::UserMessage { text: text.clone() };
+                        let mut message = item(&format!("message-{n}"), 100 + n, kind);
+                        message.turn_id = waits.id.clone();
+                        thread.turns.push(waits);
+                        thread.items.push(message);
+                    }
+                });
+                for _ in 0..30 {
+                    ui.frame(1.0 / 60.0);
+                }
+                let what = format!("{size:?}, {count} queued");
+                let shown = |ui: &Runtime<AppState>, key: &str| {
+                    ui.presented(key)
+                        .unwrap_or_else(|| panic!("{what}: {key}"))
+                        .0
+                };
+                let field = shown(&ui, "composer");
+                assert!(field[1] + field[3] <= size.1, "{what}: {field:?}");
+                let chat = shown(&ui, "timeline");
+                assert!(chat[3] >= size.1 * 0.25, "{what}: {chat:?}");
+                let [x, y, w, h] = shown(&ui, "queued-messages");
+                assert!(h <= size.1 * 0.3 + 1.0, "{what}: {h} tall");
+                // Both scroll, each on its own.
+                let first = shown(&ui, "queued-waits-0")[1];
+                ui.wheel(x + w / 2.0, y + h / 2.0, -120.0);
+                for _ in 0..30 {
+                    ui.frame(1.0 / 60.0);
+                }
+                assert!(shown(&ui, "queued-waits-0")[1] < first, "{what}: the queue");
+                assert_eq!(ui.scroll_at_bottom("timeline"), Some(true), "{what}");
+                ui.wheel(chat[0] + chat[2] / 2.0, chat[1] + chat[3] / 2.0, 120.0);
+                for _ in 0..30 {
+                    ui.frame(1.0 / 60.0);
+                }
+                assert_eq!(ui.scroll_at_bottom("timeline"), Some(false), "{what}");
+            }
+        }
+    }
+
+    #[test]
     fn short_output_is_as_tall_as_it_is() {
         let input = serde_json::json!({"command": "list"});
         let ui = window(
