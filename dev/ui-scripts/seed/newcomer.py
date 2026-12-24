@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 import uuid
 
 profile, work, *wanted = sys.argv[1:]
@@ -55,7 +56,8 @@ def t3():
 
 def sessions():
     home = os.path.join(profile, ".claude", "projects")
-    for name, count in (("weather-widget", 4), ("tiny-synth", 3), ("notes", 1)):
+    found = (("weather-widget", 4), ("tiny-synth", 3), ("notes", 1))
+    for days, (name, count) in enumerate(found, start=1):
         cwd = folder(name)
         os.makedirs(os.path.join(home, name), exist_ok=True)
         for n in range(count):
@@ -74,6 +76,9 @@ def sessions():
             path = os.path.join(home, name, f"{session}.jsonl")
             with open(path, "w", encoding="utf-8", newline="\n") as f:
                 f.writelines(json.dumps(line) + "\n" for line in lines)
+            # Newest first is the order they are listed and imported in.
+            at = time.time() - days * 86_400 - n
+            os.utime(path, (at, at))
 
 
 for kind, make in (("t3", t3), ("sessions", sessions)):
