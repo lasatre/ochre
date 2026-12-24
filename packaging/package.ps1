@@ -184,6 +184,7 @@ if ($Msi) {
     $sums = foreach ($f in @($zip, $msiPath)) {
         "$((Get-FileHash -Algorithm SHA256 $f).Hash.ToLower())  $(Split-Path -Leaf $f)"
     }
-    Set-Content -Path (Join-Path $dist "SHA256SUMS") -Value $sums -Encoding ascii
+    # `sha256sum -c` takes a carriage return for part of the file's name.
+    [IO.File]::WriteAllText((Join-Path $dist "SHA256SUMS"), (($sums -join "`n") + "`n"), [Text.Encoding]::ASCII)
     Write-Host "Wrote $(Join-Path $dist 'SHA256SUMS')"
 }
