@@ -737,6 +737,7 @@ fn toolbar(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                     }
                     false
                 })
+                .plain()
                 .build(kit)
                 .key("pr-search")
                 .grow(1.0)
@@ -750,9 +751,7 @@ fn toolbar(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 .color(kit.c.text_faint)
         }));
     let search = if state.compact() {
-        row()
-            .w_full()
-            .child(search.h(44.0).border(0.0, Color::TRANSPARENT).px(0.0))
+        row().w_full().child(search.h(44.0))
     } else {
         search
     };
