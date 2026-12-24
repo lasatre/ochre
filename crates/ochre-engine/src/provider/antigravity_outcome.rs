@@ -151,7 +151,10 @@ pub fn api_error(text: &str) -> Option<(String, String, String)> {
             .collect();
         let status = if !upper.is_empty() {
             upper
-        } else if status_text.len() >= 3 && status_text[..3].bytes().all(|b| b.is_ascii_digit()) {
+        } else if status_text
+            .get(..3)
+            .is_some_and(|code| code.bytes().all(|b| b.is_ascii_digit()))
+        {
             status_text
                 .chars()
                 .take_while(|c| *c != ',' && *c != '\n')

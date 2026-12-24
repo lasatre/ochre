@@ -454,7 +454,12 @@ pub fn servers_from(
 /// T3's `parseTasklistProcessName`, from a process name: no `.exe`.
 fn display_process_name(name: &str) -> Option<String> {
     let trimmed = name.trim();
-    let stem = if trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".exe") {
+    let stem = if trimmed
+        .len()
+        .checked_sub(4)
+        .and_then(|at| trimmed.get(at..))
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(".exe"))
+    {
         &trimmed[..trimmed.len() - 4]
     } else {
         trimmed
@@ -1579,6 +1584,7 @@ mod tests {
             Some("Python")
         );
         assert_eq!(display_process_name("python3").as_deref(), Some("python3"));
+        assert_eq!(display_process_name("a…bc").as_deref(), Some("a…bc"));
         assert_eq!(display_process_name(" ").as_deref(), None);
     }
 }
