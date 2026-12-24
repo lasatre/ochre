@@ -484,6 +484,12 @@ impl AppState {
         self.thumbs.get(&self.client, &asset, edge)
     }
 
+    /// An attached picture's own width and height, once the host has told them.
+    pub(crate) fn picture_size(&self, file: &str) -> Option<[f32; 2]> {
+        let (w, h) = self.host_fs.image_size(file)?;
+        Some([w as f32, h as f32])
+    }
+
     pub(crate) fn root_ref(&self) -> ochre_wire::workspace::Root {
         ochre_wire::workspace::Root::thread(self.subject_id(), self.draft_project.clone())
     }

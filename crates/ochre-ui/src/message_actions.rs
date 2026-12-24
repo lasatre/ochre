@@ -443,12 +443,32 @@ impl AppState {
         );
     }
 
+    /// A sent picture and the name its message gives it.
+    fn sent_picture(&self, file: &str) -> (String, String) {
+        let items = self.thread.iter().flat_map(|t| &t.items);
+        let name = items
+            .filter_map(|item| match &item.kind {
+                ochre_core::ItemKind::UserMessage { text } if text.contains(file) => Some(text),
+                _ => None,
+            })
+            .flat_map(|text| ochre_wire::attachments::references(text))
+            .find(|link| link.file == file)
+            .map(|link| link.label);
+        (file.to_owned(), name.unwrap_or_else(|| file.to_owned()))
+    }
+
     /// A link in a chat message: an attachment or thread chip of a user message, else as any link.
     pub(crate) fn open_chat_link(&mut self, url: &str, force_system: bool, tx: &mut Tx) {
         if let Some(thread) = url.strip_prefix(crate::view::THREAD_CHIP) {
             self.open_thread_chip(ochre_core::ThreadId::from(thread), tx.mods().cmd, tx);
         } else if let Some(file) = url.strip_prefix(ATTACHMENT_LINK) {
-            self.open_attachment(file, tx);
+            // T3's image chip expands the picture; a file's opens the file.
+            if ochre_wire::attachments::image_type(file).is_some() {
+                let picture = self.sent_picture(file);
+                self.open_lightbox(vec![picture], 0, tx);
+            } else {
+                self.open_attachment(file, tx);
+            }
         } else if url == LABEL_LINK || url == SECRET_LINK {
         } else if let Some(id) = thread_link_id(url) {
             // T3's `t3-thread://` links open the thread, as a thread chip does.

@@ -434,9 +434,21 @@ pub(crate) fn overlay(
         }
     }
     let interactive = navigation_interactive(hit_width);
-    let preview_of = active
-        .and_then(|a| items.get(a))
-        .map(|item| preview(item, |text| crate::view::inline_refs(text).0));
+    let preview_of = active.and_then(|a| items.get(a)).map(|item| {
+        preview(item, |text| {
+            let (words, _) = crate::view::inline_refs(text);
+            if !words.trim().is_empty() {
+                return words;
+            }
+            // Media alone: its names stand for it.
+            let links = ochre_wire::attachments::references(text);
+            links
+                .into_iter()
+                .map(|r| r.label)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    });
     let label = t!(
         "Jump to message: {text}",
         text = preview_of

@@ -668,11 +668,7 @@ impl AppState {
             self.open_link(&clicked.src, false, tx);
             return;
         }
-        let dir = self
-            .platform
-            .data_dir()
-            .join("attachments")
-            .join("html-images");
+        let dir = self.platform.data_dir().join("attachments");
         let _ = self.platform.create_dir_all(&dir);
         let mut gallery: Vec<(String, String)> = Vec::new();
         let mut shown = 0;
@@ -683,7 +679,8 @@ impl AppState {
             };
             let mut hasher = DefaultHasher::new();
             image.src.hash(&mut hasher);
-            let name = format!("{:016x}.{extension}", hasher.finish());
+            // The host serves the files of its attachments folder by their plain name.
+            let name = format!("html-image-{:016x}.{extension}", hasher.finish());
             let path = dir.join(&name);
             if self.platform.write(&path, &bytes).is_err() {
                 continue;
@@ -692,7 +689,7 @@ impl AppState {
                 shown = gallery.len();
             }
             files.push(path);
-            gallery.push((format!("html-images/{name}"), image.name.clone()));
+            gallery.push((name, image.name.clone()));
         }
         if gallery.is_empty() {
             return;
@@ -700,8 +697,7 @@ impl AppState {
         if let Some(dialog) = self.html_dialog.as_mut() {
             dialog.images.extend(files);
         }
-        self.lightbox = Some((gallery, shown));
-        tx.focus_when_shown("lightbox", true);
+        self.open_lightbox(gallery, shown, tx);
     }
 
     /// Image files an earlier dialog left for a viewer that was still open.

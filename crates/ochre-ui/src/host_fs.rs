@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ochre_client::Client;
 use ochre_core::time::Instant;
-use ochre_wire::host_files::PathKind;
+use ochre_wire::host_files::{AssetStat, PathKind};
 use ochre_wire::workspace::AssetRef;
 
 use crate::app::Incoming;
@@ -92,7 +92,7 @@ struct Seen {
     wanted: Vec<String>,
     folders: Answers<Folders>,
     /// `None` when the attachment is gone.
-    sizes: Answers<Option<u64>>,
+    stats: Answers<Option<AssetStat>>,
     /// The host's home folder, once a listing named it.
     home: Option<PathBuf>,
 }
@@ -315,11 +315,38 @@ impl HostFs {
 
     /// The size of an attachment: `None` while the host is asked, `Some(None)` when it is gone.
     pub(crate) fn attachment_size(&self, file: &str) -> Option<Option<u64>> {
-        let Some(client) = &self.0.host else {
+        if self.0.host.is_none() {
             let path = self.0.platform.attachments_dir().join(file);
             return Some(self.0.platform.file_len(&path));
+        }
+        Some(self.stat(file)?.map(|stat| stat.size))
+    }
+
+    /// The width and height of an attached image; `None` while the host is asked or when the
+    /// file does not say.
+    pub(crate) fn image_size(&self, file: &str) -> Option<(u32, u32)> {
+        self.stat(file)??.image
+    }
+
+    fn stat(&self, file: &str) -> Option<Option<AssetStat>> {
+        let (value, ask) = self.seen().stats.look(file);
+        let Some(client) = &self.0.host else {
+            if !ask {
+                return value;
+            }
+            let path = self.0.platform.attachments_dir().join(file);
+            let stat = self.0.platform.file_len(&path).map(|size| AssetStat {
+                size,
+                image: ochre_wire::attachments::image_type(file)
+                    .and_then(|_| {
+                        let limit = ochre_wire::attachments::IMAGE_HEAD_BYTES;
+                        self.0.platform.read_head(&path, limit).ok()
+                    })
+                    .and_then(|head| ochre_wire::attachments::image_size(&head)),
+            });
+            self.seen().stats.learn(file.to_owned(), stat);
+            return Some(stat);
         };
-        let (value, ask) = self.seen().sizes.look(file);
         if ask {
             let (this, client, file) = (self.clone(), client.clone(), file.to_owned());
             self.0.platform.spawn(Box::pin(async move {
@@ -328,9 +355,9 @@ impl HostFs {
                 {
                     let mut seen = this.seen();
                     match answer {
-                        Ok(stat) => seen.sizes.learn(file, Some(stat.size)),
-                        Err(ochre_client::ClientError::Wire(_)) => seen.sizes.learn(file, None),
-                        Err(_) => seen.sizes.forget(&file),
+                        Ok(stat) => seen.stats.learn(file, Some(stat)),
+                        Err(ochre_client::ClientError::Wire(_)) => seen.stats.learn(file, None),
+                        Err(_) => seen.stats.forget(&file),
                     }
                 }
                 this.arrived();

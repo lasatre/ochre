@@ -518,8 +518,8 @@ pub(crate) struct AppState {
     pub(crate) voice: Box<crate::voice_ui::Voice>,
     /// Read aloud: the reply being read, the voices and the key dialog.
     pub(crate) read_aloud: Box<crate::read_aloud_ui::ReadAloud>,
-    /// The lightbox: `(file, label)` of each image and the one shown.
-    pub(crate) lightbox: Option<(Vec<(String, String)>, usize)>,
+    /// The pictures shown over the window.
+    pub(crate) lightbox: Option<Box<crate::lightbox::Lightbox>>,
     /// Files are being dragged over the chat (T3's drop overlay).
     pub(crate) drop_hover: bool,
     /// Drafts and the stash (T3's composer memory).
@@ -3959,13 +3959,6 @@ impl AppState {
             return true;
         }
         false
-    }
-
-    pub(crate) fn lightbox_step(&mut self, step: isize) {
-        if let Some((gallery, index)) = &mut self.lightbox {
-            let n = gallery.len() as isize;
-            *index = ((*index as isize + step).rem_euclid(n)) as usize;
-        }
     }
 
     pub(crate) fn send_composer_as(&mut self, opposite: bool) {

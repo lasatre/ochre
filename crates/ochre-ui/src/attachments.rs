@@ -1,6 +1,6 @@
 //! Attachments in the composer and the timeline, after T3's `ComposerAttachmentStrip.tsx`,
-//! `TimelineUserMessageRow.tsx` and `ExpandedImageDialog.tsx`: pending files as 64px tiles or
-//! rows, sent images above the message, and a lightbox.
+//! and `TimelineUserMessageRow.tsx`: pending files as 64px tiles or
+//! rows, and sent images above the message.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -9,12 +9,11 @@ use std::rc::Rc;
 
 use ochre_i18n::t;
 use ochre_wire::workspace::AssetRef;
-use rune::{Color, El, Key, Pixels, SurfaceFit, Tx, col, el, row, text};
+use rune::{Color, El, Pixels, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app::AppState;
 use crate::icons;
-use crate::layout::tap;
 use crate::view::glyph;
 
 /// T3's large-paste threshold (`PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES`).
@@ -47,9 +46,14 @@ impl Pending {
     }
 }
 
-/// Appends the pending files' links to what was typed.
+/// Appends the links of the pending files that what was typed does not name itself.
 pub(crate) fn message_with(text: &str, pending: &[Pending]) -> String {
-    let links: Vec<String> = pending.iter().map(Pending::link).collect();
+    let named = ochre_wire::attachments::references(text);
+    let links: Vec<String> = pending
+        .iter()
+        .filter(|p| !named.iter().any(|link| link.file == p.file))
+        .map(Pending::link)
+        .collect();
     match (text.trim().is_empty(), links.is_empty()) {
         (_, true) => text.to_owned(),
         (true, false) => links.join(" "),
@@ -137,6 +141,11 @@ impl Thumbnails {
 }
 
 impl Thumbnails {
+    /// Lets go of the images decoded at `edge`.
+    pub(crate) fn forget(&self, edge: u32) {
+        self.images.borrow_mut().retain(|(_, e), _| *e != edge);
+    }
+
     /// The icon of the app a SnapShot captured (64 pixels, kept in its sidecar), decoded once.
     pub(crate) fn app_icon(
         &self,
@@ -197,9 +206,9 @@ fn tile_close(label: String, on_press: impl Fn(&mut AppState) + 'static) -> El {
 /// The pending attachments above the composer input.
 pub(crate) fn strip(state: &AppState, kit: &Kit, pane: &crate::composer::Pane) -> Option<El> {
     let pane = pane.clone();
-    strip_of(state, kit, &state.cs().pending, "", move |file| {
+    strip_of(state, kit, &state.cs().tray(), "", move |file| {
         Box::new(crate::composer::act(&pane, move |state: &mut AppState| {
-            state.cs_mut().pending.retain(|x| x.file != file)
+            state.remove_attachment(&file)
         }))
     })
 }
@@ -218,6 +227,19 @@ pub(crate) fn strip_of(
     }
     let mut media = row().w_full().gap(8.0).wrap();
     let mut files = col().w_full().gap(4.0);
+    let gallery: Vec<(String, String)> = items
+        .iter()
+        .filter(|p| p.image())
+        .map(|p| (p.file.clone(), p.name.clone()))
+        .collect();
+    let open = |file: String| {
+        let gallery = gallery.clone();
+        move |state: &mut AppState, tx: &mut Tx| {
+            if let Some(index) = gallery.iter().position(|(f, _)| *f == file) {
+                state.open_lightbox(gallery.clone(), index, tx);
+            }
+        }
+    };
     for p in items {
         let remove = remove(p.file.clone());
         if p.image() {
@@ -233,6 +255,9 @@ pub(crate) fn strip_of(
                         .border(1.0, kit.c.border_base)
                         .fill(kit.c.bg_base)
                         .pixels_fit(&pixels, SurfaceFit::Fill)
+                        .role("button")
+                        .label(t!("Preview {name}", name = p.name.as_str()))
+                        .on_press_tx(open(p.file.clone()))
                         .child(crate::snap_shot_ui::details_strip(
                             &p.file,
                             &source,
@@ -254,12 +279,20 @@ pub(crate) fn strip_of(
                     .border(1.0, kit.c.border_base)
                     .fill(kit.c.bg_base)
                     .pixels_fit(&pixels, SurfaceFit::Fill)
+                    .role("button")
+                    .label(t!("Preview {name}", name = p.name.as_str()))
+                    .on_press_tx(open(p.file.clone()))
                     .child(el().absolute(42.0, 2.0).child(tile_close(
                         t!("Remove {name}", name = p.name.as_str()),
                         remove,
                     ))),
             );
         } else {
+            // A draft keeps names only; the host knows the size.
+            let size = match p.size {
+                0 => state.host_fs.attachment_size(&p.file).flatten(),
+                size => Some(size),
+            };
             files = files.child(
                 row()
                     .key(state.ckey(&format!("{scope}pending-{}", p.file)))
@@ -277,11 +310,11 @@ pub(crate) fn strip_of(
                             .min_w(0.0)
                             .truncate(),
                     )
-                    .child(
-                        text(human_size(p.size))
+                    .children(size.map(|size| {
+                        text(human_size(size))
                             .font(kit.ty.small)
-                            .color(kit.c.text_faint),
-                    )
+                            .color(kit.c.text_faint)
+                    }))
                     .child(
                         el().role("button")
                             .label(t!("Remove {name}", name = p.name.as_str()))
@@ -298,19 +331,65 @@ pub(crate) fn strip_of(
     Some(col().w_full().gap(8.0).pb(8.0).child(media).child(files))
 }
 
-/// What a sent message carries, above its bubble (T3): one image 192px tall at its own width,
-/// more in a two-column collage, and a card per other file ("TXT · 12 B"). Images open the
-/// lightbox; cards open the file.
-pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option<El> {
+/// T3's `LONE_IMAGE_MAX_HEIGHT_PX`; also what a picture of unknown size keeps free.
+const LONE_HEIGHT: f32 = 192.0;
+/// Keeps a sliver of a picture tappable (`LONE_IMAGE_MIN_SIDE_PX`).
+const LONE_MIN_SIDE: f32 = 24.0;
+/// The corners of media, and the ones that touch the bubble (`rounded-2xl`, `rounded-br-md`).
+pub(crate) const CORNER: f32 = 16.0;
+pub(crate) const TIGHT_CORNER: f32 = 6.0;
+
+/// T3's `loneImageFrameSize`: a picture's own shape, at most 192 points tall and never enlarged.
+pub(crate) fn lone_frame([w, h]: [f32; 2]) -> [f32; 2] {
+    let height = h.min(LONE_HEIGHT);
+    [(height * w / h).max(LONE_MIN_SIDE.min(w)), height]
+}
+
+/// The attachments that close a message, after its words: links alone in the last paragraph.
+/// They show as media, so their names are not repeated in the text.
+pub(crate) fn split_tail(source: &str) -> (&str, Vec<ochre_wire::attachments::Reference>) {
+    let mut tail = ochre_wire::attachments::references(source);
+    let mut end = source.trim_end().len();
+    let mut first = tail.len();
+    for (i, link) in tail.iter().enumerate().rev() {
+        if link.range.end != end {
+            break;
+        }
+        first = i;
+        end = source[..link.range.start].trim_end().len();
+        // What is written on the link's own line, or right above it, keeps it in the text.
+        if source[end..link.range.start].contains("\n\n") {
+            break;
+        }
+    }
+    let alone = |start: usize| {
+        let words = source[..start].trim_end().len();
+        words == 0 || source[words..start].contains("\n\n")
+    };
+    match tail.get(first) {
+        Some(link) if alone(link.range.start) => {
+            let words = source[..link.range.start].trim_end();
+            (words, tail.split_off(first))
+        }
+        _ => (source, Vec::new()),
+    }
+}
+
+/// What a sent message carries, above its bubble (T3): one picture in its own shape, more in a
+/// collage, and a card per other file ("TXT · 12 B"). Pictures open the lightbox; cards open the
+/// file. `words`: a bubble follows, and the corner that touches it is tighter.
+pub(crate) fn message_media(state: &AppState, source: &str, words: bool, kit: &Kit) -> Option<El> {
     use ochre_wire::attachments::{image_type, references};
-    // A preview annotation's screenshot shows in its card (T3 does the same).
-    let refs: Vec<_> = references(source)
-        .into_iter()
-        .filter(|r| {
-            !r.label
-                .starts_with(crate::annotation_card::SCREENSHOT_PREFIX)
-        })
-        .collect();
+    let mut refs: Vec<ochre_wire::attachments::Reference> = Vec::new();
+    for r in references(source) {
+        // A preview annotation's screenshot shows in its card (T3 does the same).
+        let in_card = r
+            .label
+            .starts_with(crate::annotation_card::SCREENSHOT_PREFIX);
+        if !in_card && !refs.iter().any(|known| known.file == r.file) {
+            refs.push(r);
+        }
+    }
     if refs.is_empty() {
         return None;
     }
@@ -319,70 +398,132 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
         .filter(|r| image_type(&r.file).is_some())
         .map(|r| (r.file.clone(), r.label.clone()))
         .collect();
-    let open = |index: usize| {
-        let gallery = gallery.clone();
-        move |state: &mut AppState, tx: &mut Tx| {
-            state.lightbox = Some((gallery.clone(), index));
-            tx.focus_when_shown("lightbox", true);
-        }
+    let files = refs.len() - gallery.len();
+    let touching = if words { TIGHT_CORNER } else { CORNER };
+    // Drawn inside the picture, so a dark screenshot keeps an edge on a dark background.
+    let edge = if kit.dark {
+        Color::WHITE.alpha(0.12)
+    } else {
+        Color::BLACK.alpha(0.09)
     };
-    let mut out = col().w_full().items_end().gap(8.0);
-    match gallery.len() {
-        0 => {}
-        1 => {
-            let pixels = state.thumb(attachment(&gallery[0].0), 640);
-            out = out.child(
-                el().key(format!("media-{}", gallery[0].0))
-                    .role("button")
-                    .label(t!("Preview {name}", name = gallery[0].1.as_str()))
-                    .h(192.0)
-                    .min_w(96.0)
-                    .max_w(560.0)
-                    .radius(16.0)
-                    .pixels_fit(&pixels, SurfaceFit::Fit)
-                    .border(1.0, kit.c.text_base.alpha(0.12))
-                    .on_press_tx(open(0))
-                    .children(state.snap_source(&gallery[0].0).map(|source| {
-                        crate::snap_shot_ui::details_strip(
-                            &gallery[0].0,
-                            &source,
-                            state.thumbs.app_icon(&gallery[0].0, &source),
-                            kit,
-                        )
-                    })),
-            );
-        }
-        n => {
-            let mut grid = col().w(320.0).gap(1.0).radius(16.0).clip_rounded(16.0);
-            for pair in (0..n).collect::<Vec<_>>().chunks(2) {
-                let mut line = row().w_full().gap(1.0);
-                for &i in pair {
-                    let pixels = state.thumb(attachment(&gallery[i].0), 480);
-                    line = line.child(
-                        el().key(format!("media-{}", gallery[i].0))
-                            .role("button")
-                            .label(t!("Preview {name}", name = gallery[i].1.as_str()))
-                            .grow(1.0)
-                            .h(if n == 2 { 192.0 } else { 96.0 })
-                            .fill(kit.c.layer_02)
-                            .pixels_fit(&pixels, SurfaceFit::Fill)
-                            .on_press_tx(open(i))
-                            .children(state.snap_source(&gallery[i].0).map(|source| {
-                                crate::snap_shot_ui::details_strip(
-                                    &gallery[i].0,
-                                    &source,
-                                    state.thumbs.app_icon(&gallery[i].0, &source),
-                                    kit,
-                                )
-                            })),
-                    );
-                }
-                grid = grid.child(line);
+    let cell = |i: usize| {
+        let (file, name) = &gallery[i];
+        let gallery = gallery.clone();
+        el().key(format!("media-{file}"))
+            .role("button")
+            .label(t!("Preview {name}", name = name.as_str()))
+            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.open_lightbox(gallery.clone(), i, tx);
+            })
+    };
+    let snap = |i: usize| state.snap_source(&gallery[i].0);
+    let details = |i: usize| {
+        snap(i).map(|source| {
+            crate::snap_shot_ui::details_strip(
+                &gallery[i].0,
+                &source,
+                state.thumbs.app_icon(&gallery[i].0, &source),
+                kit,
+            )
+        })
+    };
+    // A picture in its own shape, narrower where the column is.
+    let framed = |i: usize, corner: f32| {
+        let file = &gallery[i].0;
+        let pixels = state.thumb(attachment(file), 1024);
+        let snapped = snap(i).is_some();
+        let shape = match state.picture_size(file) {
+            Some(size) => {
+                let [w, h] = lone_frame(size);
+                let (min_w, min_h) = if snapped { (96.0, 64.0) } else { (0.0, 0.0) };
+                cell(i)
+                    .aspect_fit(w / h)
+                    .max_w(w.max(min_w))
+                    .max_h(h.max(min_h))
+                    .min_w(min_w)
+                    .min_h(LONE_MIN_SIDE.min(h).max(min_h))
             }
-            out = out.child(grid);
+            None => cell(i).h(LONE_HEIGHT).min_w(96.0),
+        };
+        shape
+            .corners([CORNER, CORNER, corner, CORNER])
+            .fill(kit.c.bg_base.alpha(0.7))
+            .pixels_fit(&pixels, SurfaceFit::Fit)
+            .border(1.0, edge)
+            .children(details(i))
+    };
+    let filled = |i: usize| {
+        let pixels = state.thumb(attachment(&gallery[i].0), 640);
+        cell(i)
+            .fill(kit.c.bg_base)
+            .pixels_fit(&pixels, SurfaceFit::Fill)
+    };
+    let share = |el: El, part: f32| el.w(0.0).grow(part).min_w(0.0);
+    let last_corner = if files == 0 { touching } else { CORNER };
+    let mut out = col().w_frac(0.8).items_end().gap(4.0);
+    let n = gallery.len();
+    if n == 1 {
+        out = out.child(framed(0, last_corner));
+    } else if (0..n).any(|i| snap(i).is_some()) {
+        // A SnapShot keeps its shape on a line of its own; the others stand two abreast.
+        let mut list = col().w(320.0).shrink().min_w(0.0).items_end().gap(8.0);
+        let plain: Vec<usize> = (0..n).filter(|i| snap(*i).is_none()).collect();
+        for i in (0..n).filter(|i| snap(*i).is_some()) {
+            list = list.child(framed(i, CORNER));
         }
+        for pair in plain.chunks(2) {
+            let cells: Vec<El> = pair
+                .iter()
+                .map(|&i| {
+                    share(filled(i), 1.0)
+                        .aspect_ratio(4.0 / 3.0)
+                        .radius(CORNER)
+                        .border(1.0, edge)
+                })
+                .collect();
+            let odd = (cells.len() == 1).then(|| share(el(), 1.0));
+            list = list.child(row().w_full().gap(8.0).children(cells).children(odd));
+        }
+        out = out.child(row().w_full().justify_end().child(list));
+    } else if n > 1 {
+        let grid = match n {
+            2 => row()
+                .h(LONE_HEIGHT)
+                .children((0..2).map(|i| share(filled(i), 1.0).h_full())),
+            3 => row()
+                .h(LONE_HEIGHT)
+                .child(share(filled(0), 3.0).h_full())
+                .child(
+                    share(col(), 2.0)
+                        .h_full()
+                        .gap(1.0)
+                        .children((1..3).map(|i| filled(i).w_full().grow(1.0).min_h(0.0))),
+                ),
+            _ => col().children((0..n).collect::<Vec<_>>().chunks(2).map(|pair| {
+                row().w_full().h(96.0).gap(1.0).children(
+                    pair.iter()
+                        .map(|&i| share(filled(i), 1.0).h_full())
+                        .collect::<Vec<_>>(),
+                )
+            })),
+        };
+        let corners = [CORNER, CORNER, last_corner, CORNER];
+        out = out.child(
+            row().w_full().justify_end().child(
+                grid.key("media-collage")
+                    .w(320.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .corners(corners)
+                    .clip_corners(corners)
+                    .fill(edge),
+            ),
+        );
     }
-    for r in refs.iter().filter(|r| image_type(&r.file).is_none()) {
+    let cards = refs.iter().filter(|r| image_type(&r.file).is_none());
+    for (i, r) in cards.enumerate() {
+        let corner = if i + 1 == files { touching } else { CORNER };
         let size = state.host_fs.attachment_size(&r.file);
         let ext = r
             .file
@@ -404,9 +545,9 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
                 .py(8.0)
                 .pl(8.0)
                 .pr(4.0)
-                .gap(8.0)
+                .gap(12.0)
                 .center_y()
-                .radius(16.0)
+                .corners([CORNER, CORNER, corner, CORNER])
                 .fill(kit.c.layer_02)
                 .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                     state.open_attachment(&file, tx);
@@ -434,93 +575,6 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
         );
     }
     Some(out)
-}
-
-/// T3's lightbox: the image large on a dark backdrop, its name and place, arrows and close.
-pub(crate) fn lightbox(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
-    let Some((gallery, index)) = &state.lightbox else {
-        return;
-    };
-    let (file, name) = &gallery[*index];
-    let pixels = state.thumb(attachment(file), 2000);
-    let count = gallery.len();
-    let nav = |icon: &'static rune::Icon, label: String, step: isize| {
-        el().role("button")
-            .label(label)
-            .size(tap(40.0), tap(40.0))
-            .center()
-            .radius(20.0)
-            .fill(Color::BLACK.alpha(0.5))
-            .hover(Color::BLACK.alpha(0.7))
-            .on_press(move |state: &mut AppState| state.lightbox_step(step))
-            .child(glyph(icon, 20.0, Color::WHITE))
-    };
-    overlays.push(
-        col()
-            .key("lightbox")
-            .role("dialog")
-            .label(t!("Image preview"))
-            .focusable(true)
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .padding(24.0)
-            .pt(crate::frame::below(24.0))
-            .gap(8.0)
-            .center()
-            .fill(Color::BLACK.alpha(0.85))
-            .on_key(|state: &mut AppState, event, _| match event.key {
-                Key::Escape => {
-                    state.lightbox = None;
-                    true
-                }
-                Key::Left => {
-                    state.lightbox_step(-1);
-                    true
-                }
-                Key::Right => {
-                    state.lightbox_step(1);
-                    true
-                }
-                _ => false,
-            })
-            .child(
-                row().w_full().child(el().grow(1.0)).child(
-                    el().role("button")
-                        .label(t!("Close image preview"))
-                        .key("lightbox-close")
-                        .size(tap(32.0), tap(32.0))
-                        .center()
-                        .radius(16.0)
-                        .fill(Color::BLACK.alpha(0.65))
-                        .border(1.0, Color::WHITE.alpha(0.2))
-                        .on_press(|state: &mut AppState| state.lightbox = None)
-                        .child(glyph(&icons::CLOSE, 16.0, Color::WHITE)),
-                ),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .gap(12.0)
-                    .center_y()
-                    .children(
-                        (count > 1).then(|| nav(&icons::ARROW_LEFT, t!("Previous media"), -1)),
-                    )
-                    .child(el().grow(1.0).h_full().pixels_fit(&pixels, SurfaceFit::Fit))
-                    .children((count > 1).then(|| nav(&icons::ARROW_RIGHT, t!("Next media"), 1))),
-            )
-            .child(
-                text(if count > 1 {
-                    format!("{name} ({}/{count})", index + 1)
-                } else {
-                    name.clone()
-                })
-                .font(kit.ty.small)
-                .color(Color::WHITE.alpha(0.8)),
-            ),
-    );
 }
 
 /// Decodes an image file: what the `image` crate reads, plus SVG (rendered at `edge`) and

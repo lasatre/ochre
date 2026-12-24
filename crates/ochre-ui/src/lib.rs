@@ -85,6 +85,7 @@ mod cli_path;
 mod close_ui;
 mod link_pr_ui;
 mod linked_search;
+mod lightbox;
 mod links_ui;
 mod machine_load;
 mod mcp_app_ui;

@@ -521,10 +521,10 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     {
         let from = overlays.len();
-        crate::attachments::lightbox(state, &kit, &mut overlays);
+        crate::lightbox::overlay(state, &kit, &mut overlays);
         state
             .browser
-            .track(&mut overlays, from, "crate::attachments::lightbox", true);
+            .track(&mut overlays, from, "crate::lightbox::overlay", true);
     }
     {
         let from = overlays.len();
@@ -2138,6 +2138,18 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             // T3's "Copy prompt link" on a sent message.
             let message_link = ochre_wire::prompt_link::link_for(&body, None);
             let turn_id = item.turn_id.clone();
+            // Pictures and files sent without words are media, not a bubble around them.
+            let words = !body.trim().is_empty();
+            let media = crate::attachments::message_media(state, source, words, kit);
+            let corners = {
+                use crate::attachments::{CORNER, TIGHT_CORNER};
+                let top = if media.is_some() {
+                    TIGHT_CORNER
+                } else {
+                    CORNER
+                };
+                [CORNER, top, CORNER, CORNER]
+            };
             let action_id = item.turn_id.clone();
             col()
                 .key(item.id.to_string())
@@ -2147,21 +2159,22 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                 .hover_group()
                 .children(crate::message_actions::steer_marker(state, item, kit))
                 .children(crate::annotation_card::cards(state, source, kit))
-                .children(crate::attachments::message_media(state, source, kit))
-                .child(
+                .children(media.map(|m| if words { m.pb(2.0) } else { m }))
+                .children(words.then(|| {
                     col()
                         .w_fit()
                         .max_w(700.0)
                         .shrink()
+                        .key(format!("bubble-{}", item.id))
                         .min_w(0.0)
                         .padding(12.0)
-                        .radius(16.0)
+                        .corners(corners)
                         .fill(kit.c.layer_02)
                         .gap(8.0)
                         .child(crate::message_actions::user_body(
                             state, item, &body, &refs, kit,
-                        )),
-                )
+                        ))
+                }))
                 .child({
                     // T3's message actions: the time (its date in words on hover), then buttons.
                     row()
@@ -5297,7 +5310,7 @@ pub(crate) struct InlineRef {
 /// Replaces composer references (`![image.png](attachment:<file>)`, an unresolved
 /// `t3-context://` one, and the chips the composer sends: file links, terminal context, review
 /// comments and assistant quotes) with their label, as T3 shows them inline, and says where
-/// each landed.
+/// each landed. The attachments that close the message show above it only.
 pub(crate) fn inline_refs(source: &str) -> (String, Vec<InlineRef>) {
     const SCHEMES: [&str; 2] = ["](attachment:", "](t3-context://"];
     let (text, chips) = crate::commands::chips(source);
@@ -5315,6 +5328,7 @@ pub(crate) fn inline_refs(source: &str) -> (String, Vec<InlineRef>) {
                 _ => None,
             };
             (range, label, thread)
+    let (source, _) = crate::attachments::split_tail(source);
         })
         .collect();
     let mut at = 0;
@@ -5490,7 +5504,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn view_of(items: Vec<Item>, status: TurnStatus) -> ThreadView {
+    pub(crate) fn view_of(items: Vec<Item>, status: TurnStatus) -> ThreadView {
         ThreadView {
             summary: ThreadSummary {
                 thread: crate::side_chat_ui::tests::fixture("thread-a"),
