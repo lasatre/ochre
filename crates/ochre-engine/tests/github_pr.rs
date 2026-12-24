@@ -504,7 +504,7 @@ fn jobs_state() -> Value {
             { "name": "external", "status": "completed", "conclusion": "failure", "html_url": "https://ci.example.com/b/1" },
         ],
         "jobs": {
-            "10": { "run_id": 5, "conclusion": "failure", "log": "l1\nl2\nl3\nl4\n" },
+            "10": { "run_id": 5, "conclusion": "failure", "log": "l1\nl2\nl3\n\u{1b}[31ml4\u{1b}[0m\n" },
             "11": { "run_id": 5, "conclusion": "failure", "log_missing": true,
                     "output": { "title": "Job failed", "summary": "Out of minutes" },
                     "annotations": [{ "annotation_level": "failure", "message": "Billing block" }] },
@@ -533,7 +533,7 @@ fn check_logs_end_with_the_last_lines_and_say_why_one_is_missing() {
         f.gh.check_logs("github.com", "o/r", &failing(&f.gh), 2)
             .unwrap();
     assert_eq!(logs.len(), 3);
-    assert_eq!(logs[0].log.as_deref(), Some("l3\nl4"));
+    assert_eq!(logs[0].log.as_deref(), Some("l3\n\u{1b}[31ml4\u{1b}[0m"));
     assert!(logs[0].truncated && logs[0].detail.is_none());
     assert!(logs[1].log.is_none());
     assert_eq!(

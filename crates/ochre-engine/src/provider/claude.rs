@@ -37,7 +37,8 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
     if config.permission_mode == PermissionMode::FullAccess {
         a.push("--allow-dangerously-skip-permissions".into());
     }
-    for root in &config.extra_roots {
+    // Its own attachments folder too, or a supervised thread asks before each attached file.
+    for root in config.extra_roots.iter().chain([&config.attachments]) {
         a.extend(["--add-dir".into(), root.to_string_lossy().into_owned()]);
     }
     let selection = selection(config);
@@ -3934,7 +3935,10 @@ mod tests {
             extra_roots: Default::default(),
             folders: Default::default(),
         };
+        c.attachments = "kept/attachments".into();
+        c.extra_roots = vec!["other".into()];
         let a = args(&c).join(" ");
+        assert!(a.contains("--add-dir other --add-dir kept/attachments "));
         assert!(
             a.contains("--permission-mode bypassPermissions --allow-dangerously-skip-permissions")
         );

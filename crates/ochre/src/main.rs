@@ -2762,7 +2762,8 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             continue;
         }
         if let (Some(obj), Some(extra)) = (w.as_object_mut(), value.as_object()) {
-            for (k, v) in extra {
+            // The run's status is the one waited for, not the one it started with.
+            for (k, v) in extra.iter().filter(|(k, _)| *k != "status") {
                 obj.insert(k.clone(), v.clone());
             }
         }

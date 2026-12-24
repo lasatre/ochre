@@ -122,3 +122,74 @@ fn an_unborn_branch_keeps_its_upstream() {
     let status = ochre_git::vcs::local_status(&fresh).expect("status");
     assert_eq!(status.upstream.as_deref(), Some("origin/main"));
 }
+
+/// A branch cut from `origin/main` follows `main`; its commits must never land there (T3 #8228).
+#[test]
+fn a_branch_that_follows_its_base_is_pushed_under_its_own_name() {
+    use ochre_git::vcs::{PushOutcome, check_published, pr_base, push};
+    let (dir, work) = clone_with_remote();
+    push(&work).expect("push main");
+    let remote = dir.path().join("remote.git");
+    let main = head_of(&remote, "main");
+    git(&work, &["checkout", "-q", "-b", "feature", "origin/main"]);
+    fs::write(work.join("b.txt"), "b").expect("ok");
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "two"]);
+    assert_eq!(pr_base(&work, "feature", None).expect("base"), "main");
+    assert!(check_published(&work, "feature").is_err());
+
+    assert_eq!(
+        push(&work).expect("push"),
+        PushOutcome::Pushed {
+            branch: "feature".into(),
+            upstream_branch: "feature".into(),
+            set_upstream: true
+        }
+    );
+    assert_eq!(head_of(&remote, "main"), main, "main stays as it was");
+    assert_eq!(head_of(&remote, "feature"), head_of(&work, "HEAD"));
+    check_published(&work, "feature").expect("published");
+    assert_eq!(pr_base(&work, "feature", None).expect("base"), "main");
+    assert_eq!(
+        push(&work).expect("nothing new"),
+        PushOutcome::UpToDate {
+            branch: "feature".into()
+        }
+    );
+}
+
+/// A branch named after its remote one (`fork/fix` for `fix` on `fork`) still goes back there,
+/// and a local branch as the upstream is a base too.
+#[test]
+fn an_upstream_of_the_same_name_is_kept_and_a_local_one_is_a_base() {
+    use ochre_git::vcs::{PushOutcome, push};
+    let (dir, work) = clone_with_remote();
+    push(&work).expect("push main");
+    let remote = dir.path().join("remote.git");
+    let commit = |name: &str| {
+        fs::write(work.join(name), name).expect("ok");
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-q", "-m", name]);
+    };
+    git(&work, &["checkout", "-q", "-b", "fix"]);
+    commit("fix.txt");
+    push(&work).expect("push fix");
+    git(&work, &["checkout", "-q", "-b", "origin/fix", "origin/fix"]);
+    commit("more.txt");
+    push(&work).expect("push the alias");
+    assert_eq!(
+        head_of(&remote, "refs/heads/fix"),
+        head_of(&work, "HEAD"),
+        "back to its own branch"
+    );
+
+    let main = head_of(&remote, "main");
+    git(&work, &["checkout", "-q", "main"]);
+    git(&work, &["checkout", "-q", "--track", "-b", "local", "main"]);
+    commit("local.txt");
+    assert!(matches!(
+        push(&work).expect("push"),
+        PushOutcome::Pushed { upstream_branch, .. } if upstream_branch == "local"
+    ));
+    assert_eq!(head_of(&remote, "main"), main);
+}

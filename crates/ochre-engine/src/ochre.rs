@@ -451,7 +451,8 @@ struct Done {
 impl Ochre {
     /// Opens the store in `config.home` and starts the worker. Must run inside a tokio runtime.
     pub async fn open(config: Config) -> Result<Self, OchreError> {
-        std::fs::create_dir_all(&config.home)?;
+        // Agents are granted the attachments folder when they start, so it is there from the start.
+        std::fs::create_dir_all(config.home.join("attachments"))?;
         crate::paths::migrate_legacy_database(&config.home);
         crate::reclaim::run_requested(&config.home);
         let store = Store::open(&config.home.join("ochre.sqlite"))?;

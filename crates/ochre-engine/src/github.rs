@@ -34,6 +34,8 @@ pub fn set_host_token(host: &str, token: Option<String>) {
     };
 }
 
+const ALLOW_ESCAPES: &str = "--allow-escape-sequences";
+
 impl Gh {
     fn command(&self, host: &str, args: &[&str]) -> Result<Command, String> {
         let gh = self
@@ -103,6 +105,11 @@ impl Gh {
             .map_err(|_| NO_CREDENTIAL.to_owned())?;
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
+            // Newer versions of `gh` keep back text with color codes, as most job logs have;
+            // older ones do not know the flag.
+            if stderr.contains(ALLOW_ESCAPES) && !args.contains(&ALLOW_ESCAPES) {
+                return self.run_api(host, &[args, &[ALLOW_ESCAPES]].concat(), stdin);
+            }
             let stdout = String::from_utf8_lossy(&out.stdout);
             if stderr.contains("rate limit") || stdout.contains("rate limit") {
                 return Err(RATE_LIMITED.into());

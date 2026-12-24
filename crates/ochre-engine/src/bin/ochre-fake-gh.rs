@@ -230,6 +230,12 @@ fn main() {
     };
     match out {
         Value::String(text) if call.accept_diff || call.path.ends_with("/logs") => {
+            if text.contains('\u{1b}') && !args.iter().any(|a| a == "--allow-escape-sequences") {
+                eprintln!(
+                    "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway"
+                );
+                std::process::exit(1);
+            }
             print!("{text}")
         }
         other => println!("{other}"),
