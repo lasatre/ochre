@@ -61,7 +61,7 @@ async function main() {
     if (location.protocol === 'http:' && !loopback(location.hostname)) {
         const environment = await (await fetch('/.well-known/ochre/environment')).json();
         if (!environment.allow_insecure) {
-            say('This page came over plain HTTP from another machine. Open it over HTTPS (Tailscale Serve or a tunnel; see Settings > Network), or run "ochre auth insecure on" on the host to allow plain HTTP on a trusted network.');
+            say('This page came over plain HTTP from another machine. Open it over HTTPS (Tailscale Serve or a tunnel; see Settings > Sharing & access), or run "ochre auth insecure on" on the host to allow plain HTTP on a trusted network.');
             return;
         }
     }
@@ -76,8 +76,8 @@ async function main() {
         const before = store.owner();
         await store.clear();
         say(before
-            ? 'This browser was signed out. To use Ochre here again, create a pairing link in Ochre (Settings > Authorized clients) and open it in this browser.'
-            : 'Pair this browser: create a pairing link in Ochre (Settings > Authorized clients) and open it here.');
+            ? 'This browser was signed out. To use Ochre here again, create a pairing link in Ochre (Settings > Sharing & access) and open it in this browser.'
+            : 'Pair this browser: create a pairing link in Ochre (Settings > Sharing & access) and open it here.');
         return;
     }
     if (me) {

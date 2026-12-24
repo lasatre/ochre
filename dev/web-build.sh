@@ -67,7 +67,7 @@ artifact="$target/wasm32-unknown-unknown/$profile/ochre_web.wasm"
 stage="$out/.next"
 rm -rf "$stage"
 mkdir -p "$stage"
-bindgen=(--target web --out-dir "$stage" --out-name app)
+bindgen=(--target web --no-typescript --out-dir "$stage" --out-name app)
 $dev || bindgen+=(--remove-name-section)
 wasm-bindgen "${bindgen[@]}" "$artifact"
 if $opt; then

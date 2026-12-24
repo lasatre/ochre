@@ -1,17 +1,21 @@
 # Builds and packages Ochre for Windows (x64).
 #
 # Usage:
-#   powershell -ExecutionPolicy Bypass -File packaging/package.ps1 [-SkipBuild] [-Msi]
+#   powershell -ExecutionPolicy Bypass -File packaging/package.ps1 [-SkipBuild] [-Msi] [-NoWeb]
 #
-# Stages both exes, the bundled skill, a README and the license into
-# dist/ochre-<version>-windows-x64/ and zips it. With -Msi it also builds a per-user
-# MSI (needs the WiX v5 CLI: dotnet tool install -g wix --version 5.0.2) and writes
+# Stages both exes, the browser client (dev/web-build.sh, into web/ beside them), the bundled
+# skill, a README and the license into dist/ochre-<version>-windows-x64/ and zips it.
+# The browser client needs Git Bash, Python 3.11+, the wasm32-unknown-unknown target and the
+# wasm-bindgen CLI of Cargo.lock's version; -NoWeb packages without it. With -Msi it also builds
+# a per-user MSI (needs the WiX v5 CLI: dotnet tool install -g wix --version 5.0.2) and writes
 # dist/SHA256SUMS for the zip and the MSI. Honours CARGO_TARGET_DIR.
 param(
-    # Reuse an existing release build instead of running cargo.
+    # Reuse the existing release builds instead of running cargo.
     [switch]$SkipBuild,
     # Also build dist/ochre-<version>-windows-x64.msi and dist/SHA256SUMS.
-    [switch]$Msi
+    [switch]$Msi,
+    # Package without the browser client.
+    [switch]$NoWeb
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,13 +31,51 @@ if (-not $version) { Write-Error "could not read the ochre version from cargo me
 $name = "ochre-$version-windows-x64"
 $dist = Join-Path $rustRoot "dist"
 $stage = Join-Path $dist $name
+# cargo's own answer: CARGO_TARGET_DIR or a config file may move it.
+$targetDir = $meta.target_directory
+$webOut = Join-Path $targetDir "ochre-web-release"
+
+# What the browser build lacks is said before the long native build, not after it.
+function Stop-Web([string]$what) {
+    Write-Error "cannot build the browser client: $what (or pass -NoWeb to package without it)"
+}
+
+if (-not $NoWeb -and -not $SkipBuild) {
+    # Git's own bash: a bare `bash` may be WSL's.
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    if (-not $git) { Stop-Web "git is not on PATH" }
+    $gitRoot = (& git --exec-path) -replace '/(mingw64|clangarm64|mingw32)/libexec/git-core$', ''
+    $bash = Join-Path $gitRoot "bin/bash.exe"
+    if (-not (Test-Path $bash)) { Stop-Web "Git Bash not found at $bash (install Git for Windows)" }
+    # No double quotes: Windows PowerShell drops them on the way to a program.
+    & $bash -c 'p=$(command -v python3 || command -v python) && echo import tomllib | $p -'
+    if ($LASTEXITCODE -ne 0) { Stop-Web "Python 3.11 or newer is not on PATH" }
+    if ((& rustup target list --installed) -notcontains "wasm32-unknown-unknown") {
+        Stop-Web "the wasm target is missing (rustup target add wasm32-unknown-unknown)"
+    }
+    $lock = Get-Content -Raw (Join-Path $rustRoot "Cargo.lock")
+    if ($lock -notmatch 'name = "wasm-bindgen"\r?\nversion = "([^"]+)"') { Stop-Web "wasm-bindgen is not in Cargo.lock" }
+    $bindgen = $Matches[1]
+    $have = if (Get-Command wasm-bindgen -ErrorAction SilentlyContinue) { & wasm-bindgen --version }
+    if ($have -ne "wasm-bindgen $bindgen") {
+        Stop-Web "the wasm-bindgen CLI $bindgen is needed (cargo install wasm-bindgen-cli --version $bindgen --locked)"
+    }
+    if (Test-Path $webOut) { Remove-Item -Recurse -Force $webOut }
+    & $bash dev/web-build.sh --out ($webOut -replace '\\', '/')
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+if (-not $NoWeb) {
+    $stamp = Join-Path $webOut "version.txt"
+    if (-not (Test-Path $stamp) -or (Get-Content -Raw $stamp).Trim() -ne $version) {
+        Stop-Web "$webOut does not hold a build of version $version (run without -SkipBuild)"
+    }
+}
 
 if (-not $SkipBuild) {
     cargo build --release -p ochre
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $rustRoot "target" }
 $releaseBin = Join-Path $targetDir "release"
 $ochreExe = Join-Path $releaseBin "ochre.exe"
 $appExe = Join-Path $releaseBin "ochre-app.exe"
@@ -50,6 +92,7 @@ Copy-Item $ochreExe $stage
 Copy-Item $appExe $stage
 Copy-Item (Join-Path $rustRoot "skills/ochre/SKILL.md") (Join-Path $stage "skills/ochre/SKILL.md")
 Copy-Item (Join-Path $repoRoot "LICENSE") $stage
+if (-not $NoWeb) { Copy-Item -Recurse $webOut (Join-Path $stage "web") }
 
 $readme = @"
 Ochre $version
@@ -77,6 +120,12 @@ for the stdio bridge, or run `ochre endpoint` to print the HTTP URL and
 bearer token. `ochre --help` lists the full CLI (projects, threads,
 requests).
 
+Browser and phone
+-----------------
+The web folder beside ochre.exe is the browser client; keep them together.
+Turn on remote access in Settings > Sharing & access and open a pairing link. When you
+update by unzipping, replace the whole folder.
+
 Data
 ----
 Ochre keeps its data under OCHRE_HOME if set, otherwise in the per-user
@@ -103,9 +152,30 @@ if ($Msi) {
     $msiVersion = ($version -split '[-+]')[0]
     $msiPath = Join-Path $dist "$name.msi"
     if (Test-Path $msiPath) { Remove-Item -Force $msiPath }
-    & $wix build (Join-Path $PSScriptRoot "ochre.wxs") `
+    $sources = @(Join-Path $PSScriptRoot "ochre.wxs")
+    if (-not $NoWeb) {
+        # The web files are harvested by ochre.wxs; their folders (whose names change with
+        # each build) are listed here, so that uninstall removes each of them.
+        $web = Join-Path $stage "web"
+        $folders = @("") + @(Get-ChildItem -Recurse -Directory $web |
+            ForEach-Object { $_.FullName.Substring($web.Length + 1) })
+        $parts = for ($i = 0; $i -lt $folders.Count; $i++) {
+            $sub = if ($folders[$i]) { " Subdirectory=`"$($folders[$i])`"" }
+            "<Component Id=`"WebFolder$i`" Directory=`"WebDir`"$sub Guid=`"*`">" +
+            "<RemoveFolder Id=`"RemoveWebFolder$i`" On=`"uninstall`" />" +
+            "<RegistryValue Root=`"HKCU`" Key=`"Software\lasatre\Ochre\WebFolders`" Name=`"f$i`" Type=`"integer`" Value=`"1`" KeyPath=`"yes`" />" +
+            "</Component>"
+        }
+        $fragment = Join-Path $dist "web-folders.wxs"
+        Set-Content -Path $fragment -Encoding utf8 -Value (
+            @('<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"><Fragment><ComponentGroup Id="WebFolders">') +
+            $parts + @('</ComponentGroup></Fragment></Wix>'))
+        $sources += $fragment
+    }
+    & $wix build $sources `
         -arch x64 `
         -d "Version=$msiVersion" -d "StageDir=$stage" `
+        -d "Web=$(if ($NoWeb) { 'no' } else { 'yes' })" `
         -d "IconFile=$(Join-Path $rustRoot 'crates/ochre/assets/ochre.ico')" `
         -o $msiPath
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

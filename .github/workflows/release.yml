@@ -1,4 +1,4 @@
-# Builds the Windows zip, per-user MSI and SHA256SUMS on a v* tag and attaches them to the release.
+# Builds the Windows zip, per-user MSI (both with the browser client) and SHA256SUMS on a v* tag and attaches them to the release.
 # Unsigned for now; code signing is a later step.
 name: release
 on:
@@ -12,6 +12,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The speech-to-text library builds with CMake and libclang, which the runner image carries;
+      # fail here, not an hour in, if it stops doing so.
+      - run: cmake --version && clang --version
+        shell: bash
+      # The browser client's glue must come from the CLI of exactly Cargo.lock's version.
+      - name: Install the wasm-bindgen CLI
+        shell: bash
+        run: |
+          version=$(tr -d '\r' < Cargo.lock | grep -A1 '^name = "wasm-bindgen"$' | sed -n 's/^version = "\(.*\)"$/\1/p')
+          test -n "$version"
+          cargo install wasm-bindgen-cli --version "$version" --locked
       - run: dotnet tool install -g wix --version 5.0.2
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/package.ps1 -Msi
       - run: gh release create "$env:GITHUB_REF_NAME" dist/*.zip dist/*.msi dist/SHA256SUMS --generate-notes

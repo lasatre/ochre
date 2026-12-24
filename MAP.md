@@ -9,8 +9,8 @@ layer, 010 rune, 012 agent surface, 014 orchestration). Terms: [GLOSSARY.md](GLO
 Research: [research/](research/). Next session: read [HANDOFF.md](HANDOFF.md).
 What is left and in what order: [ROADMAP.md](ROADMAP.md).
 
-Out of scope (ADR-001/002): mobile, marketing, web hosting, remote/relay/T3 Connect, guest links,
-telemetry, desktop auto-update. Source-control hosts are ported through the `Forge` seam (`ochre-engine/src/forge/`: GitHub and GitHub Enterprise, GitLab; Forgejo, Azure DevOps, Bitbucket and the niche hosts are next). Issue trackers (GitHub, GitLab, Linear, Jira) are ported: `ochre-engine/src/issues/`.
+Out of scope (ADR-001/002): a native mobile app, marketing, a hosted web app, T3 Connect and its relay, guest links,
+telemetry, desktop auto-update. The host serves its own browser client (ADR-034). Source-control hosts are ported through the `Forge` seam (`ochre-engine/src/forge/`: GitHub and GitHub Enterprise, GitLab; Forgejo, Azure DevOps, Bitbucket and the niche hosts are next). Issue trackers (GitHub, GitLab, Linear, Jira) are ported: `ochre-engine/src/issues/`.
 
 ## Workspace
 
@@ -30,7 +30,7 @@ telemetry, desktop auto-update. Source-control hosts are ported through the `For
 | `ochre-testdir` | temp folders for tests, removed after the runtime that uses them (dev-dependency) | |
 | `ochre-host` | the remote API: `/rpc` WebSocket and `/api/ws-ticket` on the owner's loopback port, one `Session` per socket (state sync, pushes, scoped requests) | `apps/server/src/ws.ts`, `orchestration-v2` shell stream |
 | `ochre-page` | what a window and the engine share about a web view: the `PageLink` protocol link, `PreviewHost`/`HtmlHost`, the capture drive (`Capturer`), the page bootstrap and theme, the capture view's proxy; no engine dependency | `apps/server/src/htmlRender`, `ServerBrowserPage.ts` |
-| `ochre-web-spike` | wasm32 feasibility spike (ADR-031): a rune view with kit Markdown, Mermaid, math, `ochre-core`, `ochre-i18n`, `ochre-wire`; a member left out of `default-members`; not shipped | `docs/internals` web client |
+| `ochre-web` | the browser client (ADR-034): `ochre-ui` on a canvas with its own `Platform` and WebSocket transport; built by `dev/web-build.sh` with the files in `dev/web/`, served by `ochre-host`, shipped in the release packages' `web` folder; left out of `default-members` | `apps/web` |
 | `ochre-video` | H.264/MP4 encoding with Windows Media Foundation for browser recordings; unsafe allowed here only | `apps/desktop/src/preview` recording, `apps/web/src/browser/browserRecording.ts` |
 
 ## Waves

@@ -363,7 +363,7 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Window feel: the Workflows page with many runs, the Definitions editor on a large file (it blocks while saving), keyboard use.
 
 ## Remote control (Phase 7)
-- The wasm client in a browser: `cargo build -p ochre-web-spike --lib --target wasm32-unknown-unknown --release`, then `wasm-bindgen --target web --out-dir out --out-name app <the .wasm>` (CLI version = the one in `Cargo.lock`), serve `out/` plus an `index.html` like rune's `scripts/web-build.sh` writes, open it in Chrome or Edge over `localhost` (WebGPU needs HTTPS elsewhere). Expect "0 projects ..." text and a Markdown block with a Mermaid flowchart and a math line; the first build's size is about 13 MB raw (5 MB gzip). Math runs in a Web Worker, so check the console for worker errors. Nothing here was run in a browser.
+- The browser client in a real browser with a GPU: from an unpacked release zip run `ochre serve`, `ochre pair`, open the link in Chrome or Edge. Expect the WebGPU canvas (headless runs only saw the CPU canvas), math and Mermaid in a reply, and no console errors.
 - The host socket from a second machine: pair it first (`ochre pair --url <address>`, then `POST /api/auth/pair` with the secret), `POST <address>/api/ws-ticket` with `Authorization: Bearer <that session's token>`, then a WebSocket client on `/rpc?ticket=...`. Expect `hello`, and after `{"type":"subscribe"}` a `snapshot` then `synchronized`; creating a project from the desktop window should arrive as an `events` message. The token in `endpoint.json` must get 401 there: it works on this machine only.
 - A real long-running turn over the socket: subscribe to a thread (`subscribe-thread`) while a real Claude turn streams; expect `push` `text-delta` messages and then the recorded items as `events`. Only the fake provider and a missing Claude binary were used in tests.
 - Terminal frames over a real socket under load (`yes` in the terminal): expect at most about 20 `push` `terminal` frames a second and a responsive socket; compare bytes per second with the T3 terminal stream.
@@ -854,3 +854,8 @@ Also worth a look: change to Plan and back while a background command runs (`run
 - **Auto-settle**: merge a thread's pull request while a real agent's background command runs: the thread stays, and settles within five minutes of the command's report, or half an hour after the last activity.
 - **Provider updates**: turn automatic updates on with an old Claude Code, close Ochre each evening: it is updated on the second day. With Codex turned off, Settings > Providers offers no update for it.
 - Machine load in the thread details during a build: it follows Task Manager's average, without dropping to near zero between compiler starts.
+
+## Release packages with the browser client (W17)
+- Push a `v*` tag on a fork or test copy: the release workflow should build on a clean runner and attach a zip, an MSI and SHA256SUMS. Never run yet.
+- Install the MSI, open `ochre pair`'s link and use the page; then install a higher version over it (expect only the new `web` files, nothing of the old), then uninstall (expect no `Programs\\Ochre` folder left).
+- Keep a page open in a phone while the PC updates to a higher version: expect "Ochre was updated" with Reload, and the new page after it.

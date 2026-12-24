@@ -4329,21 +4329,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ochre-web-spike"
-version = "0.1.0"
-dependencies = [
- "image",
- "ochre-core",
- "ochre-i18n",
- "ochre-wire",
- "pulldown-cmark",
- "resvg",
- "rune",
- "rune-kit",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "ochre-webview"
 version = "0.1.0"
 dependencies = [

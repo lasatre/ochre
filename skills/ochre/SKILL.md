@@ -1,6 +1,6 @@
 ---
 name: ochre
-description: Run coding agents (Claude Code, Codex) on this machine through Ochre - start a thread in a project folder, wait for it, approve or deny its tool requests, and read the result. Use when the user wants code written, changed or investigated in a local repository.
+description: Run coding agents (Claude Code, Codex, OpenCode and others) on this machine through Ochre - start a thread in a project folder, wait for it, approve or deny its tool requests, and read the result. Use when the user wants code written, changed or investigated in a local repository.
 metadata: {"openclaw":{"requires":{"bins":["ochre"]}}}
 ---
 
@@ -20,7 +20,9 @@ is running.
 1. `project_list`. If the folder is missing, `project_create` with its absolute `root`.
 2. `thread_launch` with `project_id`, a `title` and a complete `message`. Keep `runtime_mode`
    `supervised` unless the user asked for more (`interaction_mode: "plan"` plans only).
-   `model_selection.provider` is `claude-code` or `open-code` (default: the user's setting). Set
+   `model_selection.provider` is `claude-code`, `codex`, `open-code`, `pi`, `muse`, `kiro`,
+   `grok`, `fx` or `acp` (an added ACP agent, named by `provider_instance`); the default is the
+   user's setting. `orchestrator_capabilities` says which are ready here and their models. Set
    `workspace_strategy: {"type": "worktree"}` to work on a separate branch and checkout instead
    of the user's working copy.
 3. `thread_wait` with `thread_id` (at most 45 s per call; call again while `timed_out` is true

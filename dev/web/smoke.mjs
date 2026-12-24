@@ -25,7 +25,8 @@ const need = (name) => {
 const run = resolve(env('OCHRE_SMOKE_RUN', 'D:/ochre-run-web'));
 const exe = resolve(need('OCHRE_SMOKE_EXE'));
 const bin = resolve(env('OCHRE_SMOKE_BIN', join(exe, '..')));
-const webDir = resolve(need('OCHRE_SMOKE_WEB'));
+// Unset: the program serves the `web` folder beside it, as in a release package.
+const webDir = process.env.OCHRE_SMOKE_WEB ? ['--web-dir', resolve(process.env.OCHRE_SMOKE_WEB)] : [];
 const out = resolve(env('OCHRE_SMOKE_OUT', join(run, 'out')));
 const profile = resolve(env('OCHRE_SMOKE_PROFILE', join(run, 'profile')));
 const chromium_path = need('CHROMIUM_PATH');
@@ -103,7 +104,7 @@ let port = 0;
 async function startOwner(at = home) {
     currentHome = at;
     rmSync(endpointFile(), { force: true });
-    owner = spawn(exe, ['serve', '--port', String(port), '--web-dir', webDir], { env: { ...ownerEnv, OCHRE_HOME: at }, cwd: run, stdio: 'ignore' });
+    owner = spawn(exe, ['serve', '--port', String(port), ...webDir], { env: { ...ownerEnv, OCHRE_HOME: at }, cwd: run, stdio: 'ignore' });
     await until('the owner to publish its endpoint', () => existsSync(endpointFile()));
     port = endpoint().port;
     await sleep(500);
