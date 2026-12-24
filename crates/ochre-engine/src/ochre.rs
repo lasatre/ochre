@@ -6416,7 +6416,7 @@ impl Ochre {
     }
 
     /// Whether a newer Claude Code is out (T3's provider update checks). `Ok(None)` when the check
-    /// is off, Claude Code is not installed, or it is current. An error is a lookup that failed
+    /// or the provider is off, Claude Code is not installed, or it is current. An error is a lookup that failed
     /// just now (a recent failure is kept a minute and answers `Ok(None)`); `force` looks again.
     pub async fn provider_update(
         &self,
@@ -6424,6 +6424,10 @@ impl Ochre {
         force: bool,
     ) -> Result<Option<crate::provider_updates::Update>, String> {
         use crate::provider_updates as updates;
+        // A check can ask the vendor or run its CLI, which one that is turned off must not do.
+        if !self.settings().provider(kind).enabled {
+            return Ok(None);
+        }
         if kind == ProviderKind::Muse {
             return self.muse_update(force).await;
         }
