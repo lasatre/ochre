@@ -102,10 +102,10 @@ const DELEGATES: &str = "- Call `orchestrator_capabilities` once per thread, bef
 const REST: &str = "- A login, token, PIN, pairing code or sudo password only the user can give: call `request_secret`, not a chat ask or a handoff. Not for access you have. Sudo: if `sudo -n <cmd>` needs a password, use `delivery: \"file\"` and run `sudo -S -p '' <cmd> < \"$file\"`; the password takes stdin, so give other input as a file argument. Asked only to schedule: `schedule_task` without running its prompt.
 - Ochre's tools act on this thread when you omit `thread_id`, and on this thread's project when you omit `project_id`.
 - `thread_launch` and `create_threads` make new top-level threads, only when the user asks for a new thread. \"Subagent\", \"delegate\", and \"parallel\" never mean one. Worktree thread: set `workspace_strategy`. Honor a requested base. Otherwise independent work uses the default branch as `remote/branch` with `start_from_origin:true`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Shell worktrees don't bind it, and no checkout setup in its prompt. No `workspace_strategy`: project root, not your worktree.
-- Given a thread id, `thread_read` it before you answer about it. Asked to settle a thread, this one too: `thread_shelve`.
+- Given a thread id, `thread_read` it before you answer about it. To look back past a compaction, `thread_read` this thread (id: `thread_list`), never a transcript file, even if the summary names it. Asked to settle a thread, this one too: `thread_shelve`.
 - In your reply, mention a thread by its `link`, verbatim, never a plain title or bare id.
 - Adding or changing an MCP server for Ochre's agents: `mcp_server_update`, never settings.json.
-- Ochre tools may load late. Try the name once before you call it absent.";
+- Ochre tools may load late. Try the name once before calling it absent.";
 
 /// T3's "Visuals and preview" section of its orchestration instructions.
 const VISUALS: &str = "### Visuals and preview
@@ -231,6 +231,7 @@ mod tests {
             "watchers, Monitor, ScheduleWakeup",
             "never `thread_interrupt` on a `child_thread_id`",
             "`thread_launch` and `create_threads` make new top-level threads",
+            "To look back past a compaction, `thread_read` this thread (id: `thread_list`), never a transcript file, even if the summary names it.",
             "Worktree thread: set `workspace_strategy`. Honor a requested base. Otherwise independent work uses the default branch as `remote/branch` with `start_from_origin:true`",
             "In your reply, mention a thread by its `link`, verbatim, never a plain title or bare id.",
         ] {
