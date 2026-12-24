@@ -661,7 +661,7 @@ Set up once: on the PC build the page (`dev/web-build.sh`), run `ochre serve --w
 - **Swipes:** scroll the list fast up and down with a slightly slanted finger: nothing settles. Swipe a row left a little (buttons), tap it (closes), swipe it all the way (settles), Undo within 5 seconds. A long press opens the row's menu (also Android with a long touch-and-hold setting).
 - **One thumb:** approve, deny, answer, send and stop, held in one hand.
 - **Terminal:** a line with Enter, an empty Enter, arrows in the history, Ctrl then c, ^C on a running command, tab, paste; a finger scrolls the output; a long press copies.
-- **Install:** "Add to Home Screen" (iOS) and "Install app" (Android): the crab icon, no browser bars, the start screen, Back inside the app; then with the PC asleep the app still opens on the kept lists.
+- **Install:** "Add to Home Screen" (iOS) and "Install app" (Android): the Ochre icon, no browser bars, the start screen, Back inside the app; then with the PC asleep the app still opens on the kept lists.
 - **A new build:** leave the page open, install a new build on the PC, open Settings: the page reloads once and works.
 - **A touch laptop** with a window under 720 points: the compact layout with small targets while a mouse is in use and big ones after a touch. Drag the window across 720 points with a thread, a panel and Settings open: nothing is lost.
 
@@ -854,3 +854,8 @@ Also worth a look: change to Plan and back while a background command runs (`run
 - **Auto-settle**: merge a thread's pull request while a real agent's background command runs: the thread stays, and settles within five minutes of the command's report, or half an hour after the last activity.
 - **Provider updates**: turn automatic updates on with an old Claude Code, close Ochre each evening: it is updated on the second day. With Codex turned off, Settings > Providers offers no update for it.
 - Machine load in the thread details during a build: it follows Task Manager's average, without dropping to near zero between compiler starts.
+
+## The new icon and logos
+- **On Windows**: install or unzip a new build and look at the taskbar, Alt+Tab, Explorer, the Start menu, Installed apps and a notification's header: the O on an ochre tile everywhere, readable at the smallest size on a light and a dark taskbar. Explorer can keep showing a cached old icon until it rebuilds its cache.
+- **An installed phone page** may keep its old home-screen icon: remove it and add it again.
+- **On the repository page**: the README header in the light and the dark theme.
