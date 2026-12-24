@@ -569,7 +569,13 @@ pub(crate) fn swipeable(
     if swipe.is_some_and(|s| s.held) {
         slider = slider.offset_motion(rune::Anim::INSTANT);
     }
-    let frame = col().w_full().clip_rounded(kit.radius.md);
+    // Clipped only while it is swiped: rune moves a scrolled list's pixels instead of painting them
+    // again only where the rows' clip stays put, and a clip of their own moves with them.
+    let frame = if swipe.is_some() {
+        col().w_full().clip_rounded(kit.radius.md)
+    } else {
+        col().w_full()
+    };
     if shift <= 0.0 {
         return frame.child(slider.child(surface));
     }
