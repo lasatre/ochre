@@ -915,9 +915,9 @@ mod tests {
                 state.threads[at].thread.title = "Choose a storage format ".repeat(6);
             }
         });
-        let link = ui.presented("side-waiting-open").unwrap().0;
+        let link = ui.presented("side-waiting-open").expect("shown").0;
         for name in ["side-waiting-t2", "side-waiting-t3"] {
-            let [x, _, w, _] = ui.presented(name).unwrap().0;
+            let [x, _, w, _] = ui.presented(name).expect("shown").0;
             assert!(w > 0.0 && x + w <= link[0], "{name}: {x} + {w}, {link:?}");
         }
     }

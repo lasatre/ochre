@@ -23,7 +23,10 @@ pub(crate) fn source(item: &Item) -> Option<&str> {
 
 /// The start of a thought as one line, without markup.
 fn beginning(source: &str) -> String {
-    let end = source.floor_char_boundary(BEGINNING);
+    let mut end = source.len().min(BEGINNING);
+    while !source.is_char_boundary(end) {
+        end -= 1;
+    }
     let plain = crate::timeline_minimap::plain_text(&source[..end]);
     plain.split_whitespace().collect::<Vec<_>>().join(" ")
 }
