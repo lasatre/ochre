@@ -215,3 +215,138 @@ fn a_worktrees_pull_request_targets_the_branch_it_was_cut_from() {
     let commit = head_of(&work, "HEAD");
     assert_eq!(base(&commit, "four"), "trunk", "a commit names no branch");
 }
+
+fn commit_file(work: &Path, name: &str) {
+    fs::write(work.join(name), name).expect("ok");
+    git(work, &["add", "-A"]);
+    git(work, &["commit", "-q", "-m", name]);
+}
+
+/// Adds the bare repository `name` beside the clone as the remote `remote`.
+fn add_remote(work: &Path, name: &str, remote: &str) -> std::path::PathBuf {
+    let bare = work.parent().expect("ok").join(name);
+    fs::create_dir_all(&bare).expect("ok");
+    git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+    git(work, &["remote", "add", remote, bare.to_str().expect("ok")]);
+    bare
+}
+
+/// A branch that is level with its upstream can still be missing on the remote it is pushed to
+/// (T3 #24047).
+#[test]
+fn a_separate_push_remote_gets_what_the_upstream_already_has() {
+    use ochre_git::vcs::{PushOutcome, push};
+    let (_dir, work) = clone_with_remote();
+    push(&work).expect("push main");
+    let fork = add_remote(&work, "fork.git", "fork");
+    git(&work, &["config", "branch.main.pushRemote", "fork"]);
+    assert!(matches!(
+        push(&work).expect("push"),
+        PushOutcome::Pushed { .. }
+    ));
+    assert_eq!(head_of(&fork, "main"), head_of(&work, "HEAD"));
+    assert!(matches!(
+        push(&work).expect("nothing new"),
+        PushOutcome::UpToDate { .. }
+    ));
+}
+
+/// A branch deleted on the remote, as after a merge, is still known here until a prune: Push
+/// publishes it again instead of saying that there is nothing to do (T3 #29619).
+#[test]
+fn a_branch_deleted_on_the_remote_is_pushed_again() {
+    use ochre_git::vcs::{PushOutcome, push};
+    let (dir, work) = clone_with_remote();
+    push(&work).expect("push main");
+    git(&work, &["checkout", "-q", "-b", "feature"]);
+    commit_file(&work, "b.txt");
+    push(&work).expect("push feature");
+    let remote = dir.path().join("remote.git");
+    git(&remote, &["update-ref", "-d", "refs/heads/feature"]);
+    assert!(matches!(
+        push(&work).expect("push again"),
+        PushOutcome::Pushed { .. }
+    ));
+    assert_eq!(head_of(&remote, "feature"), head_of(&work, "HEAD"));
+}
+
+/// A base that was merged and deleted is no branch to open a pull request into, and a recorded
+/// name can be a remote's branch (T3's `resolvePrBase`).
+#[test]
+fn a_pull_request_base_is_a_branch_that_exists() {
+    use ochre_git::vcs::{pr_base, push};
+    let (_dir, work) = clone_with_remote();
+    push(&work).expect("push main");
+    git(&work, &["branch", "parent"]);
+    git(&work, &["push", "-q", "origin", "parent"]);
+    let base = |key: &str, value: &str| {
+        git(&work, &["branch", "-f", "child", "main"]);
+        git(&work, &["config", &format!("branch.child.{key}"), value]);
+        let base = pr_base(&work, "child", Some("trunk")).expect("base");
+        git(&work, &["branch", "-q", "-D", "child"]);
+        base
+    };
+    assert_eq!(base("t3-merge-base", "parent"), "parent");
+    assert_eq!(base("gh-merge-base", "origin/parent"), "parent");
+    git(&work, &["branch", "-q", "-D", "parent"]);
+    assert_eq!(base("t3-merge-base", "parent"), "parent", "on the remote");
+    git(&work, &["update-ref", "-d", "refs/remotes/origin/parent"]);
+    assert_eq!(base("t3-merge-base", "parent"), "trunk");
+    assert_eq!(
+        base("t3-merge-base-ref", "refs/remotes/origin/parent"),
+        "trunk"
+    );
+
+    add_remote(&work, "team.git", "team/fork");
+    git(&work, &["push", "-q", "team/fork", "main:base"]);
+    assert_eq!(
+        base("t3-merge-base-ref", "refs/remotes/team/fork/base"),
+        "base"
+    );
+}
+
+/// `origin/HEAD` outlives the branch it names when the remote renames its default branch.
+#[test]
+fn a_default_branch_the_remote_deleted_is_not_the_default() {
+    use ochre_git::vcs::{default_branch, push};
+    let (_dir, work) = clone_with_remote();
+    push(&work).expect("push main");
+    git(
+        &work,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/old",
+        ],
+    );
+    assert_eq!(default_branch(&work).expect("ok").as_deref(), Some("main"));
+}
+
+/// The remote copy of the upstream can be missing here while the remote still has the branch,
+/// also before the first commit (T3 #49250).
+#[test]
+fn a_pull_fetches_an_upstream_that_is_not_here_yet() {
+    use ochre_git::vcs::{pull, push};
+    let (dir, work) = clone_with_remote();
+    push(&work).expect("push main");
+    let (first, _) = (head_of(&work, "HEAD"), commit_file(&work, "b.txt"));
+    push(&work).expect("push more");
+    let newest = head_of(&work, "HEAD");
+    git(&work, &["reset", "-q", "--hard", &first]);
+    git(&work, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    assert!(pull(&work).expect("pull").pulled);
+    assert_eq!(head_of(&work, "HEAD"), newest);
+
+    let empty = dir.path().join("empty");
+    fs::create_dir_all(&empty).expect("ok");
+    git(&empty, &["init", "-q", "-b", "main"]);
+    let url = dir.path().join("remote.git");
+    git(
+        &empty,
+        &["remote", "add", "origin", url.to_str().expect("ok")],
+    );
+    git(&empty, &["config", "branch.main.remote", "origin"]);
+    git(&empty, &["config", "branch.main.merge", "refs/heads/main"]);
+    assert!(pull(&empty).expect("first pull").pulled);
+    assert_eq!(head_of(&empty, "HEAD"), newest);
+}

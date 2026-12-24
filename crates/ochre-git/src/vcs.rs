@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 pub use crate::commit::{commit, commit_context, message_body};
 pub use ochre_wire::git::{ChangedFile, LocalStatus, PullOutcome};
 
-use crate::process::{STRIPPED_ENV, git, os_args};
+use crate::process::{STRIPPED_ENV, git, git_config_write, os_args};
 use crate::worktrees::sanitize_branch_fragment;
 
 /// A source control failure, worded for the user as T3 words it.
@@ -65,12 +65,17 @@ pub fn primary_remote(cwd: &Path) -> Result<Option<String>> {
 /// The repository's default branch name: the primary remote's `HEAD`, else a `main` or
 /// `master` that exists.
 pub fn default_branch(cwd: &Path) -> Result<Option<String>> {
+    // What an empty remote will call it, or a branch the remote has since deleted.
+    let mut named = None;
     if let Some(remote) = primary_remote(cwd)? {
         let head = format!("refs/remotes/{remote}/HEAD");
         if let Some(full) = run_ok(cwd, &["symbolic-ref", "--quiet", &head])?
             && let Some(name) = full.strip_prefix(&format!("refs/remotes/{remote}/"))
         {
-            return Ok(Some(name.to_owned()));
+            if ref_exists(cwd, &full)? {
+                return Ok(Some(name.to_owned()));
+            }
+            named = Some(name.to_owned());
         }
         for name in ["main", "master"] {
             if ref_exists(cwd, &format!("refs/remotes/{remote}/{name}"))? {
@@ -83,7 +88,18 @@ pub fn default_branch(cwd: &Path) -> Result<Option<String>> {
             return Ok(Some(name.to_owned()));
         }
     }
-    Ok(None)
+    Ok(named)
+}
+
+/// `team/fork/fix`, a branch below `refs/remotes`, as its remote and its name there. A remote's
+/// name may hold a slash, so the longest that fits is the one.
+pub(crate) fn split_remote_branch(cwd: &Path, name: &str) -> Result<Option<(String, String)>> {
+    let remotes = run(cwd, &["remote"])?;
+    Ok(remotes
+        .lines()
+        .filter_map(|r| Some((r, name.strip_prefix(r)?.strip_prefix('/')?)))
+        .min_by_key(|(_, branch)| branch.len())
+        .map(|(r, branch)| (r.to_owned(), branch.to_owned())))
 }
 
 fn ref_exists(cwd: &Path, full: &str) -> Result<bool> {
@@ -548,6 +564,15 @@ fn config(cwd: &Path, key: &str) -> Result<Option<String>> {
     Ok(run_ok(cwd, &["config", "--get", key])?.filter(|v| !v.is_empty()))
 }
 
+fn set_config(cwd: &Path, key: &str, value: &str) -> Result<()> {
+    let out = git_config_write(cwd, &["config", key, value])?;
+    if out.code == 0 {
+        Ok(())
+    } else {
+        Err(VcsError(out.stderr_text()))
+    }
+}
+
 /// Where a branch pushes.
 struct PushTarget {
     remote: String,
@@ -557,6 +582,8 @@ struct PushTarget {
     publishes: bool,
     /// The remote (`.` for this repository) and branch it follows without being that branch.
     base: Option<(String, String)>,
+    /// The push goes to another remote than the one the branch is pulled from.
+    elsewhere: bool,
 }
 
 /// Where a branch pushes (T3's `resolvePushDestination`): to its upstream only when that is the
@@ -575,6 +602,7 @@ fn push_target(cwd: &Path, branch: &str) -> Result<Option<PushTarget>> {
         && (name == branch || *branch == format!("{remote}/{name}"))
     {
         return Ok(Some(PushTarget {
+            elsewhere: configured.as_ref().is_some_and(|c| c != remote),
             remote: configured.unwrap_or_else(|| remote.clone()),
             branch: name.clone(),
             publishes: false,
@@ -596,8 +624,59 @@ fn push_target(cwd: &Path, branch: &str) -> Result<Option<PushTarget>> {
             remote,
             publishes: true,
             base: upstream,
+            elsewhere: false,
         }
     }))
+}
+
+/// The remote a branch is pushed to and its name there.
+pub fn push_destination(cwd: &Path, branch: &str) -> Result<Option<(String, String)>> {
+    Ok(push_target(cwd, branch)?.map(|t| (t.remote, t.branch)))
+}
+
+/// What the remote itself says a branch is at: `Some(None)` when it has no such branch, `None`
+/// when it did not answer.
+fn on_remote(cwd: &Path, remote: &str, branch: &str) -> Result<Option<Option<String>>> {
+    let full = format!("refs/heads/{branch}");
+    let out = git(
+        cwd,
+        &os_args(&["ls-remote", "--refs", "--", remote, &full]),
+        &[("GIT_TERMINAL_PROMPT", OsString::from("0"))],
+        None,
+        true,
+    )?;
+    if out.code != 0 {
+        return Ok(None);
+    }
+    // Git also lists refs that only end in the same name.
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    Ok(Some(
+        text.lines()
+            .filter_map(|l| l.split_once('\t'))
+            .find(|(_, name)| *name == full)
+            .map(|(sha, _)| sha.to_owned()),
+    ))
+}
+
+/// Whether a branch level with its upstream still has something to push: the remote has deleted
+/// it since (T3 #29619), or it is pushed to a remote that lacks it (T3 #24047).
+fn missing_there(cwd: &Path, local: &str, target: &PushTarget) -> Result<bool> {
+    let (remote, branch) = (target.remote.as_str(), target.branch.as_str());
+    // Asking reads the fetch URL, which says nothing of another push URL.
+    let fetch = run_ok(cwd, &["remote", "get-url", "--", remote])?;
+    let push = ["remote", "get-url", "--push", "--all", "--", remote];
+    if fetch != run_ok(cwd, &push)? {
+        return Ok(true);
+    }
+    Ok(match on_remote(cwd, remote, branch)? {
+        Some(None) => true,
+        Some(Some(sha)) => {
+            let local = format!("refs/heads/{local}");
+            target.elsewhere
+                && run_ok(cwd, &["merge-base", "--is-ancestor", &local, &sha])?.is_none()
+        }
+        None => target.elsewhere,
+    })
 }
 
 /// Keeps what a branch was cut from before its first push replaces that upstream.
@@ -617,7 +696,7 @@ fn record_base(cwd: &Path, branch: &str, base: &(String, String)) -> Result<()> 
         (remote, name) => format!("refs/remotes/{remote}/{name}"),
     };
     let key = format!("branch.{branch}.t3-merge-base-ref");
-    run(cwd, &["config", &key, &base_ref]).map(|_| ())
+    set_config(cwd, &key, &base_ref)
 }
 
 /// Pushes the current branch (T3's `pushCurrentBranch`): to the branch [`push_target`] names,
@@ -637,27 +716,29 @@ pub fn push_branch(cwd: &Path, expected: Option<&str>) -> Result<PushOutcome> {
             cwd.display()
         )));
     }
-    let Some(PushTarget {
-        remote,
-        branch: target,
-        publishes,
-        base,
-    }) = push_target(cwd, &branch)?
-    else {
+    let Some(destination) = push_target(cwd, &branch)? else {
         return Err(VcsError(
             "Cannot push because no git remote is configured for this repository.".into(),
         ));
     };
-    if base.as_ref().is_none_or(|(r, _)| r != ".") {
+    if destination.base.as_ref().is_none_or(|(r, _)| r != ".") {
         let status = local_status(cwd)?;
         if status.ref_name.as_ref() == Some(&branch)
             && status.ahead == 0
             && status.behind == 0
             && status.upstream.is_some()
+            && (destination.publishes || !missing_there(cwd, &branch, &destination)?)
         {
             return Ok(PushOutcome::UpToDate { branch });
         }
     }
+    let PushTarget {
+        remote,
+        branch: target,
+        publishes,
+        base,
+        ..
+    } = destination;
     if let Some(base) = &base {
         record_base(cwd, &branch, base)?;
     }
@@ -678,7 +759,7 @@ pub fn push_branch(cwd: &Path, expected: Option<&str>) -> Result<PushOutcome> {
         return Err(VcsError(format!("Could not push {branch}: {detail}")));
     }
     if publishes {
-        let set = |key: String, value: &str| run(cwd, &["config", &key, value]);
+        let set = |key: String, value: &str| set_config(cwd, &key, value);
         let merge = format!("refs/heads/{target}");
         if set(format!("branch.{branch}.remote"), &remote).is_err()
             || set(format!("branch.{branch}.merge"), &merge).is_err()
@@ -711,33 +792,17 @@ pub fn check_published(cwd: &Path, branch: &str) -> Result<()> {
         branch: target,
         ..
     } = push_target(cwd, branch)?.ok_or_else(not_pushed)?;
-    let target = format!("refs/heads/{target}");
     let local = run(cwd, &["rev-parse", &format!("refs/heads/{branch}")])?;
-    let out = git(
-        cwd,
-        &os_args(&["ls-remote", "--refs", "--", &remote, &target]),
-        &[("GIT_TERMINAL_PROMPT", OsString::from("0"))],
-        None,
-        true,
-    )?;
-    if out.code != 0 {
-        return Err(VcsError(
+    match on_remote(cwd, &remote, &target)? {
+        None => Err(VcsError(
             "Could not verify the remote branch for the pull request.".into(),
-        ));
-    }
-    // Git also lists refs that only end in the same name.
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    match text
-        .lines()
-        .filter_map(|l| l.split_once('\t'))
-        .find(|(_, name)| *name == target)
-    {
-        Some((sha, _)) if sha == local => Ok(()),
-        Some(_) => Err(VcsError(
+        )),
+        Some(Some(sha)) if sha == local => Ok(()),
+        Some(Some(_)) => Err(VcsError(
             "The remote branch points to a different commit. Push before opening the pull request."
                 .into(),
         )),
-        None => Err(not_pushed()),
+        Some(None) => Err(not_pushed()),
     }
 }
 
@@ -777,13 +842,27 @@ fn pull_unlocked(cwd: &Path) -> Result<PullOutcome> {
     let Some(branch) = current_branch(cwd)? else {
         return Err(VcsError("Cannot pull from detached HEAD.".into()));
     };
-    let status = local_status(cwd)?;
-    let Some(upstream) = status.upstream else {
-        return Err(VcsError(
-            "Current branch has no upstream configured. Push with upstream first.".into(),
-        ));
+    // From the config: the remote copy of the upstream can be missing here, and the pull fetches
+    // it (T3 #49250).
+    let remote = config(cwd, &format!("branch.{branch}.remote"))?;
+    let merge = config(cwd, &format!("branch.{branch}.merge"))?;
+    let upstream = match (remote, merge.as_deref()) {
+        (Some(remote), Some(merge)) => {
+            let name = merge.strip_prefix("refs/heads/").unwrap_or(merge);
+            if remote == "." {
+                name.to_owned()
+            } else {
+                format!("{remote}/{name}")
+            }
+        }
+        _ => {
+            return Err(VcsError(
+                "Current branch has no upstream configured. Push with upstream first.".into(),
+            ));
+        }
     };
-    let before = run(cwd, &["rev-parse", "HEAD"])?;
+    let head = || run_ok(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"]);
+    let before = head()?;
     let out = git(
         cwd,
         &os_args(&["pull", "--ff-only"]),
@@ -794,7 +873,7 @@ fn pull_unlocked(cwd: &Path) -> Result<PullOutcome> {
     if out.code != 0 {
         return Err(VcsError(out.stderr_text()));
     }
-    let after = run(cwd, &["rev-parse", "HEAD"])?;
+    let after = head()?;
     Ok(PullOutcome {
         pulled: before != after,
         ref_name: branch,
@@ -1124,35 +1203,65 @@ pub fn pr_remote(cwd: &Path) -> Result<Option<(String, String, String)>> {
     Ok(github_repo(cwd, &remote)?.map(|(host, repo)| (remote, host, repo)))
 }
 
-/// The branch a pull request from `branch` targets (T3's `resolvePrBase`): a recorded merge
-/// base, the stored worktree base, the upstream when it is another branch, the provider's
-/// default, the remote's `HEAD`, or `main`.
-pub fn pr_base(cwd: &Path, branch: &str, provider_default: Option<&str>) -> Result<String> {
-    let strip = |r: &str| {
-        r.strip_prefix("refs/heads/")
-            .or_else(|| {
-                r.strip_prefix("refs/remotes/")
-                    .and_then(|r| r.split_once('/').map(|(_, b)| b))
-            })
-            .map(str::to_owned)
-    };
-    if let Some(r) = config(cwd, &format!("branch.{branch}.t3-merge-base-ref"))?
-        && (r.starts_with("refs/heads/") || r.starts_with("refs/remotes/"))
-        && let Some(b) = strip(&r)
-    {
-        return Ok(b);
-    }
-    for key in ["t3-merge-base", "gh-merge-base", "t3-base", "ochre-base"] {
-        if let Some(b) = config(cwd, &format!("branch.{branch}.{key}"))? {
-            let b = b.trim_start_matches("refs/heads/").to_owned();
-            if b != branch {
-                return Ok(b);
-            }
+/// The name on its host of the branch a recorded base stands for, `None` when that is gone: a
+/// full ref, a local branch, a remote's branch (`origin/main`) or one of the primary remote's.
+fn base_branch(cwd: &Path, recorded: &str) -> Result<Option<String>> {
+    let mut candidates = vec![recorded.to_owned()];
+    if !recorded.starts_with("refs/") {
+        candidates = vec![
+            format!("refs/heads/{recorded}"),
+            format!("refs/remotes/{recorded}"),
+        ];
+        if let Some(remote) = primary_remote(cwd)? {
+            candidates.push(format!("refs/remotes/{remote}/{recorded}"));
         }
     }
-    if let Some(m) = config(cwd, &format!("branch.{branch}.merge"))?
+    for full in candidates {
+        if !ref_exists(cwd, &full)? {
+            continue;
+        }
+        if let Some(name) = full.strip_prefix("refs/heads/") {
+            return Ok(Some(name.to_owned()));
+        }
+        if let Some(rest) = full.strip_prefix("refs/remotes/")
+            && let Some((_, name)) = split_remote_branch(cwd, rest)?
+        {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+/// The branch a pull request from `branch` targets (T3's `resolvePrBase`): a recorded merge
+/// base, the stored worktree base, the upstream when it is another branch of this repository, the
+/// provider's default, the remote's `HEAD`, or `main`. A branch that is gone is no base.
+pub fn pr_base(cwd: &Path, branch: &str, provider_default: Option<&str>) -> Result<String> {
+    for key in [
+        "t3-merge-base-ref",
+        "t3-merge-base",
+        "gh-merge-base",
+        "t3-base",
+        "ochre-base",
+    ] {
+        if let Some(recorded) = config(cwd, &format!("branch.{branch}.{key}"))?
+            && let Some(b) = base_branch(cwd, &recorded)?
+            && b != branch
+        {
+            return Ok(b);
+        }
+    }
+    if let Some(remote) = config(cwd, &format!("branch.{branch}.remote"))?
+        && let Some(m) = config(cwd, &format!("branch.{branch}.merge"))?
         && let Some(b) = m.strip_prefix("refs/heads/")
         && b != branch
+        && ref_exists(
+            cwd,
+            &match remote.as_str() {
+                "." => m.clone(),
+                _ => format!("refs/remotes/{remote}/{b}"),
+            },
+        )?
+        && (remote == "." || !is_another_repository(cwd, &remote)?)
     {
         return Ok(b.to_owned());
     }
@@ -1160,6 +1269,19 @@ pub fn pr_base(cwd: &Path, branch: &str, provider_default: Option<&str>) -> Resu
         return Ok(d.to_owned());
     }
     Ok(default_branch(cwd)?.unwrap_or_else(|| "main".into()))
+}
+
+/// Whether a remote is a fork, or anything else than the primary remote's repository.
+fn is_another_repository(cwd: &Path, remote: &str) -> Result<bool> {
+    let Some(primary) = primary_remote(cwd)? else {
+        return Ok(false);
+    };
+    Ok(
+        match (github_repo(cwd, remote)?, github_repo(cwd, &primary)?) {
+            (Some((_, a)), Some((_, b))) => !a.eq_ignore_ascii_case(&b),
+            _ => false,
+        },
+    )
 }
 
 /// The commits, diff stat and patch a pull request from HEAD into `base` carries, against the

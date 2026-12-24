@@ -10,7 +10,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::error::CheckpointError;
 
@@ -139,6 +139,26 @@ pub fn git(
         stderr: output.stderr,
         code,
     })
+}
+
+/// How long a write of the shared config waits for another Git command to let go of it.
+const CONFIG_LOCK_WAIT: Duration = Duration::from_secs(3);
+
+/// Runs a command that writes the repository's config and is safe to repeat. Git never waits for
+/// `config.lock`, which another worktree being made or an agent's own Git holds for a moment
+/// (T3 #25700).
+pub(crate) fn git_config_write(cwd: &Path, args: &[&str]) -> Result<GitOutput, CheckpointError> {
+    let started = Instant::now();
+    loop {
+        // Told apart by Git's words.
+        let env = [("LC_ALL", OsString::from("C"))];
+        let out = git(cwd, &os_args(args), &env, None, true)?;
+        let locked = out.code != 0 && out.stderr_text().contains("could not lock config file");
+        if !locked || started.elapsed() > CONFIG_LOCK_WAIT {
+            return Ok(out);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// The repository facts every checkpoint operation needs, read once from the workspace.
