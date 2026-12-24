@@ -4246,7 +4246,8 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 ),
         );
     }
-    let (edit_pane, change_pane, paste_pane, press_pane, key_pane) = (
+    let (edit_pane, change_pane, paste_pane, press_pane, key_pane, focus_pane) = (
+        pane.clone(),
         pane.clone(),
         pane.clone(),
         pane.clone(),
@@ -4305,6 +4306,11 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         })
         .on_input_paste(move |state: &mut AppState, content, tx: &mut Tx| {
             state.as_pane(&paste_pane, |state| {
+        .on_focus_change(move |state: &mut AppState, focused, _| {
+            if focused && focus_pane.is_none() {
+                state.note_focus(crate::thread_focus::Owner::Composer);
+            }
+        })
                 state.paste_keys(content, false, tx) || state.composer_paste(content)
             })
         })

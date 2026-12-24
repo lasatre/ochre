@@ -2121,6 +2121,7 @@ impl AppState {
                             self.selected = Some(thread_id);
                             self.draft_project = None;
                             self.move_file_drafts(&files_root);
+                            self.focus_draft();
                             self.error = None;
                             refresh = true;
                         }
@@ -2879,6 +2880,7 @@ impl AppState {
             Some(key) => tx.scroll_key_to(key, crate::view::OPENING_ANCHOR_OFFSET),
             None => tx.scroll_to_bottom_instant("timeline"),
         }
+        self.focus_thread(tx);
     }
 
     /// T3's "Open threads at your last message": the row of the open thread's last message from
@@ -3018,6 +3020,7 @@ impl AppState {
                 .options
                 .insert("effort".to_owned(), effort);
         }
+        self.focus_draft();
     }
 
     /// Where a new thread goes when nothing is drafted: the current thread's project, else the
@@ -5476,6 +5479,7 @@ impl AppState {
     }
 
     pub(crate) fn commit_rename(&mut self) {
+        self.main_composer.edit.focused = false;
         let Some(thread_id) = self.rename.take() else {
             return;
         };
@@ -5627,12 +5631,8 @@ impl AppState {
             return;
         }
         self.palette_open = false;
-        // On a touch screen that would bring the keyboard up.
-        if !self.touch()
-            && !self.settings_open
-            && (self.selected.is_some() || self.draft_project.is_some())
-        {
-            tx.focus("composer", false);
+        if self.page_shown().is_none() {
+            self.focus_thread(tx);
         }
     }
 
@@ -5975,11 +5975,10 @@ impl AppState {
         {
             return true;
         }
-        self.diff_panel.is_some()
-            && self
-                .diff_panel
-                .as_mut()
-                .is_some_and(|panel| panel.view.key(event, tx))
+        self.diff_panel
+            .as_mut()
+            .is_some_and(|panel| panel.view.key(event, tx))
+            || self.type_to_focus(event, tx)
     }
 
     /// Runs a job off the UI thread.

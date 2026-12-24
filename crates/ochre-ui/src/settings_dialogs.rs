@@ -82,6 +82,11 @@ pub(crate) struct Extra {
     pub(crate) archive_search: rune::TextEdit,
     pub(crate) groups: crate::groups_ui::GroupsUi,
     pub(crate) stop_watch: Option<crate::now_rows::StopWatch>,
+    /// The next paste joins the tiles only (Ctrl+Shift+V).
+    pub(crate) paste_plain: bool,
+    pub(crate) removal: Option<crate::inline_attachments::Removal>,
+    /// Where the keyboard was in each thread seen.
+    pub(crate) focus_owners: crate::thread_focus::Owners,
 }
 
 pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
