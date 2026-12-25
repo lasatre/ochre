@@ -4,10 +4,17 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "H.264 MP4 encoding for Ochre's browser recordings, through Windows Media Foundation"
+description = "H.264 MP4 encoding for Ochre's browser recordings, through Windows Media Foundation or what a Linux machine has"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Foundation"] }
+
+# `openh264` without its default features builds no codec: it loads Cisco's prebuilt library.
+[target.'cfg(target_os = "linux")'.dependencies]
+openh264 = { version = "0.9", default-features = false, features = ["libloading"] }
+bzip2-rs = "0.1"
+sha2 = "0.10"
+ureq = "3"
 
 [dev-dependencies]
 tempfile.workspace = true

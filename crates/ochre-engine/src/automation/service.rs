@@ -2320,6 +2320,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_agent_records_a_tab_and_gets_the_file_among_its_attachments() {
+        if ochre_video::encoder_name().is_none() {
+            eprintln!("skipped: this machine has no H.264 encoder");
+            return;
+        }
         let rig = recording_rig();
         let dir = tempfile::tempdir().expect("dir");
         let tab = rig.open().await;
@@ -2363,6 +2367,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_person_records_and_screenshots_into_the_artifacts_folder() {
+        if ochre_video::encoder_name().is_none() {
+            eprintln!("skipped: this machine has no H.264 encoder");
+            return;
+        }
         let rig = recording_rig();
         let dir = tempfile::tempdir().expect("dir");
         let env = env(dir.path(), None);

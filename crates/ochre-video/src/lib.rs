@@ -1,11 +1,14 @@
 //! H.264 video in an MP4 file, encoded by Windows Media Foundation (the OS's own encoder, so
-//! Ochre ships no codec and pays no licence for one).
+//! Ochre ships no codec and pays no licence for one), and on Linux by what the machine has (see
+//! `linux`).
 //!
 //! The browser recorder hands this crate finished BGRA frames at a constant rate; it converts
 //! them to the encoder's NV12 and writes them through a Media Foundation sink writer.
 //! Everything that needs `unsafe` is in `windows_mf` and offers a safe API.
 
 mod convert;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 mod windows_mf;
 
@@ -24,10 +27,43 @@ pub fn even(size: u32) -> u32 {
     (size & !1).max(2)
 }
 
+/// Makes sure that this machine can record, or says what it lacks. On Linux this looks for an
+/// encoder and may download one, so it blocks; [`Mp4Encoder::create`] does the same when it was
+/// not called.
+pub fn prepare() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::prepare()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(())
+    }
+}
+
+/// The encoder that recordings use, when there is one without downloading it. Tests that need a
+/// video skip, and say so, where this is `None`.
+pub fn encoder_name() -> Option<String> {
+    #[cfg(windows)]
+    {
+        Some("Media Foundation".to_owned())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::encoder_name()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
 /// One MP4 file being written.
 pub struct Mp4Encoder {
     #[cfg(windows)]
     inner: windows_mf::Writer,
+    #[cfg(target_os = "linux")]
+    inner: linux::Writer,
     width: u32,
     height: u32,
     nv12: Vec<u8>,
@@ -51,20 +87,24 @@ impl Mp4Encoder {
         {
             return Err(format!("{width}x{height} at {fps} fps is not a video size"));
         }
+        #[cfg(target_os = "linux")]
+        use linux::Writer;
         #[cfg(windows)]
+        use windows_mf::Writer;
+        #[cfg(any(windows, target_os = "linux"))]
         {
             Ok(Self {
-                inner: windows_mf::Writer::create(path, width, height, fps, bitrate)?,
+                inner: Writer::create(path, width, height, fps, bitrate)?,
                 width,
                 height,
                 nv12: vec![0; nv12_len(width, height)],
                 frames: 0,
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = (path, bitrate);
-            Err("MP4 recording needs Windows".to_owned())
+            Err("MP4 recording needs Windows or Linux".to_owned())
         }
     }
 
@@ -96,7 +136,7 @@ impl Mp4Encoder {
     }
 
     fn submit(&mut self) -> Result<(), String> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.inner.write(&self.nv12)?;
         }
@@ -106,11 +146,11 @@ impl Mp4Encoder {
 
     /// Ends the file: the index is written and the file is complete and playable.
     pub fn finish(self) -> Result<(), String> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.inner.finalize()
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             Ok(())
         }
@@ -133,9 +173,12 @@ mod tests {
         assert_eq!((even(1281), even(801), even(1), even(0)), (1280, 800, 2, 2));
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_short_video_is_a_complete_mp4() {
+        if encoder_name().is_none() {
+            eprintln!("skipped: this machine has no H.264 encoder");
+            return;
+        }
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("a.mp4");
         let (w, h) = (320u32, 240u32);
