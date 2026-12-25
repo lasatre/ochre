@@ -15,18 +15,26 @@ use crate::file_manager::Handlers;
 pub fn list(installed: &[&'static str], open_in: &OpenIn, handlers: &Handlers) -> Vec<EditorInfo> {
     let mut out: Vec<EditorInfo> = installed
         .iter()
-        .filter_map(|id| find(id))
-        .map(|editor| {
-            if editor.id != FILE_MANAGER {
-                return EditorInfo::new(editor.id, editor.label);
+        .filter_map(|id| {
+            #[cfg(target_os = "linux")]
+            if *id == crate::editors::TERMINAL {
+                let program = terminal()?;
+                return Some(EditorInfo {
+                    icon: Some(stamp(&program)),
+                    ..EditorInfo::new(id, &name_of(&program))
+                });
             }
-            match handlers.folder.program().filter(|p| p.is_file()) {
+            let editor = find(id)?;
+            if editor.id != FILE_MANAGER {
+                return Some(EditorInfo::new(editor.id, editor.label));
+            }
+            Some(match handlers.folder.program().filter(|p| p.is_file()) {
                 Some(program) => EditorInfo {
                     icon: Some(stamp(program)),
                     ..EditorInfo::new(FILE_MANAGER, &name_of(program))
                 },
                 None => EditorInfo::new(FILE_MANAGER, file_manager_name()),
-            }
+            })
         })
         .collect();
     out.extend(open_in.programs.iter().map(|program| {
@@ -61,12 +69,84 @@ pub fn launch(program: &Program, request: &OpenRequest) -> Result<Launch, Editor
         });
     }
     let position = request.position.unwrap_or_default();
+    let args = arguments(&program.args, &request.target, position);
+    #[cfg(target_os = "linux")]
+    let (path, args) = started(path, args, &program.args, &request.target);
     Ok(Launch {
         program: path,
-        args: arguments(&program.args, &request.target, position),
+        args,
         raw_arg: None,
         console: true,
+        #[cfg(target_os = "linux")]
+        cwd: Some(folder_of(&request.target)),
+        #[cfg(not(target_os = "linux"))]
+        cwd: None,
     })
+}
+
+/// The user's terminal program.
+#[cfg(target_os = "linux")]
+pub(crate) fn terminal() -> Option<PathBuf> {
+    let dirs = crate::linux::entries::Dirs::from_process();
+    crate::linux::terminal::find(&dirs).map(|t| t.program)
+}
+
+/// The folder a terminal opens for `target`: a file's own.
+#[cfg(target_os = "linux")]
+fn folder_of(target: &str) -> PathBuf {
+    let path = Path::new(target);
+    match path.parent() {
+        Some(parent) if !path.is_dir() => parent.to_path_buf(),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// The user's terminal in the folder of `target`.
+#[cfg(target_os = "linux")]
+pub(crate) fn in_terminal(target: &str) -> Option<Launch> {
+    let dirs = crate::linux::entries::Dirs::from_process();
+    let terminal = crate::linux::terminal::find(&dirs)?;
+    let folder = folder_of(target);
+    Some(Launch {
+        args: terminal.in_folder(&folder.to_string_lossy()),
+        program: terminal.program,
+        raw_arg: None,
+        console: true,
+        cwd: Some(folder),
+    })
+}
+
+/// What an added program needs beyond its arguments: a desktop entry is no program itself, a
+/// terminal takes a folder only its own way, and a text program needs a terminal around it.
+#[cfg(target_os = "linux")]
+fn started(
+    path: PathBuf,
+    args: Vec<String>,
+    written: &str,
+    target: &str,
+) -> (PathBuf, Vec<String>) {
+    use crate::linux::{entries, spawn, terminal};
+    let dirs = entries::Dirs::from_process();
+    if path.extension().is_some_and(|e| e == "desktop") {
+        let command = entries::Entry::read(&path).map(|e| e.command(target));
+        return command
+            .and_then(|command| spawn::split(command, &dirs))
+            .unwrap_or((path, args));
+    }
+    let folder = folder_of(target);
+    let folder = folder.to_string_lossy();
+    if written.trim().is_empty()
+        && let Some(own) = terminal::Terminal::of(&path)
+    {
+        return (path, own.in_folder(&folder));
+    }
+    if terminal::needed_by(&path, &dirs)
+        && let Some(around) = terminal::find(&dirs)
+    {
+        let args = around.running(&folder, &path, &args);
+        return (around.program, args);
+    }
+    (path, args)
 }
 
 /// The arguments written in Settings with the path and the line put in. Each stays one argument
@@ -126,6 +206,10 @@ fn program_path(id: &str, open_in: &OpenIn, handlers: &Handlers) -> Option<PathB
     if id == FILE_MANAGER {
         return handlers.folder.program().map(Path::to_path_buf);
     }
+    #[cfg(target_os = "linux")]
+    if id == crate::editors::TERMINAL {
+        return terminal();
+    }
     let program = open_in.programs.iter().find(|p| p.id == id)?;
     Some(PathBuf::from(&program.path))
 }
@@ -146,14 +230,19 @@ fn stamp(path: &Path) -> String {
 fn name_of(program: &Path) -> String {
     #[cfg(windows)]
     let own = crate::win::shell::app_name(&program.to_string_lossy());
-    #[cfg(not(windows))]
-    let own: Option<String> = None;
-    own.unwrap_or_else(|| {
+    #[cfg(target_os = "linux")]
+    let own = {
+        let dirs = crate::linux::entries::Dirs::from_process();
+        crate::linux::icons::entry_of(program, &dirs).map(|entry| entry.name)
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let own = None::<String>;
+    let file = || {
         program
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    })
+    };
+    own.or_else(file).unwrap_or_default()
 }
 
 type Icons = Vec<(String, Vec<u8>)>;
@@ -189,6 +278,7 @@ fn png(icon: &crate::Image) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use crate::file_manager::Handler;
 
     fn at(line: Option<u32>) -> Position {

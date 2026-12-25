@@ -1006,3 +1006,12 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - Ochre in a container or a systemd service with `MemoryMax=` and `CPUQuota=`: the machine card shows the limits, not the whole machine.
 - Servers list: `npm run dev &` started by an agent shows under its thread after the agent's shell has gone, and Stop ends it.
 - A real cloudflared tunnel stops with Ochre, also after `kill -9`.
+
+### Sound, SnapShots and recordings
+- Sound: a real microphone and speakers (USB, Bluetooth, built in) on a PipeWire and a PulseAudio desktop. The microphone list has one readable name per device, no "Monitor of" entries; pulling the microphone out during dictation either moves to the next one or ends with an error; a notification sound still plays after the speakers changed. Only tested with virtual devices.
+- Sound without a sound server: a machine with only ALSA and a real card. Never tested.
+- Dictation with "Hold" on X11: hold the shortcut, speak, let go. On Wayland only the toggle is offered.
+- SnapShots on X11 with a compositor (KDE or Xfce): both Shift keys, right window, flash outline, the app's text for a GTK, a Qt and an Electron app.
+- SnapShots on Wayland (GNOME 48 or later, KDE Plasma 6): Settings asks the desktop for its shortcut, shows the keys the desktop chose, and a press takes a picture. Only tested against a stand-in for the portal. On a desktop without both portals the page says that it does not let apps capture windows.
+- Read aloud: voices are listed when espeak-ng is installed, and stop works; without it Settings names the package.
+- Recording a browser tab on a machine without ffmpeg and GStreamer: the first recording downloads Cisco's OpenH264 and works; without a network it says why it cannot record.

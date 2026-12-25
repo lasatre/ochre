@@ -73,6 +73,7 @@ pub(crate) fn info(window: HWND) -> Option<WindowInfo> {
         } else {
             exe_of(process_id)
         },
+        name: String::new(),
         bounds,
     })
 }

@@ -1257,7 +1257,12 @@ fn playback(test: &MicTest, kit: &Kit) -> El {
 }
 
 fn shortcut_row(state: &AppState, kit: &Kit) -> El {
-    let mode = state.settings.voice.shortcut_mode;
+    let sees_release = state.platform.capabilities().modifier_hold;
+    let mode = if sees_release {
+        state.settings.voice.shortcut_mode
+    } else {
+        Mode::Toggle
+    };
     settings_row(
         kit,
         &t!("Dictation shortcut"),
@@ -1268,6 +1273,7 @@ fn shortcut_row(state: &AppState, kit: &Kit) -> El {
             &t!("Dictation shortcut mode"),
             Mode::ALL
                 .into_iter()
+                .filter(|m| sees_release || *m == Mode::Toggle)
                 .map(|m| {
                     (
                         m.id().to_owned(),

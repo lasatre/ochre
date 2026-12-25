@@ -208,6 +208,26 @@ pub enum Skipped {
     Failed(String),
 }
 
+/// How Snap Shots work on a machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    /// Ochre watches for a pair of keys and captures the window in use itself.
+    Keys,
+    /// The desktop holds the shortcut and takes the picture (Wayland), so there is no app text
+    /// and no flash.
+    Desktop,
+    /// The desktop offers no way.
+    Missing,
+}
+
+/// What a shortcut held by the desktop tells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesktopShortcut {
+    Pressed,
+    /// The keys the desktop gave it, in the desktop's words; `None` when it has none.
+    Keys(Option<String>),
+}
+
 /// The attachment beside a Snap Shot image that holds its [`Source`].
 pub fn sidecar_name(file: &str) -> String {
     format!("{file}.snapshot.json")

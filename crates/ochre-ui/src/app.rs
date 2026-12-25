@@ -96,6 +96,8 @@ pub(crate) enum Incoming {
     ThemeInstalled(Box<Result<ochre_wire::themes::Installed, String>>),
     /// A system toast was clicked: show its thread.
     OpenThread(ThreadId),
+    /// The same for a window that has already come to the front.
+    OpenRaised(ThreadId),
     ImportFinished(Result<ochre_wire::projects::ImportSummary, String>),
     /// A Welcome project scan finished (`seq` drops an answer to an older one).
     WelcomeScan {
@@ -2332,6 +2334,10 @@ impl AppState {
                 Incoming::OpenThread(id) => {
                     changed = true;
                     self.notify_activated(id, tx);
+                }
+                Incoming::OpenRaised(id) => {
+                    changed = true;
+                    self.select_thread(id, tx);
                 }
                 Incoming::EditorOpened(result) => {
                     changed = true;

@@ -160,7 +160,8 @@ pub async fn connect() -> anyhow::Result<Endpoint> {
         refuse_other_binaries(&e, &Config::from_env())?;
         return Ok(e);
     }
-    let exe = std::env::current_exe()?;
+    // Not the running program: this owner outlives us, and so would have to its mount.
+    let exe = ochre_engine::clean_env::stable_exe()?;
     let log = child_log_path()?;
     // CreateProcess hands every inheritable handle to the child, including the pipe our caller
     // reads our stdout from; a long-lived server holding it would keep `ochre ... | consumer`
@@ -202,7 +203,10 @@ pub async fn connect() -> anyhow::Result<Endpoint> {
             .open(&log)
             .context("opening the owner's log")?;
         let mut cmd = std::process::Command::new(exe);
-        cmd.arg("serve").stdout(out.try_clone()?).stderr(out);
+        cmd.arg("serve")
+            .envs(ochre_engine::clean_env::stable_exe_vars())
+            .stdout(out.try_clone()?)
+            .stderr(out);
         cmd
     };
     cmd.stdin(std::process::Stdio::null());

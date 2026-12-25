@@ -111,7 +111,11 @@ pub(super) fn open() -> Option<Box<dyn AudioOutput>> {
     if speech_fake() {
         return Some(Box::new(SilentSpeakers));
     }
-    let device = rodio::DeviceSinkBuilder::open_default_sink().ok()?;
+    if !ochre_voice::capture::sound_reachable() {
+        return None;
+    }
+    let mut device = rodio::DeviceSinkBuilder::open_default_sink().ok()?;
+    device.log_on_drop(false);
     Some(Box::new(Speakers(device)))
 }
 

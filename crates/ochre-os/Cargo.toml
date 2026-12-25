@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Ochre's Windows-native pieces for SnapShots: the both-Shift keyboard hook, foreground window lookup, window capture, UI Automation and the capture flash, behind a safe API"
+description = "Ochre's native pieces for SnapShots on Windows and Linux: the both-Shift keyboard hook, foreground window lookup, window capture, the window's text tree and the capture flash, behind a safe API"
 
 [features]
 # A window of its own for tests that capture something (never a user's window).
@@ -18,6 +18,21 @@ serde.workspace = true
 serde_json.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The version Rune uses, so there is one copy; the blocking calls run on threads of our own.
+[target.'cfg(target_os = "linux")'.dependencies]
+# Icons of programs are often SVG; the version `ochre-ui` draws with.
+resvg = { version = "0.45", default-features = false }
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+# eSpeak, where it is installed.
+libloading = "0.8"
+x11rb = { version = "0.13", default-features = false, features = ["composite", "res", "screensaver", "shape", "xinput"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "0.13", default-features = false, features = ["xtest"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"

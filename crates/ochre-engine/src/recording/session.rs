@@ -192,6 +192,10 @@ impl Session {
         options: Options,
         agent_active: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<Self, String> {
+        // Before anything is recorded: a missing encoder shows here, not when the video ends.
+        tokio::task::spawn_blocking(ochre_video::prepare)
+            .await
+            .map_err(|e| e.to_string())??;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
@@ -452,6 +456,10 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_screencast_becomes_an_mp4_of_constant_rate() {
+        if ochre_video::encoder_name().is_none() {
+            eprintln!("skipped: this machine has no H.264 encoder");
+            return;
+        }
         let link = FakeLink::new(|method, _| {
             Ok(match method {
                 "Page.captureScreenshot" => json!({"data": jpeg(40)}),

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ochre_core::marker::{BoxWork, MaybeSend, MaybeSync};
 use ochre_wire::background::Host;
-use ochre_wire::snapshot::{Captured, Skipped, Sound};
+use ochre_wire::snapshot::{Captured, DesktopShortcut, Skipped, Sound, Support};
 
 use crate::notify_ui::{Activation, SystemToast};
 
@@ -87,6 +87,17 @@ impl Capabilities {
     };
 }
 
+/// What reaches a window from outside its own event loop.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowRequest {
+    /// Come to the front: the app was started again. With what allows it to, where the desktop
+    /// asks for that.
+    Raise(Option<String>),
+    /// Close without asking: the session ends, or the process was told to stop.
+    Quit,
+}
+
 /// Hears how [`Platform::reveal_path`] went.
 pub type Revealed = Box<dyn FnOnce(Result<(), String>) + Send>;
 
@@ -160,6 +171,20 @@ pub trait Platform: MaybeSend + MaybeSync {
         pair: (u32, u32),
         on_press: Box<dyn Fn() + Send + Sync>,
     ) -> Result<KeyWatch, String>;
+
+    /// How this machine captures windows. May ask the desktop: call it off the UI thread.
+    fn snap_shot_support(&self) -> Support {
+        Support::Missing
+    }
+
+    /// Asks the desktop for a shortcut of its own ([`Support::Desktop`]); `tell` runs on another
+    /// thread until the watch is dropped.
+    fn watch_desktop_shortcut(
+        &self,
+        _tell: Box<dyn Fn(DesktopShortcut) + Send>,
+    ) -> Result<KeyWatch, String> {
+        Err("this machine has no desktop shortcuts".to_owned())
+    }
 
     /// The folder holding this app's program when it is not on the user's PATH and could be
     /// added (the installer does it for installed copies).
@@ -242,6 +267,16 @@ pub trait Platform: MaybeSend + MaybeSync {
 
     /// Shows a system toast; clicking it fires `activate`.
     fn toast(&self, toast: SystemToast, activate: Activation);
+
+    /// Takes the toast with this tag away, where the system lets one.
+    fn close_toast(&self, _tag: &str) {}
+
+    /// The number of toasts not yet seen, for a dock that a window cannot reach itself.
+    fn badge(&self, _count: usize) {}
+
+    /// Hears what the system wants of the window, from now on. Called once, with the window up.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn watch_requests(&self, _tell: Box<dyn Fn(WindowRequest) + Send + Sync>) {}
 
     /// Captures the window in use, flashing its outline when asked. Slow (accessibility): call it
     /// off the UI thread.

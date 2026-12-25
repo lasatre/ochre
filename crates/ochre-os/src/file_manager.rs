@@ -25,7 +25,7 @@ pub enum Handler {
     Replacement {
         /// The verb it is registered under: `open`, or one of its own that it made the default.
         verb: String,
-        /// Its program; unknown when it is only a COM object.
+        /// Its program; unknown when it is only a COM object. On Linux its desktop entry.
         program: Option<PathBuf>,
     },
 }
@@ -242,10 +242,19 @@ pub fn registered() -> Handlers {
             drive: handler(true, &crate::win::shell::class_value),
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::files::registered()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Handlers::default()
     }
+}
+
+/// Whether `OCHRE_FOLDER_HANDLER` stands in for what is installed.
+pub fn is_pinned() -> bool {
+    std::env::var_os("OCHRE_FOLDER_HANDLER").is_some()
 }
 
 #[cfg(test)]

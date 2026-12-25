@@ -3,8 +3,8 @@
 //! Windows runs one short PowerShell query (`GetSystemPowerStatus`, `GetLastInputInfo`,
 //! `OpenInputDesktop`) instead of native calls, the way the engine's keep-awake does: the workspace
 //! forbids `unsafe` outside `ochre-webview` and `ochre-video`. It runs at most every few seconds
-//! on the profile's host power intervals, so its compile cost is small. Other platforms report
-//! nothing known, which pauses nothing.
+//! on the profile's host power intervals, so its compile cost is small. Linux reads `/sys`
+//! and asks the desktop's services. Other platforms report nothing known, which pauses nothing.
 
 use ochre_wire::background::Host;
 
@@ -92,7 +92,12 @@ fn read_host() -> Host {
         .unwrap_or_default()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn read_host() -> Host {
+    crate::linux::power::read()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn read_host() -> Host {
     Host::default()
 }

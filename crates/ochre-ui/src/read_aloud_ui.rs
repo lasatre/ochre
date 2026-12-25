@@ -469,7 +469,10 @@ impl AppState {
     /// Lists what the provider in use offers: this machine's voices, or a hosted catalog.
     pub(crate) fn read_aloud_load(&mut self) {
         let provider = self.settings.voice.read_aloud.provider;
-        if provider == ReadAloudProvider::System && self.read_aloud.voices.is_none() {
+        // Asked again while there are none: they can be installed.
+        if provider == ReadAloudProvider::System
+            && self.read_aloud.voices.as_ref().is_none_or(Vec::is_empty)
+        {
             let platform = self.platform.clone();
             self.spawn_blocking_then(
                 move || platform.speech_voices(),
@@ -766,6 +769,8 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
     let provider = settings.provider;
     let voices = (provider == ReadAloudProvider::System)
         .then(|| state.read_aloud.voices.clone().unwrap_or_default());
+    let voiceless = provider == ReadAloudProvider::System
+        && state.read_aloud.voices.as_ref().is_some_and(Vec::is_empty);
     let description = t!(
         "Read completed replies with the play button beside Copy. Hosted providers receive the response text through Ochre; system voices run on your computer."
     );
@@ -813,6 +818,19 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
         control,
     )];
     if provider == ReadAloudProvider::Off {
+        return rows;
+    }
+    if voiceless {
+        rows.push(plain_row(
+            kit,
+            &t!("Voice"),
+            Some(&if cfg!(target_os = "linux") {
+                t!("This computer has no system voices. Install espeak-ng to add some.")
+            } else {
+                t!("This computer has no system voices.")
+            }),
+            el(),
+        ));
         return rows;
     }
     let catalog = match state.read_aloud.catalogs.get(&provider) {

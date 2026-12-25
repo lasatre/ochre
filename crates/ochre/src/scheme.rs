@@ -20,7 +20,10 @@ pub fn command_line(exe: &std::path::Path) -> String {
 /// The program that should open links: `ochre-app.exe` (no console window) beside this
 /// executable when there is one.
 pub fn handler_exe() -> anyhow::Result<std::path::PathBuf> {
-    let me = std::env::current_exe()?;
+    let me = ochre_engine::clean_env::stable_exe()?;
+    if ochre_engine::clean_env::is_image() {
+        return Ok(me);
+    }
     let app = me.with_file_name(if cfg!(windows) {
         "ochre-app.exe"
     } else {

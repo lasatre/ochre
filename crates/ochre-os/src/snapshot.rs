@@ -8,7 +8,7 @@ use crate::TreeLimits;
 use ochre_wire::snapshot::Rect;
 pub use ochre_wire::snapshot::{
     Accessibility, AccessibilityNode, Captured, ImageSize, Modifier, Skipped, SnapShotSettings,
-    Sound, Source,
+    Sound, Source, Support,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,12 @@ pub const ACCESSIBILITY_MAX_NODES: usize = 10_000;
 pub const ACCESSIBILITY_MAX_SERIALIZED_CHARS: usize = 32_000;
 /// How long a capture waits on an app's accessibility answers before it goes without them.
 const ACCESSIBILITY_BUDGET: std::time::Duration = std::time::Duration::from_millis(2_500);
+
+const NO_PICTURE: &str = if cfg!(windows) {
+    "Windows would not draw that window."
+} else {
+    "That window could not be drawn."
+};
 
 /// The icon size T3 stores.
 const ICON_EDGE: u32 = 64;
@@ -281,6 +287,59 @@ pub fn prompt_context(source: &Source) -> String {
 
 // ---- capturing ----
 
+/// How SnapShots work on this machine. May ask the desktop, so it is not for the UI thread.
+pub fn support() -> Support {
+    #[cfg(windows)]
+    {
+        Support::Keys
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if !crate::linux::wayland() {
+            Support::Keys
+        } else if crate::linux::portal::offered() {
+            Support::Desktop
+        } else {
+            Support::Missing
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        Support::Missing
+    }
+}
+
+/// The picture the desktop takes under Wayland. It does not say of which window.
+#[cfg(target_os = "linux")]
+fn capture_by_desktop() -> Result<Captured, Skipped> {
+    let png = crate::linux::portal::screenshot()
+        .map_err(Skipped::Failed)?
+        .ok_or(Skipped::NoWindow)?;
+    let captured_at = now();
+    Ok(Captured {
+        name: file_name(&captured_at),
+        png,
+        source: Source {
+            kind: "snap-shot".into(),
+            captured_at,
+            app_name: "Window".into(),
+            window_title: String::new(),
+            accessible_text: None,
+            accessibility: None,
+            app_icon_data_url: None,
+        },
+        bounds: Rect::default(),
+    })
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn file_name(captured_at: &str) -> String {
+    format!("window-{}.png", captured_at.replace(':', "-"))
+}
+
 fn flatten(node: &AccessibilityNode, out: &mut Vec<String>) {
     for text in [node.name.as_deref(), node.value.as_deref()]
         .into_iter()
@@ -401,6 +460,10 @@ fn png_of(image: &crate::Image) -> Result<Vec<u8>, String> {
 /// `.exe`), its title, and with `include_accessibility` its UI Automation tree. Slow to return
 /// (UI Automation); run it off the UI thread.
 pub fn capture_foreground(include_accessibility: bool) -> Result<Captured, Skipped> {
+    #[cfg(target_os = "linux")]
+    if crate::linux::wayland() {
+        return capture_by_desktop();
+    }
     let window = crate::foreground_window().ok_or(Skipped::NoWindow)?;
     if window.process_id == std::process::id() {
         return Err(Skipped::OwnWindow);
@@ -413,8 +476,8 @@ pub fn capture_window(
     window: &crate::WindowInfo,
     include_accessibility: bool,
 ) -> Result<Captured, Skipped> {
-    let image = crate::capture_window(window.id)
-        .ok_or_else(|| Skipped::Failed("Windows would not draw that window.".into()))?;
+    let image =
+        crate::capture_window(window.id).ok_or_else(|| Skipped::Failed(NO_PICTURE.into()))?;
     let png = png_of(&image).map_err(Skipped::Failed)?;
     let size = ImageSize {
         width: image.width,
@@ -435,10 +498,10 @@ pub fn capture_window(
         accessible = (!text.is_empty()).then_some(text);
         accessibility = Some(fit(tree.root, size, tree.truncated));
     }
-    let captured_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let captured_at = now();
     let app = window.app_name();
     Ok(Captured {
-        name: format!("window-{}.png", captured_at.replace(':', "-")),
+        name: file_name(&captured_at),
         png,
         source: Source {
             kind: "snap-shot".into(),
@@ -447,9 +510,7 @@ pub fn capture_window(
             window_title: window.title.trim().chars().take(1_000).collect(),
             accessible_text: accessible,
             accessibility,
-            app_icon_data_url: crate::file_icon(&window.exe_path)
-                .as_ref()
-                .and_then(icon_data_url),
+            app_icon_data_url: crate::window_icon(window).as_ref().and_then(icon_data_url),
         },
         bounds: window.bounds,
     })

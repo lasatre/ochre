@@ -2,9 +2,12 @@
 //! (or other modifier pair) keyboard hook, the foreground window and its owner, a capture of a
 //! window's pixels, its UI Automation tree, and the flash that shows which window was captured.
 //! Unsafe code is allowed here only (ADR-021, amended); every unsafe block says why it is sound,
-//! and the rest of Ochre sees the safe API below. Off Windows the functions answer "nothing".
+//! and the rest of Ochre sees the safe API below. On Linux the same comes from the X server and
+//! AT-SPI; under Wayland only the desktop can do it (see `linux::portal`). Where there is no way
+//! the functions answer "nothing".
 
 pub mod chord;
+pub mod clean_env;
 pub mod compat_layer;
 pub mod editors;
 pub mod file_manager;
@@ -15,6 +18,8 @@ pub mod programs;
 pub mod snapshot;
 pub mod speech;
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 mod win;
 
@@ -22,8 +27,7 @@ mod win;
 #[cfg(all(windows, any(test, feature = "scratch")))]
 pub use win::scratch;
 
-/// How many hard links the file has (1 for an ordinary file); none when it cannot be read or
-/// off Windows, where the caller reads it from the file's metadata.
+/// How many hard links the file has (1 for an ordinary file); none when it cannot be read.
 pub fn hard_link_count(path: &std::path::Path) -> Option<u32> {
     #[cfg(windows)]
     {
@@ -31,25 +35,24 @@ pub fn hard_link_count(path: &std::path::Path) -> Option<u32> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt as _;
-        let links = std::fs::symlink_metadata(path).ok()?.nlink();
+        use std::os::unix::fs::MetadataExt;
+        let links = path.metadata().ok()?.nlink();
         Some(u32::try_from(links).unwrap_or(u32::MAX))
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        let _ = path;
-        None
     }
 }
 
 /// Tells `tell` whether this session's screen is on, at once and at every change, until the
-/// process ends; `false` when it cannot (off Windows).
+/// process ends; `false` when it cannot.
 pub fn watch_display(tell: Box<dyn Fn(bool) + Send + Sync>) -> bool {
     #[cfg(windows)]
     {
         win::display::watch(tell)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::display::watch(tell)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         drop(tell);
         false
@@ -130,20 +133,86 @@ pub struct Toast {
     pub long: bool,
 }
 
-/// Shows a silent toast; `on_activated` runs on a thread of WinRT's when it is clicked, so it
-/// must only send a message. Off Windows nothing is shown.
+/// Shows a silent toast; `on_activated` runs on a thread of the system's when it is clicked, so it
+/// must only send a message. It gets what lets a window come to the front, where the desktop asks
+/// for that. Blocks for the desktop's answer on Linux.
 pub fn show_toast(
     toast: &Toast,
-    on_activated: impl Fn() + Send + Sync + 'static,
+    on_activated: impl Fn(Option<String>) + Send + Sync + 'static,
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
-        win::toast::show(toast, on_activated)
+        win::toast::show(toast, move || on_activated(None))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::notify::show(toast, std::sync::Arc::new(on_activated))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (toast, on_activated);
         Ok(())
+    }
+}
+
+/// Takes a toast away that is not wanted any more. On Windows it stays in Notification Center.
+pub fn close_toast(tag: &str, group: &str) {
+    #[cfg(target_os = "linux")]
+    linux::notify::close(tag, group);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (tag, group);
+}
+
+/// Shows `count` on the app's icon in the dock, nothing for 0. Linux only: elsewhere the window
+/// does it. Blocks for the bus.
+pub fn set_badge(count: usize) {
+    #[cfg(target_os = "linux")]
+    linux::notify::badge(count);
+    #[cfg(not(target_os = "linux"))]
+    let _ = count;
+}
+
+/// What a Linux desktop knows Ochre by: its windows' class, the name of its desktop entry and the
+/// name of its icon. They have to be the same for a window to get the icon.
+pub const APP_ID: &str = "codes.ochre.desktop";
+
+/// `tell` runs, on a thread of its own, when the desktop session or the machine is about to end.
+/// Linux only: Windows tells the window or the console.
+pub fn watch_session_end(tell: impl Fn() + Send + Sync + 'static) {
+    #[cfg(target_os = "linux")]
+    linux::session_end::watch(std::sync::Arc::new(tell));
+    #[cfg(not(target_os = "linux"))]
+    drop(tell);
+}
+
+/// Makes `command` start in a session of its own, so that closing the terminal it was started
+/// from does not end it. Unix only: on Windows the way it is started decides.
+pub fn detach(command: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `setsid` is safe to call between fork and exec, and touches no memory.
+        unsafe {
+            command.pre_exec(|| {
+                // It fails only for a leader of a process group, which a new child is not.
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = command;
+}
+
+/// Asks the process to end (SIGTERM). Unix only.
+#[cfg(unix)]
+pub fn terminate(pid: u32) {
+    // 0 and negative numbers would name whole groups of processes.
+    if let Ok(pid) = i32::try_from(pid)
+        && pid > 1
+    {
+        // SAFETY: `kill` takes no memory.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
     }
 }
 
@@ -158,6 +227,8 @@ pub struct WindowInfo {
     pub process_id: u32,
     /// The owner's executable; empty when it cannot be read.
     pub exe_path: String,
+    /// What the program calls itself (X11's WM_CLASS); empty where windows have no such name.
+    pub name: String,
     pub bounds: Rect,
 }
 
@@ -165,6 +236,9 @@ impl WindowInfo {
     /// The owner's name as the shortcut reports it: the file name, `.exe` stripped (T3's
     /// `snapShotAppName`).
     pub fn app_name(&self) -> String {
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
         let file = self
             .exe_path
             .rsplit(['\\', '/'])
@@ -209,6 +283,8 @@ pub struct Tree {
 pub struct KeyWatch {
     #[cfg(windows)]
     _inner: win::hook::Hook,
+    #[cfg(target_os = "linux")]
+    _inner: linux::Watch,
 }
 
 /// Starts watching for a deliberate press of `pair` (see [`chord`]); `on_press` runs on the
@@ -224,10 +300,36 @@ pub fn watch_modifier_pair(
             _inner: win::hook::start(pair, std::sync::Arc::new(on_press))?,
         })
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let hook = linux::x11::start(pair, std::sync::Arc::new(on_press))?;
+        Ok(KeyWatch {
+            _inner: linux::Watch::Keys(hook),
+        })
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (pair, on_press);
         Err("SnapShots capture is only available on Windows.".into())
+    }
+}
+
+/// Asks the desktop for a shortcut of its own, where programs may not watch the keyboard
+/// (Wayland). Returns at once; the person may be asked first. `tell` runs on another thread.
+pub fn watch_desktop_shortcut(
+    tell: impl Fn(ochre_wire::snapshot::DesktopShortcut) + Send + 'static,
+) -> Result<KeyWatch, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let shortcut = linux::portal::watch(tell).map_err(|e| e.to_string())?;
+        Ok(KeyWatch {
+            _inner: linux::Watch::Desktop(shortcut),
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = tell;
+        Err("This desktop has no shortcuts for other apps.".into())
     }
 }
 
@@ -237,7 +339,11 @@ pub fn foreground_window() -> Option<WindowInfo> {
     {
         win::window::foreground()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::x11::foreground()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         None
     }
@@ -249,7 +355,11 @@ pub fn window_info(id: isize) -> Option<WindowInfo> {
     {
         win::window::info(win::hwnd(id))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::x11::info(id)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = id;
         None
@@ -262,23 +372,44 @@ pub fn capture_window(id: isize) -> Option<Image> {
     {
         win::capture::capture(id)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::x11::capture(id)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = id;
         None
     }
 }
 
-/// The icon of the program at `exe_path`, as Explorer shows it.
+/// The icon of the program at `exe_path`, as Explorer or the desktop's menu shows it. On Linux it
+/// may be a desktop entry too.
 pub fn file_icon(exe_path: &str) -> Option<Image> {
     #[cfg(windows)]
     {
         win::icon::of_file(exe_path)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::icons::of_file(exe_path)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = exe_path;
         None
+    }
+}
+
+/// The icon of the program that owns `window`.
+pub fn window_icon(window: &WindowInfo) -> Option<Image> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::x11::icon(window.id).or_else(|| file_icon(&window.exe_path))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        file_icon(&window.exe_path)
     }
 }
 
@@ -289,7 +420,11 @@ pub fn accessibility_tree(id: isize, limits: TreeLimits) -> Option<Tree> {
     {
         win::uia::tree(id, limits)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::atspi::tree(&linux::x11::info(id)?, limits)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (id, limits);
         None
@@ -300,6 +435,8 @@ pub fn accessibility_tree(id: isize, limits: TreeLimits) -> Option<Tree> {
 pub fn focus_own_window() {
     #[cfg(windows)]
     win::window::focus_own();
+    #[cfg(target_os = "linux")]
+    linux::x11::focus_own();
 }
 
 /// A brief white wash over `bounds`, fading out, that does not take focus or input (T3's
@@ -307,7 +444,9 @@ pub fn focus_own_window() {
 pub fn flash(bounds: Rect) {
     #[cfg(windows)]
     win::flash::flash(bounds);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    linux::x11::flash(bounds);
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = bounds;
 }
 
@@ -323,6 +462,7 @@ mod tests {
                 title: String::new(),
                 process_id: 1,
                 exe_path: path.into(),
+                name: String::new(),
                 bounds: Rect::default(),
             }
             .app_name()
