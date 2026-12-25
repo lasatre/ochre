@@ -6,6 +6,7 @@ pub(crate) mod bus;
 pub(crate) mod display;
 pub(crate) mod editors;
 pub(crate) mod entries;
+pub(crate) mod entry_icon;
 pub(crate) mod files;
 pub(crate) mod icons;
 pub(crate) mod network;

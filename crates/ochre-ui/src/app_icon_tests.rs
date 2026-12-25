@@ -136,3 +136,43 @@ fn a_linux_window_opens_with_the_largest_shipped_icon() {
     let image = image::load_from_memory(shipped_png().expect("a frame")).expect("a PNG");
     assert_eq!((image.width(), image.height()), (256, 256));
 }
+
+#[cfg(windows)]
+#[test]
+fn a_shortcuts_icon_file_has_the_themes_colors_and_is_the_only_one_kept() {
+    let dir = ochre_testdir::tempdir().expect("a folder");
+    let folder = dir.path().join("app-icon");
+    let blue = Paint {
+        tile: [0x20, 0x40, 0xc0],
+        ink: LIMESTONE,
+    };
+    let names = || {
+        let entries = std::fs::read_dir(&folder).expect("the folder").flatten();
+        entries
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    // No shortcut starts this test program, so none changes.
+    give_shortcuts(&folder, Some(SHIPPED)).expect("written");
+    give_shortcuts(&folder, Some(blue)).expect("written");
+    assert_eq!(names(), ["2040c0-e4e3df.ico"]);
+    let file = std::fs::read(folder.join("2040c0-e4e3df.ico")).expect("the icon");
+    let shipped = include_bytes!("../../ochre/assets/ochre.ico");
+    let sizes = |ico: &[u8]| {
+        (0..usize::from(ico[4]))
+            .map(|i| ico[6 + 16 * i])
+            .collect::<Vec<_>>()
+    };
+    let sorted = |mut sizes: Vec<u8>| {
+        sizes.sort_unstable();
+        sizes
+    };
+    assert_eq!(sorted(sizes(&file)), sorted(sizes(shipped)));
+    let largest = image::load_from_memory(&file)
+        .expect("an icon")
+        .into_rgba8();
+    assert_eq!(largest.dimensions(), (256, 256));
+    assert!(has(largest.as_raw(), blue.tile) > 0 && has(largest.as_raw(), blue.ink) > 0);
+    give_shortcuts(&folder, None).expect("cleared");
+    assert!(names().is_empty());
+}

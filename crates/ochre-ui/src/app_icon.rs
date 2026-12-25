@@ -176,6 +176,10 @@ impl AppState {
         let paint = paint(&self.settings.appearance, self.system_dark.get());
         let want = (paint, (scale * 100.0).round() as u32);
         let before = self.app_icon.shown.replace(Some(want));
+        // The shortcut may still have the icon of another run.
+        if before.is_none_or(|(p, _)| p != paint) {
+            self.sync_shortcut_icon(paint);
+        }
         // The window opened with the shipped icon.
         if before == Some(want) || (paint.is_none() && before.is_none_or(|(p, _)| p.is_none())) {
             return;
@@ -199,6 +203,27 @@ impl AppState {
                     state.app_icon.apply(icons);
                 }
             });
+        }));
+    }
+
+    /// Taskbars show the icon of the shortcut or desktop entry while there is one, and the
+    /// window's otherwise.
+    #[cfg(any(windows, target_os = "linux"))]
+    fn sync_shortcut_icon(&self, paint: Option<Paint>) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static LATEST: AtomicU64 = AtomicU64::new(0);
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let turn = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
+        let folder = self.platform.data_dir().join("app-icon");
+        self.platform.spawn_blocking(Box::new(move || {
+            // Windows reloads every icon after it, so a walk through the themes counts once.
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let _writing = WRITING.lock().unwrap_or_else(|broken| broken.into_inner());
+            if LATEST.load(Ordering::Relaxed) == turn
+                && let Err(error) = give_shortcuts(&folder, paint)
+            {
+                eprintln!("could not change the shortcut's icon: {error}");
+            }
         }));
     }
 
@@ -235,6 +260,10 @@ impl AppState {
             0u32,
         );
         let before = self.app_icon.shown.replace(Some(want));
+        // The desktop entry may still have the icon of another run.
+        if before != Some(want) {
+            self.sync_shortcut_icon(want.0);
+        }
         // The window opens with the shipped icon.
         if before == Some(want) || (want.0.is_none() && before.is_none()) {
             return;
@@ -267,6 +296,64 @@ impl AppState {
             &self.app_icon.shown,
         );
     }
+}
+
+/// Desktops cache icons by path, so each pair of colors is a file of its own, and only the last
+/// one stays.
+#[cfg(any(windows, target_os = "linux"))]
+fn give_shortcuts(folder: &std::path::Path, paint: Option<Paint>) -> Result<(), String> {
+    let file = match paint {
+        Some(paint) => Some(write_icon(folder, paint).map_err(|error| error.to_string())?),
+        None => None,
+    };
+    ochre_os::set_shortcut_icon(folder, "ochre.ico", file.as_deref())?;
+    for old in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let old = old.path();
+        if file.as_ref() != Some(&old) && old.extension().is_some_and(|kind| kind == ICON_KIND) {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+const ICON_KIND: &str = "ico";
+#[cfg(target_os = "linux")]
+const ICON_KIND: &str = "png";
+
+#[cfg(any(windows, target_os = "linux"))]
+fn write_icon(folder: &std::path::Path, paint: Paint) -> std::io::Result<std::path::PathBuf> {
+    let hex = |c: Rgb| color(c).hex()[1..7].to_owned();
+    let file = folder.join(format!(
+        "{}-{}.{ICON_KIND}",
+        hex(paint.tile),
+        hex(paint.ink)
+    ));
+    if !file.is_file() {
+        std::fs::create_dir_all(folder)?;
+        // A half written file must not pass for the icon at the next start.
+        let part = file.with_extension("part");
+        #[cfg(windows)]
+        let bytes = ico(paint).map_err(std::io::Error::other)?;
+        #[cfg(target_os = "linux")]
+        let bytes = png(256, paint).ok_or_else(|| std::io::Error::other("no picture"))?;
+        std::fs::write(&part, bytes)?;
+        std::fs::rename(part, &file)?;
+    }
+    Ok(file)
+}
+
+/// An icon file with the sizes of the shipped one.
+#[cfg(windows)]
+fn ico(paint: Paint) -> image::ImageResult<Vec<u8>> {
+    use image::codecs::ico::{IcoEncoder, IcoFrame};
+    let frames = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+        .map(|px| IcoFrame::as_png(&render(px, paint), px, px, image::ExtendedColorType::Rgba8))
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut out = Vec::new();
+    IcoEncoder::new(&mut out).encode_images(&frames)?;
+    Ok(out)
 }
 
 #[cfg(windows)]

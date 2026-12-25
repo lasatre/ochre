@@ -90,7 +90,7 @@ pub(crate) fn app_icon_row(state: &AppState, kit: &Kit) -> El {
         kit,
         &t!("Match the app icon to the theme"),
         Some(&t!(
-            "Draw the icon on the taskbar, or on the browser tab, in the theme's accent color. Pinned shortcuts keep Ochre's own colors."
+            "Draw the icon on the taskbar, or on the browser tab, in the theme's accent color."
         )),
         row()
             .gap(8.0)

@@ -119,6 +119,32 @@ impl WindowIcon {
     }
 }
 
+/// Gives what starts this program (on Windows its Start menu and taskbar shortcuts, on Linux its
+/// desktop entry) another icon file, which has to lie right in `ours`; None gives it the
+/// program's own icon back. An icon that is neither from `ours` nor the installer's (on Windows
+/// its file name is `shipped`) stays. It waits for the disk.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn set_shortcut_icon(
+    ours: &std::path::Path,
+    shipped: &str,
+    icon: Option<&std::path::Path>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::shortcut_icon::set(win::shortcut_icon::Change {
+            exe: std::env::current_exe().map_err(|error| error.to_string())?,
+            ours: ours.to_owned(),
+            shipped: shipped.to_owned(),
+            icon: icon.map(Into::into),
+        })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = shipped;
+        linux::entry_icon::set(ours, icon)
+    }
+}
+
 /// A desktop notification with the tag and group Windows replaces by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toast {
@@ -176,6 +202,10 @@ pub fn set_badge(count: usize) {
 /// What a Linux desktop knows Ochre by: its windows' class, the name of its desktop entry and the
 /// name of its icon. They have to be the same for a window to get the icon.
 pub const APP_ID: &str = "codes.ochre.desktop";
+
+/// A line in the desktop entry Ochre writes, so that one of a package or of the user is never
+/// taken for it.
+pub const ENTRY_MARK: &str = "X-Ochre-Written=true";
 
 /// `tell` runs, on a thread of its own, when the desktop session or the machine is about to end.
 /// Linux only: Windows tells the window or the console.

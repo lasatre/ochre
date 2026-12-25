@@ -954,6 +954,7 @@ The icon was only drawn to pictures and sent to a window that is never shown:
 - The same started from a shortcut pinned to the taskbar, and started with nothing pinned. Windows may show the pinned shortcut's icon instead of the window's: note which it does.
 - 100, 125, 150 and 200 % display scale, and moving the window between displays of different scales: the icon stays sharp.
 - "Match the app icon to the theme" off: the shipped icon is back at once, and after a restart.
+- An installed Ochre (Start menu shortcut) with another theme: its taskbar button and its Start menu entry change within about two seconds, also when it is pinned, and are right from the start after a restart. On Linux the dock icon of the AppImage, at the latest after signing in again.
 - Start with a theme other than Ochre: no delay before the first frame, and at most a short moment with the shipped icon.
 - The browser client: the tab's icon and, on a phone, the color of the browser's bar follow the theme.
 

@@ -11,11 +11,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use ochre_engine::clean_env;
-use ochre_os::APP_ID;
+use ochre_os::{APP_ID, ENTRY_MARK as MARK};
 
 const SCHEME: &str = "x-scheme-handler/ochre";
-/// In the entry, so that one of a package or of the user is never taken for Ochre's.
-const MARK: &str = "X-Ochre-Written=true";
 /// In the data directory: the user removed the entry, so a start does not bring it back.
 const UNWANTED: &str = "no-desktop-entry";
 const SVG: &[u8] = include_bytes!("../assets/ochre.svg");
@@ -76,7 +74,7 @@ fn word(value: &str) -> String {
     out.replace('\\', "\\\\")
 }
 
-fn render(program: &Path, vars: &[(&str, &str)]) -> String {
+fn render(program: &Path, vars: &[(&str, &str)], icon: &str) -> String {
     [
         "[Desktop Entry]",
         "Type=Application",
@@ -89,7 +87,7 @@ fn render(program: &Path, vars: &[(&str, &str)]) -> String {
             "TryExec={}",
             program.to_string_lossy().replace('\\', "\\\\")
         ),
-        &format!("Icon={APP_ID}"),
+        &format!("Icon={icon}"),
         &format!("StartupWMClass={APP_ID}"),
         "StartupNotify=true",
         "Terminal=false",
@@ -198,6 +196,15 @@ impl Place {
         }
     }
 
+    /// The icon the window gave Ochre's own entry to match the theme, while its file is there.
+    fn themed_icon(&self) -> Option<String> {
+        let entry = std::fs::read_to_string(self.file()).ok()?;
+        entry.lines().find(|line| *line == MARK)?;
+        let icon = entry.lines().find_map(|line| line.strip_prefix("Icon="))?;
+        let file = Path::new(icon);
+        (file.is_absolute() && file.is_file()).then(|| icon.to_owned())
+    }
+
     /// Puts the entry and the icon in place and makes Ochre open `ochre://` links. Whether
     /// anything changed.
     pub fn install(&self, program: &Path, vars: &[(&str, &str)]) -> anyhow::Result<bool> {
@@ -206,7 +213,8 @@ impl Place {
         if let Some(png) = png() {
             changed |= write(&picture, png)?;
         }
-        changed |= write(&self.file(), render(program, vars).as_bytes())?;
+        let icon = self.themed_icon().unwrap_or_else(|| APP_ID.to_owned());
+        changed |= write(&self.file(), render(program, vars, &icon).as_bytes())?;
         if changed {
             self.refresh();
             let entry = format!("{APP_ID}.desktop");
@@ -323,6 +331,32 @@ mod tests {
         assert_eq!(
             exec(odd, &[("A", "1")], &["--x".into()]),
             r#"env A=1 "/a b/\\$x\\`\\"100%%\\\\o" --x"#
+        );
+    }
+
+    #[test]
+    fn a_start_keeps_the_themes_icon_while_its_file_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (place, program) = (place(dir.path()), Path::new("/x/Ochre.AppImage"));
+        place.install(program, &[]).unwrap();
+        let themed = dir.path().join("blue.png");
+        std::fs::write(&themed, "").unwrap();
+        let line = format!("\nIcon={}\n", themed.display());
+        let text = std::fs::read_to_string(place.file()).unwrap();
+        let text = text.replace(&format!("\nIcon={APP_ID}\n"), &line);
+        std::fs::write(place.file(), text).unwrap();
+        assert!(!place.install(program, &[]).unwrap());
+        assert!(
+            std::fs::read_to_string(place.file())
+                .unwrap()
+                .contains(&line)
+        );
+        std::fs::remove_file(&themed).unwrap();
+        assert!(place.install(program, &[]).unwrap());
+        assert!(
+            !std::fs::read_to_string(place.file())
+                .unwrap()
+                .contains(&line)
         );
     }
 
