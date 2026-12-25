@@ -409,7 +409,7 @@ async fn claude_installed_as_an_npm_launcher_starts() {
     let npm = e.dirs.0.path().join("npm & co");
     let exe = npm.join(r"node_modules\@anthropic-ai\claude-code\bin\claude.exe");
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_ochre-fake-claude"), &exe).unwrap();
+    ochre_testdir::copy_program(env!("CARGO_BIN_EXE_ochre-fake-claude"), &exe).unwrap();
     let launcher = npm.join("claude.cmd");
     std::fs::write(
         &launcher,

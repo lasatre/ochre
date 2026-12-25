@@ -387,7 +387,7 @@ async fn a_stop_calls_off_a_result_that_was_to_be_handed_over_again() {
     })
     .await;
     e.ochre.interrupt(&parent).await.unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_ochre-fake-claude"), &gone).unwrap();
+    ochre_testdir::copy_program(env!("CARGO_BIN_EXE_ochre-fake-claude"), &gone).unwrap();
     tokio::time::sleep(Duration::from_millis(6000)).await;
     assert_eq!(e.results(&parent, &child).len(), 1);
 }
@@ -409,7 +409,7 @@ async fn a_result_whose_wake_could_not_start_is_handed_over_again() {
             .then_some(())
     })
     .await;
-    std::fs::copy(env!("CARGO_BIN_EXE_ochre-fake-claude"), &gone).unwrap();
+    ochre_testdir::copy_program(env!("CARGO_BIN_EXE_ochre-fake-claude"), &gone).unwrap();
     e.until("the parent reads the result", |s| {
         s.items_of(&parent)
             .any(|i| {

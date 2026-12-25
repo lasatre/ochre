@@ -24,7 +24,7 @@ struct Fixture {
 
 fn copy_fake(dir: &Path, from: &str, name: &str) -> PathBuf {
     let to = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(from, &to).unwrap();
+    ochre_testdir::copy_program(from, &to).unwrap();
     to
 }
 
@@ -589,7 +589,7 @@ async fn a_missing_cloudflared_is_reported_and_found_when_installed() {
         s.tunnel == TunnelState::NotInstalled
     })
     .await;
-    std::fs::copy(&real, &f.cloudflared).unwrap();
+    ochre_testdir::copy_program(&real, &f.cloudflared).unwrap();
     until(&f.reach, "Ready after installing", |s| {
         matches!(s.tunnel, TunnelState::Ready { .. })
     })

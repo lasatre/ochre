@@ -3369,7 +3369,7 @@ async fn registry_agents_install_checked_and_run_as_instances() {
     } else {
         "fake-agent"
     };
-    std::fs::copy(
+    ochre_testdir::copy_program(
         env!("CARGO_BIN_EXE_ochre-fake-acp"),
         stage.join("bin").join(exe),
     )
@@ -3698,10 +3698,10 @@ fn fake_agy_release(dir: &Path, version: &str, sha_override: Option<&str>) -> Pa
     std::fs::create_dir_all(&stage).unwrap();
     let asset = if cfg!(windows) {
         let a = dir.join("cli_windows_x64.exe");
-        std::fs::copy(env!("CARGO_BIN_EXE_ochre-fake-agy"), &a).unwrap();
+        ochre_testdir::copy_program(env!("CARGO_BIN_EXE_ochre-fake-agy"), &a).unwrap();
         a
     } else {
-        std::fs::copy(
+        ochre_testdir::copy_program(
             env!("CARGO_BIN_EXE_ochre-fake-agy"),
             stage.join("antigravity"),
         )
@@ -3884,7 +3884,7 @@ impl Agy {
         let agy = bin
             .path()
             .join(if cfg!(windows) { "agy.exe" } else { "agy" });
-        std::fs::copy(env!("CARGO_BIN_EXE_ochre-fake-agy"), &agy).unwrap();
+        ochre_testdir::copy_program(env!("CARGO_BIN_EXE_ochre-fake-agy"), &agy).unwrap();
         let ochre = Ochre::open(Config {
             home: home.path().to_path_buf(),
             claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
