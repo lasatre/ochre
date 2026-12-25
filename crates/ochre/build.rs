@@ -14,6 +14,13 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     }
+    #[cfg(windows)]
+    embed();
+}
+
+/// `winresource` is a build dependency on Windows only.
+#[cfg(windows)]
+fn embed() {
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     let mut res = winresource::WindowsResource::new();
     res.set_icon("assets/ochre.ico");
