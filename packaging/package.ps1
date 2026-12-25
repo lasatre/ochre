@@ -72,6 +72,9 @@ if (-not $NoWeb) {
 }
 
 if (-not $SkipBuild) {
+    # The speech library would use every instruction this machine has and crash on an older one;
+    # without this it asks for AVX2.
+    $env:GGML_NATIVE = "OFF"
     cargo build --release -p ochre
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
