@@ -77,9 +77,41 @@ pub(crate) fn glass_row(state: &AppState, kit: &Kit) -> El {
         kit,
         &t!("Glass opacity"),
         Some(&t!(
-            "Higher values make menus, dialogs, and the composer more solid."
+            "Higher values make the composer and the thread details card more solid."
         )),
         control,
+    )
+}
+
+/// Ochre's own: the icon on the taskbar, or the browser tab's, in the theme's accent.
+pub(crate) fn app_icon_row(state: &AppState, kit: &Kit) -> El {
+    let on = state.settings.appearance.themed_app_icon;
+    settings_row(
+        kit,
+        &t!("Match the app icon to the theme"),
+        Some(&t!(
+            "Draw the icon on the taskbar, or on the browser tab, in the theme's accent color. Pinned shortcuts keep Ochre's own colors."
+        )),
+        row()
+            .gap(8.0)
+            .center_y()
+            .children(reset_button(
+                !on,
+                t!("Reset the app icon setting to default"),
+                kit,
+                |a| a.themed_app_icon = true,
+            ))
+            .child(
+                Switch::new(on)
+                    .web()
+                    .label(t!("Match the app icon to the theme"))
+                    .hide_label()
+                    .on_toggle(|state: &mut AppState| {
+                        state.set_appearance(true, |a| a.themed_app_icon = !a.themed_app_icon)
+                    })
+                    .build(kit)
+                    .key("appearance-app-icon"),
+            ),
     )
 }
 

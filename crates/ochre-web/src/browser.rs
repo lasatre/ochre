@@ -109,4 +109,30 @@ impl Browser for Page {
             .and_then(|canvas| canvas.dyn_into::<web_sys::HtmlCanvasElement>().ok())
             .is_some_and(|canvas| matches!(canvas.get_context("webgl2"), Ok(Some(_))))
     }
+
+    fn icon(&self, data: &str) {
+        set_all("link[rel=icon]", "href", data);
+    }
+
+    fn theme_color(&self, color: &str) {
+        set_all("meta[name=theme-color]", "content", color);
+    }
+}
+
+/// Sets an attribute of every element of the page a selector finds.
+fn set_all(selector: &str, name: &str, value: &str) {
+    let Some(found) = window()
+        .document()
+        .and_then(|document| document.query_selector_all(selector).ok())
+    else {
+        return;
+    };
+    for i in 0..found.length() {
+        if let Some(element) = found
+            .get(i)
+            .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
+        {
+            let _ = element.set_attribute(name, value);
+        }
+    }
 }

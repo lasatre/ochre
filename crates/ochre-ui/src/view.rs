@@ -73,6 +73,7 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
     state.measure(cx);
     let compact = state.compact();
     crate::theme_editor::sync_preview(state);
+    state.sync_app_icon();
     let mut look = theme::look(&state.settings.appearance, cx.system_dark());
     if state.touch() {
         theme::for_touch(&mut look.kit, &state.settings.appearance);
@@ -5037,7 +5038,7 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             &icons::ARROW_UP,
             16.0,
             if enabled {
-                Color::WHITE
+                kit.c.submit_icon
             } else {
                 kit.c.icon_faint
             },

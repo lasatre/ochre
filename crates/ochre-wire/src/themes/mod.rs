@@ -1,5 +1,5 @@
-//! Themes: the built-in ones (T3's `themePalettes.ts`, exported to `resources/themes.json`) and
-//! the user's own, in T3's theme file format (`version: 1`).
+//! Themes: the built-in ones (`resources/themes.json`: Ochre's own, T3's stock look as Neutral, and
+//! the rest of T3's `themePalettes.ts`) and the user's own, in T3's theme file format (`version: 1`).
 
 pub mod openvsx;
 pub mod palette;
@@ -423,6 +423,9 @@ pub fn renamed(theme: &Theme, name: &str) -> Result<Theme, String> {
     obj.insert("name".into(), Value::String(name.to_owned()));
     parse_file(&file)
 }
+
+#[cfg(test)]
+mod contrast_tests;
 
 #[cfg(test)]
 mod tests {

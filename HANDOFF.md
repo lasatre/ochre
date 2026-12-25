@@ -2858,3 +2858,14 @@ Different from T3, on purpose or for now:
 Different from T3:
 - After a close with the pointer the message box has the keyboard; T3 leaves it nowhere and sends typing there.
 - The popup fades as Ochre's dialogs do and does not scale.
+
+## The brand theme and the themed icon (branch `feat/brand-theme`)
+
+- The theme with the id `default` ("Ochre") has the brand's colors: limestone and manganese neutrals, ochre as the accent. T3's grey and blue are their own theme, `neutral` ("Neutral"), exactly as before. Settings hold ids, so whoever used the default gets the new Ochre. A theme of the user's own with the id `neutral` is renamed to `neutral-2` when the engine opens (`theme_service::free_neutral`).
+- `#DB9A2C` cannot carry white text and is too light for text on limestone. So buttons take manganese text, the light theme's fills are a deeper ochre, and its accent text and links deeper still. Every other role is chosen so that `themes/contrast_tests.rs` passes: 4.5:1 for text, 3:1 for controls and focus rings. The pairs of the older themes that fail are listed there as `KNOWN`; a new failing pair fails the test, and so does a listed one that no longer does.
+- Ochre is close to the usual amber, so this theme's warning is orange, its error is a bluer red, and the amber of the HTML preview's charts becomes blue. The hue distances are tested too. "Working" stays blue: it is a state, not the accent.
+- Links are T3's blue in every theme but Ochre's own (`theme::link`). A switch or radio whose accent is too light for a white knob gets a flat dark one.
+- Windows: the open window's icon follows the theme (`ochre-ui/src/app_icon.rs` draws it from the numbers of `packaging/make_icon.py`; `ochre_os::WindowIcon` sends `WM_SETICON`). rune's `set_app_icon` only reaches windows opened later. The tile takes the theme's accent, the mark limestone where that has 3:1 on it, else manganese. In the Ochre theme, or with "Match the app icon to the theme" off, nothing is sent and the window has the icon of the .exe. The theme editor's draft does not change the icon.
+- The pinned shortcut, the Start menu entry and the .exe keep the shipped icon. The process and the installer's shortcut share one AppUserModelID (`lasatre.Ochre`), which is what makes the window group with its pinned shortcut; Windows may then show the shortcut's icon on the taskbar button and the window's only in Alt+Tab. Not checked on a real taskbar. Giving the window another id would split the two into separate buttons, so it was not done.
+- The browser client changes its favicon and `theme-color` the same way. There is no tray icon.
+- The pictures in `docs/images` still show the old colors.

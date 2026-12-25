@@ -4012,6 +4012,7 @@ fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El
                         .child(contrast_control),
                 ),
                 crate::appearance_ui::glass_row(state, kit),
+                crate::appearance_ui::app_icon_row(state, kit),
                 settings_row(
                     kit,
                     &t!("Chat width"),
@@ -4229,7 +4230,7 @@ fn theme_card(state: &AppState, kit: &Kit, t: &theme::Theme) -> El {
     choice_card(
         kit,
         format!("theme-{}", t.id),
-        &t.label,
+        &theme::name(t),
         (light_on || !t.has_light) && (dark_on || !t.has_dark),
     )
     .on_press(move |state: &mut AppState| state.use_theme_id(&id))
@@ -4242,7 +4243,7 @@ fn theme_card(state: &AppState, kit: &Kit, t: &theme::Theme) -> El {
             .gap(4.0)
             .center_y()
             .child(
-                text(t.label.clone())
+                text(theme::name(t))
                     .font(kit.ty.ui_medium)
                     .color(kit.c.text_base)
                     .grow(1.0)
@@ -4264,8 +4265,13 @@ pub(crate) fn preview_circle(kit: &Kit, t: &theme::Theme, dark: bool, on: bool) 
         Color::WHITE
     };
     let base = theme::mix_oklab(r.get("canvas"), target, 0.2);
-    let accent = r.get("accent");
     let action = r.get("messageAction");
+    // Ochre's light accent is deepened for text; the pigment itself is what tells it from Ember.
+    let accent = if t.id == "default" {
+        action
+    } else {
+        r.get("accent")
+    };
     let (accent_at, action_at) = if dark {
         ([0.28, 0.78], [0.82, 0.18])
     } else {
@@ -4298,9 +4304,9 @@ pub(crate) fn preview_circle(kit: &Kit, t: &theme::Theme, dark: bool, on: bool) 
     let id = t.id.clone();
     let half = if dark { "dark" } else { "light" };
     let label = if dark {
-        t!("Use {label} for dark mode", label = t.label)
+        t!("Use {label} for dark mode", label = theme::name(t))
     } else {
-        t!("Use {label} for light mode", label = t.label)
+        t!("Use {label} for light mode", label = theme::name(t))
     };
     el().key(format!("theme-{}-{half}", t.id))
         .role("button")

@@ -949,3 +949,11 @@ Checked with scripted agents and headless pictures. These need a real agent or a
 - Open Settings and Usage over a thread with a web page in the browser panel, an HTML page and an MCP app: each hides behind the popup and is back, where it was, once it closes.
 - Open Settings while an answer streams: the text goes on behind the backdrop, and the scroll position is the same after closing.
 - Close, maximize and minimize the window with its own buttons while Settings is open.
+## The brand theme and the themed icon (branch `feat/brand-theme`)
+The icon was only drawn to pictures and sent to a window that is never shown:
+- Pick each theme, and switch between light and dark, with the window open: the taskbar button and Alt+Tab change at once, on a light and on a dark taskbar. With Ochre the icon is the shipped one again.
+- The same started from a shortcut pinned to the taskbar, and started with nothing pinned. Windows may show the pinned shortcut's icon instead of the window's: note which it does.
+- 100, 125, 150 and 200 % display scale, and moving the window between displays of different scales: the icon stays sharp.
+- "Match the app icon to the theme" off: the shipped icon is back at once, and after a restart.
+- Start with a theme other than Ochre: no delay before the first frame, and at most a short moment with the shipped icon.
+- The browser client: the tab's icon and, on a phone, the color of the browser's bar follow the theme.

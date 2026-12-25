@@ -24,6 +24,10 @@ pub trait Browser: MaybeSend + MaybeSync {
     fn has_no_network(&self) -> bool;
     /// Whether a page may draw with WebGL here.
     fn has_webgl(&self) -> bool;
+    /// The tab's icon, as a `data:` address.
+    fn icon(&self, data: &str);
+    /// The color of what the browser paints around the page, `#rrggbb`.
+    fn theme_color(&self, color: &str);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

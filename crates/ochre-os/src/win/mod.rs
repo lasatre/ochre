@@ -14,6 +14,7 @@ pub(crate) mod toast;
 pub(crate) mod uia;
 pub(crate) mod user_path;
 pub(crate) mod window;
+pub(crate) mod window_icon;
 
 use windows::Win32::Foundation::HWND;
 

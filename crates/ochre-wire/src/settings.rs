@@ -908,6 +908,8 @@ pub struct Appearance {
     /// T3's `glassOpacity` (40-100): how solid the composer, cards and popovers are.
     #[serde(default = "glass_default")]
     pub glass_opacity: u8,
+    /// The window's taskbar icon, or the browser tab's, in the theme's accent.
+    pub themed_app_icon: bool,
     /// T3's `effortDisplay`: the composer's reasoning effort as its name or as bars.
     #[serde(default)]
     pub effort_display: EffortDisplay,
@@ -1000,6 +1002,7 @@ impl Default for Appearance {
             thread_details: true,
             render_math: false,
             glass_opacity: glass_default(),
+            themed_app_icon: true,
             effort_display: EffortDisplay::Word,
             panel_animation_ms: 0,
             composer_context: false,

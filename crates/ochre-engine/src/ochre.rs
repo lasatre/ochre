@@ -487,10 +487,12 @@ impl Ochre {
         let state = store.load()?;
         let (mut settings, settings_recovered) =
             crate::settings::load_checked(&config.home, &policy);
+        let renamed = theme_service::free_neutral(&config.home, &mut settings.appearance);
         if crate::secrets::forget_missing(
             &mut settings,
             &crate::secrets::SecretStore::new(&config.home),
-        ) {
+        ) || renamed
+        {
             let _ = crate::settings::save(&config.home, &settings);
         }
         // T3's `continueThreadsAfterServerUpdate`: a project can turn the resume off.

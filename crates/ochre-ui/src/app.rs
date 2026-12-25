@@ -852,6 +852,7 @@ pub(crate) struct AppState {
     pub(crate) diagram_code: std::collections::HashSet<String>,
     /// The system's dark mode as the last frame saw it.
     pub(crate) system_dark: std::cell::Cell<bool>,
+    pub(crate) app_icon: crate::app_icon::AppIcon,
     /// The font families last given to the text system.
     pub(crate) applied_families: Option<(String, String)>,
     /// The Typography family fields (interface, prompt, code, terminal) and the last edit.
@@ -1302,6 +1303,7 @@ impl AppState {
             chip_hover: None,
             diagram_code: Default::default(),
             system_dark: Default::default(),
+            app_icon: Default::default(),
             applied_families: None,
             font_edits: Default::default(),
             font_pickers: Default::default(),

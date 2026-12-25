@@ -570,11 +570,13 @@ pub(crate) fn highlights(state: &AppState, item_id: &str, source: &str, kit: &Ki
     let paragraph = Highlight::new().bg(kit.c.info.bg).radius(0.0).pad(0.0);
     let word_mark = Highlight::new()
         .bg(kit.c.bg_accent)
-        .fg(if dark {
-            kit.c.text_base
-        } else {
-            kit.c.submit_icon
-        })
+        .fg(
+            if dark && crate::theme::contrast(kit.c.text_base, kit.c.bg_accent) >= 4.5 {
+                kit.c.text_base
+            } else {
+                kit.c.submit_icon
+            },
+        )
         .radius(0.0)
         .pad(0.0);
     let mut marks = Vec::new();

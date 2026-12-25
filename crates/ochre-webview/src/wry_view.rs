@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use raw_window_handle::RawWindowHandle;
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{
     NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
@@ -233,11 +232,7 @@ impl View for WryView {
     }
     fn move_to(&self, parent: &ParentWindow) {
         let mut hwnd = None;
-        parent(&mut |handle| {
-            if let RawWindowHandle::Win32(win32) = handle.as_raw() {
-                hwnd = Some(win32.hwnd.get());
-            }
-        });
+        parent(&mut |handle| hwnd = crate::window_id(handle));
         if let Some(hwnd) = hwnd {
             self.with(|w| w.reparent(hwnd));
         }
