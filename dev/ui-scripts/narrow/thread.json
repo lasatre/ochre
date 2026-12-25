@@ -1,4 +1,5 @@
 {"events":[{"t":0.5,"type":"tap","key":"THREAD_KEY","wait_s":10},
+{"t":2.5,"type":"wheel","key":"timeline","dy":400},
 {"t":2.9,"type":"mark","name":"read1","key":"FIRST_DIFF","wait_s":30},
 {"t":3.0,"type":"mark","name":"thread","key":"diff-settled","wait_s":30},
 {"t":3.2,"type":"tap","key":"toggle-thread-details"},

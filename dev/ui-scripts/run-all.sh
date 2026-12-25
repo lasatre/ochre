@@ -430,7 +430,7 @@ for script in "$here"/*.json; do
   # These need a home or a stand-in of their own, below.
   case "$name" in add-project|start-screen|start-import|start-sessions|forge-azure|forge-forgejo|network-access|palette-views|theme-search) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|broadcast|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|reply-media|viewed-images|file-links|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches|close-work|close-ended) continue ;; esac
+  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|broadcast|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|reply-media|viewed-images|file-links|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches|close-work|close-ended|big-thread|work-log|background-work|scroll-up) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -552,14 +552,14 @@ done
 if [[ "start-screen start-import start-sessions" =~ ${OCHRE_ONLY:-start} ]]; then
   python3 -I "$here/seed/newcomer.py" "$(winpath "$run/newcomer")" "$(winpath "$run/newcomer-work")"
   long="a-very-long-project-name-that-nobody-thought-about-in-a-list-of-projects"
-  for home in 12 13; do
+  for home in 15 16; do
     names="garden-planner"
-    [ $home = 13 ] && names="recipe-box old-experiment $long tiny-synth notes photo-sorter"
+    [ $home = 16 ] && names="recipe-box old-experiment $long tiny-synth notes photo-sorter"
     mkdir -p "$run/home$home"
     for n in $names; do
       mkdir -p "$run/newcomer-work/$n"
       started="$(OCHRE_HOME="$(winpath "$run/home$home")" env "${iso[@]}" "$exe" project create "$(winpath "$run/newcomer-work/$n")" 2>/dev/null | field project_id)"
-      [ "$n" = notes ] && notes13="$started"
+      [ "$n" = notes ] && notes16="$started"
     done
     stop_owner "$run/home$home"
   done
@@ -572,10 +572,10 @@ if [[ "start-screen start-import start-sessions" =~ ${OCHRE_ONLY:-start} ]]; the
       cp -r "$run/newcomer" "$run/newcomerx"
       case "$name" in
         start-import) printf '{"onboarding_completed_at":"2026-12-01T00:00:00.000Z"}' > "$run/homestart/settings.json" ;;
-        start-sessions) cp -r "$run/home12/." "$run/homestart" ;;
-        start-screen) cp -r "$run/home13/." "$run/homestart" ;;
+        start-sessions) cp -r "$run/home15/." "$run/homestart" ;;
+        start-screen) cp -r "$run/home16/." "$run/homestart" ;;
       esac
-      run_script "$here/$name.json" "$run/homestart" "${notes13:-no-project}" no-thread "$mark"
+      run_script "$here/$name.json" "$run/homestart" "${notes16:-no-project}" no-thread "$mark"
     done
   done
   iso=("${iso_was[@]}")

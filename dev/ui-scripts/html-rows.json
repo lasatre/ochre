@@ -1,1 +1,1 @@
-{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":3.0,"type":"mark","name":"rows"},{"t":4.0,"type":"tap","key":"html-open-HTML_ITEM"},{"t":6.0,"type":"mark","name":"dialog"}]}
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":3.0,"type":"mark","name":"rows"},{"t":3.2,"type":"wheel","key":"timeline","dy":400},{"t":4.0,"type":"tap","key":"html-open-HTML_ITEM"},{"t":6.0,"type":"mark","name":"dialog"}]}
