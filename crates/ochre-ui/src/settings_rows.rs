@@ -144,6 +144,18 @@ pub(crate) fn sidebar_section(state: &AppState, kit: &Kit) -> El {
                 true,
                 |s, v| s.working_shelf = v,
             ),
+            switch_setting(
+                state,
+                kit,
+                None,
+                &t!("Working section at the top"),
+                &t!("Show it above pinned and active threads instead of below them."),
+                &t!("Working section at the top"),
+                &t!("Reset the Working section's place to default"),
+                state.settings.working_on_top,
+                false,
+                |s, v| s.working_on_top = v,
+            ),
             navigation_row(state, kit),
         ],
     )

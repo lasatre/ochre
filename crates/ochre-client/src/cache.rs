@@ -207,6 +207,7 @@ fn looks(slices: &Slices) -> Slices {
         thread_groups_toggled: s.thread_groups_toggled.clone(),
         project_sort_order: s.project_sort_order,
         working_shelf: s.working_shelf,
+        working_on_top: s.working_on_top,
         tool_calls: s.tool_calls,
         hidden_tools: s.hidden_tools,
         diffs: s.diffs,

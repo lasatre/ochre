@@ -76,6 +76,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .min_h(crate::layout::tap(32.0))
                 .py(4.0)
                 .px(10.0)
+                .gap(8.0)
                 .center_y()
                 .radius(kit.radius.lg)
                 .hover_group()
@@ -90,6 +91,11 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                     side.row_hover
                 })
                 .on_press(move |state: &mut AppState| state.select_settings_page(index))
+                .child(
+                    rune::icon(page_icon(name), 16.0)
+                        .color(if selected { side.fg } else { side.muted })
+                        .group_color(side.fg),
+                )
                 .child(
                     text(page_label(name))
                         .font(kit.ty.ui_medium)
@@ -312,6 +318,37 @@ pub(crate) fn page_label(page: &str) -> String {
         "About" => t!("About"),
         other => other.to_owned(),
     }
+}
+
+/// T3's `SETTINGS_SECTION_ICONS`, by Lucide name; the pages T3 has not have Ochre's own.
+pub(crate) fn page_icon(page: &str) -> &'static Icon {
+    let name = match page {
+        "General" => "settings-2",
+        "Threads" => "messages-square",
+        "Projects" => "panels-top-left",
+        "Appearance" => "palette",
+        "Keybindings" => "keyboard",
+        "Voice" => "mic",
+        "SnapShots" => "scan",
+        "Diffs" => "file-diff",
+        "Source control" => "git-branch",
+        "Worktrees" => "folder-tree",
+        "Tools" => "plug",
+        "Browser" => "globe",
+        "Scheduled tasks" => "calendar-clock",
+        "Providers" => "bot",
+        "Secrets" => "key-round",
+        "Notifications" => "bell",
+        "Connections" => "server",
+        "Sharing & access" => "shield-check",
+        "Maintenance" => "wrench",
+        "Labs" => "flask-conical",
+        "Archive" => "archive",
+        "Import" => "import",
+        "About" => "info",
+        _ => "settings",
+    };
+    crate::projects::lucide_icon(name).unwrap_or(&icons::SETTINGS)
 }
 
 fn error_banner(error: &str, kit: &Kit) -> El {
@@ -4428,5 +4465,22 @@ mod naming_tests {
         assert_eq!(state.settings_edits.branch_prefix.text, "ochre");
         state.reset_override(Scoped::BranchNaming);
         assert!(!state.settings.project_overrides.contains_key("project-a"));
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    #[test]
+    fn every_page_has_an_icon_of_its_own() {
+        let fallback = page_icon("no such page");
+        let mut seen: Vec<*const Icon> = Vec::new();
+        for page in PAGES {
+            let icon: *const Icon = page_icon(page);
+            assert!(!std::ptr::eq(icon, fallback), "{page}");
+            assert!(!seen.contains(&icon), "{page} looks like another page");
+            seen.push(icon);
+        }
     }
 }

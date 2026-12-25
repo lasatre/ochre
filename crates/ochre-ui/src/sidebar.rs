@@ -498,13 +498,22 @@ const SECTIONS: [Section; 5] = [
     Section::Settled,
 ];
 
+/// The sections as places in [`SECTIONS`], top to bottom.
+fn order(state: &AppState) -> [usize; 5] {
+    if state.settings.working_on_top {
+        [2, 0, 1, 3, 4]
+    } else {
+        [0, 1, 2, 3, 4]
+    }
+}
+
 pub(crate) fn thread_order(state: &AppState) -> Vec<ThreadId> {
     let now = now_millis();
     let scope = state.scope();
     let scope = scope.as_slice();
     let projects: HashSet<&ProjectId> = state.projects.iter().map(|p| &p.id).collect();
     let groups = Lists::new(state);
-    let shelves = sections(
+    let mut shelves = sections(
         state,
         &groups,
         state.threads.iter().filter(|s| {
@@ -516,7 +525,8 @@ pub(crate) fn thread_order(state: &AppState) -> Vec<ThreadId> {
     );
     let open = state.selected.clone().map(|id| listed_ancestor(state, id));
     let mut out = Vec::new();
-    for (section, list) in SECTIONS.into_iter().zip(shelves) {
+    for at in order(state) {
+        let (section, list) = (SECTIONS[at], std::mem::take(&mut shelves[at]));
         let kind = match section {
             Section::Pinned => None,
             Section::Active if state.settings.boring_sidebar => {
@@ -782,29 +792,33 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
             }
         };
         let dragging = state.drag.as_ref().is_some_and(|d| d.group.is_none()) && !boring;
-        rows.extend(draft_rows(state, scope));
-        if dragging {
-            rows.push(SidebarRow::Marker(Marker::Pinned));
-        }
-        push(&mut rows, Section::Pinned, &shelves[0]);
-        if dragging {
-            rows.push(SidebarRow::Marker(Marker::Active));
-        }
-        if boring {
-            rows.extend(folder_rows(
-                state,
-                shelves[1].iter().map(|s| (*s).clone()).collect(),
-                scope,
-            ));
-        } else {
-            push(&mut rows, Section::Active, &shelves[1]);
-        }
-        for (kind, at) in [
-            (SectionKind::Working, 2),
-            (SectionKind::Snoozed, 3),
-            (SectionKind::Settled, 4),
-        ] {
+        for at in order(state) {
             let list = &shelves[at];
+            let kind = match SECTIONS[at] {
+                Section::Pinned => {
+                    rows.extend(draft_rows(state, scope));
+                    if dragging {
+                        rows.push(SidebarRow::Marker(Marker::Pinned));
+                    }
+                    push(&mut rows, Section::Pinned, list);
+                    continue;
+                }
+                Section::Active => {
+                    if dragging {
+                        rows.push(SidebarRow::Marker(Marker::Active));
+                    }
+                    if boring {
+                        let active = list.iter().map(|s| (*s).clone()).collect();
+                        rows.extend(folder_rows(state, active, scope));
+                    } else {
+                        push(&mut rows, Section::Active, list);
+                    }
+                    continue;
+                }
+                Section::Working => SectionKind::Working,
+                Section::Snoozed => SectionKind::Snoozed,
+                Section::Settled => SectionKind::Settled,
+            };
             if list.is_empty() {
                 continue;
             }
@@ -906,10 +920,14 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
             thread.meta = state.latest_diff(&thread.summary.thread.id).is_some();
         }
     }
+    let on_top = state.settings.working_on_top;
     // T3 docks the shelves at the bottom of the sidebar when the list is short.
     let first_shelf = rows
         .iter()
-        .position(|r| matches!(r, SidebarRow::Section { .. }))
+        .position(|r| match r {
+            SidebarRow::Section { kind, .. } => !(on_top && matches!(kind, SectionKind::Working)),
+            _ => false,
+        })
         .unwrap_or(rows.len());
     let rows_empty = rows.is_empty();
     *state.sidebar_hits.borrow_mut() = hits(&rows, now);

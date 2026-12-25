@@ -77,6 +77,8 @@ pub struct Settings {
     pub project_sort_order: ProjectSortOrder,
     /// T3's `sidebarWorkingShelfEnabled`.
     pub working_shelf: bool,
+    /// The Working section stands above every other one instead of below the active threads.
+    pub working_on_top: bool,
     /// T3's `pullRequestMergeMethod` (`None`: the one last used) and the method last used.
     pub merge_method: Option<MergeMethod>,
     pub last_merge_method: Option<MergeMethod>,
@@ -1357,6 +1359,7 @@ impl Default for Settings {
             screen_reader_window_title: false,
             project_sort_order: ProjectSortOrder::UpdatedAt,
             working_shelf: true,
+            working_on_top: false,
             merge_method: None,
             last_merge_method: None,
             remove_agent_credits_on_merge: false,

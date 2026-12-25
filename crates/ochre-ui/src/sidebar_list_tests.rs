@@ -244,3 +244,40 @@ fn a_draft_row_reads_a_linked_file_as_its_name() {
         "a [b] <c> [d](https://x.dev) e"
     );
 }
+
+#[test]
+fn the_working_section_stands_where_the_setting_puts_it() {
+    for (on_top, want) in [
+        (false, ["t0-0", "t0-1", "t0-2"]),
+        (true, ["t0-2", "t0-0", "t0-1"]),
+    ] {
+        let mut ui = listing(1, 3, 700.0, false);
+        ui.update(|state, _| {
+            state.settings.working_on_top = on_top;
+            state.threads[0].thread.shelf.pin = Some(1);
+            state.threads[2].activity = ThreadActivity::Running;
+            state.expanded.insert("sidebar-working".into());
+        });
+        settle(&mut ui);
+        let order = thread_order(&ui.state);
+        let order: Vec<_> = order.iter().map(|id| id.as_str()).collect();
+        assert_eq!(order, want);
+        // The rows' own places: the section with its thread, and the other two.
+        let top = |key: &str| rect(&ui, key)[1];
+        let working = top("sidebar-working");
+        assert_eq!(working < top("thread-t0-0"), on_top);
+        assert_eq!(working < top("thread-t0-1"), on_top);
+        assert!(working < top("thread-t0-2"));
+        // On top it is no shelf: only a shelf sends the list to the bottom.
+        let room = rect(&ui, "sidebar-scroll")[1];
+        assert!(
+            top(if on_top {
+                "sidebar-working"
+            } else {
+                "thread-t0-0"
+            }) - room
+                < 60.0
+        );
+        assert!(top("thread-t0-1") - room < 400.0);
+    }
+}
