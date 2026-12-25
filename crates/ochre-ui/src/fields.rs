@@ -257,6 +257,8 @@ impl TextArea {
         description(text: impl Into<String>);
         scroll_bar(on: bool);
         pill_icon(icon: impl Fn(&str) -> Option<&'static rune::Icon> + 'static);
+        pill_image(image: impl Fn(&str) -> Option<rune::Pixels> + 'static);
+        pill_style(style: impl Fn(&str) -> rune::PillStyle + 'static);
     }
 
     pub(crate) fn on_pill_press(

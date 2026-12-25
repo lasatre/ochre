@@ -398,7 +398,8 @@ fn user_markdown(body: &str, refs: &[crate::view::InlineRef]) -> (String, Vec<(u
         out.push('[');
         added.push((reference.range.start, 1));
         for (i, c) in body[reference.range.clone()].char_indices() {
-            if c.is_ascii_punctuation() {
+            // Escaped parentheses would be a formula.
+            if c.is_ascii_punctuation() && !matches!(c, '(' | ')') {
                 out.push('\\');
                 added.push((reference.range.start + i, 1));
             }
@@ -804,6 +805,15 @@ mod tests {
         );
         assert_eq!(thread_link_id("t3-thread://v2/env-1"), None);
         assert_eq!(thread_link_id("https://example.com"), None);
+    }
+
+    #[test]
+    fn a_name_with_a_number_in_parentheses_is_no_formula() {
+        let (body, refs) = crate::view::inline_refs(
+            "[image.png](attachment:one.png) or [image.png](attachment:two.png)?",
+        );
+        let (source, _) = user_markdown(&body, &refs);
+        assert!(source.contains("[image\\.png (2)]("), "{source}");
     }
 
     #[test]

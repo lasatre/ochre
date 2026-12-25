@@ -504,9 +504,17 @@ pub(crate) fn chips(text: &str) -> (String, Vec<(std::ops::Range<usize>, String,
             chips.push((range.clone(), text[range].to_owned(), label));
         }
     }
+    let mut named: Vec<(String, String)> = Vec::new();
     for link in ochre_wire::attachments::references(text) {
         if !taken(&chips, link.range.start) {
-            let label = crate::inline_attachments::chip_label(&link.label);
+            let label = match named.iter().find(|(file, _)| *file == link.file) {
+                Some((_, label)) => label.clone(),
+                None => crate::inline_attachments::chip_label_among(
+                    &link.label,
+                    named.iter().map(|(_, label)| label.as_str()),
+                ),
+            };
+            named.push((link.file.clone(), label.clone()));
             chips.push((link.range.clone(), text[link.range].to_owned(), label));
         }
     }

@@ -269,6 +269,7 @@ pub(crate) fn strip_of(
     };
     for p in items {
         let remove = remove(p.file.clone());
+        let name = state.cs().name_of(p);
         if p.image() {
             // A SnapShot is a wide tile with its window's details over the lower edge (T3's
             // `SNAP_SHOT_ATTACHMENT_FRAME_CLASS`).
@@ -307,10 +308,11 @@ pub(crate) fn strip_of(
                     .fill(kit.c.bg_base)
                     .pixels_fit(&pixels, SurfaceFit::Fill)
                     .role("button")
-                    .label(t!("Preview {name}", name = p.name.as_str()))
+                    .label(t!("Preview {name}", name = name.as_str()))
+                    .help(name.clone())
                     .on_press_tx(open(p.file.clone()))
                     .child(el().absolute(42.0, 2.0).child(tile_close(
-                        t!("Remove {name}", name = p.name.as_str()),
+                        t!("Remove {name}", name = name.as_str()),
                         remove,
                     ))),
             );

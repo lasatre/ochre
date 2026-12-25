@@ -4818,6 +4818,8 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         .disabled(state.launching || state.voice_freezes(pane))
         .on_edit(move |state: &mut AppState| &mut state.cs_mut_of(&edit_pane).edit)
         .pill_icon(crate::commands::chip_icon)
+        .pill_image(crate::inline_attachments::chip_pictures(state))
+        .pill_style(crate::inline_attachments::chip_look(kit))
         .on_pill_press(move |state: &mut AppState, id, press, tx: &mut Tx| {
             state.as_pane(&press_pane, |state| state.press_chip(id, press, tx))
         })
