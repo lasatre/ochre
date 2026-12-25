@@ -598,6 +598,35 @@ impl Ochre {
         };
         Ok((list("matched"), list("unmatched")))
     }
+
+    /// Whether the thread's agent has ended its open turn, which only waits on background tasks.
+    pub(crate) fn rests(&self, thread_id: &ThreadId) -> bool {
+        self.read(|s| {
+            s.activity(thread_id) == ochre_core::ThreadActivity::Running
+                && s.threads
+                    .get(thread_id)
+                    .is_some_and(|t| t.track.background.turn_over)
+        })
+    }
+
+    /// Ends the open turn of a thread that [`Self::rests`]. Should the session not answer, the
+    /// next message waits behind that turn.
+    pub(crate) async fn end_resting(&self, thread_id: &ThreadId) {
+        if !self.rests(thread_id) {
+            return;
+        }
+        let Some(tx) = self.session_sender(thread_id) else {
+            return;
+        };
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let request = serde_json::json!({ "subtype": "ochre_end_resting" });
+        if tx
+            .send(crate::provider::SessionInput::Control { request, reply })
+            .is_ok()
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(10), answer).await;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

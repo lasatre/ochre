@@ -131,3 +131,39 @@ async fn a_turn_that_only_waits_on_its_tasks_says_so() {
         .await;
     e.idle(&thread).await;
 }
+
+#[tokio::test]
+async fn a_message_to_a_turn_that_only_waits_starts_one_of_its_own() {
+    let e = env().await;
+    let calls = serde_json::json!([starts()[0], { "sleep_ms": 1500 }]);
+    let thread = e.start(&e.script("wait.json", calls), None).await;
+    e.until_background(&thread, "the task", |w| w.tasks.len() == 1)
+        .await;
+    e.ochre
+        .await_background(&thread, &["b1".to_owned()], true, false)
+        .await
+        .unwrap();
+    e.until_background(&thread, "the resting turn", |w| w.turn_over)
+        .await;
+
+    e.ochre.steer(&thread, "how is it going?").await.unwrap();
+    e.until("the second turn's answer", |s| {
+        s.items_of(&thread)
+            .any(|i| {
+                matches!(&i.kind, ItemKind::AssistantText { text }
+                    if text.starts_with("echo: how is it going?"))
+            })
+            .then_some(())
+    })
+    .await;
+    let turns = e.turns(&thread);
+    assert_eq!(turns.len(), 2, "the message has a turn of its own");
+    assert_eq!(turns[0].status, TurnStatus::Completed);
+    // The task goes on, and the agent still waits on it.
+    let work = e
+        .until_background(&thread, "the second rest", |w| w.turn_over)
+        .await;
+    assert!(work.tasks.len() == 1 && work.tasks[0].awaited);
+    e.ochre.interrupt(&thread).await.unwrap();
+    e.idle(&thread).await;
+}

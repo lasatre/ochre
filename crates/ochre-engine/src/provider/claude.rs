@@ -669,8 +669,6 @@ impl Translator {
         self.unfinished.clear();
         self.steers.clear();
         self.moves = Default::default();
-        self.awaited.clear();
-        self.needs_user.clear();
         self.resting = false;
         self.held_result = None;
         self.only_asked = false;
@@ -715,6 +713,19 @@ impl Translator {
         };
         let actions = released.map_or_else(Vec::new, |line| self.on_line(&line, now));
         (known, unknown, actions)
+    }
+
+    /// Ends a turn that only waits on its tasks, as the next message starts one of its own (in
+    /// T3 the run is over at that point). The agent still waits on the tasks.
+    fn end_resting(&mut self, now: Millis) -> Vec<Action> {
+        let Some(line) = self.held_result.take() else {
+            return Vec::new();
+        };
+        let awaited = std::mem::take(&mut self.awaited);
+        let actions = self.on_line(&line, now);
+        self.awaited = awaited;
+        self.resting = false;
+        actions
     }
 
     pub fn current_turn(&self) -> Option<&TurnId> {
@@ -1939,6 +1950,8 @@ impl Translator {
                     .filter(|t| t["ambient"] != true)
                     .filter_map(|t| t["task_id"].as_str().map(str::to_owned))
                     .collect();
+                self.awaited.retain(|id| self.background.contains(id));
+                self.needs_user.retain(|id| self.background.contains(id));
                 for task in tasks {
                     if let Some(id) = task["task_id"].as_str()
                         && !self.tasks.contains_key(id)
@@ -2706,6 +2719,21 @@ async fn run(
                         }
                     }
                 }
+                // Ochre's own: a message is about to start a turn.
+                Some(SessionInput::Control { request, reply })
+                    if request["subtype"] == "ochre_end_resting" =>
+                {
+                    for action in tr.end_resting(now_ms()) {
+                        match action {
+                            Action::Out(SessionOutput::TurnFinished { turn_id, status }) => {
+                                end_turn(&config, turn_id, status, &send).await;
+                            }
+                            Action::Out(o) => send(o),
+                            _ => {}
+                        }
+                    }
+                    let _ = reply.send(Ok(Value::Null));
+                }
                 Some(SessionInput::Control { request, reply }) => match proc.as_mut() {
                     Some(p) => {
                         let id = uuid::Uuid::now_v7().to_string();
@@ -3026,13 +3054,20 @@ mod tests {
         assert_eq!(known, vec!["bg1".to_owned()]);
         assert_eq!(finished(&acts), 1);
 
-        // A new turn starts clear of what the last one waited on.
+        // A message ends the turn that only waits, and the agent goes on waiting after its own.
         let mut tr = Translator::new(ThreadId::new());
         tr.begin_turn(TurnId::new());
         tr.on_line(started, 1);
         tr.await_background(&["bg1".into()], true, false, 1);
+        assert!(tr.end_resting(2).is_empty(), "the turn still works");
+        assert_eq!(finished(&tr.on_line(result, 2)), 0);
+        assert_eq!(finished(&tr.end_resting(3)), 1);
+        assert!(tr.current_turn().is_none());
         tr.begin_turn(TurnId::new());
-        assert_eq!(finished(&tr.on_line(result, 2)), 1);
+        assert_eq!(finished(&tr.on_line(result, 4)), 0);
+        assert!(tr.background_work().turn_over);
+        tr.on_line(done, 5);
+        assert_eq!(finished(&tr.on_line(result, 6)), 1);
     }
 
     #[test]
