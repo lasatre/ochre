@@ -138,12 +138,15 @@ extra=$(grep -vxE 'lib(c|m|dl|rt|pthread|gcc_s)\.so\.[0-9]+|ld-linux-x86-64\.so\
 rm -f "dist/$name" "dist/$name.zsync"
 # appimagetool is an AppImage itself; unpacking it needs no FUSE. It writes the .zsync file into
 # the current folder.
+# A prerelease follows prereleases too; a release only releases.
+channel=latest
+[[ $version != *-* ]] || channel=latest-all
 (
     cd dist
     APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 VERSION=$version SOURCE_DATE_EPOCH=$epoch \
         "$tools/appimagetool" --no-appstream --runtime-file "$tools/runtime" --comp zstd --mksquashfs-opt -processors --mksquashfs-opt "$jobs" \
         --mksquashfs-opt -Xcompression-level --mksquashfs-opt 19 \
-        --updateinformation 'gh-releases-zsync|lasatre|ochre|latest|ochre-*-linux-x86_64.AppImage.zsync' \
+        --updateinformation "gh-releases-zsync|lasatre|ochre|$channel|ochre-*-linux-x86_64.AppImage.zsync" \
         Ochre.AppDir "$name"
     [[ -f $name.zsync ]] || { echo "appimagetool wrote no $name.zsync" >&2; exit 1; }
     sha256sum "$name" "$name.zsync" >SHA256SUMS

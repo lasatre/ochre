@@ -95,6 +95,7 @@ Copy-Item $ochreExe $stage
 Copy-Item $appExe $stage
 Copy-Item (Join-Path $rustRoot "skills/ochre/SKILL.md") (Join-Path $stage "skills/ochre/SKILL.md")
 Copy-Item (Join-Path $repoRoot "LICENSE") $stage
+Copy-Item (Join-Path $repoRoot "NOTICE") $stage
 if (-not $NoWeb) { Copy-Item -Recurse $webOut (Join-Path $stage "web") }
 
 $readme = @"

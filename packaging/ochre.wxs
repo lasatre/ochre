@@ -40,6 +40,9 @@
       <Component Id="OchreLicense" Guid="*">
         <File Id="LicenseFile" Source="$(StageDir)\LICENSE" KeyPath="yes" />
       </Component>
+      <Component Id="OchreNotice" Guid="*">
+        <File Id="NoticeFile" Source="$(StageDir)\NOTICE" KeyPath="yes" />
+      </Component>
       <Component Id="OchreReadme" Guid="*">
         <File Id="ReadmeFile" Source="$(StageDir)\README.txt" KeyPath="yes" />
       </Component>

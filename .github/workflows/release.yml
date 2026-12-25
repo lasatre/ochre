@@ -1,5 +1,6 @@
 # On a v* tag: builds the Windows zip and per-user MSI and the Linux AppImage (all with the browser
-# client), then makes one release of them with one SHA256SUMS. Nothing is published unless both build.
+# client), then makes one draft release of them with one SHA256SUMS. A person tries the files and publishes it. A tag
+# with a suffix (v0.2.0-beta.1) makes a prerelease.
 # Unsigned for now; code signing is a later step.
 name: release
 on:
@@ -91,6 +92,9 @@ jobs:
           mv built/*/* dist/
           cd dist
           sha256sum -c SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes
+      - run: |
+          kind=()
+          case "$GITHUB_REF_NAME" in *-*) kind=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes "${kind[@]}"
         env:
           GH_TOKEN: ${{ github.token }}
