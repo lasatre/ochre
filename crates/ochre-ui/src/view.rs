@@ -68,6 +68,8 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
     state
         .browser
         .begin_frame(cx.layout("app-root").map_or([0.0, 0.0], |r| [r[2], r[3]]));
+    // Motion rests with the screen: paused, it asks for no frame.
+    cx.time_scale(if state.screen_off.get() { 0.0 } else { 1.0 });
     state.measure(cx);
     let compact = state.compact();
     crate::theme_editor::sync_preview(state);
@@ -1917,6 +1919,12 @@ fn kept_replies(body: &[TimelineEntry], open: bool, zen: bool) -> Vec<usize> {
                     is_error: false,
                     ..
                 } if crate::turn_fold::is_question(name) => Entry::Answered,
+                // It only stops waiting.
+                ItemKind::ToolCall { name, input, .. }
+                    if name.ends_with("background_wait") && input["waiting"] == false =>
+                {
+                    Entry::Work("")
+                }
                 ItemKind::ToolCall { name, .. } => Entry::Work(name),
                 _ => Entry::Work(""),
             };

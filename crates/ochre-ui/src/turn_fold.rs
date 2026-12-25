@@ -53,6 +53,10 @@ regex!(
     r"(?i)(?:^|[._:/-]|__)(?:watch_pull_request|unwatch_pull_request|link_pull_requests?|link_issue|(?:t3_)?background_wait|taskstop|manage_task|(?:t3_)?preview_close|device_close|(?:t3_)?thread_organize)$"
 );
 
+// What an agent calls before it answers and rests until its background work is done. More of the
+// same turn follows, where T3 starts a run of its own and so folds the answer nowhere.
+regex!(WAIT_TOOL, r"(?i)(?:^|[._:/-]|__)(?:t3_)?background_wait$");
+
 const MAX_HOUSEKEEPING_TOOLS: usize = 4;
 /// A long answer stays across one real tool call before the sign-off, e.g. a notes edit.
 const MAX_WORK_AFTER_LONG_ANSWER: usize = 1;
@@ -113,11 +117,33 @@ fn reply_before<'a>(
     None
 }
 
+/// The answer an agent gave as it began to wait at `index`, not far past the call.
+fn answer_while_waiting(entries: &[Entry], index: usize) -> Option<usize> {
+    let mut work = 0;
+    for (at, entry) in entries.iter().enumerate().skip(index + 1) {
+        match entry {
+            Entry::Reply(text) if is_substantive(text.trim()) => return Some(at),
+            Entry::Steer | Entry::Answered | Entry::Pause => return None,
+            Entry::Work(_) => {
+                work += 1;
+                if work > MAX_HOUSEKEEPING_TOOLS {
+                    return None;
+                }
+            }
+            Entry::Reply(_) | Entry::Notice | Entry::Reasoning => {}
+        }
+    }
+    None
+}
+
 /// The replies (by index) a folded turn keeps in view besides its last one.
 pub(crate) fn retained(entries: &[Entry]) -> Vec<usize> {
     let mut kept = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         match entry {
+            Entry::Work(name) if matches(&WAIT_TOOL, name) => {
+                kept.extend(answer_while_waiting(entries, index));
+            }
             Entry::Answered => {
                 let reply = reply_before(entries, index, |e| match e {
                     Entry::Notice => true,
@@ -263,6 +289,26 @@ mod tests {
         let narration = format!("Let me check {ANSWER}");
         assert!(signed_off(&[Reply(&narration), WATCH]).is_empty());
         assert!(signed_off(&[Reply(ANSWER), WATCH, WATCH, WATCH, WATCH, WATCH]).is_empty());
+    }
+
+    #[test]
+    fn the_answer_given_while_waiting_stays_whatever_follows() {
+        let wait = Work("mcp__ochre__background_wait");
+        let later = format!("{ANSWER} {ANSWER}");
+        let entries = [
+            EDIT,
+            wait,
+            EDIT,
+            Reply(ANSWER),
+            EDIT,
+            EDIT,
+            EDIT,
+            Work(""),
+            Reply(&later),
+        ];
+        assert_eq!(retained(&entries), [3]);
+        assert!(retained(&[wait, Reply("Waiting."), Reply(&later)]) == [2]);
+        assert!(retained(&[EDIT, Reply(ANSWER), EDIT, EDIT, Reply(&later)]).is_empty());
     }
 
     #[test]
