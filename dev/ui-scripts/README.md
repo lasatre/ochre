@@ -14,7 +14,7 @@ Scripts tap elements by `key`, send keys (`{"type": "key", "cmd": true, "name": 
 times for `--at mark:<name>`. The app draws its own menus: tap an item as `menu-item-<id>` and a
 submenu as `menu-sub-<its place in the menu>`. Only the text fields' Cut / Copy / Paste menu is the
 system's (`{"type": "menu-pick", "id": "..."}`).
-`app-menus.json` opens a menu in the chat (`chat`, `submenu`), at the window's bottom edge
+`app-menus.json` opens a menu in the chat (`chat`, `submenu`, `open-in`), at the window's bottom edge
 (`bottom`) and in Settings (`settings`); the run has it in the light and the dark theme.
 `find.json` taps `THREAD_KEY`: replace it with `thread-<id>` of a thread with replies.
 `shelves.json` expands the Snoozed and Settled shelves and settles the open thread (seed
