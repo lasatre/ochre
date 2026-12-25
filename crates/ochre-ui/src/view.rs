@@ -67,6 +67,11 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
         &state.settings.timestamp_format,
     ));
     state.system_dark.set(cx.system_dark());
+    // X11 brings the desktop's text scale in the DPI already.
+    #[cfg(target_os = "linux")]
+    if crate::native::desktop::wayland() {
+        cx.zoom(cx.system_text_scale());
+    }
     state
         .browser
         .begin_frame(cx.layout("app-root").map_or([0.0, 0.0], |r| [r[2], r[3]]));
