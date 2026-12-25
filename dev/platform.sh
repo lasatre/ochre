@@ -32,8 +32,12 @@ else
     program="$(readlink -f "$2")"
     [ -n "$program" ] && [ "$(pid_exe "$1")" = "$program" ] || return 0
     kill -9 "$1" 2>/dev/null
-    # A zombie has no program: its parent has yet to notice.
-    while [ "$(pid_exe "$1")" = "$program" ] && [ $tries -lt 300 ]; do sleep 0.1; tries=$((tries + 1)); done
+    # A dying process loses its program before it lets go of its files (the owner's lock): wait
+    # until it is gone, or a zombie without threads that its parent has yet to notice.
+    while [ -d "/proc/$1/task" ] && [ $tries -lt 300 ]; do
+      grep -q '^State:.Z' "/proc/$1/status" 2>/dev/null && [ "$(ls "/proc/$1/task" 2>/dev/null | wc -l)" -le 1 ] && break
+      sleep 0.1; tries=$((tries + 1))
+    done
   }
   # /usr/bin holds this machine's editors and agents too, so PATH gets a folder of links to the
   # plain tools instead. The desktop's session (its screen, its message bus) stays out of reach.

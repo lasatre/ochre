@@ -6,4 +6,5 @@
 {"t":2.6,"type":"key","name":"Escape"},
 {"t":2.8,"type":"mark","name":"asked"},
 {"t":3.2,"type":"key","name":"Escape"},
+{"t":4.8,"type":"mark","key":"composer-resume","wait_s":30,"name":"over"},
 {"t":5.6,"type":"mark","name":"stopped"}]}

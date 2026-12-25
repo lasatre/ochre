@@ -17,7 +17,7 @@ static VKAPI_ATTR void VKAPI_CALL nothing(void) {}
 static PFN_vkQueueSubmit next_submit;
 
 static VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t count, const VkSubmitInfo *infos, VkFence fence) {
-  nanosleep(&(struct timespec){.tv_nsec = 25 * 1000 * 1000}, NULL);
+  nanosleep(&(struct timespec){.tv_nsec = 16 * 1000 * 1000}, NULL);
   return next_submit(queue, count, infos, fence);
 }
 

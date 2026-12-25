@@ -141,8 +141,9 @@ labels and program names differ, so record on Linux before you check there. On L
   Vulkan layer that drops the draws (`dev/no-draw.c`; needs `cc` and `libvulkan-dev`). `OCHRE_SNAP=1` draws, so take pictures of a few scripts at a time.
 - On a busy machine build with
   `--config profile.dev.opt-level=1 --target-dir target/fast` and set `OCHRE_TARGET=target/fast/debug`: still a debug build, with a faster window.
-- `run-parts.sh --record | --check` is a full `run-all.sh` in three parts at once. Do not cut the list elsewhere: the scripts on the main home build on each other.
-- On a slow or busy disk put the run folder in memory: `OCHRE_RUN_DIR=/dev/shm/ochre-part`.
+- `run-parts.sh --record | --check` is a full `run-all.sh` in seven parts at once. Do not cut the list elsewhere: the scripts on the main home build on each other.
+- On a slow or busy disk put the run folder in memory: `OCHRE_RUN_DIR=/dev/shm/o`. Keep its path as short as these: it shows in some
+  screens, where a longer one wraps and moves what a script taps by position. Check with the run folder you recorded with.
 
 ## Link matrix, failover, traces and big homes (Phase 7.3)
 
