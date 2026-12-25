@@ -86,6 +86,8 @@ export OCHRE_NO_CLI_PATH_ROW=1
 export OCHRE_UI_SNOOZE_NOW=2026-12-16T10:00
 # A run that crosses midnight would read "yesterday at" on every message.
 export OCHRE_UI_SAME_DAY=1
+# A busy computer would show its own warning in the sidebar.
+export OCHRE_DEBUG_PRESSURE=none
 # This machine's own file manager never shows, and nothing a script presses opens a real window.
 export OCHRE_FOLDER_HANDLER=explorer OCHRE_OPEN_DRY_RUN=1
 # The model picker's default follows this variable; this machine's own must not reach the trees.
