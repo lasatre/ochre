@@ -204,7 +204,7 @@ pub(crate) fn filled() -> Settings {
 
 /// Every setting that leaves the host for a client without `admin`, by its name on the wire.
 /// Adding one is a decision: it must be no token, command, path, address or typed text.
-const SENT: [&str; 68] = [
+const SENT: [&str; 69] = [
     "color_scheme",
     "light_theme",
     "dark_theme",
@@ -325,7 +325,6 @@ fn own_values_are_what_was_changed_and_go_when_put_back() {
     let host = Settings {
         language: "de".into(),
         working_shelf: false,
-        working_on_top: true,
         ..Settings::default()
     };
     let mut own = Looks::default();
