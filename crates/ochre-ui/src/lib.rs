@@ -118,10 +118,13 @@ mod outage;
 mod output_box;
 #[cfg(target_os = "linux")]
 mod own_frame;
+mod own_settings;
 #[cfg(target_arch = "wasm32")]
 mod page;
 mod page_platform;
 mod page_popup;
+#[cfg(test)]
+mod page_settings_tests;
 mod page_surface;
 mod palette;
 mod pasted_keys;

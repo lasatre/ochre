@@ -445,6 +445,105 @@ pub(crate) struct SettingsEdits {
     pub(crate) title_instructions: TextEdit,
 }
 
+impl SettingsEdits {
+    /// The fields as `settings` fill them; those a project can override show `scoped`.
+    pub(crate) fn of(settings: &Settings, scoped: &Settings) -> Self {
+        Self {
+            add_project_base: seeded_edit(Some(settings.add_project_base_directory.as_str())),
+            worktrees: seeded_edit(
+                settings
+                    .worktrees_dir
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .as_deref(),
+            ),
+            providers: provider_edits(settings),
+            custom_instructions: seeded_edit(Some(
+                settings.source_control.custom_instructions.as_str(),
+            )),
+            review_guide_instructions: seeded_edit(Some(
+                scoped.source_control.review_guide_instructions.as_str(),
+            )),
+            branch_prefix: seeded_edit(Some(scoped.branch_name_prefix.as_str())),
+            branch_instructions: seeded_edit(Some(scoped.branch_name_instructions.as_str())),
+            title_instructions: seeded_edit(Some(scoped.thread_title_instructions.as_str())),
+            auto_compact: seeded_edit(
+                settings
+                    .provider(ProviderKind::ClaudeCode)
+                    .auto_compact_window
+                    .map(|n| n.to_string())
+                    .as_deref(),
+            ),
+            webhook_url: seeded_edit(settings.webhook.as_ref().map(|hook| hook.url.as_str())),
+            webhook_token: seeded_edit(
+                settings
+                    .webhook
+                    .as_ref()
+                    .and_then(|hook| hook.token.as_deref()),
+            ),
+        }
+    }
+
+    /// Fills in what changed from `before` to `now`, and leaves the other fields as typed.
+    pub(crate) fn follow(&mut self, before: Self, now: Self) {
+        fn follow(edit: &mut TextEdit, before: &TextEdit, now: TextEdit) {
+            if before.text != now.text {
+                *edit = now;
+            }
+        }
+        follow(&mut self.worktrees, &before.worktrees, now.worktrees);
+        follow(
+            &mut self.add_project_base,
+            &before.add_project_base,
+            now.add_project_base,
+        );
+        follow(&mut self.webhook_url, &before.webhook_url, now.webhook_url);
+        follow(
+            &mut self.webhook_token,
+            &before.webhook_token,
+            now.webhook_token,
+        );
+        follow(
+            &mut self.auto_compact,
+            &before.auto_compact,
+            now.auto_compact,
+        );
+        follow(
+            &mut self.custom_instructions,
+            &before.custom_instructions,
+            now.custom_instructions,
+        );
+        follow(
+            &mut self.review_guide_instructions,
+            &before.review_guide_instructions,
+            now.review_guide_instructions,
+        );
+        follow(
+            &mut self.branch_prefix,
+            &before.branch_prefix,
+            now.branch_prefix,
+        );
+        follow(
+            &mut self.branch_instructions,
+            &before.branch_instructions,
+            now.branch_instructions,
+        );
+        follow(
+            &mut self.title_instructions,
+            &before.title_instructions,
+            now.title_instructions,
+        );
+        for (kind, now) in now.providers {
+            let edits = self.providers.entry(kind).or_default();
+            for (i, now) in now.into_iter().enumerate() {
+                if before.providers.get(&kind).map(|b| &b[i].text) != Some(&now.text) {
+                    edits[i] = now;
+                }
+            }
+        }
+    }
+}
+
 fn provider_edits(settings: &Settings) -> BTreeMap<ProviderKind, [TextEdit; 3]> {
     ProviderKind::SUPPORTED
         .iter()
@@ -735,6 +834,11 @@ pub(crate) struct AppState {
     pub(crate) settings: Settings,
     pub(crate) settings_edits: SettingsEdits,
     pub(crate) settings_error: Option<String>,
+    /// `settings` as last read or written: the difference is what the person changed.
+    pub(crate) settings_shown: Box<Settings>,
+    /// What the reset arrows go back to: Ochre's own values, or in a browser that keeps its
+    /// changes to itself the desktop's.
+    pub(crate) defaults: Box<Settings>,
     /// Settings writes the host has not answered yet: while one is out, the window's own copy
     /// is the newer one.
     pub(crate) settings_writes: usize,
@@ -1021,7 +1125,11 @@ impl AppState {
             }
             None => (None, None),
         };
+        if !platform.capabilities().local_files {
+            client.keep_own_settings(crate::own_settings::read(&*platform));
+        }
         let settings = client.settings();
+        let client_defaults = client.default_settings();
         let custom_search_url = settings.browser.custom_search_url.clone();
         crate::theme::set_custom(&client.custom_themes());
         let acp_edits = crate::acp_ui::agent_edits(&settings.acp_agents);
@@ -1189,41 +1297,9 @@ impl AppState {
             settings_page: 0,
             provider_status: BTreeMap::new(),
             welcome: None,
-            settings_edits: SettingsEdits {
-                add_project_base: seeded_edit(Some(settings.add_project_base_directory.as_str())),
-                worktrees: seeded_edit(
-                    settings
-                        .worktrees_dir
-                        .as_ref()
-                        .map(|path| path.display().to_string())
-                        .as_deref(),
-                ),
-                providers: provider_edits(&settings),
-                custom_instructions: seeded_edit(Some(
-                    settings.source_control.custom_instructions.as_str(),
-                )),
-                review_guide_instructions: seeded_edit(Some(
-                    settings.source_control.review_guide_instructions.as_str(),
-                )),
-                branch_prefix: seeded_edit(Some(settings.branch_name_prefix.as_str())),
-                branch_instructions: seeded_edit(Some(settings.branch_name_instructions.as_str())),
-                title_instructions: seeded_edit(Some(settings.thread_title_instructions.as_str())),
-                auto_compact: seeded_edit(
-                    settings
-                        .provider(ProviderKind::ClaudeCode)
-                        .auto_compact_window
-                        .map(|n| n.to_string())
-                        .as_deref(),
-                ),
-
-                webhook_url: seeded_edit(settings.webhook.as_ref().map(|hook| hook.url.as_str())),
-                webhook_token: seeded_edit(
-                    settings
-                        .webhook
-                        .as_ref()
-                        .and_then(|hook| hook.token.as_deref()),
-                ),
-            },
+            settings_edits: SettingsEdits::of(&settings, &settings),
+            settings_shown: Box::new(settings.clone()),
+            defaults: Box::new(client_defaults),
             settings,
             settings_error: None,
             settings_writes: 0,
@@ -1791,7 +1867,7 @@ impl AppState {
                         changed = true;
                         self.clear_host_reads();
                         if self.settings_writes == 0 {
-                            self.settings = self.client.settings();
+                            self.adopt_settings();
                         }
                         crate::theme::set_custom(&self.client.custom_themes());
                         // What the break cut off is read again.
@@ -4906,9 +4982,13 @@ impl AppState {
 
     /// The settings as the settings pages show them: the picked project's, or every project's.
     pub(crate) fn scoped(&self) -> ochre_wire::settings::Settings {
+        self.scope_of(&self.settings)
+    }
+
+    pub(crate) fn scope_of(&self, settings: &Settings) -> Settings {
         match &self.settings_project {
-            Some(p) => self.settings.for_project(p.as_str()),
-            None => self.settings.clone(),
+            Some(p) => settings.for_project(p.as_str()),
+            None => settings.clone(),
         }
     }
 
@@ -5088,10 +5168,7 @@ impl AppState {
         self.save_settings_then(|state, saved| match saved {
             Ok(()) => state.settings_error = None,
             Err(error) => {
-                state.settings_error = Some(error);
-                // A write the policy refused, or one that raced another, leaves the page
-                // showing what applies.
-                state.settings = state.client.settings();
+                state.settings_refused(error);
             }
         });
     }
@@ -5160,12 +5237,7 @@ impl AppState {
             }
         }
         self.write_settings(then);
-        crate::theme::set_diff_scheme(self.settings.diffs.color_scheme);
-        crate::diff_sources::set_files_collapsed(self.settings.diffs.files_collapsed);
-        crate::shelf::set_working_shelf(self.settings.working_shelf);
-        crate::shelf::set_snooze_presets(&self.settings.snooze_presets);
-        self.sync_snap_shot_hook();
-        self.notify_settings_changed();
+        self.apply_settings();
     }
 
     /// Changes an appearance setting; `save` writes it out (sliders save when released).

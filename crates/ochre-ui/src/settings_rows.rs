@@ -95,6 +95,14 @@ fn apply(state: &mut AppState, scoped: bool, change: impl FnOnce(&mut Settings))
     }
 }
 
+fn order_id(order: ProjectSortOrder) -> &'static str {
+    match order {
+        ProjectSortOrder::UpdatedAt => "updated_at",
+        ProjectSortOrder::CreatedAt => "created_at",
+        ProjectSortOrder::Manual => "manual",
+    }
+}
+
 /// T3's Sidebar rows that Ochre has: project order and the Working section.
 pub(crate) fn sidebar_section(state: &AppState, kit: &Kit) -> El {
     let order = state.settings.project_sort_order;
@@ -116,12 +124,8 @@ pub(crate) fn sidebar_section(state: &AppState, kit: &Kit) -> El {
                     ("created_at", &t!("Created at")),
                     ("manual", &t!("Manual")),
                 ],
-                match order {
-                    ProjectSortOrder::UpdatedAt => "updated_at",
-                    ProjectSortOrder::CreatedAt => "created_at",
-                    ProjectSortOrder::Manual => "manual",
-                },
-                "updated_at",
+                order_id(order),
+                order_id(state.defaults.project_sort_order),
                 |s, id| {
                     s.project_sort_order = match id {
                         "created_at" => ProjectSortOrder::CreatedAt,
@@ -141,7 +145,7 @@ pub(crate) fn sidebar_section(state: &AppState, kit: &Kit) -> El {
                 &t!("Working section"),
                 &t!("Reset working section to default"),
                 state.settings.working_shelf,
-                true,
+                state.defaults.working_shelf,
                 |s, v| s.working_shelf = v,
             ),
             navigation_row(state, kit),
@@ -163,12 +167,13 @@ fn navigation_row(state: &AppState, kit: &Kit) -> El {
         .iter()
         .filter(|(id, _)| !hidden.iter().any(|h| h == id))
         .count();
-    let reset = (!hidden.is_empty()).then(|| {
+    let default = state.defaults.hidden_navigation.clone();
+    let reset = (hidden != default).then(|| {
         reset_button(
             kit,
             &t!("Show all navigation entries"),
-            |state: &mut AppState| {
-                state.settings.hidden_navigation.clear();
+            move |state: &mut AppState| {
+                state.settings.hidden_navigation = default.clone();
                 state.save_settings();
             },
         )
@@ -242,7 +247,7 @@ pub(crate) fn confirmations_section(state: &AppState, kit: &Kit) -> El {
                 &t!("Confirm thread unpinning"),
                 &t!("Reset unpin confirmation to default"),
                 s.confirm_thread_unpin,
-                false,
+                state.defaults.confirm_thread_unpin,
                 |s, v| s.confirm_thread_unpin = v,
             ),
             switch_setting(
@@ -256,7 +261,7 @@ pub(crate) fn confirmations_section(state: &AppState, kit: &Kit) -> El {
                 &t!("Confirm thread archiving"),
                 &t!("Reset archive confirmation to default"),
                 s.confirm_thread_archive,
-                false,
+                state.defaults.confirm_thread_archive,
                 |s, v| s.confirm_thread_archive = v,
             ),
             switch_setting(
@@ -268,7 +273,7 @@ pub(crate) fn confirmations_section(state: &AppState, kit: &Kit) -> El {
                 &t!("Confirm thread deletion"),
                 &t!("Reset delete confirmation to default"),
                 s.confirm_thread_delete,
-                true,
+                state.defaults.confirm_thread_delete,
                 |s, v| s.confirm_thread_delete = v,
             ),
             switch_setting(
@@ -282,7 +287,7 @@ pub(crate) fn confirmations_section(state: &AppState, kit: &Kit) -> El {
                 &t!("Confirm terminal closing"),
                 &t!("Reset terminal close confirmation to default"),
                 s.confirm_terminal_close,
-                true,
+                state.defaults.confirm_terminal_close,
                 |s, v| s.confirm_terminal_close = v,
             ),
             switch_setting(
@@ -342,7 +347,7 @@ pub(crate) fn composer_rows(state: &AppState, kit: &Kit) -> Vec<El> {
             &t!("Rich text composer"),
             &t!("Reset rich text composer to default"),
             state.settings.composer_rich_text,
-            true,
+            state.defaults.composer_rich_text,
             |s, v| s.composer_rich_text = v,
         ),
         switch_setting(
@@ -354,10 +359,18 @@ pub(crate) fn composer_rows(state: &AppState, kit: &Kit) -> Vec<El> {
             &t!("Show skills in slash menu"),
             &t!("Reset skills in slash menu to default"),
             state.settings.show_skills_in_slash_menu,
-            true,
+            state.defaults.show_skills_in_slash_menu,
             |s, v| s.show_skills_in_slash_menu = v,
         ),
     ]
+}
+
+fn announcements_id(heard: ScreenReaderAnnouncements) -> &'static str {
+    match heard {
+        ScreenReaderAnnouncements::Status => "status",
+        ScreenReaderAnnouncements::Messages => "messages",
+        ScreenReaderAnnouncements::Everything => "everything",
+    }
 }
 
 /// T3's Chat screen reader rows.
@@ -378,12 +391,8 @@ pub(crate) fn screen_reader_rows(state: &AppState, kit: &Kit) -> Vec<El> {
                 ("messages", &t!("Status and messages")),
                 ("everything", &t!("Everything")),
             ],
-            match state.settings.screen_reader_announcements {
-                ScreenReaderAnnouncements::Status => "status",
-                ScreenReaderAnnouncements::Messages => "messages",
-                ScreenReaderAnnouncements::Everything => "everything",
-            },
-            "status",
+            announcements_id(state.settings.screen_reader_announcements),
+            announcements_id(state.defaults.screen_reader_announcements),
             |s, id| {
                 s.screen_reader_announcements = match id {
                     "messages" => ScreenReaderAnnouncements::Messages,
@@ -403,7 +412,7 @@ pub(crate) fn screen_reader_rows(state: &AppState, kit: &Kit) -> Vec<El> {
             &t!("Screen reader window title"),
             &t!("Reset screen reader window title to default"),
             state.settings.screen_reader_window_title,
-            false,
+            state.defaults.screen_reader_window_title,
             |s, v| s.screen_reader_window_title = v,
         ),
     ]
@@ -411,7 +420,12 @@ pub(crate) fn screen_reader_rows(state: &AppState, kit: &Kit) -> Vec<El> {
 
 /// T3's Diffs rows past the layout and whitespace: file state, colors and proactive panels.
 pub(crate) fn diff_rows(state: &AppState, kit: &Kit) -> (Vec<El>, Vec<El>) {
-    let d = state.settings.diffs;
+    let (d, default) = (state.settings.diffs, state.defaults.diffs);
+    let file_state = |collapsed| if collapsed { "collapsed" } else { "expanded" };
+    let colors = |scheme| match scheme {
+        DiffColorScheme::RedGreen => "red-green",
+        DiffColorScheme::BlueOrange => "blue-orange",
+    };
     let diffs = vec![
         choice_setting(
             state,
@@ -427,12 +441,8 @@ pub(crate) fn diff_rows(state: &AppState, kit: &Kit) -> (Vec<El>, Vec<El>) {
                 ("expanded", &t!("Expanded")),
                 ("collapsed", &t!("Collapsed")),
             ],
-            if d.files_collapsed {
-                "collapsed"
-            } else {
-                "expanded"
-            },
-            "collapsed",
+            file_state(d.files_collapsed),
+            file_state(default.files_collapsed),
             |s, id| s.diffs.files_collapsed = id == "collapsed",
         ),
         choice_setting(
@@ -447,11 +457,8 @@ pub(crate) fn diff_rows(state: &AppState, kit: &Kit) -> (Vec<El>, Vec<El>) {
                 ("red-green", &jsx!("Red & green (default)")),
                 ("blue-orange", &t!("Blue & orange")),
             ],
-            match d.color_scheme {
-                DiffColorScheme::RedGreen => "red-green",
-                DiffColorScheme::BlueOrange => "blue-orange",
-            },
-            "red-green",
+            colors(d.color_scheme),
+            colors(default.color_scheme),
             |s, id| {
                 s.diffs.color_scheme = if id == "blue-orange" {
                     DiffColorScheme::BlueOrange
@@ -472,7 +479,7 @@ pub(crate) fn diff_rows(state: &AppState, kit: &Kit) -> (Vec<El>, Vec<El>) {
         &t!("Open subagents, pull requests, and changes panels proactively"),
         &t!("Reset proactive panels to default"),
         d.proactive_panels,
-        false,
+        default.proactive_panels,
         |s, v| s.diffs.proactive_panels = v,
     )];
     (diffs, pull_requests)

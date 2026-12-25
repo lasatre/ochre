@@ -49,15 +49,16 @@ fn pill(kit: &Kit, value: String, min_w: f32) -> El {
 pub(crate) fn glass_row(state: &AppState, kit: &Kit) -> El {
     let a = &state.settings.appearance;
     let v = a.glass_opacity;
+    let default = state.defaults.appearance.glass_opacity;
     let control = row()
         .gap(8.0)
         .center_y()
         .children(reset_button(
-            v != 80,
+            v != default,
             t!("Reset glass opacity to default"),
             kit,
-            |a| {
-                a.glass_opacity = 80;
+            move |a| {
+                a.glass_opacity = default;
             },
         ))
         .child(pill(kit, format!("{v}%"), 48.0))
@@ -86,6 +87,7 @@ pub(crate) fn glass_row(state: &AppState, kit: &Kit) -> El {
 /// Ochre's own: the icon on the taskbar, or the browser tab's, in the theme's accent.
 pub(crate) fn app_icon_row(state: &AppState, kit: &Kit) -> El {
     let on = state.settings.appearance.themed_app_icon;
+    let default = state.defaults.appearance.themed_app_icon;
     settings_row(
         kit,
         &t!("Match the app icon to the theme"),
@@ -96,10 +98,10 @@ pub(crate) fn app_icon_row(state: &AppState, kit: &Kit) -> El {
             .gap(8.0)
             .center_y()
             .children(reset_button(
-                !on,
+                on != default,
                 t!("Reset the app icon setting to default"),
                 kit,
-                |a| a.themed_app_icon = true,
+                move |a| a.themed_app_icon = default,
             ))
             .child(
                 Switch::new(on)
@@ -117,6 +119,7 @@ pub(crate) fn app_icon_row(state: &AppState, kit: &Kit) -> El {
 
 pub(crate) fn effort_row(state: &AppState, kit: &Kit) -> El {
     let current = state.settings.appearance.effort_display;
+    let default = state.defaults.appearance.effort_display;
     let items = vec![
         ("word".to_owned(), t!("Word (default)")),
         (
@@ -172,10 +175,10 @@ pub(crate) fn effort_row(state: &AppState, kit: &Kit) -> El {
             .gap(8.0)
             .center_y()
             .children(reset_button(
-                current != EffortDisplay::Word,
+                current != default,
                 t!("Reset effort display to default"),
                 kit,
-                |a| a.effort_display = EffortDisplay::Word,
+                move |a| a.effort_display = default,
             ))
             .child(select),
     )
@@ -184,6 +187,7 @@ pub(crate) fn effort_row(state: &AppState, kit: &Kit) -> El {
 /// T3's HTML preview width row: how far an HTML reply may grow past the chat column.
 pub(crate) fn html_preview_width_row(state: &AppState, kit: &Kit) -> El {
     let current = state.settings.appearance.html_preview_width;
+    let default = state.defaults.appearance.html_preview_width;
     let items = vec![
         ("chat".to_owned(), t!("Match chat (default)")),
         ("wide".to_owned(), t!("Wide")),
@@ -233,10 +237,10 @@ pub(crate) fn html_preview_width_row(state: &AppState, kit: &Kit) -> El {
             .gap(8.0)
             .center_y()
             .children(reset_button(
-                current != HtmlPreviewWidth::Chat,
+                current != default,
                 t!("Reset HTML preview width to default"),
                 kit,
-                |a| a.html_preview_width = HtmlPreviewWidth::Chat,
+                move |a| a.html_preview_width = default,
             ))
             .child(select),
     )
@@ -361,15 +365,16 @@ fn preview(state: &AppState, kit: &Kit) -> El {
 
 fn panel_animations_row(state: &AppState, kit: &Kit) -> El {
     let v = state.settings.appearance.panel_animation_ms;
+    let default = state.defaults.appearance.panel_animation_ms;
     let control = row()
         .gap(8.0)
         .center_y()
         .children(reset_button(
-            v != 0,
+            v != default,
             t!("Reset panel animations to default"),
             kit,
-            |a| {
-                a.panel_animation_ms = 0;
+            move |a| {
+                a.panel_animation_ms = default;
             },
         ))
         .child(preview(state, kit))
@@ -396,6 +401,7 @@ fn panel_animations_row(state: &AppState, kit: &Kit) -> El {
 
 fn composer_context_row(state: &AppState, kit: &Kit) -> El {
     let on = state.settings.appearance.composer_context;
+    let default = state.defaults.appearance.composer_context;
     settings_row(
         kit,
         &t!("Composer context"),
@@ -406,11 +412,11 @@ fn composer_context_row(state: &AppState, kit: &Kit) -> El {
             .gap(8.0)
             .center_y()
             .children(reset_button(
-                on,
+                on != default,
                 t!("Reset composer context to default"),
                 kit,
-                |a| {
-                    a.composer_context = false;
+                move |a| {
+                    a.composer_context = default;
                 },
             ))
             .child(
@@ -477,7 +483,7 @@ pub(crate) fn effort_bars(levels: &[String], current: &str, color: Color) -> Opt
 
 // ---- Typography (T3's `TypographySettings`) ----
 
-/// One font row's settings: which family field, and its size's range and default.
+/// One font row's settings: which family field, and its size's range.
 #[derive(Clone, Copy)]
 struct FontRow {
     slot: usize,
@@ -486,7 +492,6 @@ struct FontRow {
     reset: Msg,
     min: u8,
     max: u8,
-    default: u8,
 }
 
 const INTERFACE: FontRow = FontRow {
@@ -496,7 +501,6 @@ const INTERFACE: FontRow = FontRow {
     reset: msg!("Reset interface font to default"),
     min: 12,
     max: 20,
-    default: 16,
 };
 const PROMPT: FontRow = FontRow {
     slot: 1,
@@ -505,7 +509,6 @@ const PROMPT: FontRow = FontRow {
     reset: msg!("Reset prompt font to default"),
     min: 12,
     max: 20,
-    default: 14,
 };
 const CODE: FontRow = FontRow {
     slot: 2,
@@ -514,7 +517,6 @@ const CODE: FontRow = FontRow {
     reset: msg!("Reset code font to default"),
     min: 10,
     max: 18,
-    default: 13,
 };
 const MONOSPACE: FontRow = FontRow {
     title: msg!("Monospace font"),
@@ -529,7 +531,6 @@ const TERMINAL: FontRow = FontRow {
     reset: msg!("Reset terminal font to default"),
     min: 8,
     max: 20,
-    default: 12,
 };
 
 fn family_of(t: &ochre_wire::settings::Typography, slot: usize) -> &str {
@@ -538,6 +539,15 @@ fn family_of(t: &ochre_wire::settings::Typography, slot: usize) -> &str {
         1 => &t.prompt_font,
         2 => &t.code_font,
         _ => &t.terminal_font,
+    }
+}
+
+fn family_mut(t: &mut ochre_wire::settings::Typography, slot: usize) -> &mut String {
+    match slot {
+        0 => &mut t.interface_font,
+        1 => &mut t.prompt_font,
+        2 => &mut t.code_font,
+        _ => &mut t.terminal_font,
     }
 }
 
@@ -622,11 +632,11 @@ fn font_picker(state: &AppState, kit: &Kit, f: FontRow, overlays: &mut Vec<El>) 
 
 fn font_row(state: &AppState, kit: &Kit, f: FontRow, overlays: &mut Vec<El>) -> El {
     let t = &state.settings.appearance.typography;
-    let size = {
-        let mut copy = t.clone();
-        *size_of(&mut copy, f.slot)
-    };
-    let changed = !family_of(t, f.slot).is_empty() || size != f.default;
+    let size = *size_of(&mut t.clone(), f.slot);
+    let mut defaults = state.defaults.appearance.typography.clone();
+    let default_size = *size_of(&mut defaults, f.slot);
+    let default_family = std::mem::take(family_mut(&mut defaults, f.slot));
+    let changed = family_of(t, f.slot) != default_family || size != default_size;
     let slot = f.slot;
     let family = crate::broadcast::TextInput::new(&state.font_edits[slot])
         .label(t!("{title} family", title = f.title.text()))
@@ -687,18 +697,12 @@ fn font_row(state: &AppState, kit: &Kit, f: FontRow, overlays: &mut Vec<El>) -> 
                 .grow(1.0),
         )
         .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint));
-    let default = f.default;
     let control = row()
         .gap(8.0)
         .center_y()
         .children(reset_button(changed, f.reset.text(), kit, move |a| {
-            *size_of(&mut a.typography, slot) = default;
-            match slot {
-                0 => a.typography.interface_font.clear(),
-                1 => a.typography.prompt_font.clear(),
-                2 => a.typography.code_font.clear(),
-                _ => a.typography.terminal_font.clear(),
-            }
+            *size_of(&mut a.typography, slot) = default_size;
+            family_mut(&mut a.typography, slot).clone_from(&default_family);
         }))
         .child(family)
         .child(font_picker(state, kit, f, overlays))
@@ -746,6 +750,7 @@ pub(crate) fn typography_section(state: &AppState, kit: &Kit, overlays: &mut Vec
         rows.push(font_row(state, kit, MONOSPACE, overlays));
     }
     let wrap = t.word_wrap;
+    let default = state.defaults.appearance.typography.word_wrap;
     rows.push(settings_row(
         kit,
         &t!("Word wrap"),
@@ -756,11 +761,11 @@ pub(crate) fn typography_section(state: &AppState, kit: &Kit, overlays: &mut Vec
             .gap(8.0)
             .center_y()
             .children(reset_button(
-                !wrap,
+                wrap != default,
                 t!("Reset word wrapping to default"),
                 kit,
-                |a| {
-                    a.typography.word_wrap = true;
+                move |a| {
+                    a.typography.word_wrap = default;
                 },
             ))
             .child(
