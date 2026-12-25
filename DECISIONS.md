@@ -68,6 +68,7 @@ Status: accepted (2026-11-28)
 Decision: Windows 11 is the primary target and is tested. macOS and Linux must compile (CI check)
 and are tested later. Paths, process spawning (`.cmd` shims, no shell) and PTYs are written
 cross-platform from the start.
+Amended 2026-12-25: Linux is supported and tested (ADR-036 and HANDOFF, "Linux"). macOS must still compile only.
 
 ## ADR-009: Lives in rust/ of this repo (superseded by ADR-018)
 Status: accepted (2026-11-28)

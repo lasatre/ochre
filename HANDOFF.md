@@ -2903,3 +2903,26 @@ Different from T3:
 - "Thinking" does not shimmer: a loop draws the whole window again. A faint time counts beside the last row instead, once the header is no longer right above.
 - A steer the agent has not read yet stands where it will stay; T3 puts it under "Thinking" and moves it. It has the "Steer" label from the start, not T3's label for one that waits to be read.
 - T3's buttons beside several own messages in a row are not ported.
+
+## Linux (branch `feat/linux`, 2026-12-25)
+Ochre runs on X11 and Wayland and ships as an AppImage (ADR-036). Tested only without a screen: Xvfb with openbox, nested Weston and Sway,
+Mesa's software Vulkan, virtual sound devices, fake agents, and the AppImage's command line and window in Debian 12, Ubuntu 24.04,
+Fedora 44, Arch and openSUSE Tumbleweed root systems. Real desktops, graphics cards and sound hardware: `TESTING-LATER.md`, "Linux".
+
+- **Where the code is**: `ochre-os/src/linux/` beside `win/`, `ochre/src/service/linux.rs`, `ochre-ui/src/own_frame.rs`, `ochre-webview/src/chromium/`, `packaging/linux/`.
+- **The program's path** is `clean_env::stable_exe()`, never `current_exe()`, wherever it is stored: in an AppImage the running file lies in a mount that goes away. Children get an environment without the AppImage's variables.
+- **Child processes** carry a mark in their environment and lead a group of their own; a small watcher ends what carries the mark when the owner is gone, also after SIGKILL. A program that clears its environment and whose parent is gone can stay.
+- **The window bar** is Ochre's own. `OCHRE_SYSTEM_FRAME=1` brings back the desktop's, which is also used on X11 when the window manager cannot move windows for a program.
+- **The browser** is a headless Chromium of the system, or Chrome for Testing after a press on Download, driven over a pipe; `ochre-ui` paints its picture. Not WebKitGTK: it has no DevTools protocol, which agents' browser tools, screenshots and recordings use, and its child windows are X11 only.
+- **Recordings** use ffmpeg, GStreamer or Cisco's OpenH264, whichever is there first; the last is downloaded at the first recording.
+- **Voice** needs a processor with AVX2 for the local model. Packages set `GGML_NATIVE=OFF`, on Windows too.
+
+Not there, or different from Windows:
+- The browser: developer tools, dropping files onto a page, snap and flatpak browsers, HTTP sign-in for files a page loads, `Ctrl+Shift+=`.
+- The window has no shadow and no round corners. The themed icon does not change while running on Wayland. If the desktop's portal hangs, the window starts dark and changes when the portal gives up.
+- SnapShots on Wayland need the Screenshot and GlobalShortcuts portals and bring neither the app's text nor the flash; T3's helpers for GNOME, KDE, Hyprland and Niri are not ported. Dictation there is toggle only.
+- Read aloud uses eSpeak NG only. Idle time is unknown on Wayland outside GNOME unless logind reports it.
+- "Add to PATH" is not offered while the AppImage runs without FUSE.
+- arm64 and musl systems are not built.
+
+Seen once and not explained: Ochre still running 15 seconds after Ctrl+C in one end-to-end run; `outage::tests::a_new_owner_is_asked_what_became_of_a_message_it_does_not_remember` and the screen `welcome-terminal@typed` each differed once on a busy computer.
