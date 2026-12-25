@@ -166,6 +166,7 @@ mod scroll_tests;
 mod search;
 mod secret_card;
 mod secrets_ui;
+mod sent_now;
 mod servers_ui;
 mod settings_dialogs;
 mod settings_models;

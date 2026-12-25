@@ -89,6 +89,7 @@ pub(crate) struct Extra {
     pub(crate) focus_owners: crate::thread_focus::Owners,
     pub(crate) background_work: crate::background_work_ui::BackgroundWorkUi,
     pub(crate) history_waits: crate::thread_loading::Waits,
+    pub(crate) sent: crate::sent_now::SentNow,
 }
 
 pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {

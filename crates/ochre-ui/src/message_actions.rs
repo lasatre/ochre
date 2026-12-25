@@ -604,7 +604,14 @@ pub(crate) fn delivery(
 pub(crate) fn steer_marker(state: &AppState, item: &ochre_core::Item, kit: &Kit) -> Option<El> {
     let thread = state.thread.as_ref()?;
     let turn = thread.turns.iter().find(|t| t.id == item.turn_id);
-    let delivery = delivery(&thread.items, turn, item)?;
+    let delivery = if thread.items.iter().any(|i| i.id == item.id) {
+        delivery(&thread.items, turn, item)
+    } else {
+        // On its way: labelled as it will be.
+        let sent = state.sent_steers(&thread.summary.thread.id, &item.turn_id);
+        let items: Vec<_> = thread.items.iter().cloned().chain(sent).collect();
+        delivery(&items, turn, item)
+    }?;
     let small = |s: String, color| text(s).font(kit.ty.small).color(color);
     let marker = row()
         .key(format!("steer-{}", item.id))

@@ -2858,3 +2858,11 @@ Different from T3, on purpose or for now:
 Different from T3:
 - After a close with the pointer the message box has the keyboard; T3 leaves it nowhere and sends typing there.
 - The popup fades as Ochre's dialogs do and does not scale.
+
+## What was just sent, the working rows (branch `fix/chat-feel`)
+- **A sent message shows before the host answers** (`sent_now.rs`). The window keeps its own copy and draws it as the row the host's answer will become: in the turn for a steer, in the queue, or with the turn it starts. The copy goes when the thread holds one more message with that text, so it is never there twice. A message the host refuses goes back into the composer. New ways to send go through `show_sent`.
+- **"Working for 5s" stands where "Worked for" will**, with the same height, and "Thinking" is the last row while nothing else is at work (T3's rows). The newest finished call says "Thinking" itself until something follows it, so no row comes and goes between two calls.
+
+Different from T3:
+- "Thinking" does not shimmer: a loop draws the whole window again. A faint time counts beside the last row instead, once the header is no longer right above.
+- A steer the agent has not read yet stands where it will stay; T3 puts it under "Thinking" and moves it. It has the "Steer" label from the start, not T3's label for one that waits to be read.

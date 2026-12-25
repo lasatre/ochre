@@ -281,6 +281,18 @@ impl AppState {
         prompt: String,
         send: impl Future<Output = Result<(), ClientError>> + Send + 'static,
     ) {
+        let teller = self.sent_teller(&thread, &prompt);
+        let asks_later = ticket.is_some();
+        let send = async move {
+            let result = send.await;
+            // Whether a page's cut off message arrived is for its ticket to find out.
+            if let Some(teller) = teller
+                && !(asks_later && matches!(result, Err(ClientError::Closed)))
+            {
+                teller.tell(result.is_ok());
+            }
+            result
+        };
         let Some(ticket) = ticket else {
             return self.spawn_unit(async move {
                 send.await.map_err(|e| crate::client_calls::engine_text(&e))
@@ -348,27 +360,33 @@ impl AppState {
                 self.as_pane(&pane, |state| state.say(error));
             }
         }
-        self.give_back(message);
+        self.drop_sent(Some(&message.key));
+        self.give_back(&message.pane, &message.key, &message.typed, message.pending);
     }
 
-    /// Puts an unsent message in front of what its composer holds now, or of its draft when the
-    /// person has moved on.
-    fn give_back(&mut self, message: Message) {
-        let pane = message.pane.clone();
-        self.as_pane(&pane, |state| {
-            if state.draft_key().as_ref() != Some(&message.key) {
+    /// Puts an unsent message, `typed` with what was `attached`, in front of what its composer
+    /// holds now, or of its draft (`key`) when the person has moved on.
+    pub(crate) fn give_back(
+        &mut self,
+        pane: &Pane,
+        key: &str,
+        typed: &str,
+        attached: Vec<Pending>,
+    ) {
+        self.as_pane(pane, |state| {
+            if state.draft_key().as_deref() != Some(key) {
                 let mut kept = crate::composer::ComposerState::default();
-                kept.fill(&state.memory.draft(&message.key));
+                kept.fill(&state.memory.draft(key));
                 let since = crate::commands::serialize(&kept.edit);
-                crate::commands::restore(&mut kept.edit, &ahead(&message.typed, &since));
-                kept.pending.splice(0..0, message.pending);
-                state.memory.set_draft(&message.key, &kept.draft_text());
+                crate::commands::restore(&mut kept.edit, &ahead(typed, &since));
+                kept.pending.splice(0..0, attached);
+                state.memory.set_draft(key, &kept.draft_text());
                 return;
             }
             let since = crate::commands::serialize(&state.cs().edit);
             let composer = state.cs_mut();
-            crate::commands::restore(&mut composer.edit, &ahead(&message.typed, &since));
-            composer.pending.splice(0..0, message.pending);
+            crate::commands::restore(&mut composer.edit, &ahead(typed, &since));
+            composer.pending.splice(0..0, attached);
             state.composer_changed();
         });
     }
@@ -597,6 +615,137 @@ mod tests {
         .unwrap();
         std::thread::sleep(Duration::from_millis(60));
         shows(&mut ui, 13.0, "thread-loading");
+    }
+
+    /// A turn that has run a command for a while.
+    fn busy() -> serde_json::Value {
+        serde_json::json!([
+            { "id": "a-ask", "thread_id": "t1", "turn_id": "u1", "created_at": 1,
+              "kind": { "type": "user-message", "text": "build it" } },
+            { "id": "b-call", "thread_id": "t1", "turn_id": "u1", "created_at": 2,
+              "kind": { "type": "tool-call", "call_id": "c1", "name": "Bash",
+                        "input": { "command": "sleep 60" }, "output": null, "is_error": false } }
+        ])
+    }
+
+    fn shown(items: serde_json::Value, running: bool, seq: u64) -> ServerMessage {
+        let mut view = thread(items);
+        if running {
+            view.summary.activity = ochre_core::ThreadActivity::Running;
+            let mut turn = crate::view::tests::turn(ochre_core::TurnStatus::Running);
+            turn.id = "u1".into();
+            turn.thread_id = "t1".into();
+            turn.ended_at = None;
+            view.turns = vec![turn];
+        }
+        ServerMessage::ThreadSnapshot {
+            seq,
+            thread: Box::new(view),
+        }
+    }
+
+    fn draw(page: &mut Page) -> rune::Runtime<AppState> {
+        let state = std::mem::replace(&mut page.state, crate::browser_ui::tests::state());
+        let env = rune::Env::new(false, 1.0);
+        let mut ui = rune::Runtime::new(state, crate::view::view, (1000.0, 700.0), env);
+        ui.frame(1.0 / 60.0);
+        ui
+    }
+
+    fn times(ui: &rune::Runtime<AppState>, words: &str) -> usize {
+        format!("{:?}", ui.elements()).matches(words).count()
+    }
+
+    fn top(ui: &rune::Runtime<AppState>, key: &str) -> f32 {
+        ui.presented(key).unwrap_or_else(|| panic!("{key}")).0[1]
+    }
+
+    #[test]
+    fn a_steer_shows_before_the_host_answers_and_stays_put_when_it_has() {
+        let mut page = Page::new();
+        page.state.settings.follow_up = ochre_wire::settings::FollowUp::Steer;
+        page.say(shown(busy(), true, 2));
+        page.poll();
+        page.send("use the other port");
+        assert_eq!(page.draft(), "");
+        let mut ui = draw(&mut page);
+        let one = times(&ui, "use the other port");
+        assert!(one > 0, "it left the text box and is nowhere");
+        for _ in 0..60 {
+            ui.frame(1.0 / 60.0);
+        }
+        let (steer, thinking) = (top(&ui, "sent-1"), top(&ui, "thinking-row"));
+        assert!(steer > top(&ui, "b-call") && thinking > steer);
+        // The host is slow, not deaf: it still shows seconds later.
+        ui.update(|state, tx| {
+            state.poll(30.0, tx);
+        });
+        ui.frame(1.0 / 60.0);
+        assert_eq!(times(&ui, "use the other port"), one);
+        let mut items = busy();
+        items.as_array_mut().unwrap().push(serde_json::json!(
+            { "id": "c-steer", "thread_id": "t1", "turn_id": "u1", "created_at": 3,
+              "kind": { "type": "user-message", "text": "use the other port" } }
+        ));
+        page.say(shown(items, true, 3));
+        let patience = std::time::Instant::now() + Duration::from_secs(20);
+        while ui.presented("c-steer").is_none() && std::time::Instant::now() < patience {
+            std::thread::sleep(Duration::from_millis(5));
+            ui.update(|state, tx| {
+                state.poll(31.0, tx);
+            });
+            ui.frame(1.0 / 60.0);
+            assert_eq!(times(&ui, "use the other port"), one, "once, never twice");
+        }
+        assert_eq!(top(&ui, "c-steer"), steer);
+        assert_eq!(top(&ui, "thinking-row"), thinking);
+    }
+
+    #[test]
+    fn a_message_in_an_idle_thread_shows_at_once_with_the_work_it_starts() {
+        let mut page = Page::new();
+        page.send("build it");
+        let ui = draw(&mut page);
+        assert!(top(&ui, "sent-1") < top(&ui, "working-row"));
+        assert!(top(&ui, "working-row") < top(&ui, "thinking-row"));
+    }
+
+    #[test]
+    fn a_message_for_the_queue_shows_there_at_once() {
+        let mut page = Page::new();
+        page.state.settings.follow_up = ochre_wire::settings::FollowUp::Queue;
+        page.say(shown(busy(), true, 2));
+        page.poll();
+        page.send("and the docs");
+        let ui = draw(&mut page);
+        assert!(top(&ui, "queued-sent-0") > top(&ui, "b-call"));
+        assert!(times(&ui, "and the docs") > 0);
+    }
+
+    #[test]
+    fn a_new_thread_shows_its_message_while_the_host_makes_it() {
+        let mut page = Page::new();
+        page.state.selected = None;
+        page.state.thread = None;
+        page.state.draft_project = Some(ochre_core::ProjectId::from("p1"));
+        page.send("start here");
+        let ui = draw(&mut page);
+        assert!(top(&ui, "sent-1") < top(&ui, "working-row"));
+    }
+
+    #[test]
+    fn a_message_the_host_refuses_leaves_the_chat_and_is_text_again() {
+        let mut page = Page::new();
+        page.send("no luck");
+        let asked = page.take("send");
+        page.say(ServerMessage::err(
+            asked[0].0,
+            WireError::new("failed", "database is locked"),
+        ));
+        page.poll();
+        page.poll();
+        assert_eq!(page.draft(), "no luck");
+        assert_eq!(page.state.sent_to(Some(&"t1".into())).count(), 0);
     }
 
     #[test]
