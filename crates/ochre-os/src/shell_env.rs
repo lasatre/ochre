@@ -733,12 +733,17 @@ mod linux {
         }
 
         #[test]
-        fn a_profile_that_runs_exec_or_exits_gives_no_answer() {
+        fn a_profile_that_runs_exec_or_exits_gives_no_wrong_answer() {
             each_shell(|shell| {
                 for body in ["exec true\n", "exit 0\n", "exit 3\n"] {
                     let (_dir, env) = home(body);
                     let values = read_shell(shell, &env, LIMIT).unwrap_or_default();
-                    assert!(!values.contains_key("PATH"), "{shell} {body}");
+                    // `exit` ends only the config file in fish, which then still answers.
+                    if shell.ends_with("fish") && body.starts_with("exit") {
+                        assert!(values["PATH"].starts_with("/usr/bin:/bin"), "{body}");
+                    } else {
+                        assert!(!values.contains_key("PATH"), "{shell} {body}");
+                    }
                 }
             });
         }
