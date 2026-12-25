@@ -19,6 +19,7 @@ use rune::{El, PopupItem, PopupMenu, TextEdit, Tx, col, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::{AppState, Incoming};
+use crate::app_menu::Look as _;
 use crate::icons;
 
 /// What the profile rows and dialogs of Settings hold between frames.
@@ -290,7 +291,7 @@ pub(crate) fn profiles_row(state: &AppState, kit: &Kit) -> El {
         .icon(&icons::PLUS)
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Small)
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
             let mut menu = PopupMenu::new()
                 .item(PopupItem::new("blank", jsx!("Blank profile")).enabled(!at_limit));
             if at_limit {
@@ -299,7 +300,8 @@ pub(crate) fn profiles_row(state: &AppState, kit: &Kit) -> El {
                         .enabled(false),
                 );
             }
-            tx.popup_menu(
+            state.show_menu(
+                tx,
                 menu,
                 "browser-profile-add",
                 |state: &mut AppState, picked, _| {
@@ -361,7 +363,7 @@ pub(crate) fn profiles_row(state: &AppState, kit: &Kit) -> El {
             &icons::ELLIPSIS,
             t!("{name} options", name = menu_name),
             kit,
-            move |_: &mut AppState, tx: &mut Tx| {
+            move |state: &mut AppState, tx: &mut Tx| {
                 let mut menu = PopupMenu::new()
                     .item(
                         PopupItem::new("default", jsx!("Set as default"))
@@ -369,10 +371,12 @@ pub(crate) fn profiles_row(state: &AppState, kit: &Kit) -> El {
                     )
                     .item(PopupItem::new("clear", jsx!("Clear cookies and cache")));
                 if !built_in {
-                    menu = menu.item(PopupItem::new("remove", jsx!("Remove profile and data")));
+                    menu = menu
+                        .item(PopupItem::new("remove", jsx!("Remove profile and data")).danger());
                 }
                 let id = menu_id.clone();
-                tx.popup_menu(
+                state.show_menu(
+                    tx,
                     menu,
                     anchor_for_menu.clone(),
                     move |state: &mut AppState, picked, _| match picked {

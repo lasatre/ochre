@@ -105,10 +105,11 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                 .radius(kit.radius.md)
                 .border(1.0, kit.c.border_muted)
                 .hover(kit.c.hover)
-                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                     let key = pick_key.clone();
                     let current = "default".to_owned();
-                    tx.popup_menu(
+                    state.show_menu(
+                        tx,
                         rune::PopupMenu::picker(items.clone(), &current),
                         anchor_for_menu.clone(),
                         move |state: &mut AppState, picked, _| match picked

@@ -866,7 +866,8 @@ impl AppState {
             .item(rune::PopupItem::new("select-all", "Select all"))
             .item(rune::PopupItem::new("scroll-to-bottom", "Jump to latest"));
         let id = terminal_id.to_owned();
-        tx.popup_menu(
+        self.show_menu(
+            tx,
             menu,
             press,
             move |state: &mut AppState, picked, tx: &mut Tx| match picked {

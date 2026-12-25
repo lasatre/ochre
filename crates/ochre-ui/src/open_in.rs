@@ -152,26 +152,23 @@ fn editor_menu(
 }
 
 fn choose_menu(
-    state: &AppState,
+    state: &mut AppState,
     key: &'static str,
     available: Vec<String>,
     preferred: Option<String>,
     shortcut: Option<rune::Shortcut>,
     tx: &mut Tx,
 ) {
-    tx.popup_menu(
-        editor_menu(state, &available, preferred.as_deref(), shortcut),
-        key,
-        |state: &mut AppState, picked, _| {
-            if let Some(id) = picked
-                .filter(|id| state.extra.editors.editors.iter().any(|e| e.id == *id))
-                .map(str::to_owned)
-            {
-                state.settings.last_editor = Some(id);
-                state.save_settings();
-            }
-        },
-    );
+    let menu = editor_menu(state, &available, preferred.as_deref(), shortcut);
+    state.show_menu(tx, menu, key, |state: &mut AppState, picked, _| {
+        if let Some(id) = picked
+            .filter(|id| state.extra.editors.editors.iter().any(|e| e.id == *id))
+            .map(str::to_owned)
+        {
+            state.settings.last_editor = Some(id);
+            state.save_settings();
+        }
+    });
 }
 
 /// T3's panel presentation: "Open in {editor}" with a chevron that picks the favorite. Shown in

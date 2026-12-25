@@ -1880,9 +1880,10 @@ pub(crate) fn owned_select(
         .gap(6.0)
         .center_y()
         .select_box(kit)
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
             let pick = pick.clone();
-            tx.popup_menu(
+            state.show_menu(
+                tx,
                 rune::PopupMenu::picker(items.clone(), &current),
                 key,
                 move |state: &mut AppState, picked, _| {
@@ -3942,8 +3943,9 @@ fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El
         .gap(6.0)
         .center_y()
         .select_box(kit)
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-            tx.popup_menu(
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+            state.show_menu(
+                tx,
                 rune::PopupMenu::picker(width_items.clone(), &selected_width),
                 "appearance-chat-width",
                 move |state: &mut AppState, picked, _| {

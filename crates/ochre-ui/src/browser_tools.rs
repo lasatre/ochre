@@ -320,7 +320,8 @@ impl AppState {
             .item(PopupItem::new("clear-cookies", jsx!("Clear cookies")).enabled(live))
             .item(PopupItem::new("clear-cache", jsx!("Clear cache")).enabled(live));
         let tab = tab.to_owned();
-        tx.popup_menu(
+        self.show_menu(
+            tx,
             menu,
             "browser-menu",
             move |state: &mut AppState, picked, tx: &mut Tx| {

@@ -165,7 +165,7 @@ pub(crate) fn linked_rows_in(
                         .padding(4.0)
                         .radius(kit.radius.sm)
                         .hover(kit.c.hover)
-                        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                             let mut menu = rune::PopupMenu::new()
                                 .item(rune::PopupItem::new("copy", jsx!("Copy link")))
                                 .item(rune::PopupItem::new(
@@ -182,7 +182,8 @@ pub(crate) fn linked_rows_in(
                             menu =
                                 menu.item(rune::PopupItem::new("unlink", t!("Unlink from thread")));
                             let target = target.clone();
-                            tx.popup_menu(
+                            state.show_menu(
+                                tx,
                                 menu,
                                 menu_anchor.clone(),
                                 move |state: &mut AppState, picked, tx: &mut Tx| {
@@ -230,13 +231,14 @@ pub(crate) fn linked_sort_menu(state: &AppState, kit: &Kit) -> Option<El> {
             kit,
         )
         .label(t!("Sort pull requests"))
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
             let mut menu = rune::PopupMenu::new();
             for (sort, label) in LINKED_SORTS {
                 menu = menu
                     .item(rune::PopupItem::new(sort.key(), label.text()).checked(sort == current));
             }
-            tx.popup_menu(
+            state.show_menu(
+                tx,
                 menu,
                 "linked-pr-sort".to_owned(),
                 |state: &mut AppState, picked: Option<&str>, _: &mut Tx| {

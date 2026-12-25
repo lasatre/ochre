@@ -12,6 +12,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use ochre_wire::source_control::Cta;
 
 use crate::app::AppState;
+use crate::app_menu::Look as _;
 use crate::icons;
 use crate::layout::tap;
 
@@ -823,7 +824,7 @@ fn binding_row(state: &AppState, all: &[RowData], r: &RowData, index: usize, kit
             ));
         }
         if (r.source == Source::Custom && !r.unassigned) || project {
-            menu = menu.item(rune::PopupItem::new("remove", jsx!("Remove")));
+            menu = menu.item(rune::PopupItem::new("remove", jsx!("Remove")).danger());
         }
         let anchor = format!("kb-menu-{index}");
         let anchor2 = anchor.clone();
@@ -833,9 +834,10 @@ fn binding_row(state: &AppState, all: &[RowData], r: &RowData, index: usize, kit
                 .label(t!("Actions for {title}", title = title))
                 .control_size(ControlSize::Small)
                 .variant(IconButtonVariant::Ghost)
-                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                     let rule = rule_m.clone();
-                    tx.popup_menu(
+                    state.show_menu(
+                        tx,
                         menu.clone(),
                         anchor2.as_str(),
                         move |state: &mut AppState, picked, _| state.kb_menu(rule.clone(), picked),

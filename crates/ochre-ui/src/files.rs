@@ -510,7 +510,8 @@ impl AppState {
                     .enabled(index + 1 < count),
             )
             .item(rune::PopupItem::new("close-all", t!("Close all")));
-        tx.popup_menu(
+        self.show_menu(
+            tx,
             menu,
             press,
             move |state: &mut AppState, picked, tx: &mut Tx| match picked {

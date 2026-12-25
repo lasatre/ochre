@@ -747,7 +747,8 @@ impl AppState {
         if media.kind == MediaKind::Image {
             menu = menu.item(PopupItem::new("copy-image", t!("Copy image")));
         }
-        tx.popup_menu(
+        self.show_menu(
+            tx,
             menu,
             press,
             move |state: &mut AppState, picked, tx: &mut Tx| match picked {

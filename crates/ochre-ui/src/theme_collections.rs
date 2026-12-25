@@ -121,12 +121,13 @@ pub(crate) fn card(state: &AppState, kit: &Kit, id: &str, group: &[Arc<Theme>]) 
             )
             .on_press_tx({
                 let (cid, options, current) = (id.to_owned(), options.clone(), theme.id.clone());
-                move |_: &mut AppState, tx: &mut Tx| {
+                move |state: &mut AppState, tx: &mut Tx| {
                     if options.len() < 2 {
                         return;
                     }
                     let cid = cid.clone();
-                    tx.popup_menu(
+                    state.show_menu(
+                        tx,
                         rune::PopupMenu::picker(options.clone(), &current),
                         key.clone(),
                         move |state: &mut AppState, picked, _| {

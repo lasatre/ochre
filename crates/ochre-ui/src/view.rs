@@ -554,6 +554,11 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
             .browser
             .track(&mut overlays, from, "close-window", true);
     }
+    {
+        let from = overlays.len();
+        crate::app_menu::overlay(state, &kit, cx, &mut overlays);
+        state.browser.track(&mut overlays, from, "app-menu", false);
+    }
     state.note_overlay(state.browser.shows_overlay());
     if !compact {
         crate::connection_ui::band(state, &kit, &mut overlays);
@@ -980,16 +985,22 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
         .children(state.thread.as_ref().map(|thread| {
             let thread_id = thread.summary.thread.id.clone();
             let menu = thread_popup_menu(state, &thread.summary);
-            icon_action_tx(&icons::ELLIPSIS, t!("Thread actions"), kit, move |_, tx| {
-                let thread_id = thread_id.clone();
-                tx.popup_menu(
-                    menu.clone(),
-                    "thread-actions",
-                    move |state: &mut AppState, picked, tx| {
-                        state.thread_menu_pick(thread_id.clone(), picked, tx)
-                    },
-                );
-            })
+            icon_action_tx(
+                &icons::ELLIPSIS,
+                t!("Thread actions"),
+                kit,
+                move |state, tx| {
+                    let thread_id = thread_id.clone();
+                    state.show_menu(
+                        tx,
+                        menu.clone(),
+                        "thread-actions",
+                        move |state: &mut AppState, picked, tx| {
+                            state.thread_menu_pick(thread_id.clone(), picked, tx)
+                        },
+                    );
+                },
+            )
             .key("thread-actions")
         }))
         .children(state.thread.as_ref().map(|_| {
@@ -3885,9 +3896,10 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, offline: bool, 
                         &icons::ELLIPSIS,
                         t!("More approval options"),
                         kit,
-                        move |_, tx| {
+                        move |state, tx| {
                             let request_id = more_id.clone();
-                            tx.popup_menu(
+                            state.show_menu(
+                                tx,
                                 rune::PopupMenu::new().item(rune::PopupItem::new(
                                     "allow-session",
                                     t!("Always allow this session"),
@@ -5128,6 +5140,7 @@ pub(crate) fn format_duration(millis: Millis) -> String {
 
 /// T3's thread menu (`threadActionMenu.logic.ts`), in its order, with the items Ochre has.
 pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> rune::PopupMenu {
+    use crate::app_menu::Look as _;
     use rune::PopupItem;
     let id = &summary.thread.id;
     let shelf = &summary.thread.shelf;
@@ -5280,10 +5293,7 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
                 .enabled(summary.activity == ThreadActivity::Idle),
         )
     };
-    menu.item(PopupItem::new(
-        "delete",
-        t!("Delete", context = "verb, delete the thread"),
-    ))
+    menu.item(PopupItem::new("delete", t!("Delete", context = "verb, delete the thread")).danger())
 }
 
 /// The thread menu's "Snooze" → "Custom…": wake at a typed time.

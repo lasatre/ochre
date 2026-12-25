@@ -9,6 +9,7 @@ use rune::{El, PointerPress, PopupItem, PopupMenu, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app::AppState;
+use crate::app_menu::Look as _;
 use crate::icons;
 use crate::layout::tap;
 use crate::settings_view::section_card;
@@ -163,10 +164,7 @@ fn thread_row(state: &AppState, kit: &Kit, summary: &ThreadSummary, now: i64) ->
     };
     let menu = PopupMenu::new()
         .item(PopupItem::new("unarchive", t!("Unarchive")))
-        .item(PopupItem::new(
-            "delete",
-            t!("Delete", context = "verb, deletes a thread"),
-        ));
+        .item(PopupItem::new("delete", t!("Delete", context = "verb, deletes a thread")).danger());
     let menu_id = id.clone();
     row()
         .key(format!("archived-{id}"))
@@ -175,18 +173,21 @@ fn thread_row(state: &AppState, kit: &Kit, summary: &ThreadSummary, now: i64) ->
         .py(12.0)
         .gap(16.0)
         .center_y()
-        .on_secondary_press(move |_: &mut AppState, press: PointerPress, tx: &mut Tx| {
-            let id = menu_id.clone();
-            tx.popup_menu(
-                menu.clone(),
-                press,
-                move |state: &mut AppState, picked, _| match picked {
-                    Some("unarchive") => state.unarchive_thread(id.clone()),
-                    Some("delete") => state.request_delete(id.clone()),
-                    _ => {}
-                },
-            );
-        })
+        .on_secondary_press(
+            move |state: &mut AppState, press: PointerPress, tx: &mut Tx| {
+                let id = menu_id.clone();
+                state.show_menu(
+                    tx,
+                    menu.clone(),
+                    press,
+                    move |state: &mut AppState, picked, _| match picked {
+                        Some("unarchive") => state.unarchive_thread(id.clone()),
+                        Some("delete") => state.request_delete(id.clone()),
+                        _ => {}
+                    },
+                );
+            },
+        )
         .child(
             col()
                 .grow(1.0)

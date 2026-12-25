@@ -2212,9 +2212,10 @@ fn thread_row(
                     .children(snooze.then(|| {
                         hover_button(t!("Snooze thread"), &icons::CLOCK, 12.0, None)
                             .key(format!("snooze-{id}"))
-                            .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                                 let id = snooze_id.clone();
-                                tx.popup_menu(
+                                state.show_menu(
+                                    tx,
                                     crate::shelf::snooze_menu(now_millis()),
                                     format!("snooze-{id}"),
                                     move |state: &mut AppState, picked, tx| {
@@ -2628,7 +2629,8 @@ fn thread_row(
             move |state: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
                 let thread_id = thread_id.clone();
                 if state.is_selected(&thread_id) {
-                    tx.popup_menu(
+                    state.show_menu(
+                        tx,
                         state.bulk_menu(),
                         press,
                         move |state: &mut AppState, picked, tx| state.bulk_pick(picked, tx),
@@ -2641,7 +2643,7 @@ fn thread_row(
                 else {
                     return;
                 };
-                tx.popup_menu(menu, press, move |state: &mut AppState, picked, tx| {
+                state.show_menu(tx, menu, press, move |state: &mut AppState, picked, tx| {
                     state.thread_menu_pick(thread_id.clone(), picked, tx)
                 });
             }
@@ -2910,9 +2912,10 @@ fn folder_header(state: &AppState, head: &FolderHead, lit: bool, look: &Look) ->
         })
         .on_secondary_press({
             let id = id.clone();
-            move |_: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+            move |state: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
                 let (id, root) = (id.clone(), root.clone());
-                tx.popup_menu(
+                state.show_menu(
+                    tx,
                     menu.clone(),
                     press,
                     move |state: &mut AppState, picked, tx| match picked {

@@ -1191,7 +1191,7 @@ fn picker_row(kit: &Kit, index: usize, active: bool, blocked: bool, item: Item) 
 fn copy_branch_menu(
     branch: Option<String>,
 ) -> impl Fn(&mut AppState, rune::PointerPress, &mut Tx) + 'static {
-    move |_: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+    move |state: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
         let Some(branch) = branch.clone() else {
             return;
         };
@@ -1199,11 +1199,16 @@ fn copy_branch_menu(
             "copy-branch-name",
             t!("Copy branch name"),
         ));
-        tx.popup_menu(menu, press, move |_: &mut AppState, picked, tx: &mut Tx| {
-            if picked == Some("copy-branch-name") {
-                tx.copy(branch.clone());
-            }
-        });
+        state.show_menu(
+            tx,
+            menu,
+            press,
+            move |_: &mut AppState, picked, tx: &mut Tx| {
+                if picked == Some("copy-branch-name") {
+                    tx.copy(branch.clone());
+                }
+            },
+        );
     }
 }
 

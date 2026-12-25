@@ -21,6 +21,7 @@ use ochre_wire::scheduled::EnableParams;
 use ochre_wire::{IdParams, method};
 
 use crate::app::AppState;
+use crate::app_menu::Look as _;
 use crate::icons;
 use crate::view::glyph;
 
@@ -752,7 +753,7 @@ fn task_row(state: &AppState, t: &ScheduledTask, now: Millis, kit: &Kit) -> El {
                         .padding(4.0)
                         .radius(kit.radius.sm)
                         .hover(kit.c.hover)
-                        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                             let id = menu_id.clone();
                             let menu = rune::PopupMenu::new()
                                 .item(rune::PopupItem::new("edit", jsx!("Edit")))
@@ -762,11 +763,15 @@ fn task_row(state: &AppState, t: &ScheduledTask, now: Millis, kit: &Kit) -> El {
                                     rune::PopupItem::new("run", jsx!("Run now"))
                                 })
                                 .separator()
-                                .item(rune::PopupItem::new(
-                                    "delete",
-                                    jsx!("Delete", context = "verb, delete the scheduled task"),
-                                ));
-                            tx.popup_menu(
+                                .item(
+                                    rune::PopupItem::new(
+                                        "delete",
+                                        jsx!("Delete", context = "verb, delete the scheduled task"),
+                                    )
+                                    .danger(),
+                                );
+                            state.show_menu(
+                                tx,
                                 menu,
                                 format!("schedule-actions-{id}"),
                                 move |state: &mut AppState, picked, _| {
@@ -1018,9 +1023,10 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .gap(6.0)
         .center_y()
         .select_box(kit)
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
             let items: Vec<(String, String)> = projects.clone();
-            tx.popup_menu(
+            state.show_menu(
+                tx,
                 rune::PopupMenu::picker(items, &current),
                 "schedule-project",
                 |state: &mut AppState, picked, _| {
@@ -1057,7 +1063,7 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .gap(6.0)
         .center_y()
         .select_box(kit)
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
             let mut items: Vec<(String, String)> = vec![("default".into(), t!("Default model"))];
             for kind in ProviderKind::SUPPORTED {
                 for m in client
@@ -1079,7 +1085,8 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 }
             }
             let _ = provider;
-            tx.popup_menu(
+            state.show_menu(
+                tx,
                 rune::PopupMenu::picker(items, ""),
                 "schedule-model",
                 |state: &mut AppState, picked, _| {
