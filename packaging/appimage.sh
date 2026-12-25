@@ -66,9 +66,15 @@ if $build; then
     # The speech library would use every instruction this machine has and crash on an older one;
     # without this it asks for AVX2.
     export GGML_NATIVE=OFF
-    # Panic messages carry source paths; keep the builder's home folder out of the program.
-    flags=("--remap-path-prefix=$HOME=/home" "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
-        "--remap-path-prefix=$PWD=/ochre")
+    # Panic messages and C's assertions carry source paths; keep the builder's folders out of the
+    # program. The last match counts, and the target folder may lie in the repository.
+    flags=()
+    for map in "$HOME=/home" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$PWD=/ochre" "$target=/target"; do
+        flags+=("--remap-path-prefix=$map")
+        CFLAGS="${CFLAGS-} -ffile-prefix-map=$map"
+        CXXFLAGS="${CXXFLAGS-} -ffile-prefix-map=$map"
+    done
+    export CFLAGS CXXFLAGS
     CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; printf '%s' "${flags[*]}") \
         cargo rustc --release -p ochre --bin ochre -j "$jobs" -- -L "native=$libs"
 fi
