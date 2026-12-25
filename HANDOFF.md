@@ -35,6 +35,8 @@ newest). Codex is built against a fake (see "Codex" below).
   its address sent; for a paired session only one a reply of the thread shows, from a public address.
 - A picture a tool answers with is stored as an attachment (`tool_images.rs`; 8 a call, 10 MB each) and marked in the call's output;
   a call that read a picture file shows the file. Attachments are not deleted with their thread.
+- A clip is compared with its file (time and length) when it is drawn, at most once a second, and at a press on Play; one that plays is
+  left to finish. Two replies that name the same file both play what it is now, as in T3.
 - Left out: AVIF, TIFF and HEIC; pictures inside links, tables and headings, and `<img>` in an HTML block with text (they stay text);
   clips in the browser client and from the web are a card that saves or opens the file. A picture in a sentence stands on its own line.
 
