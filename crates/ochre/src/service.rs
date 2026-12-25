@@ -609,7 +609,7 @@ pub fn run(cmd: ServiceCmd) -> anyhow::Result<()> {
         );
     }
     let home = cmd.home();
-    let plan = Plan::new(std::env::current_exe()?, home);
+    let plan = Plan::new(ochre_engine::clean_env::stable_exe()?, home);
     let manager = Manager {
         runner: &SystemRunner,
         session: Session::from_env()?,
