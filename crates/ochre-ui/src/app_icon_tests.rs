@@ -129,3 +129,10 @@ fn icon_sheet() {
     }
     sheet.save(target).expect("written");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linux_window_opens_with_the_largest_shipped_icon() {
+    let image = image::load_from_memory(shipped_png().expect("a frame")).expect("a PNG");
+    assert_eq!((image.width(), image.height()), (256, 256));
+}

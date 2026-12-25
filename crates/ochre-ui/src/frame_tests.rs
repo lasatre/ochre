@@ -22,6 +22,8 @@ fn settle(ui: &mut rune::Runtime<AppState>) {
 fn drags(ui: &mut rune::Runtime<AppState>, x: f32, y: f32) -> bool {
     ui.pointer_move(x, y);
     ui.pointer_down(x, y);
+    // Linux hands the drag to the window manager once the pointer moves, so a click stays one.
+    ui.pointer_move(x + 12.0, y);
     let action = ui.take_titlebar_action();
     ui.pointer_up(x, y);
     action.is_some()
@@ -130,6 +132,7 @@ fn a_window_with_the_systems_title_bar_looks_as_it_did() {
 fn bars_take_t3s_height_and_leave_room_for_the_buttons() {
     FRAME.set(Frame {
         height: HEIGHT,
+        leading: 0.0,
         buttons: BUTTONS,
         width: 1280.0,
     });
@@ -141,6 +144,7 @@ fn bars_take_t3s_height_and_leave_room_for_the_buttons() {
     // Full screen has no buttons, and keeps the band.
     FRAME.set(Frame {
         height: HEIGHT,
+        leading: 0.0,
         buttons: 0.0,
         width: 1280.0,
     });
@@ -149,10 +153,34 @@ fn bars_take_t3s_height_and_leave_room_for_the_buttons() {
 }
 
 #[test]
+fn buttons_at_the_left_push_what_starts_there() {
+    let mut state = crate::palette::tests::state_with_threads();
+    let at = |leading| {
+        FRAME.set(Frame {
+            height: HEIGHT,
+            leading,
+            buttons: 0.0,
+            width: 700.0,
+        });
+    };
+    at(0.0);
+    assert_eq!((start(8.0), dialog_top(480.0)), (8.0, None));
+    at(120.0);
+    assert_eq!((start(8.0), start(200.0)), (132.0, 200.0));
+    assert_eq!(dialog_top(480.0), Some(56.0));
+    // The sidebar stands between a page's bar and the buttons.
+    assert_eq!(start_of_page(&state, 20.0), 20.0);
+    state.sidebar_hidden = true;
+    assert_eq!(start_of_page(&state, 20.0), 132.0);
+    FRAME.set(Frame::default());
+}
+
+#[test]
 fn a_dialog_that_reaches_the_buttons_starts_under_them() {
     let frame = |width| {
         FRAME.set(Frame {
             height: HEIGHT,
+            leading: 0.0,
             buttons: BUTTONS,
             width,
         });

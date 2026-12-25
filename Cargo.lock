@@ -4270,6 +4270,7 @@ dependencies = [
  "ochre-wire",
  "pulldown-cmark",
  "qrcode",
+ "raw-window-handle",
  "resvg",
  "rodio",
  "rune",
@@ -4282,6 +4283,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "x11rb",
 ]
 
 [[package]]

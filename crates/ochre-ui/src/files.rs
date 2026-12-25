@@ -1125,7 +1125,11 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
     let header = row()
         .w_full()
         .h(crate::frame::bar(44.0))
-        .pl(8.0)
+        .pl(if state.right_panel_maximized() {
+            crate::frame::start_of_page(state, 8.0)
+        } else {
+            8.0
+        })
         .pr(if sheet { 8.0 } else { crate::frame::end(8.0) })
         .gap(4.0)
         .center_y()

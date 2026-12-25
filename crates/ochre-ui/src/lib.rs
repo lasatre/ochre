@@ -116,6 +116,8 @@ mod open_in;
 mod open_in_settings;
 mod outage;
 mod output_box;
+#[cfg(target_os = "linux")]
+mod own_frame;
 #[cfg(target_arch = "wasm32")]
 mod page;
 mod page_platform;
@@ -267,6 +269,15 @@ fn overridden_init() -> AppState {
     unreachable!("App::init supplies the engine and runtime")
 }
 
+#[cfg(target_os = "linux")]
+fn config_dir(platform: &dyn Platform) -> Option<std::path::PathBuf> {
+    platform
+        .env("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| Some(platform.home_dir()?.join(".config")))
+}
+
 /// The app of one window: what both [`run`] and a browser page start.
 fn app(
     client: ochre_client::Client,
@@ -279,10 +290,12 @@ fn app(
         ..AppSpec::new("Ochre", (1280.0, 800.0), overridden_init, view::view)
     };
     // A headless run that stands in for a phone's browser has no window of its own.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let own_frame = platform
         .env("OCHRE_UI_PHONE")
         .is_none_or(|pinned| !layout::parse_pinned(&pinned).0);
+    #[cfg(target_os = "linux")]
+    let config_dir = config_dir(&*platform);
     let handle = std::sync::Arc::new(std::sync::OnceLock::new());
     let own_handle = handle.clone();
     let screen_off = screen_sleep::ScreenOff::default();
@@ -345,9 +358,27 @@ fn app(
     } else {
         app
     };
+    #[cfg(target_os = "linux")]
+    let (app, buttons) = if own_frame && native::desktop::draws_own_frame() {
+        own_frame::turn_on();
+        let window = app.handle();
+        let watch = native::desktop::watch_buttons(config_dir.as_deref(), move |layout| {
+            window.update(|_, _| own_frame::set_layout(layout));
+        });
+        let bare = rune::WindowOptions {
+            borderless: true,
+            ..Default::default()
+        };
+        (app.window_options(bare), watch)
+    } else {
+        (app, None)
+    };
     #[cfg(not(target_arch = "wasm32"))]
     let app = app
         .on_window(move |shown| {
+            // The desktop's buttons are followed as long as the window is open.
+            #[cfg(target_os = "linux")]
+            let _ = &buttons;
             browser_ui::register_window(shown);
             if let Some((platform, window, screen)) = screen_watch.take() {
                 platform.watch_screen(Box::new(move |on| {
@@ -393,6 +424,10 @@ pub fn run(
         if let Err(error) = ochre_os::set_app_identity(APP_USER_MODEL_ID) {
             eprintln!("could not name the app to Windows: {error}");
         }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(Err(error)) = app_icon::shipped_png().map(rune::set_app_icon) {
+        eprintln!("could not set the app's icon: {error}");
     }
     rune::set_labels(frame::label);
     app(client, platform)

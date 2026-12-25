@@ -52,7 +52,8 @@ pub(crate) fn settle_keys() -> bool {
 }
 
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
-    crate::draw_guard::window(state, cx, draw)
+    let root = crate::draw_guard::window(state, cx, draw);
+    crate::frame::around(root, cx)
 }
 
 fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -942,7 +943,7 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
     let mut header = row()
         .w_full()
         .h(crate::frame::bar(44.0))
-        .pl(20.0)
+        .pl(crate::frame::start_of_page(state, 20.0))
         .pr(if panel_beside(state) {
             20.0
         } else {

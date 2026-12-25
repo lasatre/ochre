@@ -396,7 +396,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
     let header = row()
         .w_full()
         .h(crate::frame::bar(48.0))
-        .pl(20.0)
+        .pl(crate::frame::start_of_page(state, 20.0))
         .pr(crate::frame::end(8.0))
         .gap(12.0)
         .center_y()

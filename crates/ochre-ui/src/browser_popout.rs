@@ -43,7 +43,7 @@ impl Popout {
     }
 }
 
-/// The popped-out window's state: its page fills it, under a bar of its own on Windows.
+/// The popped-out window's state: its page fills it, under a bar of its own on Windows and Linux.
 struct PopoutWindow {
     popout: Rc<Popout>,
     title: &'static str,
@@ -105,12 +105,29 @@ fn title_bar(state: &PopoutWindow, cx: &Cx<PopoutWindow>) -> El {
 }
 
 fn window_view(state: &PopoutWindow, cx: &mut Cx<PopoutWindow>) -> El {
-    let bar = (cx.chrome_insets().height > 0.0).then(|| title_bar(state, cx));
-    col()
+    let bar = (own_frame() || cx.chrome_insets().height > 0.0).then(|| title_bar(state, cx));
+    let root = col()
         .w_full()
         .h_full()
         .children(bar)
-        .child(page_area(state.popout.clone()))
+        .child(page_area(state.popout.clone()));
+    #[cfg(target_os = "linux")]
+    if own_frame() {
+        let line = crate::theme::look(&state.appearance, cx.system_dark())
+            .kit
+            .c
+            .border_muted;
+        return crate::own_frame::resizable(root, cx, line);
+    }
+    root
+}
+
+/// Whether the window opens bare, for Ochre to draw all of its frame.
+fn own_frame() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::own_frame::is_on();
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 fn page_area(popout: Rc<Popout>) -> El {
@@ -200,6 +217,7 @@ impl AppState {
         .configured_options(
             WindowOptions {
                 always_on_top: true,
+                borderless: own_frame(),
                 ..WindowOptions::default()
             }
             .windows(WindowsWindowOptions::default().tool_window(true)),
@@ -410,6 +428,7 @@ mod tests {
         assert_eq!(page(&ui), [0.0, BAR, 480.0, 320.0 - BAR]);
         ui.pointer_move(200.0, 16.0);
         ui.pointer_down(200.0, 16.0);
+        ui.pointer_move(212.0, 16.0);
         assert!(ui.take_titlebar_action().is_some(), "the title moves it");
         ui.pointer_up(200.0, 16.0);
         assert!(!popout.closed.get());
