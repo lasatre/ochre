@@ -363,9 +363,9 @@ pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
     c.surface_raised = r.get("surfaceRaised");
     c.surface_raised_base = c.surface_raised;
     c.surface_raised_hover = accent_surface;
-    // T3's `dropdown-glass`: an 18% floor of the popover colour over it at the glass opacity.
-    let glass = f32::from(appearance.glass_opacity.clamp(40, 100)) / 100.0;
-    c.surface_float = r.get("surfaceOverlay").alpha(0.18 + 0.82 * glass);
+    // Solid: without a blur, text behind a see-through panel stays readable. `float_glass` is the
+    // see-through one, for a surface that blurs.
+    c.surface_float = r.get("surfaceOverlay").alpha(1.0);
     c.surface_disabled = accent_surface;
     c.border_weak = border;
     c.border_hover = input;
@@ -450,6 +450,12 @@ pub(crate) fn for_touch(kit: &mut Kit, appearance: &Appearance) {
 /// A glass surface's fill: its colour at the glass opacity (T3's `surface-glass`).
 pub(crate) fn glass_fill(base: Color, state: &crate::app::AppState) -> Color {
     base.alpha(f32::from(state.glass().clamp(40, 100)) / 100.0)
+}
+
+/// T3's `dropdown-glass`: an 18% floor of the popover colour over it at the glass opacity.
+pub(crate) fn float_glass(state: &crate::app::AppState, kit: &Kit) -> Color {
+    let glass = f32::from(state.glass().clamp(40, 100)) / 100.0;
+    kit.c.surface_float.alpha(0.18 + 0.82 * glass)
 }
 
 /// Its backdrop blur: none when fully solid, else T3's 12 (light) or 16 (dark) points.

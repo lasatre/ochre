@@ -633,7 +633,7 @@ pub(crate) fn cite_button(
             .keeps_text_selection()
             .padding(4.0)
             .radius(kit.radius.lg)
-            .fill(kit.c.surface_float.alpha(1.0))
+            .fill(kit.c.surface_float)
             .border(1.0, kit.c.border_muted)
             .shadow(4.0, 16.0, rune::Color::BLACK.alpha(0.18))
             .child(

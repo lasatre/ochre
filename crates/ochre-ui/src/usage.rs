@@ -180,7 +180,7 @@ pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Opti
             .w(280.0)
             .padding(6.0)
             .radius(16.0)
-            .fill(kit.c.surface_float)
+            .fill(crate::theme::float_glass(state, kit))
             // Beside the chat nothing lies behind it, and any blur on screen has every frame
             // draw the whole window.
             .backdrop_blur(if state.details_inline() {

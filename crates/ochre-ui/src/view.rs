@@ -77,9 +77,6 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
     if state.touch() {
         theme::for_touch(&mut look.kit, &state.settings.appearance);
     }
-    if state.cpu_canvas {
-        look.kit.c.surface_float = look.kit.c.surface_float.alpha(1.0);
-    }
     let kit = look.kit.clone();
     crate::fields::begin(look.placeholder);
     crate::broadcast::begin_frame(state, cx, kit.dark);
