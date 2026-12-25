@@ -190,6 +190,8 @@ pub(crate) enum Incoming {
     ServerStopped(Result<(), ochre_wire::port_scanner::StopError>),
     /// A web view of a Browser tab reported something.
     BrowserEvent(String, ochre_webview::ViewEvent),
+    /// The page of an open MCP app asked something of the window.
+    McpAppPage(u64, ochre_webview::PageAsks),
     /// A web view has results waiting for the UI thread.
     BrowserPending(String),
     /// The Annotate tool's page answered one of its protocol calls.
@@ -1492,6 +1494,7 @@ impl AppState {
 
     fn take_in(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.clock = clock;
+        let browser = self.browser_pump();
         // The interface and code fonts follow Typography (T3's `--font-sans` / `--font-mono`).
         ochre_i18n::ensure_language(&self.settings.language);
         let families = crate::theme::families(
@@ -1512,7 +1515,7 @@ impl AppState {
             tx.wake_at(at + 0.4);
         }
         let mut changed =
-            self.sync_review_annotations() | self.sync_file_gaps() | self.welcome_latch();
+            browser | self.sync_review_annotations() | self.sync_file_gaps() | self.welcome_latch();
         if !self.links_attached {
             self.links_attached = true;
             self.drain_prompt_links(tx);
@@ -1943,6 +1946,10 @@ impl AppState {
                     changed = true;
                 }
                 Incoming::BrowserPending(tab) => self.browser_pending(&tab),
+                Incoming::McpAppPage(generation, asks) => {
+                    self.mcp_page_asked(generation, asks, tx);
+                    changed = true;
+                }
                 Incoming::Annotate { tab, seq, step } => {
                     self.annotate_step(&tab, seq, step, tx);
                     changed = true;

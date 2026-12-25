@@ -33,6 +33,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::app::{AppState, Incoming};
 use crate::html_capture::{CaptureLink, Target, relay_events};
 use crate::icons;
+use crate::page_surface::Painted;
 use crate::view::glyph;
 
 /// What an app's requests ask of its thread's session: the host's methods.
@@ -343,7 +344,9 @@ pub(crate) struct McpAppDialog {
     content_height: Option<f64>,
     load: Load,
     left_page: bool,
-    view: Option<Box<dyn ochre_webview::View>>,
+    view: Option<std::rc::Rc<dyn ochre_webview::View>>,
+    /// Its picture, for a page without a window of its own.
+    pub(crate) painted: Option<std::rc::Rc<Painted>>,
     /// Tells the driver the window changed or the app should close.
     commands: Option<mpsc::UnboundedSender<Command>>,
     /// Ends the task that serves the app, which asks it to wrap up first.
@@ -435,6 +438,7 @@ impl AppState {
             load: Load::Loading,
             left_page: false,
             view: None,
+            painted: None,
             commands: None,
             stop: None,
             told: None,
@@ -467,8 +471,16 @@ impl AppState {
             }),
             ..ochre_webview::ViewSpec::default()
         };
+        let (sender, wake) = (self.sender.clone(), self.wake.clone());
+        let sink: ochre_webview::EventSink = std::rc::Rc::new(move |event| {
+            if let ochre_webview::ViewEvent::Painted(asks) = event
+                && sender.send(Incoming::McpAppPage(generation, asks)).is_ok()
+            {
+                wake();
+            }
+        });
         let view = match self.browser_factory() {
-            Some(factory) => factory.create(spec, std::rc::Rc::new(|_| {}))?,
+            Some(factory) => factory.create(spec, sink)?,
             None => return Err("The browser is not available in this build.".to_owned()),
         };
         let events = relay_events(view.as_ref());
@@ -592,6 +604,8 @@ impl AppState {
                 Err(reason) => window.tell(AppEvent::Loaded(Err(reason))),
             }
         });
+        let view: std::rc::Rc<dyn ochre_webview::View> = view.into();
+        dialog.painted = Painted::new(&view, "mcp", Vec::new(), self.wake.clone());
         dialog.view = Some(view);
         dialog.commands = Some(commands);
         dialog.stop = Some(stop);
@@ -648,7 +662,9 @@ impl AppState {
             && dialog.load == Load::Ready
             && !dialog.left_page
             && self.app_waiting.is_empty()
-            && rect.is_some_and(|r| !self.browser.overlays_above("mcp-app-dialog", r));
+            && rect.is_some_and(|r| {
+                dialog.painted.is_some() || !self.browser.overlays_above("mcp-app-dialog", r)
+            });
         if want != dialog.visible.get() {
             dialog.visible.set(want);
             if let Some(view) = &dialog.view {
@@ -689,6 +705,22 @@ impl AppState {
             }
         }
         false
+    }
+
+    /// What the app's page asked of the window.
+    pub(crate) fn mcp_page_asked(
+        &mut self,
+        generation: u64,
+        asks: ochre_webview::PageAsks,
+        tx: &mut Tx,
+    ) {
+        let dialog = self
+            .mcp_dialog
+            .as_ref()
+            .filter(|d| d.generation == generation);
+        if let Some(painted) = dialog.and_then(|d| d.painted.clone()) {
+            painted.asked(self, asks, true, tx);
+        }
     }
 
     pub(crate) fn mcp_app_event(&mut self, generation: u64, event: AppEvent, tx: Option<&mut Tx>) {
@@ -906,7 +938,13 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             &l,
             kit,
         ),
-        _ => el().w(l.area[2]).h(l.area[3]),
+        _ => el().w(l.area[2]).h(l.area[3]).children(
+            dialog
+                .painted
+                .as_ref()
+                .filter(|_| dialog.load == Load::Ready && !dialog.left_page)
+                .map(|p| p.filling::<AppState>([l.area[2], l.area[3]])),
+        ),
     }
     .key("mcp-app-page")
     .on_layout_tx(|state: &mut AppState, rect, tx: &mut Tx| {
@@ -1182,6 +1220,7 @@ mod tests {
             load: Load::Ready,
             left_page: false,
             view: None,
+            painted: None,
             commands: None,
             stop: None,
             told: None,

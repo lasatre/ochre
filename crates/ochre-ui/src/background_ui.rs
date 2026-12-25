@@ -73,6 +73,7 @@ impl AppState {
 
     pub(crate) fn window_visibility_changed(&mut self, visible: bool) {
         self.bg.visible = Some(visible);
+        self.painted_follow_window(visible);
     }
 
     /// Input seen by the window keeps it in the foreground for a while after it loses focus.

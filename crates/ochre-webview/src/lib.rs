@@ -3,17 +3,26 @@
 //! The UI talks to a [`View`] made by a [`ViewFactory`]; tests use [`fake::FakeFactory`]. The
 //! WebView2 glue (`wry`) lives behind `cfg(windows)` in [`wry_view`]; everything here is safe
 //! code and everything runs on the UI thread, where WebView2 requires it.
+//!
+//! On Linux a page is a headless Chromium's ([`chromium`]): no window of its own, so the UI
+//! paints its pictures ([`View::paint_to`]) and sends it the input ([`View::input`]).
 
 #[cfg(windows)]
 pub mod auth;
 #[cfg(windows)]
 pub mod cdp;
+#[cfg(target_os = "linux")]
+pub mod chromium;
 pub mod fake;
+mod painted;
 #[cfg(windows)]
 pub mod wry_view;
 
 use std::rc::Rc;
 
+pub use painted::{
+    Button, FrameSink, Input, Install, KeyStroke, MenuTarget, Mods, PageDialog, Problem,
+};
 pub use raw_window_handle::WindowHandle;
 
 /// Lends a window's native handle to the closure it is given.
@@ -103,6 +112,25 @@ pub enum ViewEvent {
         active: u32,
         matches: u32,
     },
+    /// A painted page wants something of the UI that a page window does itself.
+    Painted(PageAsks),
+}
+
+/// What only a painted page (see [`View::paint_to`]) asks of the UI.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PageAsks {
+    /// The pointer's shape over the page, as CSS names it.
+    Cursor(String),
+    /// Text a person copied in the page.
+    Copied(String),
+    /// A right press the page left to the browser.
+    Menu(MenuTarget),
+    /// The page waits for an answer to this; none when it no longer does.
+    Dialog(Option<PageDialog>),
+    /// The page asked for files.
+    Files { multiple: bool },
+    /// [`View::focus`] was called.
+    Focus,
 }
 
 pub type EventSink = Rc<dyn Fn(ViewEvent)>;
@@ -205,11 +233,40 @@ pub trait View {
     /// Turns what the view collected off the callbacks' thread into events; the UI calls it
     /// after the `wake` it gave.
     fn deliver_pending(&self);
+    /// Shows a page that has no window of its own through `sink`, while it is visible; false
+    /// when the page paints itself. The methods below are for such a page.
+    fn paint_to(&self, sink: FrameSink) -> bool {
+        let _ = sink;
+        false
+    }
+    /// What a person did over the page.
+    fn input(&self, input: Input) {
+        let _ = input;
+    }
+    /// Answers the dialog the page waits for: agreed or not, and a prompt's text.
+    fn answer_dialog(&self, agreed: bool, text: &str) {
+        let _ = (agreed, text);
+    }
+    /// Gives the page the files it asked for; none cancels.
+    fn choose_files(&self, files: Vec<std::path::PathBuf>) {
+        let _ = files;
+    }
 }
 
 /// Makes views; `Err` says why it cannot (no WebView2 runtime, no window yet).
 pub trait ViewFactory {
     fn create(&self, spec: ViewSpec, sink: EventSink) -> Result<Box<dyn View>, String>;
+    /// Hands over what arrived for the views; the UI calls it on its thread after a wake.
+    fn pump(&self) {}
+    /// Why no page can be shown, once that is known.
+    fn problem(&self) -> Option<Problem> {
+        None
+    }
+    /// Downloads a browser, after a person asked for it.
+    fn install(&self) {}
+    fn installing(&self) -> Install {
+        Install::Idle
+    }
 }
 
 /// The site that asks for a sign-in (`http://host:port` of the request's address) and the realm

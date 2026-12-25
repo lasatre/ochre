@@ -664,7 +664,8 @@ pub(crate) fn player(state: &AppState, kit: &Kit) -> Option<El> {
         .fill(kit.c.bg_base)
         .on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
             state.browser_area(&view_id, rect, tx.scale());
-        });
+        })
+        .children(state.browser.page_element(&tab.tab_id));
     let (w, h) = (frame.width, frame.height + HEADER);
     let h2 = HANDLE * 2.0;
     use ResizeDirection::*;

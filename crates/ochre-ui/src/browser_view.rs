@@ -41,8 +41,13 @@ pub(crate) fn surface(state: &AppState, tab_id: &str, kit: &Kit, overlays: &mut 
     let Some(tab) = state.browser.tab(tab_id) else {
         return el();
     };
+    let problem = state
+        .browser
+        .problem()
+        .map(|p| crate::page_surface::problem_page(&p, &state.browser.install, kit));
     let body = match &tab.nav {
         NavStatus::Idle => empty_state(state, tab_id, kit),
+        _ if problem.is_some() => problem.unwrap_or_else(el),
         NavStatus::LoadFailed {
             url,
             download: Some(download),
@@ -103,6 +108,8 @@ fn placeholder(state: &AppState, tab_id: &str, kit: &Kit) -> El {
         .on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
             state.browser_layout(&id, rect, tx.scale());
         })
+        .children(state.browser.page_element(tab_id))
+        .children(crate::page_surface::dialog_card(state, tab_id, kit))
         .children(rails)
 }
 

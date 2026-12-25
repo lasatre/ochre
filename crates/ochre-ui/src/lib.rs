@@ -122,6 +122,7 @@ mod own_frame;
 mod page;
 mod page_platform;
 mod page_popup;
+mod page_surface;
 mod palette;
 mod pasted_keys;
 mod pasted_secret;
@@ -330,6 +331,7 @@ fn app(
             }
         })
         .on_visibility(|state, visible, _| state.window_visibility_changed(visible))
+        .on_ime(AppState::page_ime)
         .on_close(|state, tx| state.browser_popouts_close_all(tx))
         .init(move || {
             // First-run setup belongs to the host's own window: a remote window starts with an
@@ -424,6 +426,7 @@ pub fn run(
     platform: std::sync::Arc<dyn Platform>,
     args: Vec<String>,
 ) -> anyhow::Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
     rune::set_app_id(ochre_os::APP_ID);
     // Without them a window shows Windows' default icon, and the taskbar does not know it for
     // the shortcut's app: rune takes neither from the executable by itself.

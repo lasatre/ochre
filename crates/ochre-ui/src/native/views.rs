@@ -1,5 +1,6 @@
-//! The web views of this machine: WebView2 child windows in the app window, or, in headless
-//! runs that have no window, a stand-in that remembers what it is asked.
+//! The web views of this machine: WebView2 child windows in the app window, pages of a headless
+//! Chromium that the window paints (Linux), or, in headless runs that have no window, a stand-in
+//! that remembers what it is asked.
 
 #[cfg(any(test, debug_assertions))]
 use std::rc::Rc;
@@ -8,7 +9,11 @@ use ochre_webview::ParentWindow;
 
 use crate::platform::Views;
 
-pub(super) fn open(data_dir: &std::path::Path, parent: Option<ParentWindow>) -> Option<Views> {
+pub(super) fn open(
+    data_dir: &std::path::Path,
+    parent: Option<ParentWindow>,
+    wake: rune::Waker,
+) -> Option<Views> {
     #[cfg(windows)]
     if let Some(parent) = parent {
         ochre_wire::browser_profile::prepare(&data_dir.join("browser"));
@@ -17,8 +22,19 @@ pub(super) fn open(data_dir: &std::path::Path, parent: Option<ParentWindow>) -> 
             fake: None,
         });
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    if parent.is_some() {
+        let home = data_dir.join("browser");
+        ochre_wire::browser_profile::prepare(&home);
+        return Some(Views {
+            factory: Box::new(ochre_webview::chromium::ChromiumFactory::new(home, wake)),
+            fake: None,
+        });
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = parent;
+    #[cfg(not(target_os = "linux"))]
+    let _ = wake;
     // Headless runs have no window: a stand-in that remembers what it is asked.
     #[cfg(any(test, debug_assertions))]
     {

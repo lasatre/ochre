@@ -51,6 +51,8 @@ pub(crate) struct BrowserTools {
     pub(crate) rail: Option<Box<RailDrag>>,
     /// Tabs whose page waits for an HTTP sign-in.
     pub(crate) auth: HashMap<String, Box<crate::browser_auth::AuthPrompt>>,
+    /// Tabs whose page waits for the answer to a dialog of its own.
+    pub(crate) dialogs: HashMap<String, Box<crate::page_surface::WaitingDialog>>,
     /// Tabs whose device toolbar was opened on a responsive viewport.
     pub(crate) device_toolbar: HashSet<String>,
     /// Where each tab's placeholder is, and the display scale.
@@ -256,8 +258,12 @@ impl AppState {
         let toolbar = self.device_toolbar_shown(&current);
         let mut menu = PopupMenu::new()
             .item(PopupItem::new("find", jsx!("Find on page")).enabled(live))
-            .item(PopupItem::new("hard-reload", jsx!("Hard reload")).enabled(live))
-            .item(PopupItem::new("devtools", jsx!("Open DevTools")).enabled(live))
+            .item(PopupItem::new("hard-reload", jsx!("Hard reload")).enabled(live));
+        // They are a window of the browser's, which one that only paints has not.
+        if self.browser.painted(tab).is_none() {
+            menu = menu.item(PopupItem::new("devtools", jsx!("Open DevTools")).enabled(live));
+        }
+        menu = menu
             .item(
                 PopupItem::new(
                     "popout",
