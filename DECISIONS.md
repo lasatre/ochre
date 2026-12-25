@@ -436,3 +436,18 @@ to, so switching a thread, a page or a Settings section moved for 0.3 to 0.8 s. 
 3. What explains itself by moving says so where it is drawn: `following` for a dragged sidebar row and a swiped one, `panel`,
    `beside` and `over_drawer` for T3's panel animation setting, and the switch that was just pressed.
 4. The numbers are one constant (`PACE`), so they could become a setting. The system's Reduce Motion wins over all of it, in rune.
+
+## ADR-036: Linux gets one AppImage that needs glibc and little else
+Decided 2026-12-25.
+1. **One file, one program.** `packaging/appimage.sh` packs `ochre`, the `web` folder (ADR-034), the skill and the notices with the
+   static runtime, which needs no libfuse on the user's system. `ochre-app` is a link to `ochre`, which goes by the name it was
+   started with. `AppRun` opens the window without arguments and is the command line with any.
+2. **No bundled libraries, no `LD_LIBRARY_PATH`.** Agents, editors and terminals are children of Ochre and would inherit it. Only
+   glibc and libgcc_s are needed to start. libstdc++ is linked in; ALSA and xkbcommon load at their first use through generated
+   stand-ins (`packaging/linux/lazy-lib.py`), so `ochre serve` runs on a server without either; X11, Wayland, EGL and Vulkan are
+   looked up at run time already. The script fails when a new library becomes necessary. A plain `cargo build` links as usual.
+3. **Built on Ubuntu 22.04** for its glibc 2.35. musl systems are out of scope.
+4. **The mount outlives the first process.** The runtime unmounts when the last process that inherited its pipe is gone, so an owner
+   that a command left running keeps its files. A path that is stored for later must still be the AppImage's own, not the mount's.
+5. **Updates.** Ochre does not look for new versions of itself on any system. The AppImage carries update information for the tools
+   that do, and each release has the `.zsync` file they read.
