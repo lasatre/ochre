@@ -1284,6 +1284,19 @@ impl Ochre {
         {
             return Err(OchreError::Policy(denial));
         }
+        // Before the commit, so that an interrupt sent meanwhile finds the turn it is meant for.
+        if !ochre_os::shell_env::is_ready() {
+            let starts_turn = self.read(|s| {
+                decide(s, &command, provider::now_ms()).is_ok_and(|d| {
+                    d.effects
+                        .iter()
+                        .any(|e| matches!(e, Effect::StartTurn { .. }))
+                })
+            });
+            if starts_turn {
+                Self::programs_known().await;
+            }
+        }
         let done = {
             let mut store = self.inner.store.lock().await;
             self.commit(&mut store, &command)?
@@ -6457,9 +6470,10 @@ impl Ochre {
         };
         let binary = which::which(&spec.binary).unwrap_or(spec.binary.clone());
         if kind == ProviderKind::Codex {
-            let install = updates::codex_install_of(&binary);
-            let url = hook("OCHRE_CODEX_LATEST_URL")
-                .unwrap_or_else(|| updates::codex_latest_url(install));
+            let install = updates::detect(&binary, updates::codex_install_of);
+            let url = hook("OCHRE_CODEX_LATEST_URL").unwrap_or_else(|| {
+                updates::lookup_for(install, &binary, updates::codex_latest_url(install))
+            });
             return (binary, install, url);
         }
         // The provider's environment can name the install and the version source, for installs
@@ -6471,7 +6485,7 @@ impl Ochre {
             Some("pnpm") => updates::Install::Pnpm,
             Some("yarn") => updates::Install::Yarn,
             Some("mise") => updates::Install::Mise,
-            _ => updates::install_of(&binary),
+            _ => updates::detect(&binary, updates::install_of),
         };
         let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
             .map(std::path::PathBuf::from)
@@ -6481,7 +6495,8 @@ impl Ochre {
         let settings =
             config_dir.and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok());
         let url = hook("OCHRE_CLAUDE_LATEST_URL").unwrap_or_else(|| {
-            updates::latest_url(install, updates::channel_of(settings.as_deref()))
+            let url = updates::latest_url(install, updates::channel_of(settings.as_deref()));
+            updates::lookup_for(install, &binary, url)
         });
         (binary, install, url)
     }
@@ -6666,6 +6681,21 @@ impl Ochre {
         let before = self.provider_status(kind, false).await.version;
         let (binary, install, _) = self.provider_install(kind);
         let (program, args) = command_off_thread(kind, install, &binary).await;
+        match install {
+            updates::Install::NpmAsRoot => {
+                return Err(format!(
+                    "This install belongs to the administrator. Run `{}` in a terminal.",
+                    updates::command_line(&program, &args)
+                ));
+            }
+            updates::Install::Manual => {
+                return Err(format!(
+                    "Ochre did not install {} and cannot tell what did. Update it the way it was installed.",
+                    binary.display()
+                ));
+            }
+            _ => {}
+        }
         let program = which::which(&program).unwrap_or_else(|_| program.into());
         let mut cmd = tokio::process::Command::new(&program);
         if kind == ProviderKind::Codex
