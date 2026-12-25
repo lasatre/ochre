@@ -127,6 +127,11 @@ fn bearer(token: &Value) -> String {
 async fn a_link_pairs_into_a_cookie_and_a_bearer_session_that_can_mint_tickets() {
     let s = served().await;
     let g = grant(&s, &["read", "operate"]).await;
+    let mut settings = s.ochre.settings();
+    settings.language = "de".into();
+    settings.webhook =
+        serde_json::from_value(json!({ "url": "http://hush/", "token": "hush" })).unwrap();
+    s.ochre.update_settings(settings).unwrap();
     let r = pair(&s, g["secret"].as_str().unwrap(), None).await;
     assert_eq!(r.status, 200);
     let cookie = r.set_cookie.unwrap();
@@ -181,6 +186,9 @@ async fn a_link_pairs_into_a_cookie_and_a_bearer_session_that_can_mint_tickets()
     )
     .await;
     assert_eq!(me.body["scopes"], json!(["read", "operate"]));
+    // What the page paints its first frame with: the look, and no settings.
+    assert_eq!(me.body["opening"]["looks"]["language"], "de");
+    assert_eq!(me.body["opening"]["settings"], Value::Null);
     let t = http(
         s.port,
         "POST",
@@ -195,6 +203,9 @@ async fn a_link_pairs_into_a_cookie_and_a_bearer_session_that_can_mint_tickets()
     let owner = http(s.port, "GET", "/api/auth/session", &[OWNER], None).await;
     assert_eq!(owner.body["owner"], json!(true));
     assert_eq!(owner.body["scopes"].as_array().unwrap().len(), 5);
+    // Even here only the look: the settings themselves come over the link.
+    assert_eq!(owner.body["opening"]["settings"]["language"], "de");
+    assert!(!owner.body.to_string().contains("hush"));
 }
 
 #[tokio::test]

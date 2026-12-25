@@ -33,6 +33,7 @@ pub mod host_resources;
 pub mod html_render;
 pub mod issues;
 pub mod keybindings;
+pub mod looks;
 pub mod mcp_app;
 pub mod media;
 mod message;
