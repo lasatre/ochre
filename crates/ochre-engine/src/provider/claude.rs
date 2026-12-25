@@ -4,11 +4,12 @@
 
 use super::claude_live::{Live, Next};
 use super::{Capabilities, SessionConfig, SessionInput, SessionOutput, now_ms};
+use fancy_regex::Regex;
 use ochre_core::*;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
@@ -169,6 +170,8 @@ pub struct Translator {
     context: u64,
     /// The thread has no model and Claude Code picked one: the next `init` says which.
     pub adopt_model: bool,
+    /// The session runs without asking (`bypassPermissions`).
+    pub full_access: bool,
     /// The model's context window, when the catalog knows it.
     pub window: Option<u64>,
     /// A usage limit Claude Code reported as reached: reset time and T3's label.
@@ -237,6 +240,33 @@ const GOAL_SET_PREFIX: &str = "Goal set: ";
 /// stderr.
 const CONVERSATION_NOT_FOUND: &str = "No conversation found with session ID";
 const CONVERSATION_GONE: &str = "Claude Code no longer has this conversation. Send your message again to continue in a new session with this thread's history.";
+
+/// T3's answer when Claude Code's check of deletions stops a command that nothing else would.
+const REMOVAL_DENIED: &str = "Claude Code's removal safety check denied this command; the user did not reject it. The command did not run. Do not bypass the check by splitting the removal, putting it in a script, or using another tool or shell. If the warning below supplies a safe rewrite, use it and let the same check evaluate it. Otherwise continue the rest of the task without the removal and tell the user what you needed to delete and why.";
+
+/// The warning of a permission request that Claude Code sends only because its check of deletions
+/// was not satisfied. A request by the user's own ask rule is not one.
+fn removal_warning(v: &Value) -> Option<String> {
+    static ESCAPES: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").expect("a valid pattern"));
+    static REMOVAL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^Dangerous rm(?:dir)?\b|\bdangerous removal\b").expect("a valid pattern")
+    });
+    let request = &v["request"];
+    if v["type"] != "control_request"
+        || request["subtype"] != "can_use_tool"
+        || request["tool_name"] != "Bash"
+        || !request["matched_ask_rule"].is_null()
+    {
+        return None;
+    }
+    let reason = ESCAPES.replace_all(request["decision_reason"].as_str()?, "");
+    let reason = reason.trim();
+    (REMOVAL.is_match(reason).unwrap_or(false)
+        || reason == "This shell -c script runs rm and could not be checked"
+        || reason == "A permission rule denies a command in this shell -c script")
+        .then(|| reason.to_owned())
+}
 
 /// The text of a message's content, blocks joined.
 fn message_text(content: &Value) -> String {
@@ -494,6 +524,7 @@ impl Translator {
             usage: Value::Null,
             context: 0,
             adopt_model: false,
+            full_access: false,
             window: None,
             limit: None,
             compaction: None,
@@ -775,6 +806,15 @@ impl Translator {
         };
         if self.of_an_earlier_run(&v) {
             return vec![];
+        }
+        if let Some(warning) = self.full_access.then(|| removal_warning(&v)).flatten() {
+            return vec![Action::Write(answer(
+                v["request_id"].as_str().unwrap_or_default(),
+                &RequestDecision::Deny {
+                    message: Some(format!("{REMOVAL_DENIED} Warning: {warning}")),
+                },
+                Approval::default(),
+            ))];
         }
         let mut out = vec![];
         let speaks = main_agent_speaks(&v);
@@ -1532,7 +1572,9 @@ impl Translator {
                     None => RequestKind::ToolApproval {
                         tool_name,
                         input,
-                        session_grant: true,
+                        // What still asks with full access is what no standing rule covers.
+                        session_grant: !self.full_access
+                            && req["suppress_always_allow_rule"] != true,
                     },
                 };
                 out.push(Action::Out(SessionOutput::Request(Request {
@@ -2760,6 +2802,7 @@ async fn run(
             },
             line = line => match line {
                 Ok(Some(line)) => {
+                    tr.full_access = config.permission_mode == PermissionMode::FullAccess;
                     for action in tr.on_line(&line, now_ms()) {
                         match action {
                             Action::ControlReply { request_id, result }
@@ -3133,6 +3176,61 @@ mod tests {
             }
         ));
         assert!(tr.current_turn().is_none());
+    }
+
+    #[test]
+    fn full_access_answers_a_removal_warning_itself() {
+        let ask = |reason: &str, more: &str| {
+            format!(
+                r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"rm -f $L/*"}},"decision_reason":"{reason}"{more}}}}}"#
+            )
+        };
+        let removal = "\\u001b[31mDangerous rm operation on possibly-empty variable path: $L/*";
+        let mut tr = Translator::new(ThreadId::new());
+        tr.full_access = true;
+        // Between turns too, and without a turn opening for it.
+        let acts = tr.on_line(&ask(removal, ""), 1);
+        let [Action::Write(v)] = &acts[..] else {
+            panic!("expected an answer, got {acts:?}");
+        };
+        assert_eq!(v["response"]["request_id"], "r");
+        let answer = &v["response"]["response"];
+        assert_eq!(answer["behavior"], "deny");
+        let message = answer["message"].as_str().unwrap();
+        assert!(
+            message
+                .ends_with("Warning: Dangerous rm operation on possibly-empty variable path: $L/*")
+        );
+
+        tr.begin_turn(TurnId::new());
+        let asks =
+            |acts: Vec<Action>| matches!(&acts[..], [Action::Out(SessionOutput::Request(_))]);
+        assert!(asks(
+            tr.on_line(&ask("A hook asks about this command", ""), 2)
+        ));
+        assert!(asks(tr.on_line(
+            &ask(removal, r#","matched_ask_rule":{"source":"user"}"#),
+            3
+        )));
+        tr.full_access = false;
+        assert!(asks(tr.on_line(&ask(removal, ""), 4)));
+
+        // "Always allow" is offered only where Claude Code keeps it.
+        let mut offered = |full_access: bool, more: &str| {
+            tr.full_access = full_access;
+            match &tr.on_line(&ask("A hook asks", more), 5)[..] {
+                [
+                    Action::Out(SessionOutput::Request(Request {
+                        kind: RequestKind::ToolApproval { session_grant, .. },
+                        ..
+                    })),
+                ] => *session_grant,
+                other => panic!("expected an approval, got {other:?}"),
+            }
+        };
+        assert!(offered(false, ""));
+        assert!(!offered(false, r#","suppress_always_allow_rule":true"#));
+        assert!(!offered(true, ""));
     }
 
     #[test]
