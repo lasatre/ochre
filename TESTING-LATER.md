@@ -949,3 +949,10 @@ Checked with scripted agents and headless pictures. These need a real agent or a
 - Open Settings and Usage over a thread with a web page in the browser panel, an HTML page and an MCP app: each hides behind the popup and is back, where it was, once it closes.
 - Open Settings while an answer streams: the text goes on behind the backdrop, and the scroll position is the same after closing.
 - Close, maximize and minimize the window with its own buttons while Settings is open.
+## Open in (branch `feat/open-in`)
+The choice of handler, verb and argument is tested with made-up registries; no real window was opened. On a real desktop:
+- Stock Windows: "Open in Explorer" on a project folder shows one Explorer window; on a file it opens the folder with the file selected. The same for "Reveal in File Explorer" of a screenshot and of `settings.json`.
+- With a replacement file manager set as the default for folders (for example rustyfiles 1.0.9 or later): a folder opens in it at once, with no Explorer window flashing up first. A file is selected in it (`/select,"path"`). With one Ochre does not know, the file's folder opens.
+- A folder and a file with a space, a comma, an apostrophe and Japanese letters, one on a network share, and the root of a drive.
+- Close Ochre while a file manager it opened is still up: the file manager stays.
+- A project folder that was deleted: a message, and no window of another folder.

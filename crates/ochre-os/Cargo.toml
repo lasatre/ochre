@@ -20,6 +20,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Data_Xml_Dom",
     "Foundation",
@@ -38,6 +39,7 @@ windows = { version = "0.62", features = [
     "Win32_System_IO",
     "Win32_Storage_Xps",
     "Win32_System_Com",
+    "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_Registry",
@@ -46,6 +48,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Accessibility",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

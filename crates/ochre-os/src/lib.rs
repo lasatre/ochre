@@ -7,6 +7,7 @@
 pub mod chord;
 pub mod compat_layer;
 pub mod editors;
+pub mod file_manager;
 pub mod host_power;
 pub mod keys;
 pub mod network;

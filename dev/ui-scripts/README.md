@@ -70,6 +70,8 @@ backdrop, goes to Issues and Back (`issues`), then has Usage over the Pull reque
 `recent-searches.json` and `mcp-import.json` run against the eighth home; `mcp-import` with a profile made of `seed/agent-claude.json` and `seed/agent-kiro.json`, never this machine's. `schedule-examples.json` needs a home without tasks.
 `network-access.json` listens on 127.0.0.2 and 127.0.0.3 only: debug builds drop every address in `OCHRE_REACH_ADDRESSES` that is not a loopback one, and the script is skipped with a release build, which does not know the variable. Its `link` mark is left out of the run: the QR code of a new secret is different every time (look at it with `--snap`).
 Clocks: `OCHRE_UI_SNOOZE_NOW` pins the snooze menu, and `OCHRE_UI_SAME_DAY=1` reads messages of the last 12 hours as today's, so a run may cross midnight.
+
+Opening: `OCHRE_OPEN_DRY_RUN=1` prints what "Open in" would open and opens nothing, and `OCHRE_FOLDER_HANDLER` stands in for the registry's file manager (`explorer`, or a command line as registered on `Folder`).
 `OCHRE_SNAP=1` with `run-all.sh` also draws every tree to `<run dir>/out/<tag>.png`.
 Synthetic Win32 input (SetCursorPos, mouse_event) once made a scrolling page look broken;
 prefer this over driving a real window: it needs no focus, no cursor and is repeatable.

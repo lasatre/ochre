@@ -87,6 +87,9 @@ impl Capabilities {
     };
 }
 
+/// Hears how [`Platform::reveal_path`] went.
+pub type Revealed = Box<dyn FnOnce(Result<(), String>) + Send>;
+
 /// A background job of the window (no result: it sends a message back to the UI).
 pub type Task = ochre_core::marker::BoxTask;
 
@@ -216,6 +219,12 @@ pub trait Platform: MaybeSend + MaybeSync {
 
     /// Where files private to this client live (drafts, layouts, remembered choices).
     fn data_dir(&self) -> &Path;
+
+    /// Shows a file of this machine in its folder, in the file manager the machine uses, off the UI
+    /// thread; `done` hears how it went. `false` where the UI framework's own way will do.
+    fn reveal_path(&self, _path: PathBuf, _done: Revealed) -> bool {
+        false
+    }
 
     /// Whether the host's files are on this machine, so a path it names can be opened directly.
     fn host_is_local(&self) -> bool;

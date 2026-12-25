@@ -229,11 +229,7 @@ impl AppState {
     /// Runs a toast button of a saved screenshot or recording.
     pub(crate) fn run_capture_action(&mut self, action: &ToastAction, toast: u64, tx: &mut Tx) {
         match action {
-            ToastAction::Reveal(path) => {
-                if let Err(error) = tx.reveal_path(path) {
-                    self.capture_toast_error(t!("Unable to reveal file"), error.to_string());
-                }
-            }
+            ToastAction::Reveal(path) => self.reveal_here(path, tx),
             ToastAction::CopyPath(path, screenshot) => {
                 let screenshot = *screenshot;
                 let action = action.clone();

@@ -89,6 +89,30 @@ impl AppState {
         });
     }
 
+    /// Shows a file of this window's own machine in its folder (a saved screenshot, the settings).
+    pub(crate) fn reveal_here(&mut self, path: &std::path::Path, tx: &mut Tx) {
+        let (sender, wake) = (self.sender.clone(), self.wake.clone());
+        let taken = self.platform.reveal_path(
+            path.to_owned(),
+            Box::new(move |shown| {
+                if let Err(error) = shown {
+                    let tell: Box<dyn FnOnce(&mut AppState) + Send> =
+                        Box::new(move |state| state.reveal_failed(error));
+                    if sender.send(Incoming::Settings(tell)).is_ok() {
+                        wake();
+                    }
+                }
+            }),
+        );
+        if !taken && let Err(error) = tx.reveal_path(path) {
+            self.reveal_failed(error.to_string());
+        }
+    }
+
+    fn reveal_failed(&mut self, error: String) {
+        self.toast(t!("Unable to reveal file"), Some(error), true, Cta::None);
+    }
+
     pub(crate) fn editor_opened(&mut self, result: Result<String, String>) {
         match result {
             Ok(id) => {
