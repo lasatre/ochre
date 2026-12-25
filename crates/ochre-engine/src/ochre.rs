@@ -2005,6 +2005,7 @@ impl Ochre {
                     tools
                 },
                 checkpoints: thread.side_chat.is_none(),
+                before: Default::default(),
                 folders: thread_folders
                     .folders
                     .iter()

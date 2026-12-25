@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::CheckpointError;
 use crate::kept_index::KeptIndex;
@@ -35,10 +36,25 @@ const RECOVERY_MAX_CANDIDATES: usize = 100;
 /// `refs/ochre/checkpoints/<thread>/<turn>`. The user's index, HEAD, branch and stash are untouched.
 /// Submodules get the same ref.
 pub fn capture(workspace: &Path, ref_name: &str) -> Result<Checkpoint, CheckpointError> {
+    let taken = capture_unless(workspace, ref_name, &AtomicBool::new(false))?;
+    Ok(taken.expect("nothing gave it up"))
+}
+
+/// [`capture`] for someone who may have stopped waiting: once `given_up` is set the working tree is
+/// no longer the one that was asked for, so there is no checkpoint. The files are still read to the
+/// end, which makes the next capture fast.
+pub fn capture_unless(
+    workspace: &Path,
+    ref_name: &str,
+    given_up: &AtomicBool,
+) -> Result<Option<Checkpoint>, CheckpointError> {
     crate::refs::validate_ref_name(ref_name)?;
     let info = RepoInfo::resolve(workspace)?;
     ensure_cone_sparse(&info)?;
     let tree = snapshot_tree(workspace, &info, info.head.as_deref())?;
+    if given_up.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
 
     // HEAD is the first parent so HEAD's movement between checkpoints stays visible in history.
     let mut commit_tree = durable_write_args();
@@ -72,11 +88,11 @@ pub fn capture(workspace: &Path, ref_name: &str) -> Result<Checkpoint, Checkpoin
         }
     }
 
-    Ok(Checkpoint {
+    Ok(Some(Checkpoint {
         ref_name: ref_name.to_owned(),
         commit,
         tree,
-    })
+    }))
 }
 
 /// The working tree as a tree object: `seed` read into a scratch index, then `git add`, so that it
@@ -129,7 +145,10 @@ fn rebuilt_tree(
 ) -> Result<(TempIndex, String), CheckpointError> {
     let index = scratch_index(info)?;
     // The index holds the seed exactly, so `add -A` then decides file by file as it would there.
-    if let Some(seed) = seed {
+    if let Some(seed) = seed
+        && (info.sparse_checkout
+            || crate::kept_index::from_users(workspace, seed, &index).is_none())
+    {
         let mut read_tree = index_config_args();
         if info.sparse_checkout {
             read_tree.extend(os_args(&["-c", "index.sparse=true"]));

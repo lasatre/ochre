@@ -320,3 +320,70 @@ fn many_snapshots_at_once_agree() {
         assert_eq!(trees.len(), 1);
     });
 }
+
+/// A first snapshot equals one that knows nothing of the user's index.
+#[track_caller]
+fn check_first(change: impl FnOnce(&Repo)) {
+    let r = Repo::new();
+    change(&r);
+    let status = r.git(&["status", "--porcelain"]);
+    let (tree, _) = r.snapshot("", None);
+    assert_eq!(r.git(&["status", "--porcelain"]), status);
+    fs::remove_dir_all(r.store()).expect("forget");
+    fs::rename(r.top.join(".git/index"), r.top.join(".git/away")).expect("rename");
+    let (alone, _) = r.snapshot("", None);
+    let listed = |tree: &str| r.git(&["ls-tree", "-r", tree]);
+    assert_eq!(listed(&tree), listed(&alone));
+}
+
+#[test]
+fn a_first_snapshot_starts_from_the_users_index_and_not_with_its_changes() {
+    check_first(|_| {});
+    check_first(|r| r.write("file.txt", "edited\n"));
+    check_first(|r| {
+        r.write("file.txt", "staged\n");
+        r.git(&["add", "file.txt", "nested/small.txt"]);
+        r.write("file.txt", "edited since\n");
+        r.remove("nested/small.txt");
+    });
+    check_first(|r| {
+        r.git(&["rm", "-q", "--cached", "file.txt"]);
+    });
+    check_first(|r| {
+        r.write("nested/intent.txt", "intent\n");
+        r.git(&["add", "--intent-to-add", "nested/intent.txt"]);
+    });
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        check_first(|r| {
+            r.git(&["update-index", flag, "file.txt"]);
+            r.write("file.txt", "hidden from status\n");
+        });
+    }
+    check_first(|r| {
+        r.git(&["config", "core.splitIndex", "true"]);
+        r.git(&["update-index", "--split-index"]);
+        r.write("file.txt", "edited\n");
+    });
+}
+
+#[test]
+fn a_first_snapshot_does_not_read_committed_files_again() {
+    let r = Repo::new();
+    r.git(&["config", "filter.probe.clean", "echo read >> ../reads; cat"]);
+    r.write(".gitattributes", "*.txt filter=probe\n");
+    let hour = SystemTime::now() - Duration::from_secs(3600);
+    set_modified(&r.top.join("file.txt"), hour).expect("time");
+    r.commit(&["."]);
+    let reads = r.top.join("../reads");
+    assert!(reads.exists());
+    fs::remove_file(&reads).expect("remove");
+    // Written a moment before the index: Git looks at those again itself.
+    for file in ["nested/large.txt", "nested/small.txt"] {
+        set_modified(&r.top.join(file), hour).expect("time");
+    }
+    r.git(&["add", "."]);
+    r.git(&["status"]);
+    let _ = fs::remove_file(&reads);
+    r.snapshot("", None);
+    assert!(!reads.exists(), "{:?}", fs::read_to_string(&reads));
+}

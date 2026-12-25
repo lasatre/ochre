@@ -3719,6 +3719,7 @@ mod tests {
             skills: Vec::new(),
             tools: Default::default(),
             checkpoints: false,
+            before: Default::default(),
             app_context: Default::default(),
             goal: None,
             extra_roots: Default::default(),

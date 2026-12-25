@@ -61,6 +61,7 @@ pub struct SessionConfig {
     /// Snapshot the folder around each turn. A side chat shares its parent's folder, so a
     /// snapshot would capture the parent's edits (T3 takes none).
     pub checkpoints: bool,
+    pub before: std::sync::Arc<crate::checkpoints::Before>,
     /// The thread's other repositories (T3's `WorkspaceFolders.forThread`): snapshot around each
     /// turn as `cwd` is, so a turn's changes and a rewind are per repository.
     pub folders: Vec<PathBuf>,
@@ -135,8 +136,12 @@ impl std::fmt::Debug for AppContext {
     }
 }
 
+pub const LATE_CHECKPOINT_TITLE: &str = "File changes in this turn can't be reverted";
+const LATE_CHECKPOINT: &str = "Saving the project's files took too long, so the agent started without waiting. This usually means a large folder, such as build output, is missing from .gitignore.";
+
 impl SessionConfig {
-    /// [`crate::checkpoints::capture`] unless the session takes no checkpoints.
+    /// A snapshot of the folder, unless the session takes none. The one before a turn is given up
+    /// when it takes too long ([`crate::checkpoints::Before`]).
     pub async fn checkpoint(
         &self,
         thread: &ThreadId,
@@ -146,10 +151,19 @@ impl SessionConfig {
         if !self.checkpoints {
             return None;
         }
-        crate::checkpoints::capture(&self.cwd, thread, turn, phase).await
+        match phase {
+            CheckpointPhase::Before => {
+                let folder = std::slice::from_ref(&self.cwd);
+                self.before.capture(folder, thread, turn).await.pop()?
+            }
+            CheckpointPhase::After => {
+                crate::checkpoints::capture_after(&self.cwd, thread, turn).await
+            }
+        }
     }
 
-    /// The same snapshot of each of the thread's other repositories, sent as output.
+    /// The same snapshot of each of the thread's other repositories, sent as output, and a notice
+    /// when the turn starts without one of its snapshots.
     pub async fn folder_checkpoints(
         &self,
         thread: &ThreadId,
@@ -160,9 +174,18 @@ impl SessionConfig {
         if !self.checkpoints {
             return;
         }
-        for folder in &self.folders {
-            if let Some(checkpoint) = crate::checkpoints::capture(folder, thread, turn, phase).await
-            {
+        let taken = match phase {
+            CheckpointPhase::Before => self.before.capture(&self.folders, thread, turn).await,
+            CheckpointPhase::After => {
+                let mut taken = Vec::new();
+                for folder in &self.folders {
+                    taken.push(crate::checkpoints::capture_after(folder, thread, turn).await);
+                }
+                taken
+            }
+        };
+        for (folder, checkpoint) in self.folders.iter().zip(taken) {
+            if let Some(checkpoint) = checkpoint {
                 send(SessionOutput::FolderCheckpoint {
                     turn_id: turn.clone(),
                     phase,
@@ -170,6 +193,18 @@ impl SessionConfig {
                     checkpoint,
                 });
             }
+        }
+        if self.before.was_late(turn) {
+            send(SessionOutput::Item(Item {
+                id: ItemId::new(),
+                thread_id: thread.clone(),
+                turn_id: turn.clone(),
+                kind: ochre_core::ItemKind::Notice {
+                    title: LATE_CHECKPOINT_TITLE.into(),
+                    message: LATE_CHECKPOINT.into(),
+                },
+                created_at: ochre_core::time::now_millis(),
+            }));
         }
     }
 }
@@ -426,7 +461,7 @@ pub enum SubagentEvent {
 
 /// Every adapter captures a [`CheckpointPhase::Before`] snapshot right before it hands a turn to
 /// the provider and an [`CheckpointPhase::After`] one once the turn ended, with
-/// [`crate::checkpoints::capture`], so queued turns line up behind the capture (ADR-014).
+/// [`SessionConfig::checkpoint`], so queued turns line up behind the capture (ADR-014).
 ///
 /// Starts a session task for the provider. The task ends when `Stop` arrives, the input channel
 /// closes or the process exits; open turns are finished before it ends.
@@ -723,6 +758,7 @@ mod checkpoint_tests {
             network: Default::default(),
             tools: Default::default(),
             checkpoints,
+            before: Default::default(),
             app_context: Default::default(),
             prompt_suggestions: false,
             goal: None,
@@ -755,6 +791,26 @@ mod checkpoint_tests {
             on.checkpoint(&thread, &turn, CheckpointPhase::Before)
                 .await
                 .is_some()
+        );
+        let mut hasty = config(dir.path(), true);
+        hasty.before = std::sync::Arc::new(crate::checkpoints::Before::within(
+            std::time::Duration::ZERO,
+        ));
+        let taken = hasty.checkpoint(&thread, &turn, CheckpointPhase::Before);
+        assert!(taken.await.is_none());
+        let said = std::sync::Mutex::new(Vec::new());
+        let send = |news| said.lock().unwrap().push(news);
+        for _ in 0..2 {
+            let folders = hasty.folder_checkpoints(&thread, &turn, CheckpointPhase::Before, &send);
+            folders.await;
+        }
+        let said = said.into_inner().unwrap();
+        let [SessionOutput::Item(notice)] = &said[..] else {
+            panic!("one notice, not {said:?}");
+        };
+        assert_eq!(notice.turn_id, turn);
+        assert!(
+            matches!(&notice.kind, ochre_core::ItemKind::Notice { title, .. } if title == LATE_CHECKPOINT_TITLE)
         );
         let off = config(dir.path(), false);
         assert!(

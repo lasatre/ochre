@@ -232,6 +232,49 @@ impl KeptIndex {
     }
 }
 
+/// Fills `index` with `seed`, taking over from the user's own index what it knows of files that did
+/// not change, so that a first snapshot does not read every tracked file. `None` leaves nothing.
+pub(crate) fn from_users(workspace: &Path, seed: &str, index: &TempIndex) -> Option<()> {
+    let filled = fill_from_users(workspace, seed, index);
+    if filled.is_none() {
+        let _ = fs::remove_file(index.path());
+    }
+    filled
+}
+
+fn fill_from_users(workspace: &Path, seed: &str, index: &TempIndex) -> Option<()> {
+    let run = |args: &[&str], stdin: Option<Vec<u8>>| {
+        let mut all = index_config_args();
+        all.extend(os_args(args));
+        git(workspace, &all, &index.env(), stdin, false).ok()
+    };
+    let find = os_args(&["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+    let users = PathBuf::from(git(workspace, &find, &[], None, false).ok()?.text());
+    let written = fs::metadata(&users).and_then(|m| m.modified()).ok()?;
+    fs::copy(&users, index.path()).ok()?;
+    run(&["read-tree", "--reset", seed], None)?;
+    // Files the user told Git not to look at (`--assume-unchanged`, `--skip-worktree`) would hide
+    // their edits here too: they go back in without the flag.
+    let listed = run(&["ls-files", "--full-name", "--stage", "-v", "-z"], None)?;
+    let mut flagged = Vec::new();
+    for entry in listed.stdout.split(|byte| *byte == 0) {
+        let [tag, b' ', rest @ ..] = entry else {
+            continue;
+        };
+        if tag.is_ascii_lowercase() || *tag == b'S' {
+            if rest.starts_with(b"160000 ") {
+                return None;
+            }
+            flagged.extend_from_slice(rest);
+            flagged.push(0);
+        }
+    }
+    if !flagged.is_empty() {
+        run(&["update-index", "-z", "--index-info"], Some(flagged))?;
+    }
+    set_modified(index.path(), written).ok()
+}
+
 /// What is on disk under exactly the names an index holds. A name that differs in case is another
 /// file to a rebuilt index, a repository in a folder is one entry to it, and a link is no folder.
 struct Disk<'a> {

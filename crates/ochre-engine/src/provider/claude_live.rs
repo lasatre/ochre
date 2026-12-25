@@ -347,6 +347,7 @@ mod tests {
             skills: Vec::new(),
             tools: Default::default(),
             checkpoints: true,
+            before: Default::default(),
             app_context: Default::default(),
             prompt_suggestions: false,
             subagents: Default::default(),

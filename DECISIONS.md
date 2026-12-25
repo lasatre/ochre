@@ -120,6 +120,9 @@ acceptance means intent committed. Checkpoints are hidden git refs (`refs/ochre/
 A folder keeps the scratch index of its last checkpoint (`ochre-git/src/kept_index.rs`), so the next one
 reads only the files that changed. T3 keeps one per thread; here the threads of a folder share it. What is
 in doubt leaves the index and is read again: a checkpoint must equal one made from nothing.
+A message waits 5 seconds at most for the checkpoint before its turn (T3 as well). After that the turn
+starts without one and says that its files cannot be reverted, while the files are read to the end so
+that the next checkpoint is fast.
 
 ## ADR-015: One engine owner per data dir; MCP by hand
 Status: accepted (2026-11-28). Supersedes the `rmcp` part of ADR-013.
