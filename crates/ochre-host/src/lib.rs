@@ -94,6 +94,8 @@ fn build(ochre: Ochre, owner_token: Option<Arc<str>>, web: Option<std::path::Pat
 #[cfg(test)]
 mod auth_tests;
 #[cfg(test)]
+mod remote_tests;
+#[cfg(test)]
 mod sec_tests;
 #[cfg(test)]
 mod tests;

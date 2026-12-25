@@ -18,10 +18,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
 
-const TOKEN: &str = "owner-token";
+pub(crate) const TOKEN: &str = "owner-token";
 const LIMIT: Duration = Duration::from_secs(20);
 
-async fn engine() -> (ochre_testdir::TempDir, Ochre) {
+pub(crate) async fn engine() -> (ochre_testdir::TempDir, Ochre) {
     engine_with(None).await
 }
 
@@ -41,7 +41,7 @@ async fn engine_with(claude: Option<std::path::PathBuf>) -> (ochre_testdir::Temp
 }
 
 /// The host's routes on a loopback port.
-async fn serve(ochre: &Ochre) -> u16 {
+pub(crate) async fn serve(ochre: &Ochre) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let app = router(ochre.clone(), TOKEN.into());
@@ -167,7 +167,7 @@ async fn forward(
     }
 }
 
-fn quick() -> Options {
+pub(crate) fn quick() -> Options {
     Options {
         first_delay: Duration::from_millis(20),
         max_delay: Duration::from_millis(200),
@@ -206,7 +206,7 @@ async fn client(link: Link, ochre: &Ochre) -> (Client, Option<Proxy>) {
     }
 }
 
-async fn with_limit<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
+pub(crate) async fn with_limit<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(LIMIT, future)
         .await
         .unwrap_or_else(|_| panic!("timed out: {what}"))
@@ -223,7 +223,7 @@ async fn until(client: &Client, what: &str, ready: impl Fn(&Client) -> bool) {
     .await;
 }
 
-async fn state_is(client: &Client, what: &str, ok: impl Fn(&ConnectionState) -> bool) {
+pub(crate) async fn state_is(client: &Client, what: &str, ok: impl Fn(&ConnectionState) -> bool) {
     let mut state = client.watch_connection();
     with_limit(what, state.wait_for(|s| ok(s))).await.unwrap();
 }

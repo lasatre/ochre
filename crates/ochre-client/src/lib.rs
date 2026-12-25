@@ -9,6 +9,8 @@ mod host;
 mod host_files;
 mod link;
 mod preview;
+#[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
+pub mod remote;
 mod spawner;
 pub mod supervisor;
 mod terminals;
