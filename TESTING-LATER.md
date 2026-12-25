@@ -520,7 +520,7 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Provider status banner: sign Claude Code out (or point its binary at nothing) with a thread open; expect the banner with Open provider setup, Refresh (and "Refreshing..." while it runs) and the dismiss button.
 - Branch changed: check out another branch in a local-checkout thread's folder; expect "Branch changed from ..." with Restore branch; Restore checks the old branch out (blocked while a turn runs).
 - `#` pull request menu with a real GitHub repository: type `#12` and `#fix`; expect rows with repository and title and a chip that sends `[#12 title](url)`.
-- Attach button menu: press the paperclip; expect Files... and Folder... in a native menu; pick a folder and drop one from Explorer; expect an `@folder` chip.
+- Attach button menu: press the paperclip; expect Files... and Folder... in a menu; pick a folder and drop one from Explorer; expect an `@folder` chip.
 - Over-long prompt: paste more than 120,000 characters and send; expect the alert, nothing sent, and the alert following the text as it shrinks.
 - Editing a queued message with a real running turn: press the pencil on a queued row; expect "Editing in the composer" and Cancel; send replaces the queued message, Cancel brings the old draft back.
 - Model favorites: star a model, open the star tab in the rail; expect it listed with its provider icon; pick it from there across providers.
@@ -598,7 +598,7 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Browser tab menu: play a video with sound in a tab, choose Mute tab and check the sound stops, Unmute tab brings it back; Duplicate
   opens the same page in a new tab of the same profile (WebView2 `SetIsMuted` cannot be driven headlessly).
 - Tree row menu: Download saves a copy through the native dialog; Add to chat inserts the file chip; breadcrumb chevrons list the folder
-  and drill into a subfolder (native menus are not visible in headless snapshots).
+  and drill into a subfolder.
 - Checkout pull request: with a GitHub project and `gh`, type `#<number>` in the branch picker, pick the row, try Local (clean tree)
   and Worktree and check the draft thread starts on the PR's branch.
 - Terminal in the panel: add it from the + menu, check typing, split and the shortcuts work there and the bottom drawer stays hidden.
@@ -687,8 +687,7 @@ Set up once: on the PC build the page (`dev/web-build.sh`), run `ochre serve --w
 - Quiet runs on a real agent: a scheduled "check if the build is red, say nothing if it is green" run on a continuing thread; expect the thread to settle with no notification when it says nothing and to stay put (with the usual alert) when it replies.
 - Automatic CLI updates against the real release channels (needs a day of waiting and a real older install): set `auto_update_providers: true` in settings.json, install an older `claude` (native or npm), and leave Ochre idle. Expect no change until the newest release has been the latest for a day, then one install with the version moving, none while any agent works, and a second try a day after a failure.
 - (T3 delta U1) Ctrl+Tab on a real keyboard and a real window: Ctrl+Tab then release flips to the previous thread, holding Ctrl for 200 ms shows "Recent threads", Tab / Shift+Tab move, Esc cancels, Alt-Tab away while it is open cancels it. Headless runs press the keys through rune's script events, so the OS taking Ctrl+Tab for itself (some Windows shells) is not covered.
-- (T3 delta U1) Escape stops a running turn in a real window while a native popup menu, the model picker or a dialog is open: it must close that first and not interrupt. The headless script checks the composer case and the palette; native context menus are not drawn headless.
-- (T3 delta U1) The thread menu's key hints (Settle / Pin) on the native Windows popup menu: rune says hints are shown beside the title; headless draws no native menus, so look at the open thread's menu once.
+- (T3 delta U1) Escape stops a running turn in a real window while a pop-up menu, the model picker or a dialog is open: it must close that first and not interrupt. The headless script checks the composer case and the palette.
 ## T3 delta V1/V2 (voice, read aloud)
 - Real speakers: enable Settings > Voice > Read aloud > System voices, press the speaker beside Copy on a finished reply. Expect speech, the word lit in step (within a word or so), the paragraph tinted, the player above the composer; Pause, Resume, Stop, and 1.25x (restarts at the sentence). Leave the thread: reading stops.
 - System voices: Settings lists the installed Windows voices; picking one changes the voice. Try a language pack voice with a reply in that language.
@@ -949,3 +948,8 @@ Checked with scripted agents and headless pictures. These need a real agent or a
 - Open Settings and Usage over a thread with a web page in the browser panel, an HTML page and an MCP app: each hides behind the popup and is back, where it was, once it closes.
 - Open Settings while an answer streams: the text goes on behind the backdrop, and the scroll position is the same after closing.
 - Close, maximize and minimize the window with its own buttons while Settings is open.
+## Pop-up menus (branch `feat/themed-menus`)
+- With a web page in the browser panel, open a menu that lies over it (the panel's More button, a tab's right click): the page steps aside while the menu is open and is back, where it was, after it closes. A menu that does not touch the page leaves it alone.
+- Open a menu, then switch to another app: it closes.
+- Open menus with a finger in the browser client on a phone: they stay inside the screen, rows are easy to hit, and a tap outside closes them without pressing what is under it.
+- Listen to a menu with Narrator: it says menu, each item's name, and whether it is checked.

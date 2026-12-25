@@ -447,7 +447,7 @@ live preview through `theme::set_preview`, Add a theme, Remove, card actions). N
 custom CSS, Inspect app colors and background images (no CSS in rune), collections' multi-remove
 dialog, "Show where used", the
 editor's eyedropper, HTML preview width, environment identification and the row layout's
-Environment and Linked issues items (one environment, no issue links), glass on native popup
+Environment and Linked issues items (one environment, no issue links), glass on pop-up
 menus, font smoothing (macOS) and Mermaid's render-error text (rune falls back to the code block).
 Open VSX search, the resizable editor panel and the installed-font picker are in: see "Parity
 batch E".
@@ -699,7 +699,7 @@ and logs" (`browser_artifacts_after_days`, hourly sweep). Profiles are folders `
 - Device toolbar: no size pill over the page while dragging a rail (the toolbar's fields show the size); no 150 ms
   commit delay for arrow keys.
 - Browser: the find bar sits under the toolbar (a native window covers rune); the Zoom row of the More menu is three
-  items and Appearance a flat radio list (native menus have no inline buttons); Download reveals the saved folder
+  items and Appearance a flat radio list (pop-up menus have no inline buttons); Download reveals the saved folder
   (T3's button hands the server's copy over again; the file is already in Downloads here); the tab strip has no per-surface duplicate; the work log's page icon only shows for
   origins whose favicon was fetched in this run; HTML visual replies and MCP Apps (Phase 6 "Needs the webview":
   both are built, see below); terminal links across wrapped lines (the grid has no wrap flag),
@@ -2143,7 +2143,7 @@ Done (T3 strings throughout; Ochre-only ones are machine translated):
   and Changes list (160 to 560), with arrow keys, Home and End. One width for all threads (T3 keeps one per thread). The terminal
   drawer height is remembered and capped at 75 percent of the window.
 - Files: tree right-click menu (Open preview, Download, Copy path, Copy mention, Add to chat), Collapse/Expand all folders, breadcrumb
-  chevrons open the folder's contents (native menu, Back to, drill-in; `file_menus.rs`), Save file, Mermaid files render with a
+  chevrons open the folder's contents (pop-up menu, Back to, drill-in; `file_menus.rs`), Save file, Mermaid files render with a
   source toggle, Escape in the editor drops the selection, project search shows Enter/Esc hints and Enter opens the first match.
 - Right panel tabs (`files.rs`): Shift-click multi-select, group drag, Close selected tabs, scroll arrows, Duplicate and Mute for
   browser tabs (`View::set_muted`, WebView2 `SetIsMuted`; the tab shows an unmute button while muted), add menu with Pull request and
@@ -2858,3 +2858,20 @@ Different from T3, on purpose or for now:
 Different from T3:
 - After a close with the pointer the message box has the keyboard; T3 leaves it nowhere and sends typing there.
 - The popup fades as Ochre's dialogs do and does not scale.
+
+## Pop-up menus (branch `feat/themed-menus`)
+- **Every menu goes through `AppState::show_menu`** (`app_menu.rs`), which takes what `tx.popup_menu` takes. rune's own call opens a Windows menu, which ignores the theme; a test fails when one appears in `ochre-ui`. The callback runs once, with `None` when the menu closes without a pick.
+- The menu lives in `state.extra.menu` and `view.rs` draws it last, inside the layer of a Settings or Usage popup. It is an overlay to `browser.track`, so a web page steps aside only when the menu lies over it.
+- Its place comes from `cx.window_layout`: `cx.layout` leaves out how far the page is scrolled. The last place is kept, since a button that shows on hover goes once the menu covers it.
+- While a menu is open it has the plain keys, and shortcuts do nothing. It closes when the window loses focus and when another thread or draft shows.
+- `PopupItem::danger()` colours an item that deletes. In a group with a checked item the others are drawn as unchecked choices.
+- UI scripts pick with a tap on `menu-item-<id>`; a submenu opens with a tap on `menu-sub-<index>`, counted from 0 with separators.
+
+Still the system's own:
+- Cut, Copy and Paste in text fields and on selected text. rune opens these itself and offers `on_field_menu` only where the system has no pop-up menus, which is not so on Windows. In a browser they are the browser's.
+- The window's system menu (right click on the title bar).
+
+Different from T3:
+- Items have no icons: rune's `PopupItem` carries only macOS symbols.
+- The menu is solid, whatever the glass setting.
+- A menu opened with the pointer shows no highlighted row until the pointer or an arrow key reaches one.
