@@ -60,6 +60,13 @@ export async function scroll({ playwright, executablePath, args, profile, out, o
     const compare = async (what) => {
         // The chat coasts to a stop, then the scroll bar fades out.
         await sleep(6000);
+        // A busy computer takes longer: go on once two looks in a row are the same.
+        for (let before = null, tries = 0; tries < 20; tries++) {
+            const now = await page.screenshot();
+            if (before?.equals(now)) break;
+            before = now;
+            await sleep(1000);
+        }
         const scrolled = await page.screenshot({ path: join(out, `scroll-${what}.png`) });
         // Another size clears the canvas and paints everything.
         await page.setViewportSize({ width: WIDTH, height: HEIGHT + 1 });
