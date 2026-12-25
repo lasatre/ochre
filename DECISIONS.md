@@ -117,6 +117,9 @@ Context: docs/internals/01_architecture.md.
 Decision: Keep command -> pure decider -> events + projections + outbox committed in one SQLite
 transaction -> effect worker runs I/O after commit and feeds results back as commands. Command
 acceptance means intent committed. Checkpoints are hidden git refs (`refs/ochre/checkpoints/...`).
+A folder keeps the scratch index of its last checkpoint (`ochre-git/src/kept_index.rs`), so the next one
+reads only the files that changed. T3 keeps one per thread; here the threads of a folder share it. What is
+in doubt leaves the index and is read again: a checkpoint must equal one made from nothing.
 
 ## ADR-015: One engine owner per data dir; MCP by hand
 Status: accepted (2026-11-28). Supersedes the `rmcp` part of ADR-013.

@@ -302,6 +302,10 @@ impl TempIndex {
         Ok(Self { path })
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn env(&self) -> Vec<(&'static str, OsString)> {
         vec![("GIT_INDEX_FILE", self.path.as_os_str().to_os_string())]
     }

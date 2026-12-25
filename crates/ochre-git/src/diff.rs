@@ -3,9 +3,9 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use crate::capture::{Checkpoint, ensure_cone_sparse, seed_forced_additions, stage_working_tree};
+use crate::capture::{Checkpoint, ensure_cone_sparse, snapshot_tree};
 use crate::error::CheckpointError;
-use crate::process::{RepoInfo, TempIndex, git, index_config_args, os_args};
+use crate::process::{RepoInfo, git, os_args};
 
 pub use ochre_wire::{FileDiff, FileStatus};
 
@@ -32,7 +32,7 @@ pub fn diff_with(
     let from_tree = verify_tree(workspace, &from.tree)?;
     let to_tree = match to {
         Some(checkpoint) => verify_tree(workspace, &checkpoint.tree)?,
-        None => working_tree_tree(workspace, &info, &from_tree)?,
+        None => snapshot_tree(workspace, &info, Some(&from_tree))?,
     };
     diff_trees(workspace, &from_tree, &to_tree, ignore_whitespace)
 }
@@ -306,53 +306,6 @@ fn split_patch_sections(stdout: &[u8]) -> Vec<String> {
         sections.push(current);
     }
     sections
-}
-
-/// The working tree as a tree object: the seed tree read into a scratch index, then `add -A`, so
-/// the comparison sees untracked non-ignored files and deletions like a capture does.
-pub(crate) fn working_tree_tree(
-    workspace: &Path,
-    info: &RepoInfo,
-    seed_tree: &str,
-) -> Result<String, CheckpointError> {
-    let index =
-        TempIndex::create(&info.common_dir).map_err(|source| CheckpointError::GitSpawn {
-            operation: "create scratch index".to_owned(),
-            source,
-        })?;
-    let index_env = index.env();
-    let index_args = index_config_args();
-
-    let mut read_tree = index_args.clone();
-    if info.sparse_checkout {
-        read_tree.extend(os_args(&["-c", "index.sparse=true"]));
-        read_tree.extend(os_args(&["read-tree", "--reset"]));
-    } else {
-        read_tree.extend(os_args(&["read-tree"]));
-    }
-    read_tree.push(OsString::from(seed_tree));
-    git(workspace, &read_tree, &index_env, None, false)?;
-
-    let workspace_ignored = crate::process::workspace_is_ignored(workspace, info)?;
-    seed_forced_additions(workspace, &index_env, &index_args)?;
-    stage_working_tree(
-        workspace,
-        &index_env,
-        &index_args,
-        workspace_ignored,
-        info.sparse_checkout,
-    )?;
-
-    let mut write_tree = index_args.clone();
-    write_tree.push(OsString::from("write-tree"));
-    let tree = git(workspace, &write_tree, &index_env, None, false)?.text();
-    if tree.is_empty() {
-        return Err(CheckpointError::UnexpectedGitOutput {
-            operation: "git write-tree".to_owned(),
-            detail: "empty tree oid".to_owned(),
-        });
-    }
-    Ok(tree)
 }
 
 /// Checkpoints carry full oids; anything else is rejected before it can reach a git command.

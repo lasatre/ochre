@@ -1272,6 +1272,8 @@ enum TimelineRow {
     /// `agents` it waits for.
     Thinking {
         agents: usize,
+        /// The agent does not have the message yet, see [`GETTING_READY`].
+        ready: bool,
         /// See [`Self::Group`].
         time: Option<String>,
     },
@@ -1405,7 +1407,11 @@ impl TimelineRow {
                         .min_w(0.0),
                 ),
             Self::Working { since, worktree } => working_line(*since, *worktree, now, kit),
-            Self::Thinking { agents, time } => thinking_line(*agents, time.as_deref(), kit),
+            Self::Thinking {
+                agents,
+                ready,
+                time,
+            } => thinking_line(*agents, *ready, time.as_deref(), kit),
             Self::Waiting(answer) => waiting_line(*answer, kit),
             Self::Queued(pane) => {
                 let _entered = state.entered(pane);
@@ -1639,6 +1645,7 @@ fn sent_rows(
         if !worktree {
             new.push(TimelineRow::Thinking {
                 agents: 0,
+                ready: true,
                 time: None,
             });
         }
@@ -1650,6 +1657,17 @@ fn sent_rows(
 /// A reply that just ended is mostly the turn's last: "Thinking" would only flash under it (T3
 /// waits for a turn that has not ended).
 const AFTER_REPLY: Millis = 600;
+
+/// How long a turn may take to reach its agent before "Thinking" gives way to what is true. Before
+/// a turn runs, the project's files are saved for an undo and the agent starts: seconds at most,
+/// unless the project holds gigabytes that no ignore rule names.
+const GETTING_READY: Millis = 2000;
+
+fn getting_ready(thread: &ThreadView, now: Millis) -> bool {
+    active_turn(thread).is_some_and(|turn| {
+        turn.status == ochre_core::TurnStatus::Queued && now - turn.created_at >= GETTING_READY
+    })
+}
 
 /// `thread`'s rows with what happens now: what the running turn does, what was sent a moment
 /// ago, what it waits for, and the queue (T3's `timelineFooter`).
@@ -1717,6 +1735,7 @@ fn rows_now(thread: &ThreadView, state: &AppState, pane: &Pane) -> Vec<TimelineR
                         end,
                         TimelineRow::Thinking {
                             agents,
+                            ready: !getting_ready(thread, now),
                             time: elapsed,
                         },
                     );
@@ -4318,8 +4337,9 @@ fn beside(time: Option<&str>, kit: &Kit) -> Option<El> {
 }
 
 /// T3's "Thinking" row. It stands still: a shimmer would draw the window all through the turn.
-fn thinking_line(agents: usize, time: Option<&str>, kit: &Kit) -> El {
+fn thinking_line(agents: usize, ready: bool, time: Option<&str>, kit: &Kit) -> El {
     let label = match agents {
+        _ if !ready => t!("Getting the project and agent ready"),
         0 => t!("Thinking"),
         count => t!(
             "{count, plural, =1 {Waiting on a subagent} other {Waiting on {count} subagents}}",
@@ -6303,6 +6323,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_turn_long_in_reaching_its_agent_does_not_think() {
+        let view = |status| {
+            let mut view = view_of(vec![said("u", 1, "hi")], status);
+            view.turns[0].started_at = None;
+            view
+        };
+        let queued = view(TurnStatus::Queued);
+        assert!(!super::getting_ready(&queued, 1_000));
+        assert!(super::getting_ready(&queued, 2_001));
+        assert!(!super::getting_ready(&view(TurnStatus::Running), 60_000));
+        let mut behind = queued;
+        behind.turns[0].waiting = true;
+        assert!(!super::getting_ready(&behind, 60_000));
+    }
+
+    #[test]
     fn the_gaps_between_rows_are_even() {
         let group = || super::TimelineRow::Group {
             items: vec![bash("b", 2)],
@@ -6312,6 +6348,7 @@ pub(crate) mod tests {
         let text = || super::TimelineRow::Item(reply("r", 3));
         let thinking = || super::TimelineRow::Thinking {
             agents: 0,
+            ready: true,
             time: None,
         };
         let user = || super::TimelineRow::Item(said("u", 1, "hi"));

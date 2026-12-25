@@ -141,6 +141,7 @@
   "304daff0bf79da73": "Zmienne dostawców na tym komputerze mogą z niego czytać wartości po nazwie. Wartości są odczytywane przez op CLI przy starcie dostawcy.",
   "30c5fd6026c68139": "Ten serwer współdzieli grupę procesów z Ochre, agentem lub powłoką terminala, więc nie można go zatrzymać osobno.",
   "30d8176db32dec36": "Odzyskać {amount}?",
+  "31c4f809cc8b2719": "Przygotowywanie projektu i agenta",
   "3376e43b857f0458": "Twój projekt jest gotowy na pierwszy wątek.",
   "3388f70a9535fd72": "Brak połączenia: nie dołączono ''{name}''.",
   "33a09deb8b032915": "Zamknij i ponownie otwórz Ochre, aby odzyskać to miejsce. Będzie offline przez około {minutes} min.",

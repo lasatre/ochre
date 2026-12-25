@@ -141,6 +141,7 @@
   "304daff0bf79da73": "Leverantörsvariabler på den här datorn kan läsa värden därifrån med namn. Värdena läses med op CLI när en leverantör startar.",
   "30c5fd6026c68139": "Den här servern delar processgrupp med Ochre, en agent eller ett terminalskal och kan därför inte stoppas för sig.",
   "30d8176db32dec36": "Frigöra {amount}?",
+  "31c4f809cc8b2719": "Förbereder projektet och agenten",
   "3376e43b857f0458": "Ditt projekt är redo för sin första tråd.",
   "3388f70a9535fd72": "Inte ansluten: ''{name}'' bifogades inte.",
   "33a09deb8b032915": "Avsluta och öppna Ochre igen för att frigöra utrymmet. Det är offline i cirka {minutes} min.",

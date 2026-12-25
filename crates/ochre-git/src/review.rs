@@ -6,7 +6,8 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use crate::capture::ensure_cone_sparse;
-use crate::diff::{diff_trees, working_tree_tree};
+use crate::capture::snapshot_tree;
+use crate::diff::diff_trees;
 use crate::error::CheckpointError;
 use crate::process::{RepoInfo, git, os_args};
 pub use ochre_wire::git::{ReviewCommit, ReviewCommits, ReviewDiff, ReviewSource};
@@ -48,7 +49,7 @@ pub fn review_diff(
                 Some(head) => tree_of(cwd, head)?,
                 None => from.clone(),
             };
-            let to = working_tree_tree(cwd, &info, &seed)?;
+            let to = snapshot_tree(cwd, &info, Some(&seed))?;
             Ok(ReviewDiff {
                 files: diff_trees(cwd, &from, &to, ignore_whitespace)?,
                 base: base.map(|b| b.name),
@@ -60,7 +61,7 @@ pub fn review_diff(
                 Some(head) => tree_of(cwd, head)?,
                 None => empty_tree(cwd)?,
             };
-            let to = working_tree_tree(cwd, &info, &from)?;
+            let to = snapshot_tree(cwd, &info, Some(&from))?;
             Ok(ReviewDiff {
                 files: diff_trees(cwd, &from, &to, ignore_whitespace)?,
                 base: None,

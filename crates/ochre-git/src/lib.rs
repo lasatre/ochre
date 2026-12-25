@@ -36,6 +36,7 @@ pub mod cleanup;
 mod commit;
 mod diff;
 mod error;
+mod kept_index;
 mod process;
 mod projects;
 mod refs;

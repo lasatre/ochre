@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use crate::error::CheckpointError;
+use crate::kept_index::KeptIndex;
 use crate::process::{
     RepoInfo, TempIndex, durable_write_args, git, identity_env, index_config_args, os_args,
     workspace_is_ignored,
@@ -37,47 +38,7 @@ pub fn capture(workspace: &Path, ref_name: &str) -> Result<Checkpoint, Checkpoin
     crate::refs::validate_ref_name(ref_name)?;
     let info = RepoInfo::resolve(workspace)?;
     ensure_cone_sparse(&info)?;
-    let workspace_ignored = workspace_is_ignored(workspace, &info)?;
-
-    let index =
-        TempIndex::create(&info.common_dir).map_err(|source| CheckpointError::GitSpawn {
-            operation: "create scratch index".to_owned(),
-            source,
-        })?;
-    let index_env = index.env();
-    let index_args = index_config_args();
-
-    // A rebuilt index holds HEAD exactly, so `add -A` then decides file by file as it would there.
-    if let Some(head) = &info.head {
-        let mut read_tree = index_args.clone();
-        if info.sparse_checkout {
-            read_tree.extend(os_args(&["-c", "index.sparse=true"]));
-            read_tree.extend(os_args(&["read-tree", "--reset"]));
-        } else {
-            read_tree.extend(os_args(&["read-tree"]));
-        }
-        read_tree.push(OsString::from(head));
-        git(workspace, &read_tree, &index_env, None, false)?;
-    }
-
-    seed_forced_additions(workspace, &index_env, &index_args)?;
-    stage_working_tree(
-        workspace,
-        &index_env,
-        &index_args,
-        workspace_ignored,
-        info.sparse_checkout,
-    )?;
-
-    let mut write_tree = index_args.clone();
-    write_tree.push(OsString::from("write-tree"));
-    let tree = git(workspace, &write_tree, &index_env, None, false)?.text();
-    if tree.is_empty() {
-        return Err(CheckpointError::UnexpectedGitOutput {
-            operation: "git write-tree".to_owned(),
-            detail: "empty tree oid".to_owned(),
-        });
-    }
+    let tree = snapshot_tree(workspace, &info, info.head.as_deref())?;
 
     // HEAD is the first parent so HEAD's movement between checkpoints stays visible in history.
     let mut commit_tree = durable_write_args();
@@ -118,10 +79,106 @@ pub fn capture(workspace: &Path, ref_name: &str) -> Result<Checkpoint, Checkpoin
     })
 }
 
+/// The working tree as a tree object: `seed` read into a scratch index, then `git add`, so that it
+/// has untracked files that are not ignored and lacks deleted ones. The user's index stays as it is.
+pub(crate) fn snapshot_tree(
+    workspace: &Path,
+    info: &RepoInfo,
+    seed: Option<&str>,
+) -> Result<String, CheckpointError> {
+    snapshot(workspace, info, seed).map(|(tree, _)| tree)
+}
+
+/// [`snapshot_tree`], and whether the folder's kept index served for it.
+pub(crate) fn snapshot(
+    workspace: &Path,
+    info: &RepoInfo,
+    seed: Option<&str>,
+) -> Result<(String, bool), CheckpointError> {
+    let ignored = workspace_is_ignored(workspace, info)?;
+    let Some(seed) = seed.filter(|_| !info.sparse_checkout && !ignored) else {
+        return Ok((rebuilt_tree(workspace, info, seed, ignored)?.1, false));
+    };
+    let kept = KeptIndex::locate(workspace, info)?;
+    let index = scratch_index(info)?;
+    let reused = kept.claim(seed, &index).and_then(|before| {
+        let tree = staged_tree(workspace, info, &index, ignored, true).ok()?;
+        (!kept.attributes_changed(&before, &tree)).then_some((index, tree))
+    });
+    let fast = reused.is_some();
+    let (index, tree) = match reused {
+        Some(reused) => reused,
+        None => rebuilt_tree(workspace, info, Some(seed), ignored)?,
+    };
+    kept.save(&index, &tree);
+    Ok((tree, fast))
+}
+
+fn scratch_index(info: &RepoInfo) -> Result<TempIndex, CheckpointError> {
+    TempIndex::create(&info.common_dir).map_err(|source| CheckpointError::GitSpawn {
+        operation: "create scratch index".to_owned(),
+        source,
+    })
+}
+
+fn rebuilt_tree(
+    workspace: &Path,
+    info: &RepoInfo,
+    seed: Option<&str>,
+    ignored: bool,
+) -> Result<(TempIndex, String), CheckpointError> {
+    let index = scratch_index(info)?;
+    // The index holds the seed exactly, so `add -A` then decides file by file as it would there.
+    if let Some(seed) = seed {
+        let mut read_tree = index_config_args();
+        if info.sparse_checkout {
+            read_tree.extend(os_args(&["-c", "index.sparse=true"]));
+            read_tree.extend(os_args(&["read-tree", "--reset"]));
+        } else {
+            read_tree.extend(os_args(&["read-tree"]));
+        }
+        read_tree.push(OsString::from(seed));
+        git(workspace, &read_tree, &index.env(), None, false)?;
+    }
+    let tree = staged_tree(workspace, info, &index, ignored, false)?;
+    Ok((index, tree))
+}
+
+/// Stages the working tree into `index` and writes it as a tree. A `kept` index is not staged a
+/// second time without what Git refused: it would keep old versions of files Git cannot read.
+fn staged_tree(
+    workspace: &Path,
+    info: &RepoInfo,
+    index: &TempIndex,
+    ignored: bool,
+    kept: bool,
+) -> Result<String, CheckpointError> {
+    let (index_env, index_args) = (index.env(), index_config_args());
+    seed_forced_additions(workspace, &index_env, &index_args)?;
+    stage_working_tree(
+        workspace,
+        &index_env,
+        &index_args,
+        ignored,
+        info.sparse_checkout,
+        kept,
+    )?;
+    let mut write_tree = index_args;
+    write_tree.push(OsString::from("write-tree"));
+    let tree = git(workspace, &write_tree, &index_env, None, false)?.text();
+    if tree.is_empty() {
+        return Err(CheckpointError::UnexpectedGitOutput {
+            operation: "git write-tree".to_owned(),
+            detail: "empty tree oid".to_owned(),
+        });
+    }
+    Ok(tree)
+}
+
 /// Adds to the scratch index the ignored files that only the user's index tracks (`git add -f`,
 /// not committed): `add -A` skips them, and a restore would then delete them as files the
 /// checkpoint doesn't have (T3 #60876). Staging afterwards records their content on disk.
-pub fn seed_forced_additions(
+fn seed_forced_additions(
     workspace: &Path,
     index_env: &[(&'static str, OsString)],
     index_args: &[OsString],
@@ -197,12 +254,13 @@ fn ignored_entries(
 /// Stages the workspace's working tree into the scratch index, including untracked non-ignored
 /// files. An ignored workspace is staged with `-u` (`add -A` rejects ignored directories even when
 /// they contain tracked files), and must not come out empty.
-pub fn stage_working_tree(
+fn stage_working_tree(
     workspace: &Path,
     index_env: &[(&'static str, OsString)],
     index_args: &[OsString],
     workspace_ignored: bool,
     sparse: bool,
+    kept: bool,
 ) -> Result<(), CheckpointError> {
     let mode = if workspace_ignored { "-u" } else { "-A" };
     let mut add = index_args.to_vec();
@@ -223,6 +281,10 @@ pub fn stage_working_tree(
             ensure_tracked_entries(workspace, index_env, index_args)?;
         }
         return Ok(());
+    }
+
+    if kept {
+        return staged.map(|_| ());
     }
 
     // Git cannot stage uncommitted embedded repositories; find them and leave them out.

@@ -141,6 +141,7 @@
   "304daff0bf79da73": "Anbietervariablen auf diesem Computer können Werte daraus per Name lesen. Die Werte werden beim Start eines Anbieters mit der op-CLI gelesen.",
   "30c5fd6026c68139": "Dieser Server teilt sich eine Prozessgruppe mit Ochre, einem Agenten oder einer Terminal-Shell und kann daher nicht einzeln gestoppt werden.",
   "30d8176db32dec36": "{amount} freigeben?",
+  "31c4f809cc8b2719": "Projekt und Agent werden vorbereitet",
   "3376e43b857f0458": "Dein Projekt ist bereit für den ersten Thread.",
   "3388f70a9535fd72": "Nicht verbunden: ''{name}'' wurde nicht angehängt.",
   "33a09deb8b032915": "Beende Ochre und öffne es erneut, um diesen Speicherplatz freizugeben. Es ist etwa {minutes} Min. offline.",
