@@ -141,6 +141,51 @@ async fn forward_when_up(link: &str) -> anyhow::Result<()> {
     }
 }
 
+/// What `ochre-app` does: the window, started from a desktop rather than a terminal.
+pub fn app_main() -> ExitCode {
+    ochre_engine::compat_layer::keep_detectors_from_children();
+    let link = link_arg();
+    let _trace = init_tracing(true);
+    let result = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(anyhow::Error::from)
+        .and_then(|rt| {
+            // A prompt link goes to the Ochre that is already open; only without one does this
+            // process become the app.
+            if let Some(url) = &link {
+                match rt.block_on(forward_link(url)) {
+                    Ok(true) => return Ok(ExitCode::SUCCESS),
+                    Ok(false) => {}
+                    Err(message) => {
+                        show_startup_error(&message);
+                        return Ok(ExitCode::FAILURE);
+                    }
+                }
+            }
+            desktop(&rt, vec![], link)
+        });
+    result.unwrap_or_else(|e| {
+        let home = ochre_engine::paths::home();
+        let _ = std::fs::create_dir_all(&home);
+        let _ = std::fs::write(home.join("ochre-app.log"), format!("{e:#}\n"));
+        let code = exit_code_for(&e);
+        if code == ochre_engine::policy::EXIT_CODE_MANAGED_POLICY {
+            show_startup_error(&format!("{e:#}"));
+        }
+        ExitCode::from(code)
+    })
+}
+
+/// Whether this program was started under the name `ochre-app`. The AppImage holds one program
+/// with a link of that name to it: the two are the same code, and two copies double its size.
+#[cfg(target_os = "linux")]
+pub fn started_as_app() -> bool {
+    std::env::args_os()
+        .next()
+        .is_some_and(|name| std::path::Path::new(&name).file_name() == Some("ochre-app".as_ref()))
+}
+
 /// Runs the desktop window as the engine owner until it closes, opening `link` first.
 #[cfg(feature = "ui")]
 pub fn desktop(
