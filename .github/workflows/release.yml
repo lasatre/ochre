@@ -1,11 +1,12 @@
-# Builds the Windows zip, per-user MSI (both with the browser client) and SHA256SUMS on a v* tag and attaches them to the release.
+# On a v* tag: builds the Windows zip and per-user MSI and the Linux AppImage (all with the browser
+# client), then makes one release of them with one SHA256SUMS. Nothing is published unless both build.
 # Unsigned for now; code signing is a later step.
 name: release
 on:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
+  contents: read
 jobs:
   windows:
     runs-on: windows-latest
@@ -30,6 +31,66 @@ jobs:
           cargo install wasm-bindgen-cli --version "$version" --locked
       - run: dotnet tool install -g wix --version 5.0.2
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/package.ps1 -Msi
-      - run: gh release create "$env:GITHUB_REF_NAME" dist/*.zip dist/*.msi dist/SHA256SUMS --generate-notes
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.zip
+            dist/*.msi
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+
+  linux:
+    # The oldest runner image there is: the program needs the glibc it was built with, or newer.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Install what the build and the packaging need
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake libclang-dev pkg-config libasound2-dev libxkbcommon-dev \
+            desktop-file-utils appstream zsync
+      - name: Install the wasm-bindgen CLI
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          test -n "$version"
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - run: packaging/appimage.sh
+      # Runs it once as a user without FUSE would.
+      - run: |
+          chmod +x dist/ochre-*-linux-x86_64.AppImage
+          dist/ochre-*-linux-x86_64.AppImage --appimage-extract-and-run --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.AppImage
+            dist/*.AppImage.zsync
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+      - name: Join the checksums and check every file against them
+        run: |
+          mkdir dist
+          cat built/*/SHA256SUMS > dist/SHA256SUMS
+          rm built/*/SHA256SUMS
+          mv built/*/* dist/
+          cd dist
+          sha256sum -c SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
