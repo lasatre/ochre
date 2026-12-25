@@ -5,6 +5,7 @@
 
 use super::SessionConfig;
 use crate::models::{AcpCatalog, Choice, ModelOption};
+use crate::process::Tie as _;
 use crate::tools::McpTransport;
 use ochre_core::{PermissionMode, RequestDecision};
 use serde_json::{Map, Value, json};
@@ -694,6 +695,7 @@ pub fn message_reset_at(message: &str, failed_at: chrono::DateTime<chrono::Local
 /// A `codex app-server` started for a question or two: it is initialized, asked in turn and
 /// killed when dropped.
 pub struct OneShot {
+    _tree: crate::process::TreeGuard,
     _child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
     lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
@@ -715,12 +717,14 @@ impl OneShot {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
+        cmd.tie();
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
         let mut child = cmd.spawn().ok()?;
         let stdin = child.stdin.take()?;
         let lines = tokio::io::BufReader::new(child.stdout.take()?).lines();
         let mut shot = OneShot {
+            _tree: crate::process::TreeGuard::new(&child),
             _child: child,
             stdin,
             lines,

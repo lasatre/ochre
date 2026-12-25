@@ -372,6 +372,13 @@ pub fn write_file(
     ));
     // The check comes after the new text is written out: only a rename follows it.
     let saved = std::fs::write(&tmp, contents)
+        .map(|()| {
+            // A script stays one that runs, and a private file private.
+            #[cfg(unix)]
+            if let Ok(meta) = std::fs::metadata(&target) {
+                let _ = std::fs::set_permissions(&tmp, meta.permissions());
+            }
+        })
         .map_err(|_| ReadError::Failed)
         .and_then(|()| match replaces {
             Some(texts) if !holds_one_of(&target, contents, texts)? => Err(changed()),
@@ -1149,6 +1156,22 @@ let Main = main;
             assert_eq!(dos.match_ranges, [(9, 10)]);
             assert!(regex("(").regex_error);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_file_keeps_its_mode_and_a_link_stays_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = ochre_testdir::tempdir().expect("a folder");
+        let script = dir.path().join("run.sh");
+        std::fs::write(&script, "old").expect("write");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o750)).expect("mode");
+        std::os::unix::fs::symlink("run.sh", dir.path().join("link")).expect("link");
+        write_file(dir.path(), "link", "new", None).expect("saved");
+        let mode = std::fs::metadata(&script).expect("there").permissions();
+        assert_eq!(mode.mode() & 0o777, 0o750);
+        assert_eq!(std::fs::read_to_string(&script).expect("read"), "new");
+        assert!(dir.path().join("link").is_symlink());
     }
 
     #[test]

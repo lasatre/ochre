@@ -1780,6 +1780,8 @@ pub fn spawn(
 }
 
 struct Proc {
+    /// Dropped before `child`.
+    _tree: crate::process::TreeGuard,
     child: Child,
     stdin: Option<ChildStdin>,
     lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
@@ -1845,6 +1847,7 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
         }
     });
     Ok(Proc {
+        _tree: crate::process::TreeGuard::new(&child),
         child,
         stdin: Some(stdin),
         lines: BufReader::new(stdout).lines(),

@@ -8,6 +8,7 @@
 
 use super::pi_wire as wire;
 use super::{Capabilities, SessionConfig, SessionInput, SessionOutput, now_ms};
+use crate::process::Tie as _;
 use ochre_core::*;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -1305,6 +1306,8 @@ pub fn spawn(
 }
 
 struct Proc {
+    /// Dropped before `child`.
+    _tree: crate::process::TreeGuard,
     child: Child,
     stdin: ChildStdin,
     lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
@@ -1315,16 +1318,8 @@ impl Drop for Proc {
     fn drop(&mut self) {
         // `pi` is a `.cmd` shim around Node.js on Windows, and extensions start children of
         // their own: take down the whole tree, as T3 does.
-        #[cfg(windows)]
         if let Some(pid) = self.child.id() {
-            use std::os::windows::process::CommandExt;
-            let _ = std::process::Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .creation_flags(0x0800_0000)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            crate::process::kill_tree(pid);
         }
     }
 }
@@ -1343,6 +1338,7 @@ fn start(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    cmd.tie();
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW: no console flashes from a GUI parent.
@@ -1371,6 +1367,7 @@ fn start(
         }
     });
     Ok(Proc {
+        _tree: crate::process::TreeGuard::new(&child),
         child,
         stdin,
         lines: BufReader::new(stdout).lines(),

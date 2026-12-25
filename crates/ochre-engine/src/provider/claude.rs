@@ -4,6 +4,7 @@
 
 use super::claude_live::{Live, Next};
 use super::{Capabilities, SessionConfig, SessionInput, SessionOutput, now_ms};
+use crate::process::Tie as _;
 use fancy_regex::Regex;
 use ochre_core::*;
 use serde_json::{Value, json};
@@ -2119,6 +2120,8 @@ pub fn spawn(
 }
 
 struct Proc {
+    /// Dropped before `child`.
+    tree: crate::process::TreeGuard,
     child: Child,
     stdin: ChildStdin,
     lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
@@ -2173,11 +2176,7 @@ fn claude_config_dir(config: &SessionConfig) -> Option<std::path::PathBuf> {
         .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
         .map(|(_, v)| std::path::PathBuf::from(v))
         .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(Into::into))
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(|h| std::path::PathBuf::from(h).join(".claude"))
-        })
+        .or_else(|| crate::paths::user_home().map(|h| std::path::PathBuf::from(h).join(".claude")))
 }
 
 /// T3 #52256: a new session turns on Claude in Chrome when it can and nobody chose otherwise.
@@ -2234,6 +2233,7 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    cmd.tie();
     if chrome_default(config) {
         cmd.env(super::claude_chrome::ENV_NAME, "1");
     }
@@ -2272,6 +2272,7 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
         }
     });
     Ok(Proc {
+        tree: crate::process::TreeGuard::new(&child),
         child,
         stdin,
         lines: BufReader::new(stdout).lines(),
@@ -2301,12 +2302,17 @@ async fn close(p: Proc) {
 
 /// Kills a process and waits until it is gone.
 async fn end(child: &mut Child) {
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.kill()).await;
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::process::end(child),
+    )
+    .await;
 }
 
 /// Ends a process that no longer reads its input. Its output then ends too, which fails the
 /// turn it was running.
 fn hang_up(p: &mut Proc) {
+    p.tree.kill();
     let _ = p.child.start_kill();
 }
 

@@ -114,9 +114,7 @@ impl Root {
 }
 
 fn user_home() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
+    crate::paths::user_home().map(PathBuf::from)
 }
 
 fn env_dir(env: &BTreeMap<String, String>, key: &str) -> Option<PathBuf> {

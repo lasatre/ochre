@@ -7,6 +7,8 @@ mod auto_pull;
 pub mod automation;
 pub mod background;
 pub mod browser_profile;
+#[cfg(target_os = "linux")]
+mod cgroup;
 pub mod checkpoints;
 pub mod clone_layout;
 mod closing;
@@ -38,6 +40,8 @@ pub mod port_scanner;
 pub mod pr_handoff;
 pub mod pr_page;
 pub mod preview;
+#[cfg(target_os = "linux")]
+mod proc_net;
 pub mod process;
 pub mod process_monitor;
 pub mod project_file;
@@ -69,6 +73,8 @@ pub mod tools;
 pub mod trace;
 pub mod trace_diagnostics;
 pub mod triage;
+#[cfg(target_os = "linux")]
+mod unzip;
 pub mod usage;
 pub mod voice;
 mod voice_host;

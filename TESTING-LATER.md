@@ -998,3 +998,11 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - KDE's and GNOME's own portals: attach files and a folder, save a picture, choose a project folder.
 - Without a portal: expect `zenity` or `kdialog` to ask, and a notice naming what to install when neither is there.
 - Drag files from Nautilus and Dolphin on Wayland, and paste a copied file and a screenshot.
+
+### Processes, terminals and limits (checked in WSL, Ubuntu 22.04)
+- Keeping the computer awake on a desktop with logind: start a long turn, `systemd-inhibit --list` names Ochre, the computer does not sleep, and the entry is gone when the turn ends.
+- Ending Ochre with `kill -9` while a real Claude Code or Codex turn runs with an MCP server: nothing of theirs is left after about three seconds, and an editor opened from Ochre stays.
+- Terminals with zsh, and with fish 4.1 or later: the prompt comes at once, and closing the terminal ends what ran in front while a `nohup` job stays.
+- Ochre in a container or a systemd service with `MemoryMax=` and `CPUQuota=`: the machine card shows the limits, not the whole machine.
+- Servers list: `npm run dev &` started by an agent shows under its thread after the agent's shell has gone, and Stop ends it.
+- A real cloudflared tunnel stops with Ochre, also after `kill -9`.

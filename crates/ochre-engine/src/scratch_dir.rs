@@ -11,6 +11,8 @@ impl ScratchDir {
     pub(crate) fn new(label: &str) -> std::io::Result<Self> {
         let dir = std::env::temp_dir().join(format!("ochre-{label}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir)?;
+        // Prompts and answers go through it, and `/tmp` is everyone's.
+        crate::secrets::owner_only(&dir, 0o700);
         Ok(Self(dir))
     }
 

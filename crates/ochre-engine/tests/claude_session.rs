@@ -303,7 +303,8 @@ fn pending(s: &State, thread: &ThreadId) -> Option<Request> {
 #[tokio::test]
 async fn a_background_agents_question_after_the_turn_is_asked() {
     let e = env().await;
-    let thread = e.launch("later-ask").await;
+    // The question can come before anyone sees the turn end.
+    let thread = e.start("later-ask", None).await;
     let request = e.until("the request", |s| pending(s, &thread)).await;
     e.ochre
         .respond(&request.id, RequestDecision::Allow)
@@ -313,7 +314,7 @@ async fn a_background_agents_question_after_the_turn_is_asked() {
     assert_eq!(e.last_text(&thread), "the agent was allowed");
 
     // Stopping it answers the agent, and the next message is not left waiting for a result.
-    let thread = e.launch("later-ask").await;
+    let thread = e.start("later-ask", None).await;
     e.until("the request", |s| pending(s, &thread)).await;
     e.ochre.interrupt(&thread).await.unwrap();
     e.until("the refusal", |s| {

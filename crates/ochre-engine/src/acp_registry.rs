@@ -342,7 +342,7 @@ pub(crate) fn run(cmd: &mut std::process::Command) -> Result<String, String> {
         use std::os::windows::process::CommandExt as _;
         cmd.creation_flags(0x0800_0000);
     }
-    let out = cmd
+    let out = crate::process::Tie::tie(cmd)
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| e.to_string())?;
@@ -413,6 +413,13 @@ fn install_binary(home: &Path, source: &Source, agent: &RegistryAgent) -> Result
         ]
         .iter()
         .any(|ext| lower.ends_with(ext));
+        #[cfg(target_os = "linux")]
+        if lower.ends_with(".zip") {
+            crate::unzip::unpack(&download, &staging)
+                .map_err(|e| format!("{}'s archive could not be unpacked: {e}", agent.name))?;
+            let _ = std::fs::remove_file(&download);
+            return Ok(());
+        }
         if archive {
             // Every entry must stay inside the install folder.
             // A virus scanner can still hold the file it has just seen written: ask again.
@@ -481,6 +488,16 @@ fn install_binary(home: &Path, source: &Source, agent: &RegistryAgent) -> Result
     let canonical = executable.canonicalize().map_err(|e| e.to_string())?;
     if !canonical.starts_with(&canonical_root) {
         return Err(format!("{} declares an unsafe command path.", agent.name));
+    }
+    // A bare download has no executable bit, and some archives forget it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut mode = std::fs::metadata(&executable)
+            .map_err(|e| e.to_string())?
+            .permissions();
+        mode.set_mode(mode.mode() | 0o755);
+        std::fs::set_permissions(&executable, mode).map_err(|e| e.to_string())?;
     }
     Ok(Receipt {
         agent_id: agent.id.clone(),

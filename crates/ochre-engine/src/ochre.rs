@@ -1,4 +1,5 @@
 use crate::access;
+use crate::process::Tie as _;
 use crate::provider::{self, SessionConfig, SessionInput, SessionOutput};
 use crate::store::{Store, StoreError};
 use ochre_core::handoff;
@@ -453,6 +454,8 @@ impl Ochre {
     pub async fn open(config: Config) -> Result<Self, OchreError> {
         // Agents are granted the attachments folder when they start, so it is there from the start.
         std::fs::create_dir_all(config.home.join("attachments"))?;
+        // Nobody else on the machine reads the threads, tokens and settings in it.
+        crate::secrets::owner_only(&config.home, 0o700);
         crate::paths::migrate_legacy_database(&config.home);
         crate::reclaim::run_requested(&config.home);
         let store = Store::open(&config.home.join("ochre.sqlite"))?;
@@ -5904,14 +5907,12 @@ impl Ochre {
 
     /// Where T3 Code keeps its database on this machine.
     fn t3_database_path() -> Option<std::path::PathBuf> {
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(|h| {
-                std::path::PathBuf::from(h)
-                    .join(".t3")
-                    .join("userdata")
-                    .join("statev2.sqlite")
-            })
+        crate::paths::user_home().map(|h| {
+            std::path::PathBuf::from(h)
+                .join(".t3")
+                .join("userdata")
+                .join("statev2.sqlite")
+        })
     }
 
     /// Whether T3 Code's database exists here, for the Welcome page's import row. Only checks
@@ -6286,6 +6287,7 @@ impl Ochre {
             .envs(spec.env.clone())
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
+        cmd.tie();
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
         match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
@@ -6443,9 +6445,7 @@ impl Ochre {
         let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
             .map(std::path::PathBuf::from)
             .or_else(|| {
-                std::env::var_os("USERPROFILE")
-                    .or_else(|| std::env::var_os("HOME"))
-                    .map(|h| std::path::PathBuf::from(h).join(".claude"))
+                crate::paths::user_home().map(|h| std::path::PathBuf::from(h).join(".claude"))
             });
         let settings =
             config_dir.and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok());
@@ -6646,6 +6646,7 @@ impl Ochre {
             .envs(self.launch_spec(kind).env)
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
+        cmd.tie();
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
         let out = tokio::time::timeout(Duration::from_secs(10 * 60), cmd.output())
@@ -6814,6 +6815,7 @@ impl Ochre {
             .envs(update_env)
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
+        cmd.tie();
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
         let out = tokio::time::timeout(Duration::from_secs(10 * 60), cmd.output())

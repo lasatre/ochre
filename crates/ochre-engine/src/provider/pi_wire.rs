@@ -5,6 +5,7 @@
 //! `status.ts`, `usage.ts`).
 
 use crate::models::{AcpCatalog, Choice, ModelOption};
+use crate::process::Tie as _;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -588,6 +589,7 @@ pub async fn node_version(env: &[(String, String)]) -> Option<(u64, u64)> {
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    cmd.tie();
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let out = tokio::time::timeout(Duration::from_secs(10), cmd.output())
@@ -710,6 +712,7 @@ pub fn last_entry(file: &Path) -> Option<String> {
 
 /// A `pi --mode rpc` started for a question or two: asked in turn and killed when dropped.
 pub struct OneShot {
+    _tree: crate::process::TreeGuard,
     _child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
     lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
@@ -756,12 +759,14 @@ impl OneShot {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+        cmd.tie();
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
         let mut child = cmd.spawn().ok()?;
         let stdin = child.stdin.take()?;
         let lines = tokio::io::BufReader::new(child.stdout.take()?).lines();
         Some(OneShot {
+            _tree: crate::process::TreeGuard::new(&child),
             _child: child,
             stdin,
             lines,

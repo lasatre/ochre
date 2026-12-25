@@ -62,8 +62,7 @@ fn get(url: &str, headers: &[(&str, String)], timeout: u64) -> Result<(u16, Valu
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
+    crate::paths::user_home()
         .map(PathBuf::from)
         .unwrap_or_default()
 }

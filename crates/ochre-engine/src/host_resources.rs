@@ -32,6 +32,9 @@ const CPU_WINDOW: Duration = Duration::from_millis(200);
 /// A level is left only well below where it was entered, so it does not flicker.
 const EXIT_RATIO: f64 = 0.4;
 const SATURATED_CPU_IDLE: f64 = 0.1;
+/// Memory stalls count only while less than this is to be had: the machine's also rise for a
+/// group elsewhere that stalls at a limit of its own (T3).
+const SHORT_MEMORY_SHARE: f64 = 0.1;
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// T3's `PressureLevels`.
@@ -43,12 +46,14 @@ pub struct Levels {
     pub disk: Level,
 }
 
-/// T3's `PressureSample`, less what needs control groups or `sysctl`.
+/// T3's `PressureSample`, less what needs `sysctl` or T3's own slice for agents.
 #[derive(Clone, Debug, Default)]
 pub struct PressureSample {
     /// Linux PSI avg10 percentages for memory.
     pub memory_some: Option<f64>,
     pub memory_full: Option<f64>,
+    /// The share of memory still to be had, on Linux.
+    pub memory_available_share: Option<f64>,
     /// Linux PSI avg60 percentages; a minute, so a build's burst is not an overload.
     pub cpu_some: Option<f64>,
     pub io_full: Option<f64>,
@@ -137,7 +142,13 @@ pub fn disk_level(previous: Level, free: u64, total: u64) -> Level {
 
 /// T3's `nextPressureLevels`: an unreadable kind keeps its level.
 pub fn next_levels(previous: Levels, s: &PressureSample) -> Levels {
-    let memory = if s.memory_some.is_some() || s.memory_full.is_some() {
+    let memory = if s
+        .memory_available_share
+        .is_some_and(|share| share >= SHORT_MEMORY_SHARE)
+        && (s.memory_some.is_some() || s.memory_full.is_some())
+    {
+        Level::None
+    } else if s.memory_some.is_some() || s.memory_full.is_some() {
         grade(previous.memory, s.memory_some, 10.0, f64::INFINITY).max(grade(
             previous.memory,
             s.memory_full,
@@ -321,14 +332,6 @@ fn disk_space(disks: &Disks, dirs: &[PathBuf], previous: Level) -> Option<(u64, 
         })
 }
 
-fn read_psi(name: &str) -> String {
-    if cfg!(target_os = "linux") {
-        std::fs::read_to_string(format!("/proc/pressure/{name}")).unwrap_or_default()
-    } else {
-        String::new()
-    }
-}
-
 /// Debug builds only: `OCHRE_DEBUG_PRESSURE=memory,cpu,io,disk` feeds the grading a reading
 /// that is severe in those kinds, to look at the sidebar notice without a starved machine.
 #[cfg(debug_assertions)]
@@ -338,7 +341,10 @@ fn debug_pressure(mut s: PressureSample) -> PressureSample {
     };
     for kind in kinds.split(',').map(str::trim) {
         match kind {
-            "memory" => s.memory_full = Some(50.0),
+            "memory" => {
+                s.memory_full = Some(50.0);
+                s.memory_available_share = None;
+            }
             "cpu" => {
                 s.cpu_some = Some(90.0);
                 s.cpu_idle = Some(0.0);
@@ -357,16 +363,23 @@ fn debug_pressure(mut s: PressureSample) -> PressureSample {
 struct Sampler {
     system: System,
     disks: Disks,
+    #[cfg(not(target_os = "linux"))]
     cpu: CpuMeter,
+    #[cfg(target_os = "linux")]
+    files: crate::cgroup::Files,
+    #[cfg(target_os = "linux")]
+    cpu: Option<crate::cgroup::Cpu>,
     tracker: Tracker,
 }
 
 /// How busy the CPUs were, from counters that say so since they were last looked at.
+#[cfg(any(test, not(target_os = "linux")))]
 #[derive(Default)]
 struct CpuMeter {
     last: Option<Instant>,
 }
 
+#[cfg(any(test, not(target_os = "linux")))]
 impl CpuMeter {
     /// The busy share and, when the previous reading is recent, the idle share since it. A look
     /// of 200 ms misses the bursts in between, so only a reading with nothing to compare takes one.
@@ -391,34 +404,76 @@ impl Sampler {
         Self {
             system: System::new(),
             disks: Disks::new(),
+            #[cfg(not(target_os = "linux"))]
             cpu: CpuMeter::default(),
+            #[cfg(target_os = "linux")]
+            files: crate::cgroup::Files::new(),
+            #[cfg(target_os = "linux")]
+            cpu: None,
             tracker: Tracker::default(),
         }
     }
 
-    /// One reading of everything.
-    fn read(&mut self, dirs: &[PathBuf]) -> Reading {
+    /// How busy the CPUs this process may use were, how many it may fill, and the share idle.
+    #[cfg(target_os = "linux")]
+    fn read_cpu(&mut self) -> (Option<f64>, usize, Option<f64>) {
+        let recent = self
+            .cpu
+            .take()
+            .filter(|c| (CPU_WINDOW..=CPU_SAMPLE_MAX_AGE).contains(&c.at.elapsed()));
+        // A look of 200 ms misses the bursts in between, so only a reading with nothing to compare
+        // takes one.
+        let before = recent.or_else(|| {
+            let first = self.files.cpu();
+            std::thread::sleep(CPU_WINDOW);
+            first
+        });
+        self.cpu = self.files.cpu();
+        let Some((before, now)) = before.as_ref().zip(self.cpu.as_ref()) else {
+            return (None, 0, None);
+        };
+        (now.busy_since(before), now.count(), now.idle_since(before))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn read_cpu(&mut self) -> (Option<f64>, usize, Option<f64>) {
         let system = &mut self.system;
         let look = || {
             system.refresh_cpu_usage();
             f64::from(system.global_cpu_usage()).clamp(0.0, 100.0) / 100.0
         };
         let (busy, idle) = self.cpu.read(look, || std::thread::sleep(CPU_WINDOW));
-        let cpu_count = self.system.cpus().len();
-        let utilization = (cpu_count > 0).then_some(busy);
+        let count = self.system.cpus().len();
+        ((count > 0).then_some(busy), count, idle)
+    }
+
+    /// One reading of everything.
+    fn read(&mut self, dirs: &[PathBuf]) -> Reading {
+        let (utilization, cpu_count, idle) = self.read_cpu();
         self.system.refresh_memory();
         let total = self.system.total_memory();
         let available = self.system.available_memory().min(total);
+        #[cfg(target_os = "linux")]
+        let (available, total) = self.files.memory(available, total);
         self.disks
             .refresh_specifics(true, DiskRefreshKind::nothing().with_storage());
         let disk = disk_space(&self.disks, dirs, self.tracker.levels().disk);
-        let memory_psi = read_psi("memory");
-        let cpu_some = psi_average(&read_psi("cpu"), "some", "avg60");
+        #[cfg(target_os = "linux")]
+        let (memory_psi, cpu_psi, io_psi, memory_available_share) = (
+            self.files.pressure("memory"),
+            self.files.host_pressure("cpu"),
+            self.files.pressure("io"),
+            self.files.memory_available_share(),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let (memory_psi, cpu_psi, io_psi, memory_available_share) = ("", "", "", None);
+        let cpu_some = psi_average(&cpu_psi, "some", "avg60");
         let sample = PressureSample {
             memory_some: psi_average(&memory_psi, "some", "avg10"),
             memory_full: psi_average(&memory_psi, "full", "avg10"),
+            memory_available_share,
             cpu_some,
-            io_full: psi_average(&read_psi("io"), "full", "avg60"),
+            io_full: psi_average(&io_psi, "full", "avg60"),
             // Windows reports a zero load average, which would read as calm.
             load_per_cpu: (cpu_some.is_none() && !cfg!(windows))
                 .then(|| System::load_average().one / cpu_count.max(1) as f64),
@@ -707,6 +762,13 @@ mod tests {
             next_levels(calm, &memory(Some(0.0), Some(10.0))).memory,
             Level::Severe
         );
+        // Stalls with memory to spare are of a group elsewhere at its own limit.
+        let with = |share| PressureSample {
+            memory_available_share: Some(share),
+            ..memory(Some(90.0), Some(50.0))
+        };
+        assert_eq!(next_levels(calm, &with(0.1)).memory, Level::None);
+        assert_eq!(next_levels(calm, &with(0.09)).memory, Level::Severe);
         // `some` never reaches severe on its own.
         assert_eq!(
             next_levels(calm, &memory(Some(99.0), Some(0.0))).memory,

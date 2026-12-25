@@ -7,6 +7,7 @@
 
 use super::codex_wire as wire;
 use super::{Capabilities, SessionConfig, SessionInput, SessionOutput, now_ms};
+use crate::process::Tie as _;
 use ochre_core::*;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -3201,6 +3202,8 @@ pub fn spawn(
 }
 
 struct Proc {
+    /// Dropped before `child`.
+    _tree: crate::process::TreeGuard,
     child: Child,
     stdin: ChildStdin,
     lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
@@ -3216,6 +3219,7 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    cmd.tie();
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW: no console flashes from a GUI parent.
@@ -3244,6 +3248,7 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
         }
     });
     Ok(Proc {
+        _tree: crate::process::TreeGuard::new(&child),
         child,
         stdin,
         lines: BufReader::new(stdout).lines(),
@@ -3457,7 +3462,7 @@ impl Session {
         }
         if let Some(mut p) = self.proc.take() {
             let limit = std::time::Duration::from_secs(5);
-            let _ = tokio::time::timeout(limit, p.child.kill()).await;
+            let _ = tokio::time::timeout(limit, crate::process::end(&mut p.child)).await;
         }
         self.tr.reset_session();
     }

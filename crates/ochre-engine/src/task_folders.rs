@@ -877,7 +877,7 @@ fn run_command(
     ] {
         command.env_remove(var);
     }
-    let mut child = command
+    let mut child = crate::process::Tie::tie(&mut command)
         .current_dir(cwd)
         .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
@@ -933,12 +933,7 @@ fn run_command(
 }
 
 fn kill_tree(child: &mut std::process::Child) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .output();
-    }
+    crate::process::kill_tree(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }

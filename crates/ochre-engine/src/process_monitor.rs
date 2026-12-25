@@ -8,7 +8,8 @@
 //! Only the owner and its descendants are ever opened. On Windows, sysinfo opens every process it
 //! lists with `PROCESS_VM_READ`, which anti-cheat software flags (T3's note in `main.rs`), so the
 //! tracked set comes from the owner's job object ([`crate::process::contained_pids`]) and sysinfo
-//! is only asked about those pids. Elsewhere sysinfo lists names and parents (no handles) and the
+//! is only asked about those pids. On Linux the same function reads `/proc`, and knows Ochre's
+//! processes also after their parent is gone. Elsewhere sysinfo lists names and parents (no handles) and the
 //! descendants are picked from that.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -603,42 +604,43 @@ fn read_tree(root_pid: u32) -> (Vec<RawProcess>, Option<String>) {
     use sysinfo::{Pid, ProcessesToUpdate, System};
     let mut system = System::new();
     let mut note = None;
-    let tracked: Vec<u32> = if cfg!(windows) {
-        match crate::process::contained_pids() {
-            Some(mut pids) => {
-                if !pids.contains(&root_pid) {
-                    pids.push(root_pid);
+    let tracked: Vec<u32> =
+        if cfg!(windows) || (cfg!(target_os = "linux") && root_pid == std::process::id()) {
+            match crate::process::contained_pids() {
+                Some(mut pids) => {
+                    if !pids.contains(&root_pid) {
+                        pids.push(root_pid);
+                    }
+                    pids
                 }
-                pids
+                None => {
+                    note = Some(
+                        "Ochre's job object is unavailable, so only the Ochre process is listed."
+                            .to_owned(),
+                    );
+                    vec![root_pid]
+                }
             }
-            None => {
-                note = Some(
-                    "Ochre's job object is unavailable, so only the Ochre process is listed."
-                        .to_owned(),
-                );
-                vec![root_pid]
-            }
-        }
-    } else {
-        // Names and parents only: no process is opened for this.
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            sysinfo::ProcessRefreshKind::nothing().without_tasks(),
-        );
-        let rows: Vec<(u32, u32, u64)> = system
-            .processes()
-            .iter()
-            .map(|(pid, p)| {
-                (
-                    pid.as_u32(),
-                    p.parent().map_or(0, Pid::as_u32),
-                    p.start_time().saturating_mul(1_000),
-                )
-            })
-            .collect();
-        select_tracked(&rows, root_pid)
-    };
+        } else {
+            // Names and parents only: no process is opened for this.
+            system.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                sysinfo::ProcessRefreshKind::nothing().without_tasks(),
+            );
+            let rows: Vec<(u32, u32, u64)> = system
+                .processes()
+                .iter()
+                .map(|(pid, p)| {
+                    (
+                        pid.as_u32(),
+                        p.parent().map_or(0, Pid::as_u32),
+                        p.start_time().saturating_mul(1_000),
+                    )
+                })
+                .collect();
+            select_tracked(&rows, root_pid)
+        };
     let pids: Vec<Pid> = tracked.iter().map(|p| Pid::from_u32(*p)).collect();
     system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, refresh_kind());
     let raws = pids
