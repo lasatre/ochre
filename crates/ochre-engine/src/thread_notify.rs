@@ -44,7 +44,10 @@ pub fn see(state: &State, thread_id: &ThreadId, now: Millis) -> Option<Seen> {
             request_id,
             settled: completed,
             completed_at,
-            background_wake: last.is_some_and(|t| t.notification.is_some()),
+            background_wake: last.is_some_and(|t| {
+                // As in T3, the turn that takes a delegated task's result ends as any other.
+                t.notification.as_ref().is_some_and(|n| n.task.is_none())
+            }),
         },
         need,
         options: Options {

@@ -415,9 +415,17 @@ pub(crate) fn running_subagents(state: &AppState, parent: &ThreadId) -> usize {
         .count()
 }
 
-/// The thread's own turn is over and it waits for its subagents (T3's "Waiting").
+/// The agent has ended the open turn, and goes on when its background work does.
+pub(crate) fn rests(summary: &ThreadSummary) -> bool {
+    summary.activity == ThreadActivity::Running && summary.thread.track.background.turn_over
+}
+
+/// The thread's own turn is over and it waits for its subagents or background work (T3's
+/// "Waiting").
 pub(crate) fn waits(state: &AppState, summary: &ThreadSummary) -> bool {
-    summary.activity == ThreadActivity::Idle && running_subagents(state, &summary.thread.id) > 0
+    rests(summary)
+        || summary.activity == ThreadActivity::Idle
+            && running_subagents(state, &summary.thread.id) > 0
 }
 
 /// Every thread that has a subagent at work.
@@ -888,8 +896,8 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     for row in &mut rows {
         if let SidebarRow::Thread(thread) = row {
             let summary = &thread.summary;
-            thread.waits =
-                summary.activity == ThreadActivity::Idle && working.contains(&summary.thread.id);
+            thread.waits = rests(summary)
+                || summary.activity == ThreadActivity::Idle && working.contains(&summary.thread.id);
         }
         if let SidebarRow::Thread(thread) = row
             && !thread.slim
@@ -1445,7 +1453,7 @@ struct SidebarThread {
     pin_index: Option<usize>,
     /// A "+12 −3" line under the title (the latest run changed files).
     meta: bool,
-    /// Its own turn is over and it waits for its subagents.
+    /// Its own turn is over and it waits for its subagents or background work.
     waits: bool,
     /// A boring-sidebar folder row: `Some(multiline)`.
     folder: Option<bool>,
@@ -1910,14 +1918,6 @@ fn status(
                 None,
             )
         }
-        ThreadActivity::Running => (
-            t!(
-                "Working {elapsed}",
-                elapsed = compact_elapsed(now.saturating_sub(summary.thread.updated_at))
-            ),
-            c.info.fg,
-            None,
-        ),
         ThreadActivity::WaitingOnRequest if summary.pending_questions > 0 => (
             t!("Input", context = "thread status: needs user input"),
             input_color(),
@@ -1940,7 +1940,7 @@ fn status(
             )
         }
         // T3's "Waiting", with the time since the thread's own turn ended.
-        ThreadActivity::Idle
+        ThreadActivity::Running | ThreadActivity::Idle
             if waits && summary.thread.usage_limit.is_none() && !summary.plan_ready =>
         {
             let since = summary.timing.and_then(|t| t.end);
@@ -1955,6 +1955,14 @@ fn status(
                 None,
             )
         }
+        ThreadActivity::Running => (
+            t!(
+                "Working {elapsed}",
+                elapsed = compact_elapsed(now.saturating_sub(summary.thread.updated_at))
+            ),
+            c.info.fg,
+            None,
+        ),
         // T3's violet "Plan Ready" (`text-violet-300/90` dark, `text-violet-600` light).
         ThreadActivity::Idle if crate::shelf::woke(summary, now) => (
             t!("Woke", context = "thread status: woke from snooze"),
@@ -2055,6 +2063,16 @@ fn thread_row(
     {
         status_text.clear();
     }
+    // T3's `useThreadHasUnsentDraft`: what was typed in a thread and left there, but not in the
+    // open one, whose composer shows it.
+    let unsent = !is_selected && state.memory.has_draft(thread_id.as_str());
+    let draft_mark = || {
+        glyph(&icons::COMPOSE, 12.0, side.draft_pen)
+            .key(format!("draft-mark-{thread_id}"))
+            .role("img")
+            .label(t!("Unsent draft"))
+            .help(t!("Unsent draft"))
+    };
     let title = non_empty_title(summary);
     let lit = state.hovered_row.as_ref() == Some(&thread_id) && state.drag.is_none();
 
@@ -2126,6 +2144,18 @@ fn thread_row(
     // pin button joins the project line.
     let place = crate::shelf::place_waiting(summary, thread.waits, now);
     let card = !thread.slim && thread.folder.is_none() && thread.group.is_none();
+    let title_el = if unsent && !card {
+        row()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .gap(6.0)
+            .center_y()
+            .child(draft_mark())
+            .child(title_el)
+    } else {
+        title_el
+    };
     let hover_button = |label: String, icon: &'static Icon, size: f32, word: Option<String>| {
         row_button(label, icon, size, kit)
             .h(if card { 20.0 } else { 24.0 })
@@ -2192,6 +2222,13 @@ fn thread_row(
                     )
             }
         };
+        let thread = thread_id.clone();
+        let discard = unsent.then(|| {
+            hover_button(t!("Discard draft"), &icons::CLOSE, 14.0, None)
+                .key(format!("draft-discard-{thread}"))
+                .on_press(move |state: &mut AppState| state.discard_draft(thread.as_str()))
+        });
+        let actions = row().center_y().children(discard).child(actions);
         let settles = !matches!(
             place,
             crate::shelf::Place::Snoozed | crate::shelf::Place::Settled
@@ -2231,13 +2268,13 @@ fn thread_row(
         let mut slot = row().gap(4.0).center_y();
         match summary.activity {
             _ if status_icon.is_some() => {}
+            ThreadActivity::Running | ThreadActivity::Idle if waits => {
+                let waiting = crate::projects::lucide_icon("circle-dot-dashed");
+                slot = slot.child(glyph(waiting.unwrap_or(&icons::CLOCK), 14.0, status_color))
+            }
             ThreadActivity::Running => {
                 let working = crate::projects::lucide_icon("circle-dashed");
                 slot = slot.child(glyph(working.unwrap_or(&icons::CLOCK), 14.0, status_color))
-            }
-            ThreadActivity::Idle if waits => {
-                let waiting = crate::projects::lucide_icon("circle-dot-dashed");
-                slot = slot.child(glyph(waiting.unwrap_or(&icons::CLOCK), 14.0, status_color))
             }
             ThreadActivity::Idle if summary.thread.shelf.sleeping(now) => {
                 slot = slot.child(glyph(&icons::CLOCK, 12.0, status_color))
@@ -2435,6 +2472,7 @@ fn thread_row(
             )
         });
         let parts = crate::row_layout::RowParts {
+            draft: (unsent && card).then(draft_mark),
             title: title_el,
             project_icon: row()
                 .gap(6.0)
@@ -2518,6 +2556,7 @@ fn thread_row(
         .fill(match picked {
             true if is_selected => side.row_active,
             true => side.row_selected,
+            false if unsent => side.draft[0],
             false => Color::TRANSPARENT,
         })
         .border(
@@ -2608,7 +2647,11 @@ fn thread_row(
         surface = draggable(surface, state, &key, &thread_id, None, look);
     }
     if !picked {
-        surface = surface.hover_fill(side.row_hover);
+        surface = surface.hover_fill(if unsent {
+            side.draft[1]
+        } else {
+            side.row_hover
+        });
     }
     // Receded working rows sit at 70% until hovered.
     if receded && !lit && (summary.activity == ThreadActivity::Running || waits) {

@@ -653,6 +653,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             turn_id,
             item_id,
             text,
+            notification,
         } => {
             let mut t = thread(state, thread_id)?.clone();
             let Some(delegation) = t.delegated_from.as_mut() else {
@@ -671,7 +672,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     item_id: item_id.clone(),
                     text: text.clone(),
                     scheduled_task_id: None,
-                    notification: None,
+                    notification: Some(notification.clone()),
                     selection: None,
                     output_schema: None,
                 },
@@ -933,6 +934,13 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
         }
+        Command::RecordBackgroundWork { thread_id, work } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if t.track.background != *work {
+                t.track.background = work.clone();
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+        }
         Command::CompactIdle {
             thread_id,
             turn_id,
@@ -1106,7 +1114,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             });
         }
         Command::SteerQueuedTurn { turn_id } => {
-            let queued = waiting_turn(state, turn_id)?;
+            let queued = sent_by_somebody(state, turn_id)?;
             let (item, text) = turn_message(state, turn_id)?;
             let item_id = item.id.clone();
             let running = state
@@ -1114,7 +1122,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 .find(|t| t.status == TurnStatus::Running)
                 .ok_or_else(|| CommandError::Conflict("no turn is running to steer".into()))?;
             // A user's message frees an agent that waits on a secret card.
-            if queued.scheduled_task_id.is_none() && queued.notification.is_none() {
+            if queued.scheduled_task_id.is_none() {
                 close_secret_cards(state, &running.id, &mut d);
             }
             d.events.push(Event::TurnsRemoved {
@@ -1152,7 +1160,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             });
         }
         Command::EditQueuedTurn { turn_id, text } => {
-            let queued = waiting_turn(state, turn_id)?;
+            let queued = sent_by_somebody(state, turn_id)?;
             if text.trim().is_empty() {
                 return Err(CommandError::Invalid("the message is empty".into()));
             }
@@ -1161,7 +1169,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             d.events.push(Event::ItemUpserted { item });
         }
         Command::ReorderQueuedTurn { turn_id, before } => {
-            let moved = waiting_turn(state, turn_id)?;
+            let moved = sent_by_somebody(state, turn_id)?;
             let mut order: Vec<&Turn> = state
                 .turns_of(&moved.thread_id)
                 .filter(|t| t.status == TurnStatus::Queued && t.waiting)
@@ -2223,6 +2231,14 @@ pub fn recovery(state: &State, now: Millis) -> Vec<Command> {
         }
         commands.push(Command::RecordItem { item });
     }
+    for t in state.threads.values() {
+        if !t.track.background.is_empty() {
+            commands.push(Command::RecordBackgroundWork {
+                thread_id: t.id.clone(),
+                work: BackgroundWork::default(),
+            });
+        }
+    }
     for t in state.turns.values().filter(|t| t.status.is_open()) {
         if t.status == TurnStatus::Queued {
             commands.push(Command::RequeueTurn {
@@ -2799,6 +2815,17 @@ fn waiting_turn<'s>(state: &'s State, turn_id: &TurnId) -> Result<&'s Turn, Comm
         )));
     }
     Ok(t)
+}
+
+/// [`waiting_turn`], for what may be steered, edited or moved: as in T3, not Ochre's own news.
+fn sent_by_somebody<'s>(state: &'s State, turn_id: &TurnId) -> Result<&'s Turn, CommandError> {
+    let turn = waiting_turn(state, turn_id)?;
+    if turn.notification.is_some() {
+        return Err(CommandError::Invalid(
+            "Automatic deliveries in the queue cannot be steered, edited or moved.".into(),
+        ));
+    }
+    Ok(turn)
 }
 
 /// A turn's user message.

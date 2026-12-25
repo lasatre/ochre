@@ -17,8 +17,10 @@ pub struct State {
 }
 
 /// The ids of each thread's turns, items and requests, kept by [`State::apply`] and built by
-/// [`State::reindex`]. Rows put into the maps directly are not in it; `counts` then differ from
-/// the maps' lengths and reads scan as they did before the index existed.
+/// [`State::reindex`]. Rows put into the maps directly are not in it: whoever does that calls
+/// `reindex`, or uses [`State::put_thread_rows`] and [`State::drop_thread_rows`]. A state that was
+/// only ever filled directly is read by scanning (its `counts` differ from the maps' lengths);
+/// one that mixes both without `reindex` can have equal counts and miss rows.
 #[derive(Clone, Debug, Default)]
 struct ByThread {
     turns: BTreeMap<ThreadId, BTreeSet<TurnId>>,
@@ -78,10 +80,7 @@ impl State {
             }
             Event::ThreadDeleted { thread_id } => {
                 self.threads.remove(thread_id);
-                self.by_thread.forget(thread_id);
-                self.turns.retain(|_, t| &t.thread_id != thread_id);
-                self.items.retain(|_, i| &i.thread_id != thread_id);
-                self.requests.retain(|_, r| &r.thread_id != thread_id);
+                self.drop_thread_rows(thread_id);
             }
             Event::TurnUpserted { turn } => {
                 self.turns.insert(turn.id.clone(), turn.clone());
@@ -181,6 +180,36 @@ impl State {
                 r.decision.is_none() && id.as_ref().is_none_or(|t| &r.thread_id == t)
             }),
         )
+    }
+
+    /// Replaces everything held of one thread's history (a client's copy of a host's thread).
+    pub fn put_thread_rows(
+        &mut self,
+        thread_id: &ThreadId,
+        turns: &[Turn],
+        items: &[Item],
+        requests: &[Request],
+    ) {
+        self.drop_thread_rows(thread_id);
+        for turn in turns {
+            self.turns.insert(turn.id.clone(), turn.clone());
+        }
+        for item in items {
+            self.items.insert(item.id.clone(), item.clone());
+        }
+        for request in requests {
+            self.requests.insert(request.id.clone(), request.clone());
+        }
+        self.by_thread
+            .add_thread(thread_id, &self.turns, &self.items, &self.requests);
+    }
+
+    /// Lets go of one thread's history; the thread itself stays.
+    pub fn drop_thread_rows(&mut self, thread_id: &ThreadId) {
+        self.by_thread.forget(thread_id);
+        self.turns.retain(|_, t| &t.thread_id != thread_id);
+        self.items.retain(|_, i| &i.thread_id != thread_id);
+        self.requests.retain(|_, r| &r.thread_id != thread_id);
     }
 
     /// Builds the per-thread index after rows were put into the maps directly (loading a

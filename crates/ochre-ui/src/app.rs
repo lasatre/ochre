@@ -32,6 +32,8 @@ pub(crate) struct StreamingText {
     /// has been drawn.
     pub(crate) at: ochre_core::time::Instant,
     pub(crate) flushed: bool,
+    /// When the window next looks whether the pause was long enough.
+    pub(crate) wake: f64,
 }
 
 pub(crate) use crate::diff_sources::{DiffCache, DiffLoad, DiffPanel, DiffScope, DiffSource};
@@ -598,6 +600,9 @@ pub(crate) struct AppState {
     pub(crate) sender: Sender<Incoming>,
     inbox: Option<Receiver<Incoming>>,
     pub(crate) wake: Waker,
+    /// The window's own handle, for news that often changes nothing: a [`Waker`] always draws a
+    /// frame.
+    pub(crate) handle: Arc<std::sync::OnceLock<rune::AppHandle<AppState>>>,
     pub(crate) projects: Vec<Project>,
     pub(crate) threads: Vec<ThreadSummary>,
     pub(crate) selected: Option<ThreadId>,
@@ -764,6 +769,8 @@ pub(crate) struct AppState {
     pub(crate) outage: Box<crate::outage::Outage>,
     /// The window's layout, and what only a narrow one keeps.
     pub(crate) phone: Box<crate::layout::Phone>,
+    /// The page is drawn on the CPU for good (`cpu_canvas.rs`).
+    pub(crate) cpu_canvas: bool,
 
     /// The sidebar draft row under the pointer.
     pub(crate) hovered_draft: Option<String>,
@@ -835,6 +842,8 @@ pub(crate) struct AppState {
     pub(crate) pressure_notice: Box<crate::pressure_notice::PressureNotice>,
     /// The thread chip under the pointer in a sent message, with its rectangle (T3's hover card).
     pub(crate) chip_hover: Option<(ThreadId, [f32; 4])>,
+    /// When the elapsed labels of working threads next redraw.
+    pub(crate) working_tick_at: f64,
     /// When the working subagents' elapsed labels next redraw.
     pub(crate) subagent_tick_at: f64,
     /// `/usage-limits`'s panel: the provider and its limits when asked.
@@ -869,6 +878,7 @@ pub(crate) struct AppState {
     pub(crate) plan_save: Option<Box<crate::plan_card::PlanSave>>,
     /// The chat view's own controls (copy ticks, folds, forks).
     pub(crate) chat: Box<crate::message_actions::ChatState>,
+    pub(crate) follow: crate::timeline_follow::TimelineFollow,
     /// Each added agent's Native sessions row and custom model field.
     pub(crate) acp_sessions: std::collections::HashMap<String, crate::acp_ui::SessionsView>,
     pub(crate) acp_custom_model_edits: std::collections::HashMap<String, TextEdit>,
@@ -1088,6 +1098,7 @@ impl AppState {
             sender,
             inbox: Some(receiver),
             wake: Arc::new(|| {}),
+            handle: Arc::default(),
             projects,
             threads,
             selected,
@@ -1232,6 +1243,7 @@ impl AppState {
             extra: Default::default(),
             outage: Default::default(),
             phone: Default::default(),
+            cpu_canvas: false,
 
             hovered_draft: None,
             search_focused: false,
@@ -1283,6 +1295,7 @@ impl AppState {
                 Box::new(browser)
             },
             pressure_notice: Default::default(),
+            working_tick_at: 0.0,
             subagent_tick_at: 0.0,
             chip_hover: None,
             diagram_code: Default::default(),
@@ -1303,6 +1316,7 @@ impl AppState {
             diagram_expanded: None,
             plan_save: None,
             chat: Default::default(),
+            follow: Default::default(),
             acp_sessions: Default::default(),
             acp_custom_model_edits: Default::default(),
             schedule_editor: None,
@@ -1381,6 +1395,7 @@ impl AppState {
         // A slice the client keeps (settings, reports) was read again: paint what it holds now.
         let mut slices = self.client.listen();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
+        let handle = self.handle.clone();
         self.spawn(async move {
             loop {
                 match slices.recv().await {
@@ -1416,11 +1431,18 @@ impl AppState {
                         wake();
                     }
                     Ok(update) => {
+                        let piece = matches!(update, ochre_client::ClientUpdate::TextDelta { .. });
                         if let Some(message) = incoming(update) {
                             if sender.send(message).is_err() {
                                 break;
                             }
-                            wake();
+                            match handle.get().filter(|_| piece) {
+                                Some(handle) => handle.update_if(|state, tx| {
+                                    let clock = state.clock;
+                                    state.poll(clock, tx)
+                                }),
+                                None => wake(),
+                            }
                         }
                     }
                     // A listener that fell behind reads everything again.
@@ -1434,6 +1456,22 @@ impl AppState {
                 }
             }
         });
+    }
+
+    /// The seconds beside "Working" count while a thread does. Nothing else redraws the window
+    /// for them.
+    fn working_elapsed_tick(&mut self, tx: &mut Tx) -> bool {
+        if !self.is_running()
+            && self
+                .threads
+                .iter()
+                .all(|s| s.activity == ThreadActivity::Idle)
+        {
+            return false;
+        }
+        let due = self.clock >= self.working_tick_at;
+        wake_every(self.clock, &mut self.working_tick_at, 1.0, tx);
+        due
     }
 
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
@@ -1477,6 +1515,7 @@ impl AppState {
         changed |= self.quit_tick(clock, tx);
         self.closing_tick(clock, tx);
         changed |= self.proactive_tick(tx);
+        changed |= self.timeline_follow_tick(tx);
         changed |= self.stream_filter_tick(tx);
         changed |= self.broadcast_tick();
         changed |= self.players_tick(clock, tx);
@@ -1491,6 +1530,7 @@ impl AppState {
         self.html_images_sweep();
         changed |= self.pressure_notice_tick(tx);
         changed |= self.subagent_elapsed_tick(tx);
+        changed |= self.working_elapsed_tick(tx);
         changed |= self.pr_page_tick(clock, tx);
         changed |= self.pr_detail_tick(clock, tx);
         changed |= self.issue_page_tick(clock, tx);
@@ -1505,6 +1545,8 @@ impl AppState {
         changed |= self.recent_tick();
         changed |= self.setting_scroll_tick(tx);
         changed |= self.stop_watch_tick(tx);
+        changed |= self.background_work_tick(tx);
+        changed |= self.thread_loading_tick(tx);
         changed |= self.workspace_tick();
         self.agent_servers_tick();
         let before = self.toasts.len();
@@ -1609,19 +1651,7 @@ impl AppState {
                     item_id,
                     text,
                 }) => {
-                    changed = true;
-                    let entry = self
-                        .streaming
-                        .entry(item_id)
-                        .or_insert_with(|| StreamingText {
-                            thread_id,
-                            text: String::new(),
-                            at: ochre_core::time::Instant::now(),
-                            flushed: false,
-                        });
-                    entry.text.push_str(&text);
-                    entry.at = ochre_core::time::Instant::now();
-                    entry.flushed = false;
+                    changed |= self.stream_piece(thread_id, item_id, &text, tx);
                 }
                 Incoming::Update(Update::OutputDelta {
                     thread_id,
@@ -1638,6 +1668,7 @@ impl AppState {
                             text: String::new(),
                             at: ochre_core::time::Instant::now(),
                             flushed: false,
+                            wake: 0.0,
                         });
                     entry.text.push_str(&text);
                     entry.at = ochre_core::time::Instant::now();
@@ -2891,8 +2922,14 @@ impl AppState {
             }
         }
         match self.opening_row() {
-            Some(key) => tx.scroll_key_to(key, crate::view::OPENING_ANCHOR_OFFSET),
-            None => tx.scroll_to_bottom_instant("timeline"),
+            Some(key) => {
+                self.follow.open_at_row("timeline");
+                tx.scroll_key_to(key, crate::view::OPENING_ANCHOR_OFFSET)
+            }
+            None => {
+                self.follow.follow("timeline");
+                tx.scroll_to_bottom_instant("timeline")
+            }
         }
         self.focus_thread(tx);
     }
@@ -3424,6 +3461,7 @@ impl AppState {
                         .turns
                         .iter()
                         .any(|t| t.id == i.turn_id && (t.continuation || t.waiting))
+                        && crate::task_news_ui::notice(thread, i).is_none()
                 })
                 .filter_map(|i| match &i.kind {
                     ochre_core::ItemKind::UserMessage { text } => Some(text.clone()),
@@ -3851,6 +3889,15 @@ impl AppState {
         Some(Self::answer_key(&request.id, &q.question))
     }
 
+    /// The thread waits for an answer to a question, folded or not.
+    pub(crate) fn question_open(&self) -> bool {
+        self.view().is_some_and(|thread| {
+            thread.requests.iter().any(|r| {
+                r.decision.is_none() && matches!(r.kind, ochre_core::RequestKind::Questions { .. })
+            })
+        })
+    }
+
     /// The files saved for a question's answer.
     pub(crate) fn question_pending(&self, key: &str) -> &[crate::attachments::Pending] {
         self.question_files.get(key).map_or(&[], Vec::as_slice)
@@ -4104,6 +4151,9 @@ impl AppState {
                 self.fresh_armed.insert(thread_id);
                 return;
             }
+            // T3 shows the end again on a send, wherever the reader was.
+            let timeline = crate::timeline_follow::timeline_of(&pane);
+            self.follow.come_to_end(&timeline);
             let ticket = self.hold_message(&typed, &pending);
             let client = self.client.clone();
             // A provider picked for this message: the thread switches with it.
@@ -6199,7 +6249,8 @@ impl AppState {
             .is_some_and(|thread| thread.summary.activity != ThreadActivity::Idle)
     }
 
-    /// Queued messages waiting on the open thread, oldest first.
+    /// Queued messages waiting on the open thread, oldest first; not Ochre's own news to the agent
+    /// (T3's `getUserQueuedThreadRuns`).
     pub(crate) fn queued(&self) -> Vec<(TurnId, String, bool)> {
         let Some(thread) = self.view() else {
             return Vec::new();
@@ -6210,7 +6261,10 @@ impl AppState {
             .filter(|t| t.status == ochre_core::TurnStatus::Queued && t.waiting)
             .filter_map(|t| {
                 let text = thread.items.iter().find_map(|i| match &i.kind {
-                    ochre_core::ItemKind::UserMessage { text } if i.turn_id == t.id => {
+                    ochre_core::ItemKind::UserMessage { text }
+                        if i.turn_id == t.id
+                            && crate::task_news_ui::notice(thread, i).is_none() =>
+                    {
                         Some(text.clone())
                     }
                     _ => None,
@@ -6789,6 +6843,7 @@ impl AppState {
         {
             self.expanded.insert(fold);
         }
+        self.follow.jump("timeline");
         tx.scroll_into_view(item.to_string());
     }
 

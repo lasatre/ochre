@@ -554,7 +554,8 @@ async fn a_network_change_while_unready_restarts_at_once() {
     f.host(4407);
     f.reach.change(|s| s.tunnel = Tunnel::Quick).unwrap();
     until(&f.reach, "the first connector", |s| {
-        matches!(s.tunnel, TunnelState::Connecting | TunnelState::Starting)
+        // Between two unready checks the address answers, so it may read as ready.
+        !matches!(s.tunnel, TunnelState::Off)
     })
     .await;
     tokio::time::sleep(Duration::from_millis(400)).await;

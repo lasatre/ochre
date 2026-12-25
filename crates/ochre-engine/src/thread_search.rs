@@ -296,11 +296,15 @@ pub fn search_in(
         .items
         .values()
         .filter(|i| eligible.contains_key(&i.thread_id) && !found.contains(&i.thread_id))
-        .filter(|i| {
-            matches!(
-                i.kind,
-                ItemKind::UserMessage { .. } | ItemKind::AssistantText { .. }
-            )
+        .filter(|i| match &i.kind {
+            // Nobody wrote Ochre's own news to the agent.
+            ItemKind::UserMessage { text } => {
+                let turn = state.turns.get(&i.turn_id);
+                turn.is_none_or(|t| t.notification.is_none())
+                    && ochre_core::task_news::recognise(text).is_none()
+            }
+            ItemKind::AssistantText { .. } => true,
+            _ => false,
         })
         .collect();
     messages.sort_by_key(|i| std::cmp::Reverse(i.created_at));

@@ -307,7 +307,7 @@ pub(crate) struct Phone {
     /// The last frame drew a dialog, menu or picker.
     overlay: Cell<bool>,
     /// The window has been measured, and a narrow one has gone to its home screen.
-    started: bool,
+    pub(crate) started: bool,
     /// The changed files' tree stands in for the diff until a file is picked.
     pub(crate) diff_tree: bool,
     /// The diffs were laid out for a narrow window.

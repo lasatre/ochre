@@ -183,3 +183,52 @@ fn a_thread_that_waits_for_its_subagent_says_so() {
         assert!(ui.presented("sidebar-working").is_none());
     }
 }
+
+#[test]
+fn a_turn_held_open_for_background_work_says_it_waits() {
+    let mut ui = listing(1, 2, 700.0, false);
+    let look = crate::theme::look(&ui.state.settings.appearance, true);
+    for (turn_over, word) in [(false, "Working "), (true, "Waiting ")] {
+        ui.update(|state, _| {
+            let first = &mut state.threads[0];
+            first.activity = ThreadActivity::Running;
+            first.thread.track.background.turn_over = turn_over;
+        });
+        settle(&mut ui);
+        let first = &ui.state.threads[0];
+        let waiting = waits(&ui.state, first);
+        assert_eq!(waiting, turn_over);
+        let said = status(first, now_millis(), &look, None, waiting).0;
+        assert!(said.starts_with(word), "{said}");
+    }
+}
+
+#[test]
+fn a_thread_left_with_unsent_text_is_marked_until_it_opens_or_the_text_goes() {
+    for boring in [false, true] {
+        let mut ui = listing(1, 2, 700.0, boring);
+        ui.update(|state, _| {
+            state.selected = Some("t0-1".into());
+            state.memory.set_draft("t0-0", "half a thought");
+            state.memory.set_draft("t0-1", "in the open thread");
+        });
+        settle(&mut ui);
+        assert!(ui.presented("draft-mark-t0-0").is_some(), "{boring}");
+        assert!(ui.presented("draft-mark-t0-1").is_none(), "{boring}");
+        ui.update(|state, _| state.hovered_row = Some("t0-0".into()));
+        settle(&mut ui);
+        let button = rect(&ui, "draft-discard-t0-0");
+        let (x, y) = (button[0] + button[2] / 2.0, button[1] + button[3] / 2.0);
+        ui.pointer_down(x, y);
+        ui.pointer_up(x, y);
+        settle(&mut ui);
+        assert!(!ui.state.memory.has_draft("t0-0"));
+        assert!(ui.state.memory.has_draft("t0-1"));
+        assert!(ui.presented("draft-mark-t0-0").is_none(), "{boring}");
+        assert_eq!(
+            ui.state.selected,
+            Some("t0-1".into()),
+            "the row did not open"
+        );
+    }
+}

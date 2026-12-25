@@ -43,6 +43,7 @@ mod composer;
 mod composer_extras;
 mod composer_memory;
 mod connection_ui;
+mod cpu_canvas;
 mod database_notice_ui;
 mod details_blocks;
 mod details_items;
@@ -109,6 +110,7 @@ mod notify_ui;
 mod now_rows;
 mod open_in;
 mod outage;
+mod output_box;
 #[cfg(target_arch = "wasm32")]
 mod page;
 mod page_platform;
@@ -158,6 +160,8 @@ mod scm_hosts_ui;
 
 mod scope_picker;
 mod scratch_ui;
+#[cfg(test)]
+mod scroll_tests;
 mod search;
 mod secret_card;
 mod secrets_ui;
@@ -177,6 +181,7 @@ mod snooze_ui;
 mod start_screen;
 mod status_icon;
 mod stream_filter;
+mod task_news_ui;
 mod terminal_keys;
 mod terminal_links;
 
@@ -190,11 +195,14 @@ mod theme;
 mod theme_collections;
 mod theme_editor;
 mod theme_search;
+mod thoughts;
 mod thread_find;
 mod thread_focus;
+mod thread_loading;
 mod thread_menu;
 mod thread_select;
 mod thread_source;
+mod timeline_follow;
 mod timeline_minimap;
 mod tool_diff;
 mod tool_sentences;
@@ -267,6 +275,8 @@ fn app(
     let own_frame = platform
         .env("OCHRE_UI_PHONE")
         .is_none_or(|pinned| !layout::parse_pinned(&pinned).0);
+    let handle = std::sync::Arc::new(std::sync::OnceLock::new());
+    let own_handle = handle.clone();
     let app = rune::App::new(spec)
         .on_focus(|state, focused, tx| {
             if !focused {
@@ -295,12 +305,16 @@ fn app(
             // host's settings.
             let local = platform.capabilities().local_files;
             let mut state = AppState::new(client, platform);
+            state.handle = own_handle;
             if local {
                 state.first_run_gate();
             }
             ochre_client::trace::mark("state-ready");
             state
         });
+    let window = app.handle();
+    let _ = handle.set(window.clone());
+    let app = app.on_gpu_fallback(move |_| window.update(|state, _| state.stay_on_cpu()));
     // The window handle is for the web views' parent; a page has neither (and rune's web target
     // refuses an app that asks for native window hooks).
     #[cfg(windows)]

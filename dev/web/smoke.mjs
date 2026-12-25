@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 import { phone } from './phone.mjs';
+import { scroll } from './scroll.mjs';
 
 const env = (name, fallback) => process.env[name] ?? fallback;
 const need = (name) => {
@@ -206,7 +207,7 @@ async function main() {
     check('ochre pair made a link for the loopback origin', pairLine?.startsWith(`${origin}/pair#`), pairLine);
 
     const playwright = await import(pathToFileURL(need('PLAYWRIGHT_MODULE')).href);
-    // A phone of its own (phone.mjs). OCHRE_SMOKE_ONLY=phone runs nothing else.
+    // Two phones of their own (phone.mjs, scroll.mjs). OCHRE_SMOKE_ONLY=phone or =scroll runs nothing else.
     const shellLog = () => {
         const logs = join(home, 'logs', 'terminals');
         if (!existsSync(logs)) return '';
@@ -222,7 +223,16 @@ async function main() {
             threads: { plain: launch(), supervised: launch('--permission-mode', 'supervised'), busy: launch() },
         });
     };
+    const onScroll = () => {
+        const part = (n) => `## Part ${n}\n\nWords that wrap over more than one line on a phone, with \`code\` and **weight** in them.\n\n- a point\n- another point\n`;
+        const long = Array.from({ length: 40 }, (_, n) => part(n + 1)).join('\n');
+        return scroll({
+            playwright, executablePath: chromium_path, args: chromiumArgs, profile: `${profile}-scroll`, out, origin,
+            link: pairLink(origin, 'scroll'), thread: field(cli('thread', 'launch', '--project', project, '--wait', long), 'thread_id'), check, until, sleep,
+        });
+    };
     if (env('OCHRE_SMOKE_ONLY', '') === 'phone') return onPhone();
+    if (env('OCHRE_SMOKE_ONLY', '') === 'scroll') return onScroll();
     context = await playwright.chromium.launchPersistentContext(profile, {
         executablePath: chromium_path,
         headless: true,
@@ -543,6 +553,7 @@ async function main() {
     check('signing out ends the session and deletes the copy', !(await page.evaluate(() => localStorage.getItem('ochre-page'))) && left.count === 0 && left.mark === null && !sessions.some((s) => s.label === 'leaver'), JSON.stringify(left).slice(0, 200));
 
     await onPhone();
+    await onScroll();
 
     // Nothing else went wrong on the way: the only expected noise is the deliberate unpaired
     // visit (a 401), the pair page navigating away from the loader, and the owner's absence.
@@ -573,6 +584,6 @@ try {
     await stopOwner();
     exitCode = results.every((r) => r.ok) ? 0 : 1;
     console.log(`${results.filter((r) => r.ok).length}/${results.length} checks passed`);
-    if (!keep) for (const dir of [profile, `${profile}-phone`]) rmSync(dir, { recursive: true, force: true });
+    if (!keep) for (const dir of [profile, `${profile}-phone`, `${profile}-scroll`]) rmSync(dir, { recursive: true, force: true });
 }
 process.exit(exitCode);

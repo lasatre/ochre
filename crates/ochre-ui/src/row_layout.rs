@@ -299,6 +299,8 @@ pub(crate) fn folder_layout(l: &Layout, multiline: bool) -> Layout {
 
 /// What a row's items are drawn as, given by the sidebar.
 pub(crate) struct RowParts {
+    /// The mark of unsent text, ahead of the first line.
+    pub(crate) draft: Option<El>,
     pub(crate) title: El,
     pub(crate) project_icon: El,
     pub(crate) project_name: El,
@@ -317,6 +319,7 @@ pub(crate) struct RowParts {
 /// provider folds away (its provider joining the title's line) unless rows keep their height.
 pub(crate) fn compose(l: &Layout, parts: RowParts) -> Vec<El> {
     let RowParts {
+        mut draft,
         title,
         project_icon,
         project_name,
@@ -389,7 +392,13 @@ pub(crate) fn compose(l: &Layout, parts: RowParts) -> Vec<El> {
         } else {
             20.0
         };
-        let mut line = row().w_full().mt(above).min_h(height).gap(6.0).center_y();
+        let mut line = row()
+            .w_full()
+            .mt(above)
+            .min_h(height)
+            .gap(6.0)
+            .center_y()
+            .children(draft.take());
         let mut any = false;
         for e in &l.lines[i] {
             let el_ = match e.id.as_str() {

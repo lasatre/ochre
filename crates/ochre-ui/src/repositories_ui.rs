@@ -14,8 +14,10 @@ use ochre_wire::multi_repo::{LayoutCommandView, ThreadFolder};
 use ochre_wire::source_control::VcsStatus;
 use ochre_wire::task_folders::LayoutKind;
 use ochre_wire::workspace_folders::{FolderState, ProjectFolder};
-use rune::{Color, El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit, Placement, popover};
+use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune_kit::{
+    Button, ButtonVariant, Checkbox, ControlSize, Kit, Placement, ScrollBar as _, popover,
+};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
@@ -1014,7 +1016,7 @@ fn repositories_menu(state: &AppState, kit: &Kit) -> El {
         .unwrap_or_default();
     let selection = resolve(Some(&choices), state.repos.chosen.as_deref());
     let filter = ochre_wire::search_fold::fold_search(state.repos.filter.text.trim());
-    let mut list = col().w_full().max_h(280.0);
+    let mut list = col().w_full().max_h(280.0).scroll(ScrollSpec::default());
     let visible: Vec<&Choice> = choices
         .iter()
         .filter(|c| {
@@ -1106,7 +1108,7 @@ fn repositories_menu(state: &AppState, kit: &Kit) -> El {
                 t!("Each gets its own worktree on the thread's branch")
             },
         ))
-        .child(list);
+        .child(list.scroll_bar(kit));
     // A plain project folder has no branch picker of its own, so the base branch is named here.
     if !state.is_git_folder() {
         body = body
@@ -1721,17 +1723,26 @@ fn kind_help(kind: LayoutKind) -> String {
 }
 
 fn command_box(kit: &Kit, command: &str) -> El {
-    el().w_full()
-        .max_h(192.0)
-        .padding(10.0)
+    col()
+        .w_full()
         .radius(kit.radius.md)
+        .clip_rounded(kit.radius.md)
         .border(1.0, kit.c.border_muted)
         .fill(kit.c.layer_02)
         .child(
-            text(command.to_owned())
-                .font(kit.ty.mono)
-                .color(kit.c.text_base)
-                .wrap(),
+            col()
+                .w_full()
+                .max_h(192.0)
+                .scroll(ScrollSpec::default())
+                .child(
+                    text(command.to_owned())
+                        .font(kit.ty.mono)
+                        .color(kit.c.text_base)
+                        .padding(10.0)
+                        .wrap()
+                        .wrap_anywhere(),
+                )
+                .scroll_bar(kit),
         )
 }
 
@@ -1828,7 +1839,11 @@ fn add_folder_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .and_then(|d| state.host_fs.folders(&d)?.ok())
         .map(|names| crate::folders::matches(&names, &filter))
         .unwrap_or_default();
-    let mut list = col().key("add-folder-list").w_full().max_h(200.0);
+    let mut list = col()
+        .key("add-folder-list")
+        .w_full()
+        .max_h(200.0)
+        .scroll(ScrollSpec::default());
     if let Some(parent) = crate::folders::parent_query(&state.host_fs, &dir) {
         list = list.child(folder_row(kit, "add-folder-up".into(), "..".into(), parent));
     }
@@ -1887,7 +1902,7 @@ fn add_folder_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .build(kit)
                 .key("add-folder-path"),
         )
-        .child(list);
+        .child(list.scroll_bar(kit));
     if let Some(error) = &add.error {
         body = body.child(
             text(error.clone())

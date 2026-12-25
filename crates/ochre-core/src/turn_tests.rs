@@ -760,3 +760,49 @@ fn an_agents_steer_does_not_reach_past_a_question() {
     assert!(refused.contains("Nothing was sent") && refused.contains(request.as_str()));
     steer(&mut s, &t, "a person may");
 }
+
+#[test]
+fn news_of_a_task_waits_its_turn_and_only_a_removal_changes_that() {
+    let (mut s, t) = setup();
+    let (running, _) = send_as(&mut s, &t, "work", None, None);
+    start(&mut s, &running);
+    let news = TurnId::new();
+    let child = ThreadId::new();
+    run(
+        &mut s,
+        Command::SendMessage {
+            thread_id: t.clone(),
+            turn_id: news.clone(),
+            item_id: ItemId::new(),
+            text: "news".into(),
+            scheduled_task_id: None,
+            notification: Some(task_news::notification(
+                &child,
+                "Fix it",
+                task_news::QUESTION,
+            )),
+            selection: None,
+            output_schema: None,
+        },
+    );
+    assert!(s.turns[&news].waiting);
+    for refused in [
+        Command::SteerQueuedTurn {
+            turn_id: news.clone(),
+        },
+        Command::EditQueuedTurn {
+            turn_id: news.clone(),
+            text: "mine".into(),
+        },
+        Command::ReorderQueuedTurn {
+            turn_id: news.clone(),
+            before: None,
+        },
+    ] {
+        assert!(matches!(
+            decide(&s, &refused, 9),
+            Err(CommandError::Invalid(_))
+        ));
+    }
+    run(&mut s, Command::CancelQueuedTurn { turn_id: news });
+}

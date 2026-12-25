@@ -1342,3 +1342,205 @@ async fn a_reconnect_does_not_take_a_role_from_another_window_or_claim_one_for_a
     drop((older, older_proxy));
     until_true("nobody renders pages", || ochre.html_host().is_none()).await;
 }
+
+/// `threads` finished one-turn threads of `items` rows each, as an import writes them.
+async fn import_threads(
+    ochre: &Ochre,
+    project: &ProjectId,
+    threads: usize,
+    items: usize,
+) -> Vec<ThreadId> {
+    let mut history = (Vec::new(), Vec::new(), Vec::new());
+    for n in 0..threads {
+        let (thread, turn) = (ThreadId::new(), ochre_core::TurnId::new());
+        history.0.push(
+            serde_json::from_value(json!({
+                "id": thread, "project_id": project, "title": format!("imported {n}"),
+                "provider": "claude-code", "model": null, "permission_mode": "supervised",
+                "provider_session_id": null, "archived": false, "created_at": n, "updated_at": n,
+            }))
+            .unwrap(),
+        );
+        history.1.push(
+            serde_json::from_value(json!({
+                "id": turn, "thread_id": thread, "status": { "state": "completed" },
+                "created_at": 1, "started_at": 1, "ended_at": 2,
+            }))
+            .unwrap(),
+        );
+        for i in 0..items {
+            history.2.push(
+                serde_json::from_value(json!({
+                    "id": ochre_core::ItemId::new(), "thread_id": thread, "turn_id": turn,
+                    "kind": { "type": "assistant-text", "text": format!("row {i}") },
+                    "created_at": i,
+                }))
+                .unwrap(),
+            );
+        }
+    }
+    let ids = history.0.iter().map(|t: &ochre_core::Thread| t.id.clone());
+    let ids = ids.collect();
+    ochre
+        .dispatch(Command::ImportHistory {
+            projects: ochre.list_projects(),
+            threads: history.0,
+            turns: history.1,
+            items: history.2,
+        })
+        .await
+        .unwrap();
+    ids
+}
+
+async fn say(ochre: &Ochre, thread: &ThreadId) {
+    ochre
+        .dispatch(Command::SendMessage {
+            thread_id: thread.clone(),
+            turn_id: ochre_core::TurnId::new(),
+            item_id: ochre_core::ItemId::new(),
+            text: "hello".into(),
+            scheduled_task_id: None,
+            notification: None,
+            selection: None,
+            output_schema: None,
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn threads_imported_under_an_attached_window_open_with_their_history() {
+    for link in [Link::Local, Link::Ws] {
+        let (_home, ochre) = engine().await;
+        let project = make_project(&ochre, "one").await;
+        let busy = make_thread(&ochre, &project).await;
+        let (client, _proxy) = client(link, &ochre).await;
+        with_limit("first sync", client.synced()).await;
+        // The window is on a thread that streams its first turn while the import lands.
+        let watch = client.watch(&busy);
+        with_limit("the busy thread", client.thread_ready(&busy)).await;
+        say(&ochre, &busy).await;
+        until(&client, "the live turn", |c| {
+            c.thread(&busy).is_some_and(|t| t.turns.len() == 1)
+        })
+        .await;
+        let imported = import_threads(&ochre, &project, 45, 100).await;
+        until(&client, "the imported threads", |c| {
+            c.list_threads(true).len() == imported.len() + 1
+        })
+        .await;
+        drop(watch);
+        let streaming = tokio::spawn({
+            let (ochre, busy) = (ochre.clone(), busy.clone());
+            async move {
+                loop {
+                    say(&ochre, &busy).await;
+                    tokio::task::yield_now().await;
+                }
+            }
+        });
+        let mut opened = None;
+        for (n, id) in imported.iter().enumerate() {
+            let next = client.watch(id);
+            // The previous watch goes once the next is held, as the window does it.
+            opened = Some(next);
+            // Some are left before their history is here.
+            if n % 3 == 1 {
+                continue;
+            }
+            with_limit("a history", client.thread_ready(id)).await;
+            let view = client.thread(id).unwrap();
+            assert_eq!(
+                (view.turns.len(), view.items.len()),
+                (1, 100),
+                "{link:?}, thread {n}"
+            );
+            // Back to the streaming thread and to this one again.
+            if n % 5 == 0 {
+                let back = client.watch(&busy);
+                drop(opened.take());
+                with_limit("the busy thread", client.thread_ready(&busy)).await;
+                assert!(!client.thread(&busy).unwrap().turns.is_empty(), "{link:?}");
+                opened = Some(client.watch(id));
+                drop(back);
+                with_limit("the history again", client.thread_ready(id)).await;
+                assert_eq!(client.thread(id).unwrap().items.len(), 100, "{link:?}");
+            }
+        }
+        streaming.abort();
+        drop(opened);
+    }
+}
+
+/// Messages queue up and are withdrawn while the window goes back and forth between threads:
+/// whenever it looks, it holds what the host holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_that_switches_threads_never_keeps_a_withdrawn_message() {
+    for link in [Link::Local, Link::Ws] {
+        let (_home, ochre) = engine().await;
+        let project = make_project(&ochre, "one").await;
+        let busy = make_thread(&ochre, &project).await;
+        let other = make_thread(&ochre, &project).await;
+        let (client, _proxy) = client(link, &ochre).await;
+        with_limit("first sync", client.synced()).await;
+        let mut withdrawn = 0;
+        let mut watch = client.watch(&busy);
+        for round in 0..60 {
+            let work = tokio::spawn({
+                let (ochre, busy, client) = (ochre.clone(), busy.clone(), client.clone());
+                async move {
+                    let mut withdrawn = 0;
+                    for n in 0..4 {
+                        say(&ochre, &busy).await;
+                        let waits = ochre.read(|s| {
+                            let mut turns = s.turns_of(&busy);
+                            turns.find(|t| t.waiting).map(|t| t.id.clone())
+                        });
+                        if let Some(turn) = waits {
+                            // From the window, or by somebody else.
+                            let done = match (round + n) % 2 {
+                                0 => client.cancel_queued(&turn).await.is_ok(),
+                                _ => ochre.cancel_queued(&turn).await.is_ok(),
+                            };
+                            withdrawn += usize::from(done);
+                        }
+                    }
+                    withdrawn
+                }
+            });
+            if round % 3 != 0 {
+                let away = client.watch(&other);
+                drop(watch);
+                if round % 3 == 1 {
+                    tokio::task::yield_now().await;
+                } else {
+                    with_limit("the other thread", client.thread_ready(&other)).await;
+                }
+                watch = client.watch(&busy);
+                drop(away);
+            }
+            withdrawn += work.await.unwrap();
+            until(&client, "the host's turns", |c| {
+                let held: Option<Vec<_>> = c.thread(&busy).map(|t| {
+                    let items = t.items.into_iter().map(|i| i.id.to_string());
+                    t.turns
+                        .into_iter()
+                        .map(|t| t.id.to_string())
+                        .chain(items)
+                        .collect()
+                });
+                let theirs: Vec<_> = ochre.read(|s| {
+                    let items = s.items_of(&busy).map(|i| i.id.to_string());
+                    s.turns_of(&busy)
+                        .map(|t| t.id.to_string())
+                        .chain(items)
+                        .collect()
+                });
+                held == Some(theirs)
+            })
+            .await;
+        }
+        assert!(withdrawn > 20, "{link:?}: only {withdrawn} were withdrawn");
+    }
+}

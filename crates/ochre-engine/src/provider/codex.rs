@@ -2025,6 +2025,7 @@ fn command_news(item: &Value) -> SessionOutput {
             outcome: outcome.into(),
             summary: format!("Command{label} {verb}{code}"),
             pull_requests: Vec::new(),
+            task: None,
         },
     }
 }
@@ -2049,6 +2050,7 @@ fn subagent_news(title: &str, status: &TurnStatus, result: Option<&str>) -> Opti
             outcome: outcome.into(),
             summary: format!("Subagent{label} {verb}"),
             pull_requests: Vec::new(),
+            task: None,
         },
     })
 }

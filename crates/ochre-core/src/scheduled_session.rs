@@ -137,7 +137,9 @@ pub(crate) fn stays(state: &State, t: &Thread, turn: &Turn, text: &str) -> bool 
     if turn.continuation || text.trim() == handoff::AUTO_RESUME_PROMPT {
         return true;
     }
-    if let Some(news) = &turn.notification {
+    // A task's result goes to the session that delegated it, below; its question to the current one.
+    let result = |n: &&Notification| n.task.is_some() && n.outcome != crate::task_news::QUESTION;
+    if let Some(news) = turn.notification.as_ref().filter(|n| !result(n)) {
         return watched_since(t, news).is_none_or(|at| at >= since);
     }
     state

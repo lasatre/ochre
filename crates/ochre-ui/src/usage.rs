@@ -181,7 +181,13 @@ pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Opti
             .padding(6.0)
             .radius(16.0)
             .fill(kit.c.surface_float)
-            .backdrop_blur(crate::theme::glass_blur(&state.settings.appearance, kit))
+            // Beside the chat nothing lies behind it, and any blur on screen has every frame
+            // draw the whole window.
+            .backdrop_blur(if state.details_inline() {
+                0.0
+            } else {
+                crate::theme::glass_blur(state, kit)
+            })
             .border(1.0, kit.c.border_muted)
             // T3: right-click the card for its checklist.
             .on_secondary_press(

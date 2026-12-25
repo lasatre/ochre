@@ -14,7 +14,7 @@ use ochre_wire::source_control::Cta;
 use ochre_wire::thread_groups::{self, GroupStatus, Heading, Rolled, Row, Section};
 use ochre_wire::threads::ShelfAction;
 use rune::{Color, El, PopupItem, PopupMenu, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::icons;
@@ -558,7 +558,11 @@ fn status_mark(status: GroupStatus, look: &Look) -> El {
             t!("Failed", context = "thread status"),
         ),
         GroupStatus::Working => (
-            Spinner::new().size(12.0).color(c.info.icon).build(kit),
+            glyph(
+                crate::projects::lucide_icon("circle-dashed").unwrap_or(&icons::CLOCK),
+                12.0,
+                c.info.icon,
+            ),
             t!("Working", context = "sidebar section"),
         ),
         GroupStatus::Waiting => (

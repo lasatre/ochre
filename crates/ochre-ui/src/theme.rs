@@ -448,13 +448,13 @@ pub(crate) fn for_touch(kit: &mut Kit, appearance: &Appearance) {
 }
 
 /// A glass surface's fill: its colour at the glass opacity (T3's `surface-glass`).
-pub(crate) fn glass_fill(base: Color, appearance: &Appearance) -> Color {
-    base.alpha(f32::from(appearance.glass_opacity.clamp(40, 100)) / 100.0)
+pub(crate) fn glass_fill(base: Color, state: &crate::app::AppState) -> Color {
+    base.alpha(f32::from(state.glass().clamp(40, 100)) / 100.0)
 }
 
 /// Its backdrop blur: none when fully solid, else T3's 12 (light) or 16 (dark) points.
-pub(crate) fn glass_blur(appearance: &Appearance, kit: &Kit) -> f32 {
-    if appearance.glass_opacity >= 100 {
+pub(crate) fn glass_blur(state: &crate::app::AppState, kit: &Kit) -> f32 {
+    if state.glass() >= 100 {
         0.0
     } else if kit.c.bg_base.luminance() < 0.2 {
         16.0

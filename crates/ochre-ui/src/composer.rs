@@ -92,6 +92,19 @@ pub(crate) struct ComposerState {
     pub(crate) reading_skill: bool,
 }
 
+impl ComposerState {
+    /// T3's `composerShortcutEmpty`: Escape stops a run from here only when it would not cost
+    /// something unsent, files that are still being saved included.
+    pub(crate) fn nothing_unsent(&self) -> bool {
+        self.edit.text.trim().is_empty()
+            && self.pending.is_empty()
+            && self.slots.is_empty()
+            && self.reply_to.is_none()
+            && self.editing_queued.is_none()
+            && !self.reading_skill
+    }
+}
+
 /// Which composer a call is for: `None` is the main thread's.
 pub(crate) type Pane = Option<ThreadId>;
 
@@ -424,12 +437,23 @@ mod tests {
         let side = open_side(&mut state, "s1", "parent");
         let pane = Some(side);
         state.as_pane(&pane, |state| state.cs_mut().edit.replace_text("typed"));
-        let empty = |state: &AppState| {
-            state.cs().edit.text.trim().is_empty() && state.cs().pending.is_empty()
-        };
+        let empty = |state: &AppState| state.cs().nothing_unsent();
         // The main composer is empty while the pane's is not: `composerEmpty` follows focus.
         assert!(empty(&state));
         state.as_pane(&pane, |state| assert!(!empty(state)));
+    }
+
+    #[test]
+    fn a_composer_with_a_file_on_its_way_or_a_reply_is_not_empty() {
+        let mut state = state();
+        assert!(state.cs().nothing_unsent());
+        state.hold_slot();
+        assert!(!state.cs().nothing_unsent());
+        state.cs_mut().slots.clear();
+        state.cs_mut().reply_to = Some(("chip".into(), "Reply".into()));
+        assert!(!state.cs().nothing_unsent());
+        state.cs_mut().reply_to = None;
+        assert!(state.cs().nothing_unsent());
     }
 
     #[test]

@@ -368,6 +368,9 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - A real long-running turn over the socket: subscribe to a thread (`subscribe-thread`) while a real Claude turn streams; expect `push` `text-delta` messages and then the recorded items as `events`. Only the fake provider and a missing Claude binary were used in tests.
 - Terminal frames over a real socket under load (`yes` in the terminal): expect at most about 20 `push` `terminal` frames a second and a responsive socket; compare bytes per second with the T3 terminal stream.
 - A slow or stalled client on a real network (pause a WebSocket client for a minute while threads run, then resume): expect a resume, or a fresh `snapshot` once 20,000 events have passed.
+- Scrolling on a phone whose browser blocks WebGL (Cromite does by default): flick the thread list and a long chat up and down. Expect no
+  slices of old rows, a solid composer instead of glass, and one hint about WebGL that leaves by itself. Then allow WebGL for the site and
+  reload: the glass is back and scrolling is smoother. Headless runs only imitate the browser that drops a canvas copied onto itself.
 - Pairing from a real phone: `ochre pair --label phone --url <reachable address>` (an address from `ochre network status`; never forward anything to the MCP port, which is the owner's), scan the QR, expect the `/pair` page to say "Paired" and `GET /api/auth/session` with the cookie to list the scopes; then Revoke in Settings > Sharing & access and expect the phone's socket to close within a second and its next ticket request to get 401.
 - A real HTTPS proxy in front of the owner (Tailscale serve or cloudflared): pairing works and the cookie carries `Secure`; from a second machine straight to the port over HTTP, pairing is refused with the `ochre auth insecure` hint, and works after `ochre auth insecure on`.
 - Scanning the QR drawn in Settings with a phone camera (the squares are 4 px; check it reads on a high-DPI and a normal screen, light and dark theme).
@@ -932,6 +935,16 @@ Tested without a window: the made-up data, the process sampler, the local API wi
 - Window capture: no yellow frame, more than 60 pictures a second on a faster display, and the "done" times agree with a screen recording.
 - Ten agents: ten threads in view in both apps, and the report has no line about unequal work.
 - A 4-hour run that is stopped with Ctrl+C in the middle goes on with the same command.
+## The chat (branch `fix/chat`)
+Checked with scripted agents and headless pictures. These need a real agent or a hand on the mouse:
+- Claude Code: ask for a long command in the background and end the turn. Expect one line above the composer with its description, the time and Stop. Stop ends the command (look in Task Manager), the line goes, and the next message continues the same conversation.
+- The same with `background_wait`, a monitor, a subagent moved to the background, and two delegated tasks at once. Ask one to do something that needs approval: its row says "Open approval" and opens it.
+- A delegated task that finishes, one that fails and one that asks something: each shows one row in the parent with the task's name, how it ended and the time, never a message bubble. A press opens the child, the arrow shows the full text. The same in a thread from before this change.
+- `background_wait` with `needs_user_action` (a sign-in in the browser): "Waiting on you", until it is done.
+- Codex: a command it leaves running shows its output under Details.
+- Scroll up in a thread, a subagent's thread and a side chat while text streams in, with a wheel, a trackpad (slowly, less than a line at a time), the scrollbar and by touch: the text stays where it is until "Scroll to end" or the end is reached by hand.
+- The wheel over an opened long output scrolls the output, and at its end the chat.
+- A large imported thread opened while another one streams, from the window and from a phone.
 ## Settings and Usage as popups (branch `fix/popups`)
 - Open Settings and Usage over a thread with a web page in the browser panel, an HTML page and an MCP app: each hides behind the popup and is back, where it was, once it closes.
 - Open Settings while an answer streams: the text goes on behind the backdrop, and the scroll position is the same after closing.

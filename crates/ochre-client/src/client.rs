@@ -995,6 +995,14 @@ impl Client {
         }
     }
 
+    /// Asks for a watched thread's whole history again.
+    pub fn reload_thread(&self, thread_id: &ThreadId) {
+        let _ = self.send(ClientMessage::SubscribeThread {
+            thread_id: thread_id.clone(),
+            since: None,
+        });
+    }
+
     /// [`Self::thread_ready`] for code that cannot await, for at most `limit`. Scaffolding on
     /// the in-process link, where the snapshot is a hop away; false when the time ran out.
     #[cfg(not(target_arch = "wasm32"))]

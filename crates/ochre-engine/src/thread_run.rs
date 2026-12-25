@@ -405,6 +405,7 @@ impl Ochre {
                 outcome: outcome.into(),
                 summary: format!("Launched thread {status}"),
                 pull_requests: Vec::new(),
+                task: None,
             };
             let sent = ochre.send_notice(&caller, &text, notification, false).await;
             if let Err(e) = sent {
@@ -548,6 +549,7 @@ impl Ochre {
         thread_id: &ThreadId,
         task_ids: &[String],
         waiting: bool,
+        needs_user: bool,
     ) -> Result<(Vec<String>, Vec<String>), OchreError> {
         let provider = self
             .read(|s| s.threads.get(thread_id).map(|t| t.provider))
@@ -576,6 +578,7 @@ impl Ochre {
                 "subtype": "ochre_await_background",
                 "task_ids": task_ids,
                 "waiting": waiting,
+                "needs_user": needs_user,
             }),
             reply,
         })
@@ -594,6 +597,35 @@ impl Ochre {
                 .collect()
         };
         Ok((list("matched"), list("unmatched")))
+    }
+
+    /// Whether the thread's agent has ended its open turn, which only waits on background tasks.
+    pub(crate) fn rests(&self, thread_id: &ThreadId) -> bool {
+        self.read(|s| {
+            s.activity(thread_id) == ochre_core::ThreadActivity::Running
+                && s.threads
+                    .get(thread_id)
+                    .is_some_and(|t| t.track.background.turn_over)
+        })
+    }
+
+    /// Ends the open turn of a thread that [`Self::rests`]. Should the session not answer, the
+    /// next message waits behind that turn.
+    pub(crate) async fn end_resting(&self, thread_id: &ThreadId) {
+        if !self.rests(thread_id) {
+            return;
+        }
+        let Some(tx) = self.session_sender(thread_id) else {
+            return;
+        };
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let request = serde_json::json!({ "subtype": "ochre_end_resting" });
+        if tx
+            .send(crate::provider::SessionInput::Control { request, reply })
+            .is_ok()
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(10), answer).await;
+        }
     }
 }
 

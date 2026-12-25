@@ -178,7 +178,7 @@ impl AppState {
             ("turnRunning", self.is_running()),
             (
                 "composerEmpty",
-                self.cs().edit.text.trim().is_empty() && self.cs().pending.is_empty(),
+                self.cs().nothing_unsent() && !self.question_open() && !self.voice.active(),
             ),
             ("usagePageOpen", usage),
             ("previewOpen", self.preview_open_context()),

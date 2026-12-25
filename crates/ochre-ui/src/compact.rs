@@ -344,6 +344,7 @@ fn compose_button(state: &AppState, look: &Look) -> Option<El> {
         return None;
     }
     let label = t!("New thread");
+    let shadow = if state.cpu_canvas { 0.0 } else { 0.25 };
     Some(
         el().key("new-thread")
             .pin(None, None, Some(16.0), Some(16.0))
@@ -355,7 +356,7 @@ fn compose_button(state: &AppState, look: &Look) -> Option<El> {
             .center()
             .radius(28.0)
             .fill(kit.c.bg_accent)
-            .shadow(4.0, 12.0, Color::BLACK.alpha(0.25))
+            .shadow(4.0, 12.0, Color::BLACK.alpha(shadow))
             .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.sidebar_new_thread(false, tx))
             .child(glyph(&icons::COMPOSE, 22.0, kit.c.submit_fg)),
     )
@@ -569,7 +570,13 @@ pub(crate) fn swipeable(
     if swipe.is_some_and(|s| s.held) {
         slider = slider.offset_motion(rune::Anim::INSTANT);
     }
-    let frame = col().w_full().clip_rounded(kit.radius.md);
+    // Clipped only while it is swiped: rune moves a scrolled list's pixels instead of painting them
+    // again only where the rows' clip stays put, and a clip of their own moves with them.
+    let frame = if swipe.is_some() {
+        col().w_full().clip_rounded(kit.radius.md)
+    } else {
+        col().w_full()
+    };
     if shift <= 0.0 {
         return frame.child(slider.child(surface));
     }
