@@ -158,7 +158,7 @@ settle_home "$home3"
 # The plan card's key holds the id of its item, which is new on every seed: find it once.
 printf '{"events":[{"t":0.3,"type":"tap","key":"thread-%s"},{"t":4.0,"type":"mark","name":"plan"}]}' "$thread4" > "$run/out/plan-find.json"
 OCHRE_HOME="$(winpath "$home3")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/plan-find.json")" --tree "$(winpath "$run/out/plan-find.tree.json")" \
-  --at mark:plan --size 1280x800 >/dev/null 2>&1
+  --at mark:plan --size 1280x800 >/dev/null 2>"$run/out/plan-find.err"
 plan_actions="$(grep -oE '"key": *"[0-9a-f-]{36}-actions"' "$run/out/plan-find.tree.json" | head -1 | grep -oE '[0-9a-f-]{36}-actions')"
 
 # A fourth home for projects that span several repositories: a plain folder `shop` with two
@@ -199,7 +199,7 @@ settle_home "$home6"
 python3 -I "$here/seed/fix_app.py" "$(winpath "$home6/ochre.sqlite")"
 printf '{"events":[{"t":0.3,"type":"tap","key":"thread-%s"},{"t":4.0,"type":"mark","name":"find"}]}' "$thread6" > "$run/out/rows-find.json"
 OCHRE_HOME="$(winpath "$home6")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/rows-find.json")" --tree "$(winpath "$run/out/rows-find.tree.json")" \
-  --at mark:find --size 1280x800 >/dev/null 2>&1
+  --at mark:find --size 1280x800 >/dev/null 2>"$run/out/rows-find.err"
 row_items="$(grep -oE '"key": *"html-open-[0-9a-f-]{36}"' "$run/out/rows-find.tree.json" | grep -oE '[0-9a-f]{8}-[0-9a-f-]{27}' | awk '!seen[$0]++')"
 html_item="$(echo "$row_items" | sed -n 1p)"; app_item="$(echo "$row_items" | sed -n 2p)"
 
@@ -221,7 +221,7 @@ settle_home "$home7"
 # The fork button's key holds the id of its item, which is new on every seed: find it once.
 printf '{"events":[{"t":0.3,"type":"tap","key":"thread-%s"},{"t":4.0,"type":"mark","name":"find"}]}' "$thread7" > "$run/out/fork-find.json"
 OCHRE_HOME="$(winpath "$home7")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/fork-find.json")" --tree "$(winpath "$run/out/fork-find.tree.json")" \
-  --at mark:find --size 1280x800 >/dev/null 2>&1
+  --at mark:find --size 1280x800 >/dev/null 2>"$run/out/fork-find.err"
 fork_key="$(grep -oE '"key": *"fork-[0-9a-f-]{36}"' "$run/out/fork-find.tree.json" | head -1 | grep -oE 'fork-[0-9a-f-]{36}')"
 
 # An eighth home for the sidebar shelves and the composer: a project with a target thread, two
@@ -242,12 +242,6 @@ for n in pin1 pin2 snooze settle; do
   esac
 done
 plan8="$(eight thread launch --project "$project8" --permission-mode plan "plan" | field thread_id)"
-for _ in $(seq 60); do
-  request8="$(eight request list | field id)"
-  [ -n "$request8" ] && break
-  sleep 0.5
-done
-eight request allow "$request8" >/dev/null
 eight thread wait "$plan8" >/dev/null
 settle_home "$home8"
 files_dir="$(slashpath "$run/files")"
@@ -268,7 +262,7 @@ settle_home "$home9"
 child_row() {
   printf '{"events":[{"t":0.3,"type":"tap","key":"thread-%s"},{"t":4.0,"type":"mark","name":"find"}]}' "$1" > "$run/out/child-find.json"
   OCHRE_HOME="$(winpath "$home9")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/child-find.json")" --tree "$(winpath "$run/out/child-find.tree.json")" \
-    --at mark:find --size 1280x800 >/dev/null 2>&1
+    --at mark:find --size 1280x800 >/dev/null 2>"$run/out/child-find.err"
   grep -oE '"key": *"subagent-elapsed-[0-9a-f-]{36}"' "$run/out/child-find.tree.json" | head -1 | grep -oE '[0-9a-f]{8}-[0-9a-f-]{27}'
 }
 task_item="$(child_row "$thread9")"; sub_item="$(child_row "$thread9s")"
@@ -334,9 +328,9 @@ reply12="$(media_thread reply)"; tools12="$(media_thread tools)"; links12="$(med
 settle_home "$home12"
 mv "$run/repo-gone" "$run/repo-gone-away"
 # On a stalled disk an owner starts too late for its command: a world with a hole in it proves nothing.
-for seeded in project thread thread2 run_key thread3 thread4 plan_actions thread5 project5 html_item app_item fork_key thread7b plan8 request8 task_item sub_item \
+for seeded in project thread thread2 run_key thread3 thread4 plan_actions thread5 project5 html_item app_item fork_key thread7b plan8 task_item sub_item \
   thread9w fold_item thought_item output_item thread14b project10 lost11 member11 loose11 pinned11 reply12 tools12 links12; do
-  [ -n "${!seeded:-}" ] || { echo "the homes were not seeded ($seeded is missing); run it again on a quieter machine" >&2; exit 1; }
+  [ -n "${!seeded:-}" ] || { echo "the homes were not seeded ($seeded is missing); run it again on a quieter machine" >&2; tail -qn 1 "$run"/out/*-find.err >&2; exit 1; }
 done
 
 fail=0
