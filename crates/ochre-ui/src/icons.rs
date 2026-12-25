@@ -711,3 +711,37 @@ icon!(
     MONITOR,
     r#"<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>"#
 );
+
+// The programs "Open in" lists: T3's `CursorIcon`, `TraeIcon`, `Zed`, `FileExplorerIcon` and
+// `FinderIcon` (`Icons.tsx`). Cursor's is moved to the middle of a square. Those with gradients
+// are in `assets/editors`.
+brand!(
+    CURSOR_EDITOR,
+    532.09,
+    r#"<path transform="translate(32.68 0)" d="M457.43,125.94L244.42,2.96c-6.84-3.95-15.28-3.95-22.12,0L9.3,125.94c-5.75,3.32-9.3,9.46-9.3,16.11v247.99c0,6.65,3.55,12.79,9.3,16.11l213.01,122.98c6.84,3.95,15.28,3.95,22.12,0l213.01-122.98c5.75-3.32,9.3-9.46,9.3-16.11v-247.99c0-6.65-3.55-12.79-9.3-16.11h-.01ZM444.05,151.99l-205.63,356.16c-1.39,2.4-5.06,1.42-5.06-1.36v-233.21c0-4.66-2.49-8.97-6.53-11.31L24.87,145.67c-2.4-1.39-1.42-5.06,1.36-5.06h411.26c5.84,0,9.49,6.33,6.57,11.39h-.01Z"/>"#
+);
+brand!(
+    TRAE,
+    24.0,
+    r#"<rect x="1" y="4" width="3" height="14"/><rect x="4" y="18" width="18" height="3"/><rect x="4" y="4" width="18" height="3"/><rect x="19" y="7" width="3" height="11"/><path d="M11 10L13 12L11 14L9 12Z"/><path d="M16 10L18 12L16 14L14 12Z"/>"#
+);
+brand!(
+    ZED,
+    96.0,
+    r#"<path fill-rule="evenodd" clip-rule="evenodd" d="M9 6a3 3 0 0 0-3 3v66H0V9a9 9 0 0 1 9-9h80.379c4.009 0 6.016 4.847 3.182 7.682L43.055 57.187H57V51h6v7.688a4.5 4.5 0 0 1-4.5 4.5H37.055L26.743 73.5H73.5V36h6v37.5a6 6 0 0 1-6 6H20.743L10.243 90H87a3 3 0 0 0 3-3V21h6v66a9 9 0 0 1-9 9H6.621c-4.009 0-6.016-4.847-3.182-7.682L52.757 39H39v6h-6v-7.5a4.5 4.5 0 0 1 4.5-4.5h21.257l10.5-10.5H22.5V60h-6V22.5a6 6 0 0 1 6-6h52.757L85.757 6H9Z"/>"#
+);
+pub(crate) static FILE_EXPLORER: Icon = Icon {
+    name: "ochre-brand-FILE_EXPLORER",
+    view: 24.0,
+    body: r##"<path d="M2 5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" fill="#D99A16"/><path d="M2 9h20v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" fill="#FFCE45"/><path d="M8 14h8v7H8Z" fill="#58B8E8"/><path d="M10 16h4v2h-4Z" fill="#1879B9"/>"##,
+};
+pub(crate) static FINDER: Icon = Icon {
+    name: "ochre-brand-FINDER",
+    view: 24.0,
+    body: r##"<rect x="2" y="2" width="20" height="20" rx="4" fill="#36A9F5"/><path d="M13 2h5a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-6c-1-4-1-7 0-10H9c0-4 2-8 4-10Z" fill="#D9F1FF"/><path d="M7 7v2m10-2v2M6 15c3 3 9 3 12 0" fill="none" stroke="#163A59" stroke-width="1.5" stroke-linecap="round"/>"##,
+};
+// lucide app-window: a program whose own icon cannot be read.
+icon!(
+    APP_WINDOW,
+    r#"<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/>"#
+);

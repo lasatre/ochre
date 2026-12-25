@@ -110,6 +110,7 @@ mod network_ui;
 mod notify_ui;
 mod now_rows;
 mod open_in;
+mod open_in_settings;
 mod outage;
 mod output_box;
 #[cfg(target_arch = "wasm32")]

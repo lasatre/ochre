@@ -68,8 +68,9 @@ pub(crate) struct Extra {
     /// The keybindings problems already warned about, so each shows once.
     pub(crate) keybindings_warned: String,
     pub(crate) cli_path: crate::cli_path::CliPath,
-    /// The editors installed on the host, as it last answered.
+    /// The programs "Open in" lists, as the host last answered.
     pub(crate) editors: ochre_wire::editors::Available,
+    pub(crate) programs: crate::open_in_settings::Programs,
     /// The variant each theme collection's card shows for light and for dark.
     pub(crate) theme_variants: std::collections::HashMap<String, (Option<String>, Option<String>)>,
     /// The themes ticked in the remove-from-collection dialog.
@@ -97,6 +98,7 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     quit_hint(state, kit, overlays);
     overlays.extend(crate::stop_key::hint(state, kit));
     crate::text_generators_ui::dialogs(state, kit, overlays);
+    crate::open_in_settings::dialogs(state, kit, overlays);
     crate::secrets_ui::dialogs(state, kit, overlays);
     crate::mcp_use_ui::dialog(state, kit, overlays);
     crate::workspace_ui::dialog(state, kit, overlays);

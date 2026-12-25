@@ -64,6 +64,14 @@ impl Platform for NativePlatform {
         true
     }
 
+    #[cfg(windows)]
+    fn reveal_path(&self, path: PathBuf, done: crate::platform::Revealed) -> bool {
+        self.spawn_blocking(Box::new(move || {
+            done(ochre_os::editors::reveal(&path).map_err(|e| e.to_string()));
+        }));
+        true
+    }
+
     fn power(&self) -> Host {
         ochre_os::host_power::read()
     }

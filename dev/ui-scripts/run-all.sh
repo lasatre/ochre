@@ -78,6 +78,8 @@ export OCHRE_NO_CLI_PATH_ROW=1
 export OCHRE_UI_SNOOZE_NOW=2026-12-16T10:00
 # A run that crosses midnight would read "yesterday at" on every message.
 export OCHRE_UI_SAME_DAY=1
+# This machine's own file manager never shows, and nothing a script presses opens a real window.
+export OCHRE_FOLDER_HANDLER=explorer OCHRE_OPEN_DRY_RUN=1
 # The model picker's default follows this variable; this machine's own must not reach the trees.
 unset ANTHROPIC_MODEL
 iso=(USERPROFILE="$(winpath "$run/iso/home")" HOME="$(winpath "$run/iso/home")"
@@ -427,6 +429,7 @@ for script in "$here"/*.json; do
   # seeding than this home has are listed in the README and skipped here.
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
+  case "$name" in open-in|open-in-buttons|open-in-settings) continue ;; esac
   # These need a home or a stand-in of their own, below.
   case "$name" in add-project|start-screen|start-import|start-sessions|forge-azure|forge-forgejo|network-access|palette-views|theme-search) continue ;; esac
   # These two run against the second home, below.
@@ -440,6 +443,25 @@ for name in schedules workflows; do
     run_script "$here/$name.json" "$home2" "$project2" "$thread2" "$mark"
   done
 done
+# "Open in" on copies of the main home whose settings hold added programs: every Windows has these,
+# and one that is gone. `two` is Explorer and Notepad, `seven` fills the details card.
+open_in_marks() {
+  local name="$1" programs="$2" buttons="$3" mark; shift 3
+  for mark in "$@"; do
+    fresh_copy "$run/home" "$run/home1x"
+    python3 -I "$here/seed/open_in.py" "$(winpath "$run/home1x/settings.json")" "$programs" "$buttons"
+    run_script "$here/$name.json" "$run/home1x" "$project" "$thread" "$mark"
+  done
+}
+theme=light
+tag_suffix=.light open_in_marks open-in 3 off menu file
+tag_suffix=.two open_in_marks open-in-buttons 1 on details
+tag_suffix=.eight open_in_marks open-in-buttons 7 on details
+tag_suffix=.light open_in_marks open-in-settings 3 on search list changed add edit remove
+theme=dark
+tag_suffix=.seven open_in_marks open-in-buttons 6 on details file
+tag_suffix=.dark open_in_marks open-in-settings 3 on list add
+unset theme
 # The image paths run against the third home, as `thread3` and `project3` say.
 for name in favicon-picker image-file save-plan; do
   [ -f "$here/$name.json" ] || continue

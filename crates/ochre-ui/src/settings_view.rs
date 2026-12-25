@@ -4063,6 +4063,9 @@ fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El
             kit,
             crate::appearance_ui::typography_section(state, kit, overlays),
         )))
+        .child(
+            group_title(kit, &t!("Open in")).child(crate::open_in_settings::card(state, kit)),
+        )
 }
 
 fn group_title(kit: &Kit, title: &str) -> El {

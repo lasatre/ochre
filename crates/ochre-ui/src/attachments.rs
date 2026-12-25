@@ -111,6 +111,7 @@ pub(crate) fn attachment(file: &str) -> AssetRef {
 pub(crate) struct Thumbnails {
     images: Rc<RefCell<HashMap<(AssetRef, u32), Pixels>>>,
     icons: Rc<RefCell<HashMap<String, Pixels>>>,
+    drawings: Rc<RefCell<HashMap<&'static str, Pixels>>>,
     /// The full-size ones, oldest first: a picture looked at once does not stay for good.
     full: Rc<RefCell<VecDeque<(AssetRef, u32)>>>,
 }
@@ -194,6 +195,25 @@ impl Thumbnails {
             .borrow_mut()
             .insert(file.to_owned(), pixels.clone());
         (pixels.size().0 > 0).then_some(pixels)
+    }
+
+    /// One of the app's own drawings, which an [`rune::Icon`] cannot hold for its gradients.
+    pub(crate) fn drawing(&self, client: &ochre_client::Client, svg: &'static str) -> Pixels {
+        /// Twice the 16 points most are shown at.
+        const EDGE: u32 = 32;
+        if let Some(p) = self.drawings.borrow().get(svg) {
+            return p.clone();
+        }
+        let pixels = Pixels::new();
+        self.drawings.borrow_mut().insert(svg, pixels.clone());
+        let target = pixels.clone();
+        client.spawn(async move {
+            if let Some(img) = decode("drawing.svg", svg.as_bytes(), EDGE) {
+                let rgba = img.to_rgba8();
+                target.set(rgba.width(), rgba.height(), rgba.into_raw());
+            }
+        });
+        pixels
     }
 
     /// Decodes a changed image again into the pixels already on screen, so it updates in place.
@@ -606,7 +626,7 @@ pub(crate) fn message_media(state: &AppState, source: &str, words: bool, kit: &K
 
 /// Decodes an image file: what the `image` crate reads, plus SVG (rendered at `edge`) and
 /// ICNS (its largest embedded PNG, as T3 serves `.icns` project icons).
-fn decode(name: &str, data: &[u8], edge: u32) -> Option<image::DynamicImage> {
+pub(crate) fn decode(name: &str, data: &[u8], edge: u32) -> Option<image::DynamicImage> {
     let ext = name
         .rsplit_once('.')
         .map(|(_, e)| e.to_lowercase())

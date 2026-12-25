@@ -41,7 +41,7 @@ impl Panel {
 }
 
 impl AppState {
-    fn window_width(&self) -> f32 {
+    pub(crate) fn window_width(&self) -> f32 {
         let [w, _] = self.browser.window_size();
         if w > 0.0 { w } else { 1280.0 }
     }

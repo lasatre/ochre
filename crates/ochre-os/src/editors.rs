@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::file_manager::{self, Handlers, Step};
+
 /// How an editor is told which file (and where in it) to open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaunchStyle {
@@ -133,7 +135,8 @@ pub struct Env {
     pub local_app_data: Option<PathBuf>,
     /// `ProgramFiles`, `ProgramFiles(x86)` and `ProgramW6432`.
     pub program_files: Vec<PathBuf>,
-    pub system_root: Option<PathBuf>,
+    /// Who opens a folder.
+    pub folders: Handlers,
 }
 
 impl Env {
@@ -157,17 +160,8 @@ impl Env {
                 .iter()
                 .filter_map(|n| var(n).map(PathBuf::from))
                 .collect(),
-            system_root: var("SYSTEMROOT")
-                .or_else(|| var("windir"))
-                .map(PathBuf::from),
+            folders: crate::file_manager::registered(),
         }
-    }
-
-    fn powershell(&self) -> PathBuf {
-        self.system_root
-            .clone()
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
     }
 }
 
@@ -528,12 +522,6 @@ fn refresh_cache(wait_when_empty: bool) -> Vec<&'static str> {
     cache.1.clone()
 }
 
-/// The favorite to open with: the last one used if it is installed, else the first installed.
-pub fn preferred(last: Option<&str>, available: &[&'static str]) -> Option<&'static str> {
-    last.and_then(|id| available.iter().copied().find(|a| *a == id))
-        .or_else(|| available.first().copied())
-}
-
 pub use ochre_wire::editors::Position;
 
 /// `path:line[:col]` split into its parts: the shortest path that leaves a numeric suffix.
@@ -649,10 +637,14 @@ pub enum EditorError {
         label: &'static str,
         command: &'static str,
     },
+    #[error("{name} was not found at {path}")]
+    ProgramMissing { name: String, path: String },
     #[error("the file manager is not available here")]
     NoFileManager,
     #[error("{0} does not exist, so it cannot be shown in the file manager")]
-    RevealTargetMissing(String),
+    TargetMissing(String),
+    #[error("the file manager did not open: {0}")]
+    FileManager(String),
     #[error("that path has characters a Windows command shim cannot take safely")]
     UnsafeArgument,
     #[error("could not start {command}: {source}")]
@@ -662,102 +654,26 @@ pub enum EditorError {
     },
 }
 
-/// What to run: built by [`plan`], started by [`spawn`].
+/// What [`plan`] decided, carried out by [`open`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Plan {
+    Run(Launch),
+    Files(Step),
+}
+
+/// A program to start with [`spawn`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<String>,
     /// An argument Explorer parses itself, passed without Rust's quoting.
     pub raw_arg: Option<String>,
-}
-
-/// Explorer's `/select` needs its argument verbatim, so a stock Windows folder verb is probed.
-const POWERSHELL_PREFIX: [&str; 5] = [
-    "-NoProfile",
-    "-NonInteractive",
-    "-ExecutionPolicy",
-    "Bypass",
-    "-EncodedCommand",
-];
-
-fn encode_utf16_base64(source: &str) -> String {
-    use base64::Engine;
-    let bytes: Vec<u8> = source.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    base64::engine::general_purpose::STANDARD.encode(bytes)
-}
-
-fn powershell_literal(text: &str) -> String {
-    // PowerShell also recognises typographic apostrophes as single-quote delimiters.
-    let mut out = String::from("'");
-    for c in text.chars() {
-        out.push(c);
-        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
-            out.push(c);
-        }
-    }
-    out.push('\'');
-    out
-}
-
-fn powershell_launch(env: &Env, source: &str) -> Launch {
-    let mut args: Vec<String> = POWERSHELL_PREFIX.iter().map(|s| (*s).to_owned()).collect();
-    args.push(encode_utf16_base64(source));
-    Launch {
-        program: env.powershell(),
-        args,
-        raw_arg: None,
-    }
-}
-
-/// Replacement managers can register under Directory, Drive, or Folder; only without one is
-/// Explorer's own `/select` used.
-fn reveal_powershell_source(target: &str, parent: &str) -> String {
-    let drive_root = {
-        let b = parent.as_bytes();
-        b.len() == 3 && b[0].is_ascii_alphabetic() && &parent[1..] == ":\\"
-    };
-    let class = if drive_root { "Drive" } else { "Directory" };
-    format!(
-        "$ProgressPreference = 'SilentlyContinue'; $folderVerb = '{class}', 'Folder' | ForEach-Object {{ $key = \"Registry::HKEY_CLASSES_ROOT\\$_\\shell\"; $verb = (Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue).'(default)'; if ($verb -and $verb -ne 'none') {{ $handler = Get-ItemProperty -LiteralPath \"$key\\$verb\\command\" -ErrorAction SilentlyContinue; if ($handler.DelegateExecute -ne '{{11dbb47c-a525-400b-9e80-a54615a090c0}}' -and $handler.'(default)' -notmatch '^\\s*\"?(?:[^\"]*[\\\\/])?explorer\\.exe(?:[\"\\s]|$)') {{ $verb }} }} }}; if ($folderVerb) {{ Invoke-Item -LiteralPath {parent} }} else {{ Start-Process 'explorer.exe' -ArgumentList ('/select,\"' + {literal} + '\"') }}",
-        parent = powershell_literal(parent),
-        literal = powershell_literal(target),
-    )
-}
-
-/// Whether Windows still has its stock folder handler (`HKCR\Directory\shell` default is
-/// `none`); any other verb may be a replacement file manager, which only PowerShell honors.
-fn has_stock_folder_verb(env: &Env) -> bool {
-    let reg = env
-        .system_root
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join(r"System32\reg.exe");
-    let Ok(out) = std::process::Command::new(reg)
-        .args(["query", r"HKCR\Directory\shell", "/ve"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-    else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    out.status.success()
-        && text
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .is_some_and(|l| {
-                let mut parts = l.split_whitespace();
-                parts.next().is_some() && parts.next() == Some("REG_SZ") && parts.eq(["none"])
-            })
-}
-
-fn windows_path(target: &str) -> String {
-    target.replace('/', "\\")
+    /// Gets a console window of its own if it is a console program (one the user added).
+    pub console: bool,
 }
 
 /// T3's `resolveEditorLaunch`: the command that opens `request` in editor `id`.
-pub fn plan(id: &str, request: &OpenRequest, env: &Env) -> Result<Launch, EditorError> {
+pub fn plan(id: &str, request: &OpenRequest, env: &Env) -> Result<Plan, EditorError> {
     let editor = find(id).ok_or_else(|| EditorError::Unknown(id.to_owned()))?;
     let target = request.target.as_str();
     let mut position = request.position;
@@ -789,46 +705,31 @@ pub fn plan(id: &str, request: &OpenRequest, env: &Env) -> Result<Launch, Editor
             request.project_root.as_deref(),
             position,
         ));
-        return Ok(Launch {
+        return Ok(Plan::Run(Launch {
             program: resolved.command,
             args,
             raw_arg: None,
-        });
+            console: false,
+        }));
     }
     if !env.windows {
         return Err(EditorError::NoFileManager);
     }
-    let path = windows_path(target);
-    if request.reveal {
-        // Explorer answers /select of a missing path by opening its default folder.
-        if !Path::new(target).exists() {
-            return Err(EditorError::RevealTargetMissing(target.to_owned()));
-        }
-        if has_stock_folder_verb(env) {
-            return Ok(Launch {
-                program: env
-                    .system_root
-                    .clone()
-                    .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-                    .join("explorer.exe"),
-                args: Vec::new(),
-                raw_arg: Some(format!("/select,\"{path}\"")),
-            });
-        }
-        let parent = Path::new(&path)
-            .parent()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        return Ok(powershell_launch(
-            env,
-            &reveal_powershell_source(&path, &parent),
-        ));
+    // Explorer answers a missing path by opening its default folder.
+    if !Path::new(target).exists() {
+        return Err(EditorError::TargetMissing(target.to_owned()));
     }
-    // ShellExecute honours replacement folder handlers that explorer.exe bypasses.
-    Ok(powershell_launch(
-        env,
-        &format!("Invoke-Item -LiteralPath {}", powershell_literal(&path)),
-    ))
+    Ok(Plan::Files(if request.reveal {
+        file_manager::reveal(target, &env.folders)
+    } else if Path::new(target).is_dir() {
+        file_manager::open_folder(target, &env.folders)
+    } else {
+        // A file opened with the file manager opens in its own program.
+        Step::Verb {
+            verb: None,
+            path: target.replace('/', "\\"),
+        }
+    }))
 }
 
 /// `:digits` followed by `:` or the end, anywhere in `text` (Zed's ambiguous spellings).
@@ -857,11 +758,14 @@ pub fn spawn(launch: &Launch) -> Result<(), EditorError> {
     }
     let build = |breakaway: bool| {
         let mut command = std::process::Command::new(&launch.program);
+        if !launch.console {
+            command
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
         command
             .args(&launch.args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
             // An inherited ELECTRON_RUN_AS_NODE makes Electron editors run as Node and exit.
             .env_remove("ELECTRON_RUN_AS_NODE");
         #[cfg(windows)]
@@ -872,13 +776,14 @@ pub fn spawn(launch: &Launch) -> Result<(), EditorError> {
             }
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
             const NEW_PROCESS_GROUP: u32 = 0x0000_0200;
             const BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-            // Detached Windows PowerShell exits 0 without executing, and a shim needs its
-            // console hidden, so only plain programs are detached.
-            let program = launch.program.to_string_lossy().to_lowercase();
-            let mut flags = if program.ends_with("powershell.exe") || shim {
+            // A shim needs its console hidden, so only plain programs are detached.
+            let mut flags = if shim {
                 CREATE_NO_WINDOW
+            } else if launch.console {
+                CREATE_NEW_CONSOLE | NEW_PROCESS_GROUP
             } else {
                 DETACHED_PROCESS | NEW_PROCESS_GROUP
             };
@@ -906,10 +811,66 @@ pub fn spawn(launch: &Launch) -> Result<(), EditorError> {
     }
 }
 
-/// Opens `request` in editor `id`.
-pub fn open(id: &str, request: &OpenRequest) -> Result<(), EditorError> {
-    let env = Env::from_process();
-    spawn(&plan(id, request, &env)?)
+/// `OCHRE_OPEN_DRY_RUN=1`: what would be opened is only printed, for headless checks.
+fn dry_run(what: &impl std::fmt::Debug) -> bool {
+    let dry = std::env::var_os("OCHRE_OPEN_DRY_RUN").is_some_and(|v| v == "1");
+    if dry {
+        eprintln!("would open: {what:?}");
+    }
+    dry
+}
+
+/// Opens `request` in editor `id`, one of the catalog or of the `added` programs.
+pub fn open(
+    id: &str,
+    request: &OpenRequest,
+    added: &[ochre_wire::editors::Program],
+) -> Result<(), EditorError> {
+    carry_out(match added.iter().find(|p| p.id == id) {
+        Some(program) if find(id).is_none() => {
+            Plan::Run(crate::programs::launch(program, request)?)
+        }
+        _ => plan(id, request, &Env::from_process())?,
+    })
+}
+
+/// Shows a file of this computer in its folder. Blocks for the shell's answer: call it off the UI
+/// thread.
+pub fn reveal(path: &Path) -> Result<(), EditorError> {
+    open(
+        FILE_MANAGER,
+        &OpenRequest {
+            target: path.to_string_lossy().into_owned(),
+            reveal: true,
+            ..OpenRequest::default()
+        },
+        &[],
+    )
+}
+
+fn carry_out(plan: Plan) -> Result<(), EditorError> {
+    if dry_run(&plan) {
+        return Ok(());
+    }
+    match plan {
+        Plan::Run(launch) => spawn(&launch),
+        Plan::Files(Step::Handover { program, raw_arg }) => spawn(&Launch {
+            program,
+            args: Vec::new(),
+            raw_arg: Some(raw_arg),
+            console: false,
+        }),
+        #[cfg(windows)]
+        Plan::Files(Step::Verb { verb, path }) => {
+            crate::win::shell::run_verb(verb, path).map_err(EditorError::FileManager)
+        }
+        #[cfg(windows)]
+        Plan::Files(Step::Select { path }) => {
+            crate::win::shell::select(path).map_err(EditorError::FileManager)
+        }
+        #[cfg(not(windows))]
+        Plan::Files(_) => Err(EditorError::NoFileManager),
+    }
 }
 
 #[cfg(test)]
@@ -1027,6 +988,7 @@ mod tests {
             program: PathBuf::from("code.cmd"),
             args: vec!["x\" & calc".into()],
             raw_arg: None,
+            console: false,
         };
         assert!(matches!(spawn(&launch), Err(EditorError::UnsafeArgument)));
     }
@@ -1038,32 +1000,17 @@ mod tests {
         assert_eq!(parse_pathext(Some(" ; ")), [".COM", ".EXE", ".BAT", ".CMD"]);
     }
 
-    #[test]
-    fn the_favorite_is_the_last_installed_or_the_first() {
-        let have = ["vscode", "zed", "file-manager"];
-        assert_eq!(preferred(Some("zed"), &have), Some("zed"));
-        assert_eq!(preferred(Some("cursor"), &have), Some("vscode"));
-        assert_eq!(preferred(None, &have), Some("vscode"));
-        assert_eq!(preferred(None, &[]), None);
-    }
-
-    #[test]
-    fn the_powershell_reveal_and_open_commands_are_encoded_and_quoted() {
-        assert_eq!(powershell_literal("C:\\it's"), "'C:\\it''s'");
-        assert_eq!(encode_utf16_base64("A"), "QQA=");
-        let source = reveal_powershell_source("C:\\a\\b.txt", "C:\\a");
-        assert!(
-            source.contains("'Directory', 'Folder'")
-                && source.contains("Invoke-Item -LiteralPath 'C:\\a'")
-        );
-        assert!(source.contains("Start-Process 'explorer.exe'"));
-        assert!(reveal_powershell_source("C:\\b.txt", "C:\\").contains("'Drive', 'Folder'"));
-    }
-
     #[cfg(windows)]
     mod windows {
         use super::*;
         use std::fs;
+
+        fn run(id: &str, request: &OpenRequest, env: &Env) -> Launch {
+            match plan(id, request, env).expect("plan") {
+                Plan::Run(launch) => launch,
+                Plan::Files(step) => panic!("{step:?} is not a program"),
+            }
+        }
 
         /// A PATH of one temp folder holding fake shims.
         fn env_with(dir: &Path) -> Env {
@@ -1073,7 +1020,7 @@ mod tests {
                 pathext: parse_pathext(None),
                 local_app_data: Some(dir.join("Local")),
                 program_files: vec![dir.join("PF")],
-                system_root: Some(dir.join("Windows")),
+                folders: Handlers::default(),
             }
         }
 
@@ -1123,7 +1070,7 @@ mod tests {
                 target: format!("{}:5", file.display()),
                 ..OpenRequest::default()
             };
-            let launch = plan("cursor", &request, &env).expect("plan");
+            let launch = run("cursor", &request, &env);
             assert_eq!(launch.args[0], "--classic");
             assert_eq!(launch.args[1], "--goto");
             assert!(
@@ -1134,7 +1081,7 @@ mod tests {
                 target: dir.path().display().to_string(),
                 ..OpenRequest::default()
             };
-            let launch = plan("vscode", &folder, &env).expect("plan");
+            let launch = run("vscode", &folder, &env);
             assert_eq!(launch.args[0], "--new-window");
         }
 
@@ -1228,25 +1175,45 @@ mod tests {
         }
 
         #[test]
-        fn the_file_manager_plans_a_powershell_open_and_checks_reveal_targets() {
+        fn the_file_manager_asks_the_folder_handler_and_checks_that_the_target_is_there() {
             let dir = tempfile::tempdir().expect("tmp");
             let env = env_with(dir.path());
-            let open = OpenRequest {
-                target: dir.path().display().to_string(),
-                ..OpenRequest::default()
+            let file = dir.path().join("a, b's.txt");
+            fs::write(&file, "x").expect("file");
+            let ask = |target: &Path, reveal: bool| {
+                plan(
+                    FILE_MANAGER,
+                    &OpenRequest {
+                        target: target.display().to_string(),
+                        reveal,
+                        ..OpenRequest::default()
+                    },
+                    &env,
+                )
             };
-            let launch = plan(FILE_MANAGER, &open, &env).expect("plan");
-            assert!(launch.program.ends_with("powershell.exe"));
-            assert_eq!(&launch.args[..5], POWERSHELL_PREFIX);
-            let missing = OpenRequest {
-                target: dir.path().join("nope.txt").display().to_string(),
-                reveal: true,
-                ..OpenRequest::default()
+            let verb = |verb: Option<&str>, path: &Path| {
+                Plan::Files(Step::Verb {
+                    verb: verb.map(str::to_owned),
+                    path: path.display().to_string(),
+                })
             };
-            assert!(matches!(
-                plan(FILE_MANAGER, &missing, &env),
-                Err(EditorError::RevealTargetMissing(_))
-            ));
+            assert_eq!(
+                ask(dir.path(), false).expect("folder"),
+                verb(Some("open"), dir.path())
+            );
+            assert_eq!(ask(&file, false).expect("file"), verb(None, &file));
+            assert_eq!(
+                ask(&file, true).expect("reveal"),
+                Plan::Files(Step::Select {
+                    path: file.display().to_string()
+                })
+            );
+            for reveal in [true, false] {
+                assert!(matches!(
+                    ask(&dir.path().join("nope.txt"), reveal),
+                    Err(EditorError::TargetMissing(_))
+                ));
+            }
         }
     }
 }

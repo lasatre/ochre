@@ -6904,13 +6904,26 @@ impl Ochre {
         status
     }
 
-    /// The installed editors (found at most once a minute, off this thread) and the one "Open in"
-    /// would use: the last one picked if it is still installed, else the first.
-    pub fn editors(&self) -> (Vec<&'static str>, Option<&'static str>) {
-        let available = crate::editors::available_blocking();
-        let preferred =
-            crate::editors::preferred(self.settings().last_editor.as_deref(), &available);
-        (available, preferred)
+    /// Every program "Open in" can list (the installed ones are found at most once a minute),
+    /// those switched off too. Reads files: call it off the async runtime.
+    pub fn editors(&self) -> ochre_wire::editors::Available {
+        ochre_wire::editors::Available {
+            editors: ochre_os::programs::list(
+                &crate::editors::available_blocking(),
+                &self.settings().open_in,
+                &ochre_os::file_manager::registered(),
+            ),
+            may_change: true,
+        }
+    }
+
+    /// The icon of a program [`Self::editors`] lists with one of its own, as a PNG.
+    pub fn program_icon(&self, id: &str) -> Option<Vec<u8>> {
+        ochre_os::programs::icon(
+            id,
+            &self.settings().open_in,
+            &ochre_os::file_manager::registered(),
+        )
     }
 
     /// Opens `request` in `editor` (the preferred one when `None`) and remembers the pick, as
@@ -6919,20 +6932,21 @@ impl Ochre {
         &self,
         editor: Option<&str>,
         request: &crate::editors::OpenRequest,
-    ) -> Result<&'static str, OchreError> {
+    ) -> Result<String, OchreError> {
+        let current = self.settings();
         let id = match editor {
-            Some(id) => crate::editors::find(id)
-                .map(|e| e.id)
-                .ok_or_else(|| CommandError::Invalid(format!("unknown editor `{id}`")))?,
+            Some(id) => id.to_owned(),
             None => self
                 .editors()
-                .1
+                .preferred(&current.open_in, current.last_editor.as_deref())
+                .map(|e| e.id.clone())
                 .ok_or_else(|| CommandError::Invalid("no installed editors found".into()))?,
         };
-        crate::editors::open(id, request).map_err(|e| CommandError::Invalid(e.to_string()))?;
-        if self.settings().last_editor.as_deref() != Some(id) {
+        crate::editors::open(&id, request, &current.open_in.programs)
+            .map_err(|e| CommandError::Invalid(e.to_string()))?;
+        if self.settings().last_editor.as_deref() != Some(id.as_str()) {
             let mut settings = self.settings();
-            settings.last_editor = Some(id.to_owned());
+            settings.last_editor = Some(id.clone());
             self.update_settings(settings)?;
         }
         Ok(id)
@@ -6947,7 +6961,7 @@ impl Ochre {
         editor: Option<&str>,
         position: Option<crate::editors::Position>,
         reveal: bool,
-    ) -> Result<(&'static str, String), OchreError> {
+    ) -> Result<(String, String), OchreError> {
         let folder = self
             .read(|s| s.thread_cwd(thread_id))
             .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;

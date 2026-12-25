@@ -9,6 +9,7 @@ pub(crate) mod identity;
 pub(crate) mod keys;
 pub(crate) mod links;
 pub(crate) mod network;
+pub(crate) mod shell;
 pub(crate) mod speech;
 pub(crate) mod toast;
 pub(crate) mod uia;

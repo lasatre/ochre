@@ -947,8 +947,9 @@ description instead of a second status line.
 install-folder fallbacks (`%LOCALAPPDATA%\Programs`, Program Files, JetBrains Toolbox scripts and numbered scripts), the 60 s
 cache (stale answer returned at once, refresh off-thread, started when the engine opens), per-editor arguments (`--goto`,
 `--new-window` for folders, JetBrains `--line/--column` with the project root, Zed's collision rule), cmd-shim unsafe-argument
-rejection, Explorer reveal (`/select` verbatim when Windows has its stock folder verb, else T3's PowerShell script) and
-PowerShell `Invoke-Item` to open a folder. The picker is in the thread details card ("Open in editor" block, movable and
+rejection. Unlike T3, folders and reveals go straight to the file manager Windows is set to (`ochre-os/src/file_manager.rs`:
+the registered handler's verb through `ShellExecuteExW`, `SHOpenFolderAndSelectItems` for Explorer, `/select` for the
+replacements known to take it), with no PowerShell in between. The picker is in the thread details card ("Open in editor" block, movable and
 switchable like the others) and the file viewer header (compact); picking an editor only sets the favorite
 (`last_editor` in settings, T3's `t3code:last-editor`); the button opens; Ctrl+O opens the thread's folder in the favorite.
 `Ochre::open_in_editor`, `ochre open [thread] [path] [--editor id] [--line n] [--column n] [--reveal]` (no thread lists the
@@ -956,7 +957,12 @@ editors), MCP `open_in_editor` (confined to the thread's folder) and `editors_li
 object (`process.rs` now allows breakaway; provider children do not ask for it) so they outlive it. "Opened in {editor}" is a
 toast (T3 announces it for screen readers only). Not ported: macOS/Linux discovery (macOS bundles, Linux `zeditor`, the
 Cursor and OpenZFS `--version` probes, WSL, remote editor links over SSH, graphical session discovery) because Ochre is
-Windows-only; the file manager's "unavailable until a path read settles" state; the shortcut label on the favorite.
+Windows-only; icons in the menu (a native menu's item takes no colored picture; `open_in::item_icon` draws one for a menu
+the app draws itself); the file manager's "unavailable until a path read settles" state; the shortcut label on the favorite.
+Ochre adds Settings > Appearance > Open in: a button for each program (the split button returns where they do not fit),
+programs switched off, ordered and added (`Settings::open_in`, guarded like every host setting; `ochre-os/src/programs.rs`
+starts them without a shell, so batch files are refused). A program's own icon is read by the host
+(`AssetRef::ProgramIcon`, by the program's id, never by a path a client names).
 
 **Thread notifications (`thread_notify.rs`, `notify_ui.rs`).** `NotificationMode` (off by default) and
 `in_app_notifications` are settings, edited at the top of Settings > Notifications. The gate (`Gate`) is T3's

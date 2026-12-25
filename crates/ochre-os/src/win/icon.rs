@@ -59,8 +59,19 @@ unsafe fn bits_of(bitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<(u32
     (rows == height).then_some((width as u32, height as u32, out))
 }
 
+/// One at a time: calls of `SHGetFileInfoW` that overlap find no icon now and then.
+static READING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The large icon of the program at `path`, RGBA, top row first.
 pub(crate) fn of_file(path: &str) -> Option<Image> {
+    let path = path.to_owned();
+    let _turn = READING.lock().unwrap_or_else(|e| e.into_inner());
+    super::shell::on_shell_thread(move || Ok(read(&path)))
+        .ok()
+        .flatten()
+}
+
+fn read(path: &str) -> Option<Image> {
     let wide = super::wide(path);
     let mut info = SHFILEINFOW::default();
     // SAFETY: `wide` is NUL-terminated and outlives the call, and `info` is a SHFILEINFOW of the
@@ -130,4 +141,22 @@ fn pixels_of(icon: HICON) -> Option<Image> {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn icons_read_at_the_same_time_all_come_out() {
+        let programs = ["explorer.exe", r"System32\notepad.exe", r"System32\cmd.exe"];
+        let readers: Vec<_> = (0..48)
+            .map(|i| {
+                let path = format!(r"C:\Windows\{}", programs[i % programs.len()]);
+                std::thread::spawn(move || (super::of_file(&path).is_some(), path))
+            })
+            .collect();
+        for reader in readers {
+            let (found, path) = reader.join().expect("reader");
+            assert!(found, "{path}");
+        }
+    }
 }

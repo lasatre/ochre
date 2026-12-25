@@ -1285,30 +1285,17 @@ mod handlers {
         })
         .await?
         .map_err(error)?;
-        Ok(ochre_wire::editors::Opened {
-            editor: editor.to_owned(),
-        })
+        Ok(ochre_wire::editors::Opened { editor })
     }
 
     pub async fn editors_available(
         ctx: &Ctx,
         _: Empty,
     ) -> Result<ochre_wire::editors::Available, WireError> {
-        on_facade(ctx, |o| {
-            let (ids, _) = o.editors();
-            let editors = ids
-                .into_iter()
-                .filter_map(ochre_engine::editors::find)
-                .map(|e| ochre_wire::editors::EditorInfo {
-                    id: e.id.to_owned(),
-                    label: if e.id == ochre_engine::editors::FILE_MANAGER {
-                        ochre_engine::editors::file_manager_name().to_owned()
-                    } else {
-                        e.label.to_owned()
-                    },
-                })
-                .collect();
-            ochre_wire::editors::Available { editors }
+        let may_change = ctx.scopes.allows(ochre_wire::Scope::Admin);
+        on_facade(ctx, move |o| ochre_wire::editors::Available {
+            may_change,
+            ..o.editors()
         })
         .await
     }
@@ -2153,6 +2140,14 @@ mod handlers {
                     return Err(WireError::new(ochre_wire::workspace::MISSING, "icon"));
                 }
                 (name, bytes)
+            }
+            // Only a program the settings list: the client names no file.
+            AssetRef::ProgramIcon { id, .. } => {
+                let png = tokio::task::spawn_blocking(move || ochre.program_icon(&id))
+                    .await
+                    .map_err(|e| WireError::new("internal", e.to_string()))?
+                    .ok_or_else(|| WireError::new(ochre_wire::workspace::MISSING, "icon"))?;
+                ("program.png".to_owned(), png)
             }
             AssetRef::Favicon { project, .. } => {
                 let path = ochre

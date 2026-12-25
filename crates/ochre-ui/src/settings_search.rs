@@ -105,19 +105,23 @@ fn build(state: &AppState) -> Vec<Entry> {
     COLLECT.with(|c| c.borrow_mut().take()).unwrap_or_default()
 }
 
-/// Every setting, built once for the language in use.
+/// Every setting, built once for the language in use and the programs "Open in" lists.
 pub(crate) fn index(state: &AppState) -> Rc<Vec<Entry>> {
-    let language = state.settings.language.clone();
+    let mut key = state.settings.language.clone();
+    for program in &state.extra.editors.editors {
+        key.push('\n');
+        key.push_str(&program.label);
+    }
     if let Some(found) = CACHE.with(|c| {
         c.borrow()
             .as_ref()
-            .filter(|(l, _)| *l == language)
+            .filter(|(k, _)| *k == key)
             .map(|(_, i)| i.clone())
     }) {
         return found;
     }
     let built = Rc::new(build(state));
-    CACHE.with(|c| *c.borrow_mut() = Some((language, built.clone())));
+    CACHE.with(|c| *c.borrow_mut() = Some((key, built.clone())));
     built
 }
 
