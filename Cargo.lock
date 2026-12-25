@@ -4398,8 +4398,14 @@ dependencies = [
 name = "ochre-webview"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "image",
+ "libc",
  "raw-window-handle",
  "serde_json",
+ "tempfile",
+ "ureq",
  "webview2-com",
  "windows-core",
  "wry",
