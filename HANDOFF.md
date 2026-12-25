@@ -1911,7 +1911,7 @@ Done (new modules `message_actions.rs`, `code_block.rs`, `chat_links.rs`, `compo
 - Batch 2: code blocks have a header with the language, Wrap lines / Disable line wrap per block, Run in terminal (finished single-line shell fences without hidden characters) and Copy code; file links (and inline code naming a file that exists) are chips with a path tooltip, `:line` and `#L12C3` positions, a plain click opens the Files tab, Ctrl or Cmd opens the favorite editor, right-click shows T3's menu (Open in {editor}, Open in integrated browser for html and svg, Reveal, Copy relative path, Copy full path); web links get T3's menu (Open in integrated browser, Open in system browser, Copy Link).
 - Batch 3: Scroll to end (with the queued count), provider status banner (unauthenticated, not installed, unhealthy; Open provider setup, Refresh, dismissed for the session), Branch changed banner with Restore branch (Ochre now remembers the branch each local thread last ran on, `thread-branches.json`), "Provider process is gone" under a pending approval, "Open chat" on a row whose tool made a thread (`thread_launch`).
 - Item 14: the plan card's menu has Save to workspace (T3's dialog, folders made, toast "Plan saved to workspace"; `workspace::create_file`).
-- `t3-thread://<id>` and `t3-thread://v2/<environment>/<id>` links in messages open the thread (as a thread chip does); a reply's `<t3-thread://...>` autolink is labelled with the thread's title. A user message keeps the address as its label.
+- `t3-thread://<id>` and `t3-thread://v2/<environment>/<id>` links in messages open the thread (as a thread chip does); a reply's thread link is labelled with the thread's title. A user message keeps the address as its label.
 - Batch 4: `#` pull request menu (searches the project's repository; a chip that sends `[#n title](url)`), dropped, pasted or picked folders as `@folder` chips and the attach menu "Files..." / "Folder...", model favorites (star, Favorites tab in the rail, "No favorites yet", "Show less"), the queued row's "Editing in the composer" state with Cancel and T3's tooltips with shortcut hints, the 120,000-character check with T3's alert.
 
 Skipped, with reasons:
@@ -2017,7 +2017,7 @@ Done:
 - Drift: `thread_update` is rename|regenerate_title, `thread_shelve` needs `snoozed_until` for snooze (no `until`, no `wake`),
   `thread_fork` needs `action`, `thread_configure` takes `model_selection` and reports `runtime_mode`/`interaction_mode`,
   `thread_search` and `thread_list` give `current_thread_id`, `link` and `all_projects`, `mcp_server_update` has T3's server shape.
-- Thread links are `t3-thread://<thread id>` (the scheme Ochre's timeline already reads in imported T3 text).
+- Thread links are `ochre-thread://<thread id>` (`ochre_wire::thread_link`); `t3-thread://` is still read, for imported text and older threads. Tools hand the link out in `<...>`, as T3 does, so an agent that repeats it gets a chip; one written without the brackets becomes a chip too, except in code.
 
 Not done, with reasons:
 - Clickable thread links in the timeline and a Settings control for `default_thread_env_mode`/`auto_pull`: UI, owned by the chat UI work.

@@ -196,19 +196,6 @@ pub(crate) fn strip_scale(distance: Option<usize>) -> f32 {
 
 // ---- The card's text ----
 
-/// Whether `text` is a thread link (T3's `parseThreadLinkHref`), which previews as prose.
-fn is_thread_link(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix("t3-thread://") else {
-        return false;
-    };
-    match rest.strip_prefix("v2/") {
-        Some(path) => path
-            .split_once('/')
-            .is_some_and(|(env, thread)| !env.is_empty() && !thread.is_empty()),
-        None => !rest.is_empty(),
-    }
-}
-
 /// T3's `markdownPlainText`: one line of the text the Markdown renders, without markup or link
 /// targets. Blocks, cells and breaks read as a space; a thread autolink reads "a thread".
 pub(crate) fn plain_text(markdown: &str) -> String {
@@ -238,7 +225,7 @@ pub(crate) fn plain_text(markdown: &str) -> String {
             Event::Start(Tag::Link { .. }) => link = Some((out.len(), String::new())),
             Event::End(TagEnd::Link) => {
                 if let Some((at, read)) = link.take()
-                    && is_thread_link(&read)
+                    && ochre_wire::thread_link::thread_of(&read).is_some()
                 {
                     out.truncate(at);
                     out.push_str("a thread");

@@ -327,7 +327,7 @@ pub(crate) fn with_fence_titles(
             }
             if url.starts_with(crate::message_actions::ATTACHMENT_LINK)
                 || url.starts_with(crate::view::THREAD_CHIP)
-                || crate::message_actions::thread_link_id(url).is_some()
+                || ochre_wire::thread_link::thread_of(url).is_some()
             {
                 let span = rune::Span::new(0, 0)
                     .color(accent)

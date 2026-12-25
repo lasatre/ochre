@@ -196,7 +196,7 @@ async fn thread_read_pages_by_position_newest_first() {
     assert_eq!(page["next_position"], 11);
     assert_eq!(page["has_more"], false);
     assert_eq!(page["earlier_position"], 8);
-    assert_eq!(page["thread"]["link"], format!("t3-thread://{t}"));
+    assert_eq!(page["thread"]["link"], format!("<ochre-thread://{t}>"));
     assert_eq!(page["recent_runs"].as_array().unwrap().len(), 6);
     // Older: before_position = earlier_position.
     let older = ok(call(
@@ -642,7 +642,7 @@ async fn thread_send_modes_report_how_the_message_was_delivered() {
     .await);
     assert_eq!(queued["delivery"], "queued");
     assert_eq!(queued["status"], "queued");
-    assert_eq!(queued["link"], format!("t3-thread://{t}"));
+    assert_eq!(queued["link"], format!("<ochre-thread://{t}>"));
     assert!(queued["message_id"].is_string());
     let again = ok(call(
         &e.ochre,
@@ -734,7 +734,7 @@ async fn thread_update_shelve_and_list_follow_t3s_shapes() {
     )
     .await);
     assert_eq!(list["project_id"], Value::Null);
-    assert_eq!(list["threads"][0]["link"], format!("t3-thread://{t}"));
+    assert_eq!(list["threads"][0]["link"], format!("<ochre-thread://{t}>"));
     assert_eq!(list["threads"][0]["thread_id"], json!(t));
     let none = ok(call(&e.ochre, "thread_list", &json!({ "project_id": "nothing" })).await);
     assert_eq!(none["total"], 0);

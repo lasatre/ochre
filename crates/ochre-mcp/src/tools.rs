@@ -1140,10 +1140,10 @@ pub enum Caller {
     Thread(ThreadId),
 }
 
-/// The link an agent names a thread by in its reply (T3's `t3-thread://` link; Ochre's UI
-/// already reads that scheme in message text).
+/// The link an agent names a thread by in its reply, in the angle brackets that make it a link
+/// in Markdown (as T3's), so an agent that repeats it word for word gets a thread chip.
 pub(crate) fn thread_link(id: &ThreadId) -> String {
-    format!("t3-thread://{id}")
+    format!("<{}>", ochre_wire::thread_link::thread_link(id))
 }
 
 /// T3's runtime mode and interaction mode of an Ochre permission mode, which folds plan mode in.
