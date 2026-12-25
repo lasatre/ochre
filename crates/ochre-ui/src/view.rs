@@ -82,13 +82,9 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
     if state.signed_out() {
         return crate::connection_ui::signed_out(state, &kit);
     }
-    // T3 shows no sidebar on Welcome (`showSidebar={!isWelcome}`); Settings opened from it does.
-    let welcome_shown = state.welcome.is_some()
-        && !state.settings_open
-        && !state.usage_page.open
-        && !state.pr.open
-        && !state.issues.open
-        && !state.workflows.open;
+    let full_page = state.page_drawn();
+    // T3 shows no sidebar on Welcome (`showSidebar={!isWelcome}`).
+    let welcome_shown = state.welcome.is_some() && full_page.is_none();
     let mut root = row()
         .key("app-root")
         .w_full()
@@ -125,20 +121,12 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let mut overlays = Vec::new();
     let page = if compact && !welcome_shown {
         Some(crate::compact::screen(state, &look, &mut overlays))
-    } else if state.usage_page.open {
-        Some(crate::usage_page::page(state, &kit, &mut overlays))
     } else if state.pr.open {
         Some(crate::pr_page::page(state, &kit, &mut overlays))
     } else if state.issues.open {
         Some(crate::issue_page::page(state, &kit, &mut overlays))
     } else if state.workflows.open {
         Some(crate::workflows_ui::page(state, &kit))
-    } else if state.settings_open {
-        Some(crate::settings_view::settings_page(
-            state,
-            &kit,
-            &mut overlays,
-        ))
     } else if welcome_shown {
         Some(crate::welcome::page(state, &kit))
     } else if state.right_panel_maximized() {
@@ -148,14 +136,7 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
     };
     root = crate::motion::window(root, state)
         .children(page.map(|page| crate::motion::beside(page, state)));
-    if !state.settings_open
-        && !state.usage_page.open
-        && !state.pr.open
-        && !state.issues.open
-        && !state.workflows.open
-        && !welcome_shown
-        && !compact
-    {
+    if full_page.is_none() && !welcome_shown && !compact {
         if state.right_panel_open() {
             let from = overlays.len();
             let panel = crate::files::right_panel(state, &kit, &mut overlays);
@@ -171,6 +152,14 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
             ));
         }
         root = root.children(crate::browser_float::player(state, &kit).map(crate::motion::still));
+    }
+    // Settings or Usage over all of that; what is built from here on lies above it.
+    let mut behind = Vec::new();
+    let mut popup = crate::page_popup::panel(state, &kit, &mut behind);
+    if popup.is_some() {
+        std::mem::swap(&mut overlays, &mut behind);
+        let shown = popup.as_mut_slice();
+        state.browser.track(shown, 0, "page-popup", true);
     }
     {
         let from = overlays.len();
@@ -568,6 +557,11 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
     state.html_dialog_sync_visibility();
     state.mcp_dialog_sync_visibility();
     floating.extend(overlays.into_iter().map(crate::motion::floating));
+    if let Some(popup) = popup {
+        let above = std::mem::take(&mut floating);
+        floating.extend(behind.into_iter().map(crate::motion::floating));
+        floating.push(crate::page_popup::layer(popup, above));
+    }
     crate::broadcast::hide(rune_kit::root(root, floating))
 }
 

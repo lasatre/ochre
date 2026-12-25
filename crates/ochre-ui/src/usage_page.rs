@@ -405,17 +405,12 @@ fn header(state: &AppState, kit: &Kit) -> El {
                     .child(right.flex_wrap()),
             );
     }
-    let right = right.child(
-        icon_button(&icons::CLOSE, &t!("Close usage"), kit, |state| {
-            state.close_usage()
-        })
-        .key("usage-close"),
-    );
+    let right = right.child(crate::page_popup::close_button(kit));
     row()
         .w_full()
-        .h(crate::frame::bar(48.0))
+        .h(crate::page_popup::HEADER)
         .pl(20.0)
-        .pr(crate::frame::end(8.0))
+        .pr(8.0)
         .gap(12.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
@@ -2422,10 +2417,8 @@ impl AppState {
     }
 
     pub(crate) fn open_usage(&mut self) {
-        self.settings_open = false;
-        self.close_pr_page();
-        self.close_issues_page();
-        self.close_workflows();
+        self.close_settings();
+        self.make_way_for_popup();
         self.usage_page.open = true;
         self.usage_page.limits_now = chrono::Utc::now().timestamp_millis();
         self.load_usage();

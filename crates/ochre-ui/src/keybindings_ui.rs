@@ -19,7 +19,7 @@ use crate::layout::tap;
 #[derive(Default)]
 pub(crate) struct Page {
     search: TextEdit,
-    edit: Option<Draft>,
+    pub(crate) edit: Option<Draft>,
     add: Option<Draft>,
 }
 
@@ -31,7 +31,7 @@ pub(crate) struct Draft {
     query: TextEdit,
     key: String,
     when: TextEdit,
-    recording: bool,
+    pub(crate) recording: bool,
     when_open: bool,
 }
 

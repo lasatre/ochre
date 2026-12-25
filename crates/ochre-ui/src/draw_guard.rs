@@ -66,7 +66,7 @@ pub(crate) fn window(
 impl AppState {
     /// Closes everything open, for a window that cannot draw it.
     fn leave_page(&mut self, tx: &mut Tx) {
-        self.settings_open = false;
+        self.close_popup();
         self.palette_open = false;
         self.lightbox = None;
         self.files.hidden = true;

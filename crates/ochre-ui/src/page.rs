@@ -219,7 +219,7 @@ impl AppState {
 
     /// Whether files dropped on the page have a composer to go to.
     pub(crate) fn takes_page_drop(&self) -> bool {
-        (self.selected.is_some() || self.draft_project.is_some()) && !self.settings_open
+        (self.selected.is_some() || self.draft_project.is_some()) && self.page_shown().is_none()
     }
 }
 

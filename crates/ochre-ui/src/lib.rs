@@ -112,6 +112,7 @@ mod outage;
 #[cfg(target_arch = "wasm32")]
 mod page;
 mod page_platform;
+mod page_popup;
 mod palette;
 mod pasted_keys;
 mod pasted_secret;

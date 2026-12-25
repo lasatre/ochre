@@ -54,10 +54,8 @@ impl AppState {
     /// The page opens at once with the runs it last read: they are kept up to date while
     /// workflows are on (at start-up and on the host's updates), so it shows no empty frame.
     pub(crate) fn open_workflows(&mut self) {
-        self.settings_open = false;
-        self.usage_page.open = false;
-        self.close_pr_page();
-        self.close_issues_page();
+        self.close_popup();
+        self.close_utility_page();
         self.workflows.open = true;
         self.inbox_sync();
     }
@@ -295,25 +293,6 @@ impl AppState {
 
 // ---- views -------------------------------------------------------------------------------------
 
-fn icon_button(
-    i: &'static rune::Icon,
-    label: &str,
-    kit: &Kit,
-    f: impl Fn(&mut AppState) + 'static,
-) -> El {
-    row()
-        .role("button")
-        .label(label.to_owned())
-        .help(label.to_owned())
-        .focusable(true)
-        .size(tap(28.0), tap(28.0))
-        .center()
-        .radius(kit.radius.md)
-        .hover(kit.c.hover)
-        .on_press(move |state: &mut AppState| f(state))
-        .child(rune::icon(i, 15.0).color(kit.c.icon_muted))
-}
-
 fn muted(message: String, kit: &Kit) -> El {
     col().w_full().py(48.0).center().child(
         text(message)
@@ -414,12 +393,6 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
             .children((!detail).then(|| row().w_full().px(12.0).pt(8.0).child(right.flex_wrap())))
             .child(body);
     }
-    let right = right.child(icon_button(
-        &icons::CLOSE,
-        &t!("Close the pane"),
-        kit,
-        |state| state.close_workflows(),
-    ));
     let header = row()
         .w_full()
         .h(crate::frame::bar(48.0))
@@ -428,6 +401,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
         .gap(12.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
+        .children(crate::page_popup::page_back(state, kit))
         .child(breadcrumb.grow(1.0).shrink().min_w(0.0))
         .child(right);
     let body = if !p.enabled {

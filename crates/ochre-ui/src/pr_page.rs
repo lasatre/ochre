@@ -247,9 +247,8 @@ impl AppState {
 
     /// Opens the page with the controls it was left with (T3's `readPullRequestListPreferences`).
     pub(crate) fn open_pull_requests(&mut self) {
-        self.close_usage();
-        self.close_workflows();
-        self.settings_open = false;
+        self.close_popup();
+        self.close_utility_page();
         let prefs = self.settings.pull_requests.list.clone();
         let page = &mut self.pr;
         page.open = true;
@@ -643,6 +642,7 @@ fn header(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         .gap(8.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
+        .children(crate::page_popup::page_back(state, kit))
         .child(
             text(t!("Pull requests"))
                 .key("pr-title")
@@ -651,13 +651,6 @@ fn header(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         )
         .children(crate::pr_filters::header_tabs(state, kit, overlays))
         .child(el().grow(1.0))
-        .child(icon_button(
-            "pr-close",
-            &icons::CLOSE,
-            &t!("Close pull requests"),
-            kit,
-            |state| state.close_pr_page(),
-        ))
 }
 
 pub(crate) fn icon_button(

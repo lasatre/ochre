@@ -164,21 +164,6 @@ pub(crate) fn entry_section(kit: &Kit) -> El {
     )
 }
 
-/// T3's `SettingsBreadcrumb`: "Settings > Diagnostics".
-pub(crate) fn breadcrumb(kit: &Kit) -> El {
-    row()
-        .key("settings-breadcrumb")
-        .gap(6.0)
-        .center_y()
-        .child(text(t!("Settings")).font(kit.ty.ui).color(kit.c.text_muted))
-        .child(rune::icon(&icons::CHEVRON_RIGHT, 12.0).color(kit.c.icon_faint))
-        .child(
-            text(t!("Diagnostics"))
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_base),
-        )
-}
-
 // ---- The page ----
 
 pub(crate) fn page(state: &AppState, kit: &Kit) -> El {

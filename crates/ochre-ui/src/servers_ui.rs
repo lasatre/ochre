@@ -87,7 +87,7 @@ impl AppState {
         let thread_id = self.thread.as_ref().map(|t| t.summary.thread.id.clone());
         let visible = self.details_shown()
             && thread_id.is_some()
-            && !self.settings_open
+            && self.page_drawn().is_none()
             && crate::details_items::visible(a, "servers");
         if !visible {
             let held = &mut self.servers;

@@ -310,7 +310,7 @@ impl Browser {
         });
     }
 
-    fn overlays_block(&self, page: [f32; 4]) -> bool {
+    pub(crate) fn overlays_block(&self, page: [f32; 4]) -> bool {
         let rects = self.overlay_rects.borrow();
         overlays_block_page(
             page,
@@ -1409,7 +1409,7 @@ impl AppState {
             .as_deref()
             .and_then(|id| self.browser.tab(id))
             .is_some_and(|t| matches!(t.nav, NavStatus::Idle))
-            && !self.settings_open;
+            && self.page_drawn().is_none();
         if let (Some(id), Some(thread)) = (&active, self.browser_thread())
             && !self.browser.pages.contains_key(id)
             && let Some(tab) = self.browser.tab(id).cloned()

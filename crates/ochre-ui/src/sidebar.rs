@@ -1312,53 +1312,80 @@ fn empty_projects(side: &Side, look: &Look) -> El {
 fn footer(state: &AppState, look: &Look) -> El {
     let side = &look.side;
     let shown = |id: &str| !state.settings.hidden_navigation.iter().any(|h| h == id);
-    row()
+    let bar = row()
         .w_full()
         .px(INSET)
         .pt(4.0)
         .pb(INSET)
         .gap(2.0)
-        .center_y()
-        .child(
-            side_button(
-                &icons::SETTINGS,
-                &t!("Settings"),
-                32.0,
-                16.0,
-                side,
-                |state, _| state.toggle_settings(),
-            )
-            .key("open-settings"),
+        .center_y();
+    if state.utility_page().is_some() {
+        let back = back_button(look);
+        return match crate::shelf::notice(state, look) {
+            Some(notice) => bar.child(back).child(notice),
+            None => bar.child(back.grow(1.0)),
+        };
+    }
+    bar.child(
+        side_button(
+            &icons::SETTINGS,
+            &t!("Settings"),
+            32.0,
+            16.0,
+            side,
+            |state, _| state.toggle_settings(),
         )
-        .children(shown("usage").then(|| {
-            side_button(&icons::CHART, &t!("Usage"), 32.0, 16.0, side, |state, _| {
-                state.toggle_usage()
-            })
-            .key("open-usage")
-        }))
-        .children(shown("pullRequests").then(|| {
-            side_button(
-                &icons::GIT_PR,
-                &t!("Pull requests"),
-                32.0,
-                16.0,
-                side,
-                |state, _| state.toggle_pr_page(),
-            )
-            .key("open-pull-requests")
-        }))
-        .children(shown("issues").then(|| {
-            side_button(
-                &icons::CIRCLE_DOT,
-                &t!("Issues"),
-                32.0,
-                16.0,
-                side,
-                |state, _| state.toggle_issues_page(),
-            )
-            .key("open-issues")
-        }))
-        .children(crate::shelf::notice(state, look))
+        .key("open-settings"),
+    )
+    .children(shown("usage").then(|| {
+        side_button(&icons::CHART, &t!("Usage"), 32.0, 16.0, side, |state, _| {
+            state.toggle_usage()
+        })
+        .key("open-usage")
+    }))
+    .children(shown("pullRequests").then(|| {
+        side_button(
+            &icons::GIT_PR,
+            &t!("Pull requests"),
+            32.0,
+            16.0,
+            side,
+            |state, _| state.toggle_pr_page(),
+        )
+        .key("open-pull-requests")
+    }))
+    .children(shown("issues").then(|| {
+        side_button(
+            &icons::CIRCLE_DOT,
+            &t!("Issues"),
+            32.0,
+            16.0,
+            side,
+            |state, _| state.toggle_issues_page(),
+        )
+        .key("open-issues")
+    }))
+    .children(crate::shelf::notice(state, look))
+}
+
+/// What T3's footer shows on a full page (pull requests, issues, workflows) in place of its icons.
+fn back_button(look: &Look) -> El {
+    let side = &look.side;
+    let label = jsx!("Back");
+    row()
+        .key("sidebar-back")
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .h(32.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(6.0)
+        .hover(side.row_hover)
+        .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.leave_utility_page(tx))
+        .child(glyph(&icons::ARROW_LEFT, 16.0, side.icon))
+        .child(text(label).font(look.kit.ty.ui_medium).color(side.muted))
 }
 
 /// T3's `SidebarMenuButton size="icon"`: a quiet square button in the sidebar's icon colour.

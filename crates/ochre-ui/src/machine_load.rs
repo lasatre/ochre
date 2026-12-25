@@ -119,7 +119,7 @@ impl AppState {
         let a = &self.settings.appearance;
         let visible = self.details_shown()
             && self.thread.is_some()
-            && !self.settings_open
+            && self.page_drawn().is_none()
             && crate::details_items::visible(a, "machineLoad");
         if !visible {
             let held = &mut self.machine_load;

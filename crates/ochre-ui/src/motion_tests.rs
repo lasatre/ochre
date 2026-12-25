@@ -139,6 +139,9 @@ fn switches_show_their_end_on_the_first_frame() {
             // Whether the details card fits is known once the page beside a panel has its new width.
             let measured = if name.contains("panel") || name.contains("sidebar") {
                 FRAME * 1000.0 + 1.0
+            } else if name.contains("popup") {
+                // It fades as a dialog does.
+                150.0
             } else {
                 0.0
             };
@@ -159,7 +162,7 @@ fn switches_show_their_end_on_the_first_frame() {
     });
     step(&mut ui, "sidebar hides", &|s, _| s.sidebar_hidden = true);
     step(&mut ui, "sidebar shows", &|s, _| s.sidebar_hidden = false);
-    step(&mut ui, "open Settings", &|s, _| s.open_settings());
+    step(&mut ui, "Settings popup opens", &|s, _| s.open_settings());
     for name in ["Appearance", "Providers", "General", "Archive"] {
         if crate::settings_view::PAGES.contains(&name) {
             step(&mut ui, &format!("Settings: {name}"), &|s, _| {
@@ -167,12 +170,12 @@ fn switches_show_their_end_on_the_first_frame() {
             });
         }
     }
-    step(&mut ui, "close Settings", &|s, _| s.close_settings());
-    step(&mut ui, "Usage page", &|s, _| s.usage_page.open = true);
-    step(&mut ui, "Workflows page", &|s, _| {
-        s.usage_page.open = false;
-        s.workflows.open = true;
+    step(&mut ui, "Settings popup closes", &|s, _| s.close_settings());
+    step(&mut ui, "Usage popup opens", &|s, _| {
+        s.usage_page.open = true
     });
+    step(&mut ui, "Usage popup closes", &|s, _| s.close_usage());
+    step(&mut ui, "Workflows page", &|s, _| s.workflows.open = true);
     step(&mut ui, "back to the thread", &|s, _| {
         s.workflows.open = false
     });
@@ -254,6 +257,6 @@ fn panels_slide_only_when_asked_and_the_page_never_does() {
     ui.set_system_reduced_motion(false);
     let moved = watch(&mut ui, |s, _| show(s, "t2", 9));
     assert_eq!(moved.ms, 0.0, "{}", moved.what);
-    let moved = watch(&mut ui, |s, _| s.usage_page.open = true);
+    let moved = watch(&mut ui, |s, _| s.workflows.open = true);
     assert_eq!(moved.ms, 0.0, "{}", moved.what);
 }
