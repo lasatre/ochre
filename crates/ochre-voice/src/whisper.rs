@@ -91,6 +91,12 @@ fn uses(built: &str, name: &str) -> bool {
         .any(|(known, value)| known.trim() == name && value.trim() == "1")
 }
 
+/// Whether whisper.cpp's constant tables were set up when the program started. The linker mold
+/// 1.0 (Ubuntu 22.04's) leaves that out, and the first look into one would end the app.
+fn tables_filled() -> bool {
+    whisper_rs::get_lang_id("en").is_some()
+}
+
 fn load(path: &std::path::Path, acceleration: Acceleration) -> Result<Loaded, String> {
     if let Some(name) = missing_instructions() {
         return Err(format!(
@@ -98,6 +104,9 @@ fn load(path: &std::path::Path, acceleration: Acceleration) -> Result<Loaded, St
         ));
     }
     HOOKS.call_once(whisper_rs::install_logging_hooks);
+    if !tables_filled() {
+        return Err("Local speech models do not work in this build of Ochre.".into());
+    }
     let mut params = WhisperContextParameters::default();
     params.use_gpu(use_gpu(acceleration));
     let context = WhisperContext::new_with_params(path, params)
@@ -527,6 +536,34 @@ mod tests {
         // The build that runs its own tests can run here.
         assert_eq!(missing_instructions(), None);
         assert!(uses(whisper_rs::print_system_info(), "SSE3"));
+    }
+
+    /// `OCHRE_WHISPER_TEST_MODEL` and `OCHRE_WHISPER_TEST_WAV` (mono, 16 kHz) name a model and a
+    /// recording; `OCHRE_WHISPER_TEST_TEXT` is part of what is said in it.
+    #[test]
+    fn a_real_model_writes_down_a_recording() {
+        let var = |name: &str| std::env::var(format!("OCHRE_WHISPER_TEST_{name}")).ok();
+        let (Some(model), Some(wav), Some(said)) = (var("MODEL"), var("WAV"), var("TEXT")) else {
+            eprintln!("skipped: no speech model is named in the environment");
+            return;
+        };
+        let bytes = std::fs::read(wav).unwrap();
+        let samples: Vec<f32> = bytes[44..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|s| f32::from(i16::from_le_bytes(*s)) / 32_768.0)
+            .collect();
+        let text = Engine::default().run(
+            std::path::Path::new(&model),
+            Acceleration::Cpu,
+            samples,
+            Some("en".into()),
+            false,
+            None,
+            &AtomicBool::new(false),
+        );
+        assert!(text.as_ref().is_ok_and(|t| t.contains(&said)), "{text:?}");
     }
 
     #[test]

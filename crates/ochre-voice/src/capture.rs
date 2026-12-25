@@ -97,6 +97,11 @@ fn find_device(id: Option<&str>) -> Result<cpal::Device, SourceError> {
     }
     host.default_input_device()
         .filter(|device| !is_monitor(device))
+        // A sound server may name none, or a monitor, while a microphone is there.
+        .or_else(|| {
+            let mut devices = host.input_devices().ok()?;
+            devices.find(|d| !is_monitor(d) && d.id().is_ok_and(|id| listed(&id.to_string())))
+        })
         .ok_or_else(no_microphone)
 }
 
