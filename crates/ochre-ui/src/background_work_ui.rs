@@ -28,6 +28,8 @@ const STOP_AGAIN: f64 = 10.0;
 const DETAILS: f32 = 384.0;
 /// A label longer than this may be cut off, so Details is offered for it.
 const LONG_LABEL: usize = 60;
+/// More of a label than any window shows in one line.
+const LINE_LABEL: usize = 400;
 
 #[derive(Default)]
 pub(crate) struct BackgroundWorkUi {
@@ -80,6 +82,28 @@ impl Work<'_> {
         let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
         (!said.is_empty()).then_some(said)
     }
+}
+
+/// A label as one line has it: a script without its line breaks, cut to `most` characters.
+fn brief(label: &str, most: usize) -> String {
+    let mut words = String::new();
+    let mut left = most;
+    for word in label.split_whitespace() {
+        let length = word.chars().count() + usize::from(!words.is_empty());
+        if length > left {
+            if words.is_empty() {
+                words.extend(word.chars().take(left));
+            }
+            words.push('\u{2026}');
+            break;
+        }
+        if !words.is_empty() {
+            words.push(' ');
+        }
+        words.push_str(word);
+        left -= length;
+    }
+    words
 }
 
 fn kind_name(kind: BackgroundKind) -> String {
@@ -347,7 +371,10 @@ fn line(
     let first = work.first()?;
     let only = (work.len() == 1).then_some(first);
     let waiting = work.iter().any(Work::holds);
-    let names = || work.iter().map(Work::name).collect::<Vec<_>>().join(", ");
+    let names = || {
+        let names = work.iter().map(|w| brief(&w.name(), LONG_LABEL));
+        names.collect::<Vec<_>>().join(", ")
+    };
     let small = |s: String| text(s).font(kit.ty.small).color(kit.c.text_muted);
     let open_child = only.and_then(|w| w.child).map(|c| c.thread.id.clone());
     let (said, title) = match only {
@@ -358,6 +385,7 @@ fn line(
         Some(Work {
             label: Some(label), ..
         }) => {
+            let label = &brief(label, LINE_LABEL);
             let title = |label: &str| {
                 if waiting {
                     t!("Waiting \u{b7} {label}", label = label)
@@ -414,7 +442,7 @@ fn line(
     let description = match (only, newest) {
         _ if for_user => Some(names()),
         (Some(w), _) => w.activity(),
-        (None, Some((_, w, said))) => Some(format!("{}: {said}", w.name())),
+        (None, Some((_, w, said))) => Some(format!("{}: {said}", brief(&w.name(), LONG_LABEL))),
         (None, None) => Some(names()),
     };
     // The names give way to the counts; a phone has them under Details only.
@@ -903,6 +931,26 @@ mod tests {
         press(&mut ui, "background-work-details");
         settle(&mut ui);
         assert!(ui.presented("background-work-panel").is_none());
+    }
+
+    #[test]
+    fn a_script_takes_one_line() {
+        let script = "cat > run.sh <<'E'\nset -e\ncargo test --workspace\nE\nbash run.sh && echo it is done, all of it";
+        let command = |id: &str| task(id, BackgroundKind::Command, script, Some(script));
+        for tasks in [vec![command("b1")], vec![command("b1"), command("b2")]] {
+            let ui = window(tasks, |_| {});
+            let [_, _, _, height] = ui.presented("background-work").expect("shown").0;
+            assert!(height < 32.0, "{height}");
+        }
+        assert_eq!(
+            super::brief(script, super::LONG_LABEL),
+            "cat > run.sh <<'E' set -e cargo test --workspace E bash\u{2026}"
+        );
+        assert_eq!(
+            super::brief("Run the\n tests", super::LONG_LABEL),
+            "Run the tests"
+        );
+        assert_eq!(super::brief("abcdef", 3), "abc\u{2026}");
     }
 
     #[test]
