@@ -94,6 +94,7 @@ pub(crate) struct Extra {
     pub(crate) background_work: crate::background_work_ui::BackgroundWorkUi,
     pub(crate) history_waits: crate::thread_loading::Waits,
     pub(crate) sent: crate::sent_now::SentNow,
+    pub(crate) held: crate::held_keys::Held,
 }
 
 pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
@@ -120,7 +121,7 @@ impl AppState {
         let now = Instant::now();
         let quit = &mut self.extra.quit;
         // Auto-repeat while the key is still down is not another press.
-        if quit.held_since.is_some() && self.platform.key_down(VK_Q) == Some(true) {
+        if quit.held_since.is_some() && self.key_is_down(VK_Q) == Some(true) {
             return true;
         }
         if self.extra.closing.is_some() {
@@ -157,11 +158,13 @@ impl AppState {
 
     /// Hold mode's timer and the hint's end.
     pub(crate) fn quit_tick(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let released =
+            self.extra.quit.held_since.is_some() && self.key_is_down(VK_Q) == Some(false);
         let quit = &mut self.extra.quit;
         let now = Instant::now();
         let mut changed = false;
         if let Some(since) = quit.held_since {
-            if self.platform.key_down(VK_Q) == Some(false) {
+            if released {
                 quit.held_since = None;
                 quit.hint = None;
                 changed = true;

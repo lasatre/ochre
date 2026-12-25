@@ -94,6 +94,19 @@ icon!(
     r#"<path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z"/>"#
 );
 icon!(CLOSE, r#"<path d="m6 6 12 12M18 6 6 18"/>"#);
+// A window's own buttons, on Linux.
+#[cfg(target_os = "linux")]
+icon!(WINDOW_MINIMIZE, r#"<path d="M6 12h12"/>"#);
+#[cfg(target_os = "linux")]
+icon!(
+    WINDOW_MAXIMIZE,
+    r#"<rect x="6" y="6" width="12" height="12" rx="1.5"/>"#
+);
+#[cfg(target_os = "linux")]
+icon!(
+    WINDOW_RESTORE,
+    r#"<rect x="5" y="9" width="10" height="10" rx="1.5"/><path d="M9 9V6.500A1.500 1.500 0 0 1 10.500 5h7A1.500 1.500 0 0 1 19 6.500v7a1.500 1.500 0 0 1-1.500 1.500H15"/>"#
+);
 icon!(
     TERMINAL,
     r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>"#

@@ -357,13 +357,14 @@ pub(crate) fn pick_files(pane: &Pane, tx: &mut Tx) {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn pick_files(pane: &Pane, tx: &mut Tx) {
     let pane = pane.clone();
-    tx.open_files(
+    crate::dialogs::open_files(
+        tx,
         rune::FileDialogOptions {
             title: t!("Attach files"),
             ..Default::default()
         },
-        move |state: &mut AppState, picked, _| {
-            if let Ok(Some(paths)) = picked {
+        move |state, picked| {
+            if let Some(paths) = crate::dialogs::told(state, picked) {
                 state.as_pane(&pane, |state| state.attach_paths(paths));
             }
         },
@@ -372,13 +373,14 @@ pub(crate) fn pick_files(pane: &Pane, tx: &mut Tx) {
 
 fn pick_folder(pane: &Pane, tx: &mut Tx) {
     let pane = pane.clone();
-    tx.open_folder(
+    crate::dialogs::open_folder(
+        tx,
         rune::FileDialogOptions {
             title: t!("Attach a folder"),
             ..Default::default()
         },
-        move |state: &mut AppState, picked, _| {
-            if let Ok(Some(path)) = picked {
+        move |state, picked| {
+            if let Some(path) = crate::dialogs::told(state, picked) {
                 state.as_pane(&pane, |state| state.insert_folder_mentions(vec![path]));
             }
         },

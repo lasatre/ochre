@@ -6014,6 +6014,7 @@ impl AppState {
 
     pub(crate) fn handle_global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         self.note_input();
+        self.note_key_press(event);
         self.recent.ctrl = event.mods.ctrl;
         if self.recent_key(event, tx) {
             return true;

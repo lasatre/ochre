@@ -52,7 +52,8 @@ pub(crate) fn settle_keys() -> bool {
 }
 
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
-    crate::draw_guard::window(state, cx, draw)
+    let root = crate::draw_guard::window(state, cx, draw);
+    crate::frame::around(root, cx)
 }
 
 fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -66,6 +67,11 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
         &state.settings.timestamp_format,
     ));
     state.system_dark.set(cx.system_dark());
+    // X11 brings the desktop's text scale in the DPI already.
+    #[cfg(target_os = "linux")]
+    if crate::native::desktop::wayland() {
+        cx.zoom(cx.system_text_scale());
+    }
     state
         .browser
         .begin_frame(cx.layout("app-root").map_or([0.0, 0.0], |r| [r[2], r[3]]));
@@ -99,8 +105,13 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
         .on_any_press(|state: &mut AppState, _button, _press, _tx| state.browser_focus_parent())
         // The recent threads list takes every key before the focused field does, as T3's does.
         .on_key_preview(|state: &mut AppState, event: &KeyEvent, tx: &mut Tx| {
+            state.note_key_press(event);
             state.recent.ctrl = event.mods.ctrl;
             state.recent_preview(event, tx)
+        })
+        .on_key_up(|state: &mut AppState, event: &KeyEvent, _tx: &mut Tx| {
+            state.note_key_release(event);
+            false
         })
         .on_paste_content(|state: &mut AppState, content, tx| {
             let terminal = state.terminal_open
@@ -937,7 +948,7 @@ pub(crate) fn main_area(state: &AppState, kit: &Kit) -> El {
     let mut header = row()
         .w_full()
         .h(crate::frame::bar(44.0))
-        .pl(20.0)
+        .pl(crate::frame::start_of_page(state, 20.0))
         .pr(if panel_beside(state) {
             20.0
         } else {

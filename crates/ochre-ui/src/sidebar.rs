@@ -1075,7 +1075,7 @@ fn header(state: &AppState, look: &Look) -> El {
     row()
         .w_full()
         .h(crate::frame::bar(52.0))
-        .pl(INSET)
+        .pl(crate::frame::start(INSET))
         .pr(12.0)
         .gap(4.0)
         .center_y()

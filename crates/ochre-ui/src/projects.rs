@@ -857,11 +857,7 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
                 ),
         );
     }
-    let explorer = if cfg!(target_os = "macos") {
-        t!("Open in Finder")
-    } else {
-        t!("Open in Explorer")
-    };
+    let explorer = crate::browser_capture::system_picker_label();
     let dir = f.root.clone();
     // The system's file dialog shows this machine's files; a page picks from the list above.
     let local = state.platform.capabilities().local_files;
@@ -875,14 +871,14 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
                     directory: Some(std::path::PathBuf::from(&dir)),
                     ..Default::default()
                 };
-                tx.open_file(options, |state: &mut AppState, picked, _| match picked {
+                crate::dialogs::open_file(tx, options, |state, picked| match picked {
                     Ok(Some(path)) => {
                         state.set_project_favicon(Some(path.to_string_lossy().into_owned()))
                     }
                     Ok(None) => {}
                     Err(e) => state.toast(
                         t!("Could not open image picker"),
-                        Some(e.to_string()),
+                        Some(e),
                         true,
                         ochre_wire::source_control::Cta::None,
                     ),

@@ -770,14 +770,15 @@ impl AppState {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn pick_theme_files(tx: &mut Tx) {
-        tx.open_files(
+        crate::dialogs::open_files(
+            tx,
             rune::FileDialogOptions {
                 title: t!("Choose theme files"),
                 ..Default::default()
             }
             .filter(jsx!("Theme file"), &["json"]),
-            |state: &mut AppState, picked, _| {
-                let Ok(Some(paths)) = picked else {
+            |state, picked| {
+                let Some(paths) = crate::dialogs::told(state, picked) else {
                     return;
                 };
                 let sources = read_theme_files(&*state.platform, paths);

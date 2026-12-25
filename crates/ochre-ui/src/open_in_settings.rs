@@ -305,7 +305,7 @@ fn pick_file(tx: &mut Tx) {
         title: t!("Choose a program"),
         ..Default::default()
     };
-    tx.open_file(options, |state: &mut AppState, picked, _| {
+    crate::dialogs::open_file(tx, options, |state, picked| {
         let Some(editor) = state.extra.programs.editor.as_mut() else {
             return;
         };
@@ -320,7 +320,7 @@ fn pick_file(tx: &mut Tx) {
                 editor.error = None;
             }
             Ok(None) => {}
-            Err(e) => editor.error = Some(e.to_string()),
+            Err(e) => editor.error = Some(e),
         }
     });
 }

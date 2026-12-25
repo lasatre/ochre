@@ -43,6 +43,11 @@ ochre-os = { path = "../ochre-os" }
 ochre-voice = { path = "../ochre-voice" }
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
 
+# The window's frame and icon on X11; rune builds both crates already.
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+x11rb = "0.13"
+
 # `Local` needs the page's clock and zone; without this it panics in a browser (ADR-031).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "wasmbind"] }

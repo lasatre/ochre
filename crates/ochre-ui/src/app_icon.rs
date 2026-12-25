@@ -11,7 +11,7 @@ use crate::theme;
 type Rgb = [u8; 3];
 
 /// The shipped icon: the mark in manganese on a tile of ochre.
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(target_arch = "wasm32", target_os = "linux", test))]
 const SHIPPED: Paint = Paint {
     tile: [0xdb, 0x9a, 0x2c],
     ink: MANGANESE,
@@ -226,9 +226,41 @@ impl AppState {
         }
     }
 
-    #[cfg(not(any(windows, target_arch = "wasm32")))]
+    /// X11 takes another icon while the window is open. Wayland's compositors get one with a new
+    /// window only, so there a new theme's icon shows at the next start.
+    #[cfg(target_os = "linux")]
     pub(crate) fn sync_app_icon(&self) {
-        // rune sets a Dock or Linux icon before the window opens only.
+        let want = (
+            paint(&self.settings.appearance, self.system_dark.get()),
+            0u32,
+        );
+        let before = self.app_icon.shown.replace(Some(want));
+        // The window opens with the shipped icon.
+        if before == Some(want) || (want.0.is_none() && before.is_none()) {
+            return;
+        }
+        let paint = want.0.unwrap_or(SHIPPED);
+        let window = crate::browser_ui::main_window()
+            .and_then(|w| w.with_raw_handle(crate::native::desktop::x11_window).ok()?);
+        if before.is_none() {
+            // The first draw comes before the window: it opens with this one.
+            set_for_new_windows(paint);
+            return;
+        }
+        self.platform.spawn_blocking(Box::new(move || {
+            set_for_new_windows(paint);
+            let images = [16, 32, 48, 128].map(|px| (px, render(px, paint)));
+            if let Some(window) = window
+                && let Err(error) = crate::native::desktop::set_x11_icon(window, &images)
+            {
+                eprintln!("could not change the window's icon: {error}");
+            }
+        }));
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_arch = "wasm32")))]
+    pub(crate) fn sync_app_icon(&self) {
+        // rune sets a Dock icon before the window opens only.
         let _ = (
             paint(&self.settings.appearance, self.system_dark.get()),
             render as fn(u32, Paint) -> Vec<u8>,
@@ -258,7 +290,29 @@ impl AppIcon {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(target_os = "linux")]
+fn set_for_new_windows(paint: Paint) {
+    if let Some(png) = png(128, paint)
+        && let Err(error) = rune::set_app_icon(png)
+    {
+        eprintln!("could not set the app's icon: {error}");
+    }
+}
+
+/// The shipped icon at its largest, for windows whose desktop entry nobody installed.
+#[cfg(target_os = "linux")]
+pub(crate) fn shipped_png() -> Option<&'static [u8]> {
+    let ico: &[u8] = include_bytes!("../../ochre/assets/ochre.ico");
+    // Entries of 16 bytes after a 6 byte head; a width of 0 means 256.
+    let entry = (0..usize::from(*ico.get(4)?))
+        .filter_map(|i| ico.get(6 + 16 * i..22 + 16 * i))
+        .find(|entry| entry[0] == 0)?;
+    let word = |at: usize| Some(u32::from_le_bytes(entry.get(at..at + 4)?.try_into().ok()?));
+    let (len, at) = (word(8)? as usize, word(12)? as usize);
+    ico.get(at..at + len)
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "linux"))]
 fn png(px: u32, paint: Paint) -> Option<Vec<u8>> {
     let mut out = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_raw(px, px, render(px, paint))?

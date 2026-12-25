@@ -420,7 +420,7 @@ impl AppState {
     pub(crate) fn open_attachment(&mut self, file: &str, tx: &mut Tx) {
         if self.platform.host_is_local() {
             let path = self.platform.attachments_dir().join(file);
-            let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+            let url = crate::chat_links::file_url(&path);
             let _ = tx.open_url(&url);
             return;
         }

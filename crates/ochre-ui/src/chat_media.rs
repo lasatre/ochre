@@ -706,7 +706,7 @@ impl AppState {
     /// address, else it is saved.
     pub(crate) fn open_media_file(&mut self, media: &Media, tx: &mut Tx) {
         if let Some(path) = self.local_path(&media.asset) {
-            let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+            let url = crate::chat_links::file_url(&path);
             if tx.open_url(&url).is_err() {
                 self.say(t!("Could not open file"));
             }
@@ -822,8 +822,8 @@ impl AppState {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let source = self.local_path(&asset);
-            tx.save_file(options, move |state: &mut AppState, picked, _| {
-                let Ok(Some(target)) = picked else {
+            crate::dialogs::save_file(tx, options, move |state, picked| {
+                let Some(target) = crate::dialogs::told(state, picked) else {
                     return;
                 };
                 if let Some(source) = &source {

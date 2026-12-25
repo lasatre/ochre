@@ -76,8 +76,8 @@ fn could_not_save(path: &str, error: &dyn std::fmt::Display) -> String {
 /// Saves `text` where the person says; in a page, as a download.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn save_text(options: rune::FileDialogOptions, text: String, tx: &mut Tx) {
-    tx.save_file(options, move |state: &mut AppState, picked, _| {
-        if let Ok(Some(path)) = picked
+    crate::dialogs::save_file(tx, options, move |state, picked| {
+        if let Some(path) = crate::dialogs::told(state, picked)
             && let Err(e) = state.platform.write(&path, text.as_bytes())
         {
             state.error = Some(could_not_save(&path.display().to_string(), &e));
@@ -230,8 +230,8 @@ impl AppState {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let source = root.join(path);
-            tx.save_file(options, move |state: &mut AppState, picked, _| {
-                if let Ok(Some(target)) = picked
+            crate::dialogs::save_file(tx, options, move |state, picked| {
+                if let Some(target) = crate::dialogs::told(state, picked)
                     && let Err(e) = state.platform.copy(&source, &target)
                 {
                     state.error = Some(could_not_save(&target.display().to_string(), &e));

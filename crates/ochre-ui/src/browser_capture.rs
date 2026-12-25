@@ -57,6 +57,17 @@ pub(crate) fn reveal_label() -> String {
     }
 }
 
+/// The button that opens the system's own file dialog, named after its file manager.
+pub(crate) fn system_picker_label() -> String {
+    if cfg!(target_os = "macos") {
+        t!("Open in Finder")
+    } else if cfg!(target_os = "linux") {
+        t!("Open in {editor}", editor = t!("Files"))
+    } else {
+        t!("Open in Explorer")
+    }
+}
+
 fn why(error: String) -> Option<String> {
     Some(if error.trim().is_empty() {
         t!("An error occurred.")
@@ -390,13 +401,13 @@ mod tests {
         let shot = saved_actions(path, true);
         assert_eq!(
             shot.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(),
-            ["Copy image", "Copy path", "Reveal in File Explorer"]
+            ["Copy image", "Copy path", &reveal_label()]
         );
         assert_eq!(shot[0].1, ToastAction::CopyImage(path.to_owned()));
         let video = saved_actions(path, false);
         assert_eq!(
             video.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(),
-            ["Reveal in File Explorer", "Copy path"]
+            [reveal_label().as_str(), "Copy path"]
         );
         assert_eq!(video[1].1, ToastAction::CopyPath(path.to_owned(), false));
     }

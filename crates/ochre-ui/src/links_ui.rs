@@ -241,10 +241,7 @@ impl AppState {
             self.open_in_editor(None, target.path.clone(), is_file);
             return;
         }
-        let url = format!(
-            "file:///{}",
-            target.path.display().to_string().replace('\\', "/")
-        );
+        let url = crate::chat_links::file_url(&target.path);
         if let Err(error) = tx.open_url(&url) {
             self.toast(
                 t!("Unable to open path"),

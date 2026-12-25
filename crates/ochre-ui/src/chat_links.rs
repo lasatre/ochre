@@ -35,6 +35,20 @@ fn anchor_line(hash: &str) -> Option<(usize, Option<usize>)> {
     Some((line, column))
 }
 
+/// The `file:` URL of a path on this machine.
+pub(crate) fn file_url(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        return format!("file:///{}", path.replace('\\', "/"));
+    }
+    // A name may hold what a URL reads as its query or its anchor.
+    let path = path
+        .replace('%', "%25")
+        .replace('#', "%23")
+        .replace('?', "%3F");
+    format!("file:///{}", path.trim_start_matches('/'))
+}
+
 /// What `href` names when it is a file of this machine under `root` (or an absolute path), or
 /// `None` when it is anything else: a web address, an anchor, another scheme, a missing file.
 pub(crate) fn resolve(fs: &HostFs, root: &Path, href: &str) -> Option<FileTarget> {
@@ -229,10 +243,7 @@ impl AppState {
                 }
                 Some("open") => state.open_file_in_editor(None, &target),
                 Some("browser") => {
-                    let url = format!(
-                        "file:///{}",
-                        target.path.display().to_string().replace('\\', "/")
-                    );
+                    let url = crate::chat_links::file_url(&target.path);
                     state.open_in_browser_tab(&url, tx);
                 }
                 Some("reveal") => {
@@ -298,11 +309,16 @@ mod tests {
             resolve(&fs, root, "main.rs:7").and_then(|f| f.line),
             Some(7)
         );
-        let url = format!(
-            "file:///{}",
-            dir.join("main.rs").display().to_string().replace('\\', "/")
-        );
+        let url = file_url(&dir.join("main.rs"));
         assert!(resolve(&fs, root, &url).is_some());
+        assert!(!url.starts_with("file:////"), "{url}");
+        #[cfg(unix)]
+        {
+            let odd = dir.join("50% #1?.md");
+            std::fs::write(&odd, "x").expect("file");
+            let found = resolve(&fs, root, &file_url(&odd)).expect("an odd name");
+            assert_eq!(found.path, odd);
+        }
         assert!(resolve(&fs, root, "https://example.com/main.rs").is_none());
         assert!(resolve(&fs, root, "missing.rs").is_none());
         assert!(resolve(&fs, root, "#top").is_none());

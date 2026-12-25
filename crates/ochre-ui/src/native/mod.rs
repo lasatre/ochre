@@ -3,6 +3,8 @@
 //! here compiles for the browser build; `Platform` is what the rest of the window sees.
 
 mod audio;
+#[cfg(target_os = "linux")]
+pub(crate) mod desktop;
 mod notify;
 mod path;
 mod views;
