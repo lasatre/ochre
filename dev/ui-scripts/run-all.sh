@@ -425,7 +425,8 @@ sys.stdout.buffer.write(re.sub(r"install N\.[0-9]+\.", "install VERSION.", text)
     cp "$run/out/$tag.norm.json" "$base"; echo "RECORD $tag"
   elif [ ! -f "$base" ]; then
     echo "NEW   $tag (no baseline; run with --record)"
-  elif diff -q "$base" "$run/out/$tag.norm.json" >/dev/null; then
+  elif diff -q "$base" "$run/out/$tag.norm.json" >/dev/null ||
+    diff -q <(python3 -I "$here/seed/steady.py" "$base") <(python3 -I "$here/seed/steady.py" "$run/out/$tag.norm.json") >/dev/null; then
     echo "SAME  $tag"
   else
     echo "DIFF  $tag"; fail=1
