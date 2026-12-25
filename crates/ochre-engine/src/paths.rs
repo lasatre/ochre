@@ -1,8 +1,16 @@
 use std::path::PathBuf;
 
-/// Ochre's data directory: `OCHRE_HOME`, else the platform data dir + `ochre` (ADR-004).
-/// Never `~/.t3`.
+/// Ochre's data directory: `OCHRE_HOME`, else the platform data dir + `ochre` (ADR-004). On Linux
+/// that is `$XDG_DATA_HOME/ochre`, by default `~/.local/share/ochre`. Never `~/.t3`.
+///
+/// It stays what it was at the first call: the login shell's environment, read later, may set
+/// another `XDG_DATA_HOME`.
 pub fn home() -> PathBuf {
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(find_home).clone()
+}
+
+fn find_home() -> PathBuf {
     if let Some(h) = std::env::var_os("OCHRE_HOME") {
         return PathBuf::from(h);
     }

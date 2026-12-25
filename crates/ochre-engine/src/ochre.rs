@@ -6246,6 +6246,36 @@ impl Ochre {
         }
     }
 
+    /// Waits, off the async threads, until the login shell said where programs are. Only the
+    /// first start on a machine waits; later ones have the last answer.
+    pub(crate) async fn programs_known() {
+        if !ochre_os::shell_env::is_ready() {
+            let wait = || ochre_os::shell_env::wait(Duration::from_secs(30));
+            let _ = tokio::task::spawn_blocking(wait).await;
+        }
+    }
+
+    /// Looks for the providers again whenever the login shell's environment changed.
+    pub fn watch_shell_env(&self, mut changes: tokio::sync::watch::Receiver<()>) {
+        let ochre = self.clone();
+        tokio::spawn(async move {
+            while changes.changed().await.is_ok() {
+                let known: Vec<ProviderKind> = ochre
+                    .inner
+                    .provider_status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .keys()
+                    .copied()
+                    .collect();
+                for kind in known {
+                    ochre.provider_status(kind, true).await;
+                }
+                let _ = ochre.inner.updates.send(Update::Catalog);
+            }
+        });
+    }
+
     /// Whether a provider's CLI is installed and runs, from a passive `--version` check (no
     /// session, no MCP servers, no login flow). Cached until `refresh`.
     pub async fn provider_status(&self, kind: ProviderKind, refresh: bool) -> ProviderStatus {
@@ -6259,6 +6289,7 @@ impl Ochre {
         {
             return s.clone();
         }
+        Self::programs_known().await;
         self.refresh_models_in_background(kind);
         if refresh {
             self.inner
