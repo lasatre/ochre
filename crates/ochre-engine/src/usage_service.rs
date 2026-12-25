@@ -17,6 +17,8 @@ const RATES_RETRY_MS: i64 = 60_000;
 const FIRST_LIMITS_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// Limits are read again at most this often unless asked.
 const LIMITS_INTERVAL_MS: i64 = 5 * 60_000;
+/// How old they may be for a caller that asked for new ones.
+const LIMITS_RECHECK_MS: i64 = 60_000;
 
 #[derive(Default)]
 pub(crate) struct UsageState {
@@ -312,6 +314,29 @@ impl Ochre {
         let _ = self.inner.updates.send(Update::UsageLimits);
     }
 
+    /// Limits for an agent that acts on them: read again unless they are under a minute old.
+    pub async fn recheck_usage_limits(&self) {
+        let read_at = self
+            .inner
+            .usage_limits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .read_at;
+        let now = crate::provider::now_ms();
+        if read_at.is_none_or(|t| now - t >= LIMITS_RECHECK_MS) {
+            self.refresh_usage_limits(true).await;
+        }
+    }
+
+    /// What is left of the subscription `kind` runs on, for an agent that picks who does a task.
+    /// None when its limits are unknown or the user has not allowed reading them.
+    pub fn usage_left(&self, kind: ProviderKind) -> Option<serde_json::Value> {
+        let limits = self.usage_limits().remove(&usage_provider(kind)?)?;
+        let mut left = left(&limits)?;
+        left["out_of_usage"] = self.provider_out_of_usage(kind).into();
+        Some(left)
+    }
+
     /// Reads the allowed agents' limits (`manual`: now; else at most every five minutes).
     pub async fn refresh_usage_limits(&self, manual: bool) {
         let now = crate::provider::now_ms();
@@ -432,6 +457,41 @@ fn codex_tiers(
     known
 }
 
+/// The agent whose usage a provider's turns count against.
+fn usage_provider(kind: ProviderKind) -> Option<Provider> {
+    Some(match kind {
+        ProviderKind::ClaudeCode => Provider::Claude,
+        ProviderKind::Codex => Provider::Codex,
+        ProviderKind::OpenCode => Provider::Opencode,
+        ProviderKind::Grok => Provider::Grok,
+        ProviderKind::Pi => Provider::Pi,
+        ProviderKind::Muse => Provider::Muse,
+        _ => return None,
+    })
+}
+
+/// The windows of a subscription and what is left in each.
+fn left(limits: &Limits) -> Option<serde_json::Value> {
+    if limits.windows.is_empty() {
+        return None;
+    }
+    let windows: Vec<_> = limits
+        .windows
+        .iter()
+        .map(|w| {
+            serde_json::json!({
+                "window": w.label,
+                "remaining_percent": w.remaining(),
+                "resets_at": w.resets_at.map(crate::milestones::iso),
+            })
+        })
+        .collect();
+    Some(serde_json::json!({
+        "windows": windows,
+        "checked_at": crate::milestones::iso(limits.checked_at),
+    }))
+}
+
 /// Whether a limit window is used up and has not reset.
 fn windows_used_up(l: &Limits, now: i64) -> bool {
     // Claude's monthly spend cap covers extra usage when the account has plan windows.
@@ -504,8 +564,12 @@ impl Ochre {
                     v
                 })
                 .collect();
+            let runs = ProviderKind::SUPPORTED
+                .iter()
+                .find(|k| usage_provider(**k) == Some(provider));
             accounts.push(serde_json::json!({
                 "provider": provider,
+                "delegateProvider": runs,
                 "displayName": provider.label(),
                 "email": limits.email,
                 "plan": limits.plan,
@@ -591,16 +655,7 @@ impl Ochre {
     /// reset, or a thread of it stopped at a limit that still holds (T3's fallback model rule).
     pub fn provider_out_of_usage(&self, kind: ProviderKind) -> bool {
         let now = crate::provider::now_ms();
-        let provider = match kind {
-            ProviderKind::ClaudeCode => Some(Provider::Claude),
-            ProviderKind::Codex => Some(Provider::Codex),
-            ProviderKind::OpenCode => Some(Provider::Opencode),
-            ProviderKind::Grok => Some(Provider::Grok),
-            ProviderKind::Pi => Some(Provider::Pi),
-            ProviderKind::Muse => Some(Provider::Muse),
-            _ => None,
-        };
-        let used_up = provider.is_some_and(|p| {
+        let used_up = usage_provider(kind).is_some_and(|p| {
             self.usage_limits()
                 .get(&p)
                 .is_some_and(|l| windows_used_up(l, now))
@@ -720,6 +775,26 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn what_is_left_names_each_window_and_unknown_limits_say_nothing() {
+        assert_eq!(left(&limits(&[])), None);
+        let mut l = limits(&[("five_hour", 37.0)]);
+        l.windows[0].label = "5-hour".into();
+        l.windows[0].resets_at = Some(0);
+        l.checked_at = 0;
+        assert_eq!(
+            left(&l),
+            Some(serde_json::json!({
+                "windows": [{
+                    "window": "5-hour",
+                    "remaining_percent": 63,
+                    "resets_at": crate::milestones::iso(0),
+                }],
+                "checked_at": crate::milestones::iso(0),
+            }))
+        );
     }
 
     #[test]

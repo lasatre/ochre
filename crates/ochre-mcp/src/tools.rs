@@ -164,11 +164,12 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "usage_read",
-            "What the user's coding agents used on this computer, read only. `limits`: subscription limits as last checked, with remaining percent and reset times. `tokens`: totals and per-model daily buckets. `cost`: the estimated API price of the same usage, not what the subscription charges. Reads only agents whose usage the user allowed; `accessRequests` names the rest.",
+            "What the user's coding agents, this one and the others, used on this computer, read only. `limits`: subscription limits as last checked, with remaining percent and reset times; `delegateProvider` is the agent's `provider` in `delegate_task`. `tokens`: totals and per-model daily buckets. `cost`: the estimated API price of the same usage, not what the subscription charges. Reads only agents whose usage the user allowed; `accessRequests` names the rest: the user allows them on Ochre's Usage page.",
             true,
             json!({
                 "report": { "type": "string", "enum": ["limits", "tokens", "cost"] },
                 "since": { "type": "string", "description": "First day, YYYY-MM-DD in this computer's time zone. Default today. Not for `limits`." },
+                "refresh": { "type": "boolean", "description": "`limits` only: check again now, at most once a minute." },
                 "until": { "type": "string", "description": "Last day, inclusive. Default today." }
             }),
             &["report"],
@@ -915,7 +916,7 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "orchestrator_capabilities",
-            "List providers, models, options, and runtime modes for `delegate_task`. Short list. `search` finds others. Any catalog model works.",
+            "List providers, models, options, runtime modes and what is left of each subscription (`usage`) for `delegate_task`. Short list. `search` finds others. Any catalog model works.",
             true,
             json!({ "search": { "type": "string", "maxLength": 200, "description": "Match model ids and labels. Replaces the short list." } }),
             &[],
@@ -2769,6 +2770,9 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                     return Err(ToolError("`report` must be limits, tokens or cost.".into()));
                 }
             };
+            if report == UsageReport::Limits && args["refresh"].as_bool() == Some(true) {
+                ochre.recheck_usage_limits().await;
+            }
             ochre
                 .usage_report(report, args["since"].as_str(), args["until"].as_str())
                 .await?
@@ -4179,13 +4183,17 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         })
                         .map(|m| json!({ "id": m.slug, "label": m.name, "options": m.options, "default": m.default }))
                         .collect();
-                    json!({
+                    let mut provider = json!({
                         "provider": k,
                         "display_name": k.label(),
                         "models": models,
                         "permission_modes": ochre_engine::provider::capabilities(*k).permission_modes,
                         "can_run_child_task": true,
-                    })
+                    });
+                    if let Some(usage) = ochre.usage_left(*k) {
+                        provider["usage"] = usage;
+                    }
+                    provider
                 })
                 .collect();
             let agents: Vec<Value> = ochre

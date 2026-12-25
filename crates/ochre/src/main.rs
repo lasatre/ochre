@@ -800,7 +800,11 @@ fn parse_since(text: &str) -> Result<f64, String> {
 #[derive(Subcommand)]
 enum UsageCmd {
     /// Read cached subscription limits, including their checked and reset times.
-    Limits,
+    Limits {
+        /// Check again now, at most once a minute.
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Read token totals and per-model daily buckets.
     Tokens(UsageDays),
     /// Read estimated API-equivalent cost, not subscription charges.
@@ -1521,7 +1525,9 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         }
         Cmd::Usage(cmd) => {
             let args = match cmd {
-                UsageCmd::Limits => json!({ "report": "limits" }),
+                UsageCmd::Limits { refresh } => {
+                    json!({ "report": "limits", "refresh": refresh })
+                },
                 UsageCmd::Tokens(d) => {
                     json!({ "report": "tokens", "since": d.since, "until": d.until })
                 }
