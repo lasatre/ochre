@@ -21,6 +21,7 @@ use rune::{TextEdit, Tx};
 
 use crate::app::{AppState, Incoming};
 use crate::files::Tab;
+use crate::page_surface::Painted;
 
 /// Web views kept alive at once; the least recently shown beyond it are closed. A closed one is
 /// made again, loading its last address, when its tab is shown (back and forward history is
@@ -133,6 +134,8 @@ pub(crate) fn airspace_visible(a: Airspace) -> bool {
 /// One live web view.
 pub(crate) struct Page {
     view: Rc<dyn View>,
+    /// Its picture, for a page without a window of its own.
+    painted: Option<Rc<Painted>>,
     thread: ThreadId,
     pub(crate) visible: Cell<bool>,
     /// Its sound is off: nobody sees the page, or the tab is muted.
@@ -158,6 +161,8 @@ pub(crate) struct Browser {
     #[cfg(any(test, debug_assertions))]
     pub(crate) fake: Option<Rc<ochre_webview::fake::FakeFactory>>,
     factory_failed: bool,
+    /// How far the download of a browser is.
+    pub(crate) install: ochre_webview::Install,
     pub(crate) pages: HashMap<String, Page>,
     /// Tabs whose audio is muted (T3's "Mute tab").
     pub(crate) muted: std::collections::HashSet<String>,
@@ -335,6 +340,28 @@ impl Browser {
         )
     }
 
+    /// The tab's picture, for a page without a window of its own.
+    pub(crate) fn painted(&self, tab: &str) -> Option<Rc<Painted>> {
+        self.pages.get(tab)?.painted.clone()
+    }
+
+    /// The page as an element of its placeholder, for one without a window of its own.
+    pub(crate) fn page_element(&self, tab: &str) -> Option<rune::El> {
+        let page = self.painted(tab)?;
+        let (bounds, _) = self.rect_of(tab)?;
+        let (area, _) = self.tools.areas.get(tab)?;
+        Some(page.element::<AppState>(Bounds {
+            x: bounds.x - area[0],
+            y: bounds.y - area[1],
+            ..bounds
+        }))
+    }
+
+    /// What stands in for every page while no browser can show one.
+    pub(crate) fn problem(&self) -> Option<ochre_webview::Problem> {
+        self.factory.as_ref()?.problem()
+    }
+
     /// Marks this tab's placeholder as laid out in this frame.
     pub(crate) fn mark_shown(&self, id: &str) {
         let mut shown = self.shown.borrow_mut();
@@ -436,7 +463,7 @@ impl AppState {
     }
 
     fn make_factory(&mut self) -> Option<Box<dyn ViewFactory>> {
-        let views = self.platform.view_factory(main_parent())?;
+        let views = self.platform.view_factory(main_parent(), self.wake.clone())?;
         #[cfg(any(test, debug_assertions))]
         {
             self.browser.fake = views.fake;
@@ -523,6 +550,9 @@ impl AppState {
         };
         match created {
             Ok(view) => {
+                let view: Rc<dyn View> = Rc::from(view);
+                let kept = self.forwarded_combos();
+                let painted = Painted::new(&view, tab, kept, self.wake.clone());
                 if let Some((bounds, scale)) = self.browser.rects.get(tab) {
                     view.set_bounds(*bounds, *scale);
                 }
@@ -532,7 +562,8 @@ impl AppState {
                 self.browser.pages.insert(
                     tab.to_owned(),
                     Page {
-                        view: Rc::from(view),
+                        view,
+                        painted,
                         thread: thread.clone(),
                         visible: Cell::new(false),
                         quiet: Cell::new(true),
@@ -550,6 +581,8 @@ impl AppState {
                 }
                 true
             }
+            // The tab says so itself, with the way out.
+            Err(_) if self.browser.problem().is_some() => false,
             Err(error) => {
                 self.toast(
                     t!("Unable to open browser"),
@@ -1017,6 +1050,7 @@ impl AppState {
     pub(crate) fn browser_event(&mut self, tab: &str, event: ViewEvent, tx: &mut Tx) {
         // T3 ends a pick when the page starts a navigation: its overlay goes with the document.
         if matches!(event, ViewEvent::Navigating(_)) {
+            self.browser.tools.dialogs.remove(tab);
             self.annotate_dropped(tab);
             self.browser_auth_dropped(tab);
         }
@@ -1033,6 +1067,9 @@ impl AppState {
             && self.open_pull_request_link(url, tx)
         {
             return;
+        }
+        if let ViewEvent::Painted(asks) = event {
+            return self.browser_asked(tab, asks, tx);
         }
         if let Some(combo) = self.apply_event(tab, event) {
             self.forwarded_key(tab, &combo, tx);
@@ -1135,7 +1172,9 @@ impl AppState {
                     saved_to: Some(saved_to),
                 }),
             }),
-            ViewEvent::AuthRequired { .. } | ViewEvent::Page(_) => return None,
+            ViewEvent::AuthRequired { .. } | ViewEvent::Page(_) | ViewEvent::Painted(_) => {
+                return None;
+            }
             ViewEvent::Key(combo) => return Some(combo),
             ViewEvent::FindResult { active, matches } => {
                 self.browser_find_result(tab, active, matches);
@@ -1238,6 +1277,19 @@ impl AppState {
         self.favicon_for(self.browser.tab(tab)?.nav.url()?, 14.0)
     }
 
+    /// Takes in what the browser said since; whether something must be drawn again.
+    pub(crate) fn browser_pump(&mut self) -> bool {
+        let Some(factory) = &self.browser.factory else {
+            return false;
+        };
+        let was = factory.problem();
+        factory.pump();
+        let install = factory.installing();
+        let news = self.browser.install != install || was != factory.problem();
+        self.browser.install = install;
+        self.painted_stale() | news
+    }
+
     /// Delivers what a page collected off its callbacks' thread.
     pub(crate) fn browser_pending(&mut self, tab: &str) {
         if let Some(page) = self.browser.pages.get(tab) {
@@ -1247,7 +1299,9 @@ impl AppState {
 
     /// Any press inside Ochre's own window takes the keyboard back from the page.
     pub(crate) fn browser_focus_parent(&self) {
-        for page in self.browser.pages.values().filter(|p| p.visible.get()) {
+        // A painted page's keyboard follows the focus of its element.
+        let windows = |p: &&Page| p.visible.get() && p.painted.is_none();
+        for page in self.browser.pages.values().filter(windows) {
             page.view.focus_parent();
             page.focused.set(false);
         }
@@ -1278,8 +1332,10 @@ impl AppState {
                 continue;
             }
             let bounds = self.browser.rects.get(id).map(|(b, _)| b);
-            let overlay_open =
-                bounds.is_some_and(|b| self.browser.overlays_block([b.x, b.y, b.width, b.height]));
+            // What is over a painted page is drawn over it.
+            let overlay_open = page.painted.is_none()
+                && bounds
+                    .is_some_and(|b| self.browser.overlays_block([b.x, b.y, b.width, b.height]));
             let want = airspace_visible(Airspace {
                 placeholder_shown,
                 has_bounds: bounds.is_some(),
@@ -1414,6 +1470,7 @@ impl AppState {
             && !self.browser.pages.contains_key(id)
             && let Some(tab) = self.browser.tab(id).cloned()
             && !matches!(tab.nav, NavStatus::Idle | NavStatus::LoadFailed { .. })
+            && self.browser.problem().is_none()
             && let Some(url) = tab.nav.url().map(str::to_owned)
             && self.ensure_page(id, &thread, Some(&url))
         {

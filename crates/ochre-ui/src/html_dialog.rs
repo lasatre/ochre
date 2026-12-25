@@ -36,6 +36,7 @@ use tokio::sync::oneshot;
 use crate::app::{AppState, Incoming};
 use crate::html_capture::{CaptureLink, Target, relay_events};
 use crate::icons;
+use crate::page_surface::Painted;
 use crate::view::glyph;
 
 pub(crate) const ZOOM_MIN: u32 = 50;
@@ -281,7 +282,9 @@ pub(crate) struct HtmlDialog {
     zoom: u32,
     content_height: Option<f64>,
     load: Load,
-    view: Option<Box<dyn View>>,
+    view: Option<std::rc::Rc<dyn View>>,
+    /// Its picture, for a page without a window of its own.
+    painted: Option<std::rc::Rc<Painted>>,
     link: Option<Arc<dyn PageLink>>,
     /// Ends the task that serves the page, which closes its protocol session.
     stop: Option<oneshot::Sender<()>>,
@@ -303,6 +306,13 @@ pub(crate) fn theme_key(theme: &Theme) -> u64 {
 }
 
 impl AppState {
+    /// The pictures of the open dialogs' pages.
+    pub(crate) fn dialog_painted(&self) -> impl Iterator<Item = std::rc::Rc<Painted>> {
+        let html = self.html_dialog.as_ref().and_then(|d| d.painted.clone());
+        html.into_iter()
+            .chain(self.mcp_dialog.as_ref().and_then(|d| d.painted.clone()))
+    }
+
     pub(crate) fn html_dialog_view(&self, generation: u64) -> Option<&dyn View> {
         self.html_dialog
             .as_ref()
@@ -355,6 +365,7 @@ impl AppState {
             content_height: None,
             load: Load::Loading,
             view: None,
+            painted: None,
             link: None,
             stop: None,
             rect: None,
@@ -465,6 +476,8 @@ impl AppState {
                 Err(reason) => tell(Err(reason)),
             }
         });
+        let view: std::rc::Rc<dyn View> = view.into();
+        dialog.painted = Painted::new(&view, "html", Vec::new(), self.wake.clone());
         dialog.view = Some(view);
         dialog.link = Some(link);
         dialog.stop = Some(stop);
@@ -533,7 +546,9 @@ impl AppState {
         let rect = dialog.rect.map(|(r, _)| r);
         let want = placed
             && dialog.load == Load::Ready
-            && rect.is_some_and(|r| !self.browser.overlays_above("html-dialog", r));
+            && rect.is_some_and(|r| {
+                dialog.painted.is_some() || !self.browser.overlays_above("html-dialog", r)
+            });
         if want != dialog.visible.get() {
             dialog.visible.set(want);
             if let Some(view) = &dialog.view {
@@ -590,6 +605,11 @@ impl AppState {
                 dialog.load = Load::Failed;
             }
             DialogEvent::View(ViewEvent::Page(text)) => self.html_dialog_message(generation, &text),
+            DialogEvent::View(ViewEvent::Painted(asks)) => {
+                if let Some(painted) = dialog.painted.clone() {
+                    painted.asked(self, asks, true, tx);
+                }
+            }
             DialogEvent::View(_) => {}
             DialogEvent::Link(request) => {
                 // T3: Ctrl or Cmd opens in the system browser, a plain click follows the
@@ -777,7 +797,13 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
         ),
-        _ => el().w(l.width).h(l.height),
+        _ => el().w(l.width).h(l.height).children(
+            dialog
+                .painted
+                .as_ref()
+                .filter(|_| dialog.load == Load::Ready)
+                .map(|p| p.filling::<AppState>([l.width, l.height])),
+        ),
     }
     .key("html-dialog-page")
     .on_layout_tx(|state: &mut AppState, rect, tx: &mut Tx| {

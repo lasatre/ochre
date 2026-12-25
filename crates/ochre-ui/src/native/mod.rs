@@ -275,8 +275,12 @@ impl Platform for NativePlatform {
         audio::open()
     }
 
-    fn view_factory(&self, parent: Option<ochre_webview::ParentWindow>) -> Option<Views> {
-        views::open(&self.data_dir, parent)
+    fn view_factory(
+        &self,
+        parent: Option<ochre_webview::ParentWindow>,
+        wake: rune::Waker,
+    ) -> Option<Views> {
+        views::open(&self.data_dir, parent, wake)
     }
 
     fn voice_fake(&self) -> Option<VoiceFake> {

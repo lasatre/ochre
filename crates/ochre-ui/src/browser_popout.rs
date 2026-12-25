@@ -22,6 +22,9 @@ use crate::app::AppState;
 /// What the popped-out window and the main window share (both run on the UI thread).
 pub(crate) struct Popout {
     view: Rc<dyn View>,
+    /// Its picture, for a page without a window of its own, and how big the page area is.
+    painted: Option<Rc<crate::page_surface::Painted>>,
+    area: Cell<[f32; 2]>,
     closed: Cell<bool>,
     window: RefCell<Option<WindowHandle>>,
     /// Where the page sat in the main window, for putting it back.
@@ -137,6 +140,12 @@ fn page_area(popout: Rc<Popout>) -> El {
         .shrink()
         .min_h(0.0)
         .fill(Color::p3(0.067, 0.067, 0.067))
+        .children(
+            popout
+                .painted
+                .as_ref()
+                .map(|p| p.filling::<PopoutWindow>(popout.area.get())),
+        )
         .on_layout_tx(move |_: &mut PopoutWindow, rect, tx: &mut Tx| {
             popout.view.set_bounds(
                 Bounds {
@@ -148,6 +157,9 @@ fn page_area(popout: Rc<Popout>) -> El {
                 tx.scale(),
             );
             popout.view.set_visible(true);
+            if popout.area.replace([rect[2], rect[3]]) == [rect[2], rect[3]] {
+                tx.live_only();
+            }
         })
 }
 
@@ -184,6 +196,8 @@ impl AppState {
             .filter(|t| !t.is_empty());
         let popout = Rc::new(Popout {
             view: page.view_rc(),
+            painted: self.browser.painted(tab),
+            area: Cell::default(),
             closed: Cell::new(false),
             window: RefCell::new(None),
             home: self.browser.rect_of(tab),
@@ -203,10 +217,18 @@ impl AppState {
             key,
             AppSpec {
                 min_size: Some((240.0, 160.0)),
+                poll: Some(|state: &mut PopoutWindow, _, _| {
+                    let painted = state.popout.painted.as_ref();
+                    painted.is_some_and(|p| p.take_stale())
+                }),
                 ..AppSpec::new(title, (480.0, 320.0), || unreachable!(), window_view)
             },
         )
         .on_close_request(close_requested)
+        .on_ime(|state: &mut PopoutWindow, event, _| {
+            let painted = state.popout.painted.as_ref();
+            painted.is_some_and(|p| p.ime(event))
+        })
         .state(PopoutWindow {
             popout: popout.clone(),
             title,

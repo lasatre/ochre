@@ -239,8 +239,12 @@ pub trait Platform: MaybeSend + MaybeSync {
     fn audio_output(&self) -> Option<Box<dyn AudioOutput>>;
 
     /// Web views inside the app window `parent` (none while there is no window; headless debug
-    /// runs get a stand-in). `None` where this machine has no web views.
-    fn view_factory(&self, parent: Option<ochre_webview::ParentWindow>) -> Option<Views>;
+    /// runs get a stand-in); `wake` is called from any thread when they have news. `None` where this machine has no web views.
+    fn view_factory(
+        &self,
+        parent: Option<ochre_webview::ParentWindow>,
+        wake: rune::Waker,
+    ) -> Option<Views>;
 
     /// Where files private to this client live (drafts, layouts, remembered choices).
     fn data_dir(&self) -> &Path;
@@ -501,7 +505,11 @@ impl Platform for StubPlatform {
         None
     }
 
-    fn view_factory(&self, _: Option<ochre_webview::ParentWindow>) -> Option<Views> {
+    fn view_factory(
+        &self,
+        _: Option<ochre_webview::ParentWindow>,
+        _: rune::Waker,
+    ) -> Option<Views> {
         None
     }
 
