@@ -19,6 +19,7 @@ use tokio::runtime::Handle;
 use crate::notify_ui::{Activation, SystemToast};
 use crate::platform::{
     AudioOutput, Cue, DirEntryInfo, KeyWatch, Platform, SpokenText, Task, Views, VoiceFake,
+    WindowRequest,
 };
 
 /// The desktop window: its data folder is the host's own, because the owner runs in-process.
@@ -26,7 +27,11 @@ pub struct NativePlatform {
     data_dir: PathBuf,
     rt: Handle,
     closing: ClosingStops,
+    requests: std::sync::Mutex<Option<Requests>>,
 }
+
+/// Where [`WindowRequest`]s for the window come from.
+pub type Requests = std::sync::mpsc::Receiver<WindowRequest>;
 
 /// Answers [`Platform::closing_stops`] for the process that opened the window.
 pub type ClosingStops =
@@ -39,7 +44,14 @@ impl NativePlatform {
             data_dir,
             rt,
             closing: std::sync::Arc::new(|| None),
+            requests: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Hands the window what others ask of it; what came before it was up waits.
+    pub fn with_requests(self, requests: Requests) -> Self {
+        *self.requests.lock().unwrap_or_else(|e| e.into_inner()) = Some(requests);
+        self
     }
 
     /// Says what ends with this process, when it may hold the engine.
@@ -66,7 +78,7 @@ impl Platform for NativePlatform {
         true
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn reveal_path(&self, path: PathBuf, done: crate::platform::Revealed) -> bool {
         self.spawn_blocking(Box::new(move || {
             done(ochre_os::editors::reveal(&path).map_err(|e| e.to_string()));
@@ -102,8 +114,34 @@ impl Platform for NativePlatform {
         result
     }
 
+    fn close_toast(&self, tag: &str) {
+        notify::close(tag);
+    }
+
+    fn badge(&self, count: usize) {
+        notify::badge(count);
+    }
+
+    fn watch_requests(&self, tell: Box<dyn Fn(WindowRequest) + Send + Sync>) {
+        let requests = self
+            .requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(requests) = requests {
+            let _ = std::thread::Builder::new()
+                .name("ochre-requests".into())
+                .spawn(move || requests.into_iter().for_each(tell));
+        }
+    }
+
     fn focus_own_window(&self) {
         ochre_os::focus_own_window();
+        // Windows finds it by process; elsewhere the window has to ask itself.
+        #[cfg(not(windows))]
+        if let Some(window) = crate::browser_ui::main_window() {
+            window.focus();
+        }
     }
 
     fn closing_stops(&self) -> Option<Vec<ochre_wire::closing::Work>> {

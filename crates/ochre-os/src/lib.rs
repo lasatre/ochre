@@ -131,20 +131,86 @@ pub struct Toast {
     pub long: bool,
 }
 
-/// Shows a silent toast; `on_activated` runs on a thread of WinRT's when it is clicked, so it
-/// must only send a message. Off Windows nothing is shown.
+/// Shows a silent toast; `on_activated` runs on a thread of the system's when it is clicked, so it
+/// must only send a message. It gets what lets a window come to the front, where the desktop asks
+/// for that. Blocks for the desktop's answer on Linux.
 pub fn show_toast(
     toast: &Toast,
-    on_activated: impl Fn() + Send + Sync + 'static,
+    on_activated: impl Fn(Option<String>) + Send + Sync + 'static,
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
-        win::toast::show(toast, on_activated)
+        win::toast::show(toast, move || on_activated(None))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::notify::show(toast, std::sync::Arc::new(on_activated))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (toast, on_activated);
         Ok(())
+    }
+}
+
+/// Takes a toast away that is not wanted any more. On Windows it stays in Notification Center.
+pub fn close_toast(tag: &str, group: &str) {
+    #[cfg(target_os = "linux")]
+    linux::notify::close(tag, group);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (tag, group);
+}
+
+/// Shows `count` on the app's icon in the dock, nothing for 0. Linux only: elsewhere the window
+/// does it. Blocks for the bus.
+pub fn set_badge(count: usize) {
+    #[cfg(target_os = "linux")]
+    linux::notify::badge(count);
+    #[cfg(not(target_os = "linux"))]
+    let _ = count;
+}
+
+/// What a Linux desktop knows Ochre by: its windows' class, the name of its desktop entry and the
+/// name of its icon. They have to be the same for a window to get the icon.
+pub const APP_ID: &str = "codes.ochre.desktop";
+
+/// `tell` runs, on a thread of its own, when the desktop session or the machine is about to end.
+/// Linux only: Windows tells the window or the console.
+pub fn watch_session_end(tell: impl Fn() + Send + Sync + 'static) {
+    #[cfg(target_os = "linux")]
+    linux::session_end::watch(std::sync::Arc::new(tell));
+    #[cfg(not(target_os = "linux"))]
+    drop(tell);
+}
+
+/// Makes `command` start in a session of its own, so that closing the terminal it was started
+/// from does not end it. Unix only: on Windows the way it is started decides.
+pub fn detach(command: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `setsid` is safe to call between fork and exec, and touches no memory.
+        unsafe {
+            command.pre_exec(|| {
+                // It fails only for a leader of a process group, which a new child is not.
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = command;
+}
+
+/// Asks the process to end (SIGTERM). Unix only.
+#[cfg(unix)]
+pub fn terminate(pid: u32) {
+    // 0 and negative numbers would name whole groups of processes.
+    if let Ok(pid) = i32::try_from(pid)
+        && pid > 1
+    {
+        // SAFETY: `kill` takes no memory.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
     }
 }
 

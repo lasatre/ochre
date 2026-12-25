@@ -1,9 +1,7 @@
 //! The native outputs of a notice (ADR-033: they sit behind `Platform`): the sounds, T3's own
-//! files (`apps/web/src/assets/*.mp3`, MIT), and the Windows system toast.
+//! files (`apps/web/src/assets/*.mp3`, MIT), and the system's toast.
 
-#[cfg(windows)]
-use crate::notify_ui::Activation;
-use crate::notify_ui::SystemToast;
+use crate::notify_ui::{Activation, SystemToast};
 use crate::platform::Cue;
 use ochre_wire::snapshot::Sound;
 
@@ -16,11 +14,36 @@ pub(crate) fn play(cue: Cue) {
     sound::play(cue);
 }
 
-pub(crate) fn toast(toast: SystemToast, activate: crate::notify_ui::Activation) {
-    #[cfg(windows)]
-    windows_toast(toast, activate);
-    #[cfg(not(windows))]
-    let _ = (toast, activate);
+/// What Ochre's toasts are together, so that a tag is only compared with their own.
+const GROUP: &str = "ochre-threads";
+
+/// Takes the toast of a thread that has been opened away.
+pub(crate) fn close(tag: &str) {
+    if cfg!(target_os = "linux") {
+        let tag = tag.to_owned();
+        in_turn(move || ochre_os::close_toast(&tag, GROUP));
+    }
+}
+
+pub(crate) fn badge(count: usize) {
+    if cfg!(target_os = "linux") {
+        in_turn(move || ochre_os::set_badge(count));
+    }
+}
+
+/// Runs work for the desktop off the UI thread, one after the other: a toast must not come up
+/// after the call that closes it.
+fn in_turn(work: impl FnOnce() + Send + 'static) {
+    type Work = Box<dyn FnOnce() + Send>;
+    static QUEUE: std::sync::OnceLock<std::sync::mpsc::Sender<Work>> = std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (send, works) = std::sync::mpsc::channel::<Work>();
+        let _ = std::thread::Builder::new()
+            .name("ochre-toast".into())
+            .spawn(move || works.into_iter().for_each(|work| work()));
+        send
+    });
+    let _ = queue.send(Box::new(work));
 }
 
 /// The identity a toast comes from: Ochre's Start menu shortcut when the installer made it (it
@@ -41,29 +64,31 @@ fn toast_app_id() -> &'static str {
     }
 }
 
-/// Shown from its own thread: WinRT does its work there and the click comes back on a thread of
-/// its own, which only sends a message to the UI loop. A thread's toasts share a tag, so a newer
+#[cfg(not(windows))]
+fn toast_app_id() -> &'static str {
+    ochre_os::APP_ID
+}
+
+/// Shown from its own thread: the system does its work there and the click comes back on a thread
+/// of its own, which only sends a message to the UI loop. A thread's toasts share a tag, so a newer
 /// one replaces the older in Notification Center instead of piling up (T3's `tag`).
-#[cfg(windows)]
-fn windows_toast(toast: SystemToast, activate: Activation) {
-    let _ = std::thread::Builder::new()
-        .name("ochre-toast".into())
-        .spawn(move || {
-            let shown = ochre_os::show_toast(
-                &ochre_os::Toast {
-                    app_id: toast_app_id().to_owned(),
-                    title: toast.title,
-                    body: toast.body,
-                    tag: toast.tag,
-                    group: "ochre-threads".to_owned(),
-                    long: toast.long,
-                },
-                move || activate.fire(),
-            );
-            if let Err(error) = shown {
-                eprintln!("could not show a notification: {error}");
-            }
-        });
+pub(crate) fn toast(toast: SystemToast, activate: Activation) {
+    in_turn(move || {
+        let shown = ochre_os::show_toast(
+            &ochre_os::Toast {
+                app_id: toast_app_id().to_owned(),
+                title: toast.title,
+                body: toast.body,
+                tag: toast.tag,
+                group: GROUP.to_owned(),
+                long: toast.long,
+            },
+            move |token| activate.fire_with(token),
+        );
+        if let Err(error) = shown {
+            eprintln!("could not show a notification: {error}");
+        }
+    });
 }
 
 mod sound {

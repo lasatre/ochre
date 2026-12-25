@@ -38,15 +38,7 @@ fn start(program: &Path, args: &[String], cwd: Option<&Path>) -> std::io::Result
     if let Some(cwd) = cwd.filter(|c| c.is_dir()) {
         command.current_dir(cwd);
     }
-    use std::os::unix::process::CommandExt;
-    // SAFETY: `setsid` is safe to call between fork and exec, and touches no memory.
-    unsafe {
-        command.pre_exec(|| {
-            // It fails only for a leader of a process group, which a new child is not.
-            libc::setsid();
-            Ok(())
-        });
-    }
+    crate::detach(&mut command);
     command.spawn()
 }
 

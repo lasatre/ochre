@@ -251,11 +251,13 @@ use rune::AppSpec;
 
 use app::AppState;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{ClosingStops, NativePlatform};
+pub use native::{ClosingStops, NativePlatform, Requests};
 pub use notify_ui::{Activation, SystemToast};
 #[cfg(target_arch = "wasm32")]
 pub use page::{forget_page_key, page_key_header};
 pub use page_platform::{Browser, MemoryFiles};
+#[cfg(not(target_arch = "wasm32"))]
+pub use platform::WindowRequest;
 pub use platform::{Capabilities, Cue, Platform, StubPlatform, VoiceFake};
 
 /// The AppUserModelID of the installer's Start menu shortcut.
@@ -381,6 +383,13 @@ fn app(
             let _ = &buttons;
             browser_ui::register_window(shown);
             if let Some((platform, window, screen)) = screen_watch.take() {
+                let app = window.clone();
+                platform.watch_requests(Box::new(move |request| match request {
+                    platform::WindowRequest::Raise(token) => {
+                        app.activate(token.unwrap_or_default());
+                    }
+                    platform::WindowRequest::Quit => app.quit(),
+                }));
                 platform.watch_screen(Box::new(move |on| {
                     if screen.set(!on) {
                         window.update(|_, _| {});
@@ -415,7 +424,7 @@ pub fn run(
     platform: std::sync::Arc<dyn Platform>,
     args: Vec<String>,
 ) -> anyhow::Result<()> {
-    rune::set_app_id("codes.ochre.desktop");
+    rune::set_app_id(ochre_os::APP_ID);
     // Without them a window shows Windows' default icon, and the taskbar does not know it for
     // the shortcut's app: rune takes neither from the executable by itself.
     #[cfg(windows)]

@@ -25,6 +25,8 @@ pub(crate) trait Out {
     /// A system toast. Its click sends `Incoming::OpenThread` back to the UI.
     fn toast(&self, toast: SystemToast, activate: Activation);
     fn badge(&self, count: usize);
+    /// The toast of this tag has been seen to.
+    fn close(&self, _tag: &str) {}
 }
 
 pub struct SystemToast {
@@ -44,10 +46,23 @@ pub struct Activation {
 }
 
 impl Activation {
-    #[cfg_attr(
-        not(windows),
-        allow(dead_code, reason = "only Windows and pages have system toasts")
-    )]
+    /// `token` lets the window come to the front, on the desktops that ask for one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn fire_with(&self, token: Option<String>) {
+        if let Some(token) = token {
+            let raise: Box<dyn FnOnce(&mut AppState) + Send> = Box::new(move |_| {
+                if let Some(window) = crate::browser_ui::main_window() {
+                    window.activate(token);
+                }
+            });
+            let _ = self.sender.send(Incoming::Settings(raise));
+            let _ = self.sender.send(Incoming::OpenRaised(self.thread.clone()));
+            (self.wake)();
+        } else {
+            self.fire();
+        }
+    }
+
     pub fn fire(&self) {
         if self
             .sender
@@ -303,6 +318,7 @@ impl AppState {
                 .any(|(_, a)| *a == ToastAction::OpenThread(id.clone()))
         });
         if self.notifier.pending.remove(id) {
+            self.notifier.out.close(&notification_tag(id));
             self.notifier.out.badge(self.notifier.pending.len());
         }
     }
@@ -411,6 +427,11 @@ impl Out for SystemOut {
         if let Some(window) = crate::browser_ui::main_window() {
             window.set_taskbar(state);
         }
+        self.0.badge(count);
+    }
+
+    fn close(&self, tag: &str) {
+        self.0.close_toast(tag);
     }
 }
 

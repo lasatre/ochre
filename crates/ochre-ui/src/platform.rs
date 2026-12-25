@@ -87,6 +87,17 @@ impl Capabilities {
     };
 }
 
+/// What reaches a window from outside its own event loop.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowRequest {
+    /// Come to the front: the app was started again. With what allows it to, where the desktop
+    /// asks for that.
+    Raise(Option<String>),
+    /// Close without asking: the session ends, or the process was told to stop.
+    Quit,
+}
+
 /// Hears how [`Platform::reveal_path`] went.
 pub type Revealed = Box<dyn FnOnce(Result<(), String>) + Send>;
 
@@ -242,6 +253,16 @@ pub trait Platform: MaybeSend + MaybeSync {
 
     /// Shows a system toast; clicking it fires `activate`.
     fn toast(&self, toast: SystemToast, activate: Activation);
+
+    /// Takes the toast with this tag away, where the system lets one.
+    fn close_toast(&self, _tag: &str) {}
+
+    /// The number of toasts not yet seen, for a dock that a window cannot reach itself.
+    fn badge(&self, _count: usize) {}
+
+    /// Hears what the system wants of the window, from now on. Called once, with the window up.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn watch_requests(&self, _tell: Box<dyn Fn(WindowRequest) + Send + Sync>) {}
 
     /// Captures the window in use, flashing its outline when asked. Slow (accessibility): call it
     /// off the UI thread.
