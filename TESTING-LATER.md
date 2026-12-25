@@ -1076,3 +1076,13 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - The browser client from a phone or a second computer against a Linux host over HTTPS: pair, open a thread, send a message.
 - The `linux` workflow (`.github/workflows/linux.yml`) has not run on GitHub yet. Start it by hand once. If the disk fills up or the
   time limit is reached, split clippy and the tests into two jobs.
+
+## A browser looks like its desktop (branch `feat/browser-looks`)
+
+- Pair a real phone or browser with read rights, one with operate rights and one with full access. Expect the desktop's theme,
+  fonts, sizes, language and time format in the very first frame, with no flash of the default look.
+- Change the theme and the text size on the desktop: each browser follows without a reload.
+- With operate rights change the text size in the browser: only that browser changes, it survives a reload, and the reset arrow
+  and "Use the computer's settings" bring the desktop's value back.
+- Widen the right panel in a browser: the desktop's panel keeps its width.
+- Pick a font on the desktop that the phone does not have: the text stays readable in a fallback font.
