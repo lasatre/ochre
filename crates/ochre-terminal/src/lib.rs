@@ -5,10 +5,12 @@
 //! UI framework (rune) can render without touching alacritty types. It mirrors
 //! the semantics of the original TS terminal service (`apps/server/src/terminal`):
 //! shell choice per OS, UTF-8 setup for PowerShell, TERM default, multiplexer
-//! env blocklist, and tree termination on Windows.
+//! env blocklist, and tree termination.
 
 mod error;
 mod palette;
+#[cfg(target_os = "linux")]
+pub mod procs;
 mod screen;
 mod shell;
 mod terminal;

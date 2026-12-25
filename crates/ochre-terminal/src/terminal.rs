@@ -163,6 +163,9 @@ struct Inner {
     writer: Mutex<Box<dyn IoWrite + Send>>,
     pty: Mutex<Box<dyn MasterPty + Send>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    /// The shell as it started: its pid may belong to another process later.
+    #[cfg(target_os = "linux")]
+    shell: Option<crate::procs::Proc>,
     exit_status: Mutex<Option<i32>>,
     pid: Option<u32>,
     waker: Box<dyn Fn() + Send + Sync>,
@@ -195,6 +198,73 @@ const ENV_BLOCKLIST: [&str; 10] = [
     "ZELLIJ_SESSION_NAME",
     "ZELLIJ_PANE_ID",
 ];
+
+/// What a shell learns about its terminal, as T3 tells it. Ochre may itself have been started
+/// from another terminal, whose names mean nothing here, or from the desktop, with none at all.
+#[cfg(unix)]
+fn own_identity(command: &mut CommandBuilder, given: &HashMap<String, String>) {
+    command.env("TERM", "xterm-256color");
+    command.env("TERM_PROGRAM", "ochre");
+    command.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+    if command.get_env("COLORTERM").is_none_or(|v| v.is_empty()) {
+        command.env("COLORTERM", "truecolor");
+    }
+    // fish 4.1 and later can wait 10 s at its start for a terminal that does not answer yet.
+    let features = given
+        .get("fish_features")
+        .cloned()
+        .or_else(|| std::env::var("fish_features").ok())
+        .unwrap_or_default();
+    if !features.contains("query-term") {
+        let comma = if features.is_empty() { "" } else { "," };
+        command.env("fish_features", format!("{features}{comma}no-query-term"));
+    }
+}
+
+/// How long a shell and its program may take to leave after a hangup (T3's
+/// `DEFAULT_PROCESS_KILL_GRACE_MS`).
+#[cfg(target_os = "linux")]
+const HANGUP_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Closes a shell as a terminal window does: a hangup, which an interactive shell passes on to
+/// its jobs except those that asked to stay (`nohup`, `disown`), and a kill for the shell and the
+/// program in front if they ignore it.
+#[cfg(target_os = "linux")]
+fn hang_up(shell: &crate::procs::Proc) {
+    use crate::procs::{self, Signal};
+    let Some(now) = procs::read(shell.pid).filter(|now| now.start == shell.start && !now.zombie)
+    else {
+        return;
+    };
+    let front: Vec<procs::Proc> = procs::all()
+        .into_iter()
+        .filter(|p| {
+            p.sid == shell.pid
+                && (p.pid == shell.pid || p.pgid == shell.pid || p.pgid == now.foreground)
+        })
+        .collect();
+    for p in &front {
+        procs::signal(p, Signal::HUP);
+        // A stopped program hears the hangup once it goes on.
+        procs::signal(p, Signal::CONT);
+    }
+    // Shells ignore this one while they are interactive; `sh -c` does not.
+    procs::signal(shell, Signal::TERM);
+    let _ = thread::Builder::new()
+        .name("ochre-terminal-hangup".into())
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            while started.elapsed() < HANGUP_GRACE {
+                if !front.iter().any(procs::runs) {
+                    return;
+                }
+                thread::sleep(std::time::Duration::from_millis(20));
+            }
+            for p in &front {
+                procs::signal(p, Signal::KILL);
+            }
+        });
+}
 
 impl Terminal {
     /// Spawn a shell in a PTY and start feeding its output into the grid.
@@ -238,6 +308,8 @@ impl Terminal {
                 }
             }
         }
+        #[cfg(unix)]
+        own_identity(&mut command, &options.env);
         for (key, value) in &options.env {
             command.env(key, value);
         }
@@ -294,6 +366,8 @@ impl Terminal {
                 writer: Mutex::new(writer),
                 pty: Mutex::new(pair.master),
                 killer,
+                #[cfg(target_os = "linux")]
+                shell: pid.and_then(crate::procs::read),
                 exit_status: Mutex::new(None),
                 pid,
                 waker,
@@ -381,8 +455,14 @@ impl Terminal {
             .map_err(|error| TerminalError::resize(&*error))
     }
 
-    /// Terminate the shell (the whole process tree on Windows).
+    /// Terminate the shell (the whole process tree on Windows, what a closed terminal window ends
+    /// on Linux).
     pub fn kill(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(shell) = &self.inner.shell {
+            hang_up(shell);
+            return;
+        }
         // Clone a killer so a concurrently blocked wait is unaffected.
         let mut killer = self.inner.killer.clone_killer();
         // Errors are expected once the child is already gone.

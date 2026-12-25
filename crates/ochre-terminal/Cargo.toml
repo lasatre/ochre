@@ -13,6 +13,9 @@ portable-pty = "0.9.0"
 parking_lot = "0.12.4"
 thiserror = "2.0.17"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [dev-dependencies]
 ochre-testdir.workspace = true
 

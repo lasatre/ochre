@@ -1,6 +1,6 @@
 //! Shell resolution, mirroring the TS terminal service
 //! (`apps/server/src/terminal/Manager.ts`): pwsh on PATH, else Windows
-//! PowerShell, else cmd on Windows; `$SHELL` else `/bin/sh` elsewhere.
+//! PowerShell, else cmd on Windows; `$SHELL`, else the account's shell elsewhere.
 //! PowerShell gets the UTF-8 output-encoding setup so native output survives
 //! the OEM code page (the TS `POWERSHELL_UTF8_SETUP` constant).
 
@@ -51,6 +51,7 @@ fn file_name_lower(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+#[cfg(windows)]
 fn windows_system_root() -> PathBuf {
     env::var_os("SystemRoot")
         .or_else(|| env::var_os("windir"))
@@ -58,6 +59,7 @@ fn windows_system_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("C:\\Windows"))
 }
 
+#[cfg(windows)]
 fn windows_powershell_path() -> PathBuf {
     windows_system_root()
         .join("System32")
@@ -83,10 +85,16 @@ fn default_args_for(program: &Path) -> Vec<String> {
             return vec!["--login".into(), "-i".into()];
         }
     }
+    // zsh would mark a missing line end at the first prompt (T3).
+    #[cfg(unix)]
+    if file_name_lower(program) == "zsh" {
+        return vec!["-o".into(), "nopromptsp".into()];
+    }
     let _ = program;
     Vec::new()
 }
 
+#[cfg(windows)]
 fn resolve_default_windows() -> ShellCommand {
     // pwsh if on PATH, else Windows PowerShell, else cmd (matches the TS candidate list).
     let candidate = [
@@ -106,11 +114,29 @@ fn resolve_default_windows() -> ShellCommand {
     }
 }
 
+/// The user's own shell: `$SHELL`, else the one of their account (a service has no `$SHELL`),
+/// else one that is there.
 #[cfg(unix)]
 fn resolve_default_unix() -> ShellCommand {
+    let usable = |path: &PathBuf| {
+        use std::os::unix::fs::PermissionsExt as _;
+        path.is_absolute()
+            && std::fs::metadata(path)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            // An account that may not log in has one of these.
+            && !matches!(file_name_lower(path).as_str(), "false" | "true" | "nologin")
+    };
+    let account = || PathBuf::from(portable_pty::CommandBuilder::new_default_prog().get_shell());
     let program = env::var_os("SHELL")
         .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
+        .filter(usable)
+        .or_else(|| Some(account()).filter(usable))
+        .or_else(|| {
+            ["/bin/zsh", "/bin/bash"]
+                .map(PathBuf::from)
+                .into_iter()
+                .find(usable)
+        })
         .unwrap_or_else(|| PathBuf::from("/bin/sh"));
     ShellCommand {
         program,
