@@ -857,11 +857,7 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
                 ),
         );
     }
-    let explorer = if cfg!(target_os = "macos") {
-        t!("Open in Finder")
-    } else {
-        t!("Open in Explorer")
-    };
+    let explorer = crate::browser_capture::system_picker_label();
     let dir = f.root.clone();
     // The system's file dialog shows this machine's files; a page picks from the list above.
     let local = state.platform.capabilities().local_files;

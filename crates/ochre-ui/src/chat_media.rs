@@ -706,7 +706,7 @@ impl AppState {
     /// address, else it is saved.
     pub(crate) fn open_media_file(&mut self, media: &Media, tx: &mut Tx) {
         if let Some(path) = self.local_path(&media.asset) {
-            let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+            let url = crate::chat_links::file_url(&path);
             if tx.open_url(&url).is_err() {
                 self.say(t!("Could not open file"));
             }

@@ -765,7 +765,7 @@ fn file_not_shown(url: &str, download: &Download, kit: &Kit) -> El {
         .saved_to
         .as_deref()
         .and_then(|path| std::path::Path::new(path).parent())
-        .map(|dir| format!("file:///{}", dir.display().to_string().replace('\\', "/")));
+        .map(crate::chat_links::file_url);
     let download_url = url.to_owned();
     let footer = row()
         .w_full()

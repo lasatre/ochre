@@ -528,7 +528,15 @@ impl AppState {
         let Item::Ref(r) = item else {
             return matches!(item, Item::PullRequest(_));
         };
-        let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+        let norm = |p: &str| {
+            let path = p.replace('\\', "/").trim_end_matches('/').to_owned();
+            // Two folders on Linux may differ in case alone.
+            if cfg!(target_os = "linux") {
+                path
+            } else {
+                path.to_lowercase()
+            }
+        };
         let current = self
             .thread
             .as_ref()

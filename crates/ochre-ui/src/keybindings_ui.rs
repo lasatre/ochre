@@ -1032,7 +1032,7 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
 
 impl AppState {
     pub(crate) fn open_keybindings_file(&mut self, path: &std::path::Path, tx: &mut Tx) {
-        let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+        let url = crate::chat_links::file_url(path);
         if let Err(e) = tx.open_url(&url) {
             self.toast(
                 t!("Unable to open keybindings file"),
