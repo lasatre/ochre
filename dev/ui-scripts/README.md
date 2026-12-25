@@ -137,9 +137,12 @@ stopping an owner by its PID after a look at `/proc/<pid>/exe`). Baselines belon
 labels and program names differ, so record on Linux before you check there. On Linux:
 - The run folder is `$TMPDIR/ochre-run` (`/tmp` without `TMPDIR`), or `OCHRE_RUN_DIR`. A script that finds a process of an earlier run in it lists the process and stops.
 - The programs get a PATH of links to plain tools (`<run dir>/tools`), so this machine's editors and agents never show, and no screen or message bus.
-- Without a graphics card Mesa's software Vulkan draws every frame, which takes most of the time. Build with
-  `--config profile.dev.opt-level=1 --target-dir target/fast` and set `OCHRE_TARGET=target/fast/debug`: still a debug build, and many times faster.
-- Split a full run with `OCHRE_ONLY` and a run folder for each part (`^[a-d]`, `^[f-n]`, `^[o-r]`, `^[s-z]`). Keep the folders' names equally long: a tree holds widths of paths.
+- Without a graphics card Mesa draws every frame in software, a second or more each. Runs that want only trees therefore load a
+  Vulkan layer that drops the draws (`dev/no-draw.c`; needs `cc` and `libvulkan-dev`). `OCHRE_SNAP=1` draws, so take pictures of a few scripts at a time.
+- On a busy machine build with
+  `--config profile.dev.opt-level=1 --target-dir target/fast` and set `OCHRE_TARGET=target/fast/debug`: still a debug build, with a faster window.
+- `run-parts.sh --record | --check` is a full `run-all.sh` in three parts at once. Do not cut the list elsewhere: the scripts on the main home build on each other.
+- On a slow or busy disk put the run folder in memory: `OCHRE_RUN_DIR=/dev/shm/ochre-part`.
 
 ## Link matrix, failover, traces and big homes (Phase 7.3)
 

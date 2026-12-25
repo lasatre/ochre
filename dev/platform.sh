@@ -13,6 +13,7 @@ if command -v cygpath >/dev/null; then
       if (\$p -and \$p.Path -eq '$(winpath "$2")') { \$p.Kill(); [void]\$p.WaitForExit(30000) }" >/dev/null 2>&1
   }
   platform_iso() { iso_path="$1:/mingw64/bin:/usr/bin:/c/Windows/system32:/c/Windows:/c/Windows/System32/WindowsPowerShell/v1.0"; iso_unset=(); }
+  no_draw() { :; }
 else
   exe_suffix=
   winpath() { printf '%s\n' "$1"; }
@@ -48,6 +49,16 @@ else
     iso_path="$1:$tools"
     iso_unset=(-u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS
       XDG_RUNTIME_DIR="${tools%/tools}/iso/runtime" XDG_DATA_DIRS="${tools%/tools}/iso/share")
+  }
+  # For runs that only want trees: windows draw nothing (no-draw.c). Needs a C compiler and Vulkan's
+  # headers (libvulkan-dev); without them the runs are the same, only slower.
+  no_draw() {
+    local layer="$1/../layer"
+    mkdir -p "$layer"; layer="$(cd "$layer" && pwd)"
+    cc -shared -fPIC -fvisibility=hidden -O1 -o "$layer/libno_draw.so" "$(dirname "${BASH_SOURCE[0]}")/no-draw.c" 2>/dev/null || return 0
+    printf '{"file_format_version":"1.0.0","layer":{"name":"VK_LAYER_OCHRE_no_draw","type":"GLOBAL","library_path":"%s","api_version":"1.3.0","implementation_version":"1","description":"Drops every draw"}}' \
+      "$layer/libno_draw.so" > "$layer/no_draw.json"
+    iso_unset+=(VK_LAYER_PATH="$layer" VK_INSTANCE_LAYERS=VK_LAYER_OCHRE_no_draw)
   }
 fi
 # copy_programs <build folder> <folder>: the program and the stand-ins for everything it starts.

@@ -65,6 +65,7 @@ copy_programs "$target" "$run/bin"
 exe="$run/bin/ochre$exe_suffix"
 fake() { winpath "$run/bin/ochre-fake-$1$exe_suffix"; }
 platform_iso "$run/bin"
+[ -n "${OCHRE_SNAP:-}" ] || no_draw "$run/bin"
 export OCHRE_HOME="$(winpath "$run/home")"
 export OCHRE_CLAUDE_BIN="$(fake claude)" OCHRE_GH_BIN="$(fake gh)" OCHRE_GLAB_BIN="$(fake glab)"
 # Models come from the built-in manifest: no run asks GitHub for a newer one.
@@ -241,8 +242,11 @@ for n in pin1 pin2 snooze settle; do
   esac
 done
 plan8="$(eight thread launch --project "$project8" --permission-mode plan "plan" | field thread_id)"
-sleep 2
-request8="$(eight request list | field id)"
+for _ in $(seq 60); do
+  request8="$(eight request list | field id)"
+  [ -n "$request8" ] && break
+  sleep 0.5
+done
 eight request allow "$request8" >/dev/null
 eight thread wait "$plan8" >/dev/null
 settle_home "$home8"
@@ -329,6 +333,11 @@ media_thread() { on12 thread launch --project "$project12" --wait "replay-tools:
 reply12="$(media_thread reply)"; tools12="$(media_thread tools)"; links12="$(media_thread links)"
 settle_home "$home12"
 mv "$run/repo-gone" "$run/repo-gone-away"
+# On a stalled disk an owner starts too late for its command: a world with a hole in it proves nothing.
+for seeded in project thread thread2 run_key thread3 thread4 plan_actions thread5 project5 html_item app_item fork_key thread7b plan8 request8 task_item sub_item \
+  thread9w fold_item thought_item output_item thread14b project10 lost11 member11 loose11 pinned11 reply12 tools12 links12; do
+  [ -n "${!seeded:-}" ] || { echo "the homes were not seeded ($seeded is missing); run it again on a quieter machine" >&2; exit 1; }
+done
 
 fail=0
 # run_script <script file> <home> <project> <thread>

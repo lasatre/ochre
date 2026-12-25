@@ -24,6 +24,7 @@ mkdir -p "$run/bin" "$run/out" "$run/repo" "$run/iso/home" "$run/iso/appdata" "$
 copy_programs "$target" "$run/bin"
 exe="$run/bin/ochre$exe_suffix"
 platform_iso "$run/bin"
+no_draw "$run/bin"
 export OCHRE_CLAUDE_BIN="$(winpath "$run/bin/ochre-fake-claude$exe_suffix")" OCHRE_GH_BIN="$(winpath "$run/bin/ochre-fake-gh$exe_suffix")"
 export OCHRE_GLAB_BIN="$(winpath "$run/bin/ochre-fake-glab$exe_suffix")" OCHRE_GT_BIN="$(winpath "$run/bin/ochre-fake-gt$exe_suffix")"
 export OCHRE_AZ_BIN="$(winpath "$run/bin/ochre-fake-az$exe_suffix")" OCHRE_OPENCODE_BIN="$(winpath "$run/bin/ochre-fake-acp$exe_suffix")"
