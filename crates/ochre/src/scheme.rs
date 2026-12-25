@@ -1,6 +1,6 @@
 //! `ochre scheme register|unregister`: the per-user `ochre://` URL scheme (HKCU, no admin rights)
 //! for builds that did not come from the MSI, which registers the same keys. Prompt links
-//! (`ochre://new?prompt=...`) then open in the running Ochre.
+//! (`ochre://new?prompt=...`) then open in the running Ochre. On Linux it is a desktop entry.
 
 use clap::Subcommand;
 
@@ -77,11 +77,35 @@ pub fn run(cmd: SchemeCmd) -> anyhow::Result<()> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let home = ochre_engine::paths::home();
+        match cmd {
+            SchemeCmd::Register => {
+                let exe = handler_exe()?;
+                let entry = crate::desktop_entry::register(&home, &exe)?;
+                println!(
+                    "ochre:// links open with {} ({})",
+                    exe.display(),
+                    entry.display()
+                );
+            }
+            SchemeCmd::Unregister => println!(
+                "{}",
+                if crate::desktop_entry::unregister(&home)? {
+                    "Removed the ochre:// registration."
+                } else {
+                    "ochre:// was not registered."
+                }
+            ),
+        }
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = cmd;
         anyhow::bail!(
-            "URL scheme registration is for Windows; this machine reports '{}'.",
+            "URL scheme registration is for Windows and Linux; this machine reports '{}'.",
             std::env::consts::OS
         )
     }

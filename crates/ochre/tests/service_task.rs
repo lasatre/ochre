@@ -1,10 +1,12 @@
 //! The real Task Scheduler, with a throwaway task name and data directory. Skipped unless
 //! `OCHRE_TEST_SCHTASKS=1`; the task is removed whatever happens.
+#![cfg(windows)]
 #![expect(clippy::unwrap_used, reason = "tests")]
 
 use std::time::{Duration, Instant};
 
-use ochre::service::{Manager, Plan, Session, SystemRunner, launcher_running};
+use ochre::service::windows::{Manager, Session};
+use ochre::service::{Plan, SystemRunner, launcher_running};
 
 struct Cleanup<'a>(&'a Manager<'a>, &'a Plan);
 

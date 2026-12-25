@@ -75,8 +75,8 @@ pub async fn serve(port: u16, reach: ochre_engine::reach::Patch) -> anyhow::Resu
     stopped
 }
 
-/// Ctrl+C, and on Windows the console closing or the user logging off: how the background
-/// service's launcher stops its owner.
+/// Ctrl+C, the console or terminal closing, the user logging off, and on Unix SIGTERM: how the
+/// background service's launcher stops its owner.
 async fn wait_for_stop() -> anyhow::Result<()> {
     #[cfg(windows)]
     {
@@ -91,9 +91,14 @@ async fn wait_for_stop() -> anyhow::Result<()> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        tokio::signal::ctrl_c().await?;
+        let mut stop = crate::stop::Stop::listen()?;
+        // The launcher would start it again; it is stopped itself.
+        if std::env::var_os("OCHRE_SERVICE_LAUNCHER").is_none() {
+            stop = stop.with_session_end();
+        }
+        stop.recv().await;
         Ok(())
     }
 }
@@ -207,6 +212,8 @@ pub async fn connect() -> anyhow::Result<Endpoint> {
             .envs(ochre_engine::clean_env::stable_exe_vars())
             .stdout(out.try_clone()?)
             .stderr(out);
+        // The terminal of this command may close before it.
+        ochre_os::detach(&mut cmd);
         cmd
     };
     cmd.stdin(std::process::Stdio::null());

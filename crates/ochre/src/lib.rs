@@ -2,11 +2,17 @@
 //! console on Windows) binaries.
 
 pub mod access_cli;
+#[cfg(target_os = "linux")]
+pub mod desktop_entry;
+#[cfg(all(target_os = "linux", feature = "ui"))]
+pub mod instance;
 pub mod network_cli;
 pub mod owner;
 pub mod policy_cli;
 pub mod scheme;
 pub mod service;
+#[cfg(unix)]
+pub mod stop;
 
 /// The exit code of an error: 77 when a managed policy stopped Ochre (T3's
 /// `SERVER_EXIT_CODE_MANAGED_POLICY`), else 1.
@@ -80,8 +86,59 @@ pub async fn forward_link(url: &str) -> Result<bool, String> {
         serde_json::json!({ "url": url }),
     )
     .await
-    .map(|_| true)
-    .map_err(|e| e.0)
+    .map_err(|e| e.0)?;
+    #[cfg(all(target_os = "linux", feature = "ui"))]
+    let _ = tokio::task::spawn_blocking(|| instance::raise(&ochre_engine::paths::home())).await;
+    Ok(true)
+}
+
+/// What asks something of the window from outside, for the platform it is opened with.
+#[cfg(feature = "ui")]
+static REQUESTS: std::sync::Mutex<Option<ochre_ui::Requests>> = std::sync::Mutex::new(None);
+
+#[cfg(feature = "ui")]
+fn platform(
+    home: std::path::PathBuf,
+    handle: tokio::runtime::Handle,
+    closing: ochre_ui::ClosingStops,
+) -> std::sync::Arc<ochre_ui::NativePlatform> {
+    let platform = ochre_ui::NativePlatform::new(home, handle).with_closing(closing);
+    let requests = REQUESTS.lock().unwrap_or_else(|e| e.into_inner()).take();
+    std::sync::Arc::new(match requests {
+        Some(requests) => platform.with_requests(requests),
+        None => platform,
+    })
+}
+
+/// Closes the window at SIGTERM, SIGINT and SIGHUP and at the end of the session, as its own
+/// button would but without a question. A second signal ends a process that does not get there.
+#[cfg(all(target_os = "linux", feature = "ui"))]
+fn close_when_told(
+    rt: &tokio::runtime::Runtime,
+    window: std::sync::mpsc::Sender<ochre_ui::WindowRequest>,
+) -> anyhow::Result<()> {
+    let mut stop = {
+        let _in = rt.enter();
+        stop::Stop::listen()?.with_session_end()
+    };
+    rt.spawn(async move {
+        stop.recv().await;
+        let _ = window.send(ochre_ui::WindowRequest::Quit);
+        stop.recv().await;
+        std::process::exit(1);
+    });
+    Ok(())
+}
+
+/// A second start with a link while the first one is still starting: waits for its owner.
+#[cfg(all(target_os = "linux", feature = "ui"))]
+async fn forward_when_up(link: &str) -> anyhow::Result<()> {
+    running_owner(Duration::from_secs(15)).await?;
+    match forward_link(link).await {
+        Ok(true) => Ok(()),
+        Ok(false) => anyhow::bail!("the Ochre that is starting did not take the link"),
+        Err(message) => Err(anyhow::Error::msg(message)),
+    }
 }
 
 /// Runs the desktop window as the engine owner until it closes, opening `link` first.
@@ -94,6 +151,28 @@ pub fn desktop(
     ochre_client::trace::start();
     ochre_client::trace::set_rss(resident_bytes);
     ochre_client::trace::mark("start");
+    // Arguments are for checks without a window.
+    #[cfg(target_os = "linux")]
+    let _instance = if ui_args.is_empty() {
+        let home = ochre_engine::paths::home();
+        match instance::claim(&home)? {
+            instance::Claim::First(instance, requests, window) => {
+                *REQUESTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(requests);
+                close_when_told(rt, window)?;
+                desktop_entry::keep_current(&home);
+                Some(instance)
+            }
+            instance::Claim::Second => {
+                if let Some(link) = &link {
+                    rt.block_on(forward_when_up(link))?;
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            instance::Claim::Silent => None,
+        }
+    } else {
+        None
+    };
     // `ochre ui --open-link <url> --snap ...`: a link for the headless UI checks.
     let mut ui_args = ui_args;
     let mut link = link;
@@ -159,9 +238,10 @@ pub fn desktop(
     client.synced_blocking(Duration::from_secs(10));
     ochre_client::trace::mark("synced");
     let engine = ochre.clone();
-    let platform = std::sync::Arc::new(
-        ochre_ui::NativePlatform::new(ochre.config().home.clone(), handle)
-            .with_closing(std::sync::Arc::new(move || Some(engine.work_in_progress()))),
+    let platform = platform(
+        ochre.config().home.clone(),
+        handle,
+        std::sync::Arc::new(move || Some(engine.work_in_progress())),
     );
     let ran = ochre_ui::run(client, platform, ui_args);
     rt.block_on(ochre.reach().close());
@@ -274,9 +354,7 @@ fn attach(
         client.refresh_blocking();
     }
     ochre_client::trace::mark("refreshed");
-    let platform = std::sync::Arc::new(
-        ochre_ui::NativePlatform::new(home, handle).with_closing(std::sync::Arc::new(owned_work)),
-    );
+    let platform = platform(home, handle, std::sync::Arc::new(owned_work));
     let ran = ochre_ui::run(client, platform, ui_args);
     let owned: Vec<_> = {
         let owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
@@ -320,5 +398,37 @@ pub fn show_startup_error(message: &str) {
             .status();
     }
     #[cfg(not(windows))]
-    eprintln!("{message}");
+    {
+        use std::io::IsTerminal;
+        eprintln!("{message}");
+        if !std::io::stderr().is_terminal() {
+            show_message(message);
+        }
+    }
+}
+
+/// A message box of whichever program the desktop has for one.
+#[cfg(not(windows))]
+fn show_message(message: &str) {
+    if ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .all(|name| std::env::var_os(name).is_none())
+    {
+        return;
+    }
+    let zenity = ["--error", "--no-markup", "--title=Ochre", "--text"];
+    for (program, args) in [
+        ("zenity", zenity.as_slice()),
+        ("kdialog", ["--title", "Ochre", "--error"].as_slice()),
+        ("xmessage", ["-center"].as_slice()),
+    ] {
+        if std::process::Command::new(program)
+            .args(args)
+            .arg(message)
+            .status()
+            .is_ok()
+        {
+            return;
+        }
+    }
 }

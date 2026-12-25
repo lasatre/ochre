@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 
+use super::windows::{Manager, Session, TASK_NOT_FOUND_HRESULT, quote_argument};
 use super::*;
 
 struct Fake {
@@ -33,6 +34,7 @@ impl Runner for Fake {
         Ok(Output {
             code,
             stdout: "<Task><Settings></Settings></Task>".into(),
+            stderr: String::new(),
         })
     }
 }
@@ -49,8 +51,11 @@ fn setup() -> (tempfile::TempDir, Session, Plan) {
     (dir, session, plan)
 }
 
+// The path of `conhost.exe` is joined, which only Windows does with `\`.
+#[cfg(windows)]
 #[test]
 fn the_task_runs_the_launcher_windowless_at_logon_and_each_minute() {
+    use super::windows::{decode_unit, encode_task, render_task, task_is_disabled, unit_base_dir};
     let (_d, session, plan) = setup();
     let xml = render_task(&plan, &session);
     assert!(xml.contains("<LogonTrigger>"));
@@ -74,6 +79,10 @@ fn the_task_runs_the_launcher_windowless_at_logon_and_each_minute() {
     assert!(task_is_disabled(
         "<Settings><Enabled>false</Enabled></Settings>"
     ));
+}
+
+#[test]
+fn a_backslash_at_the_end_does_not_escape_the_quote() {
     assert_eq!(quote_argument("C:\\dir\\"), "\"C:\\dir\\\\\"");
 }
 
