@@ -10,20 +10,21 @@
 // cursor never moves). Exit status 0 when every check passed.
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 import { phone } from './phone.mjs';
 import { scroll } from './scroll.mjs';
 
 const env = (name, fallback) => process.env[name] ?? fallback;
+const windows = process.platform === 'win32';
 const need = (name) => {
     const value = process.env[name];
     if (!value) throw new Error(`${name} is not set`);
     return value;
 };
 
-const run = resolve(env('OCHRE_SMOKE_RUN', 'D:/ochre-run-web'));
+const run = resolve(env('OCHRE_SMOKE_RUN', windows ? 'D:/ochre-run-web' : '/tmp/ochre-run-web'));
 const exe = resolve(need('OCHRE_SMOKE_EXE'));
 const bin = resolve(env('OCHRE_SMOKE_BIN', join(exe, '..')));
 // Unset: the program serves the `web` folder beside it, as in a release package.
@@ -44,7 +45,7 @@ for (const dir of ['iso/home', 'iso/appdata', 'iso/localappdata', 'iso/xdg/data'
     mkdirSync(join(run, dir), { recursive: true });
 }
 
-const fake = (name) => join(bin, `ochre-fake-${name}.exe`);
+const fake = (name) => join(bin, `ochre-fake-${name}${windows ? '.exe' : ''}`);
 const ownerEnv = {
     ...process.env,
     OCHRE_HOME: home,
@@ -65,7 +66,9 @@ const ownerEnv = {
     XDG_CONFIG_HOME: join(iso, 'xdg/config'),
     XDG_CACHE_HOME: join(iso, 'xdg/cache'),
     XDG_STATE_HOME: join(iso, 'xdg/state'),
-    PATH: [bin, 'C:/Windows/system32', 'C:/Windows', 'C:/Program Files/Git/cmd', 'C:/Program Files/Git/usr/bin'].join(';'),
+    // The desktop's session (its screen, its message bus) stays out of reach.
+    ...(windows ? {} : { DISPLAY: undefined, WAYLAND_DISPLAY: undefined, DBUS_SESSION_BUS_ADDRESS: undefined, XDG_RUNTIME_DIR: join(iso, 'xdg') }),
+    PATH: (windows ? [bin, 'C:/Windows/system32', 'C:/Windows', 'C:/Program Files/Git/cmd', 'C:/Program Files/Git/usr/bin'] : [bin, '/usr/bin', '/bin']).join(delimiter),
 };
 
 const chromiumArgs = [
@@ -453,6 +456,8 @@ async function main() {
         for (const [method, path] of [['GET', '/api/auth/session'], ['POST', '/api/ws-ticket'], ['POST', '/api/attachments?name=a.txt'], ['GET', '/api/attachments/a.txt']]) {
             const response = await fetch(path, { method, credentials: 'same-origin', body: method === 'POST' ? 'x' : undefined });
             answers.push(response.status);
+            // An answer left unread counts as a failed request.
+            await response.text();
         }
         return answers;
     });
@@ -562,9 +567,9 @@ async function main() {
 
     // Nothing else went wrong on the way: the only expected noise is the deliberate unpaired
     // visit (a 401), the pair page navigating away from the loader, and the owner's absence.
-    const expected = [/status of 401/, /401 http/, /sw\.js/, /\/api\/auth\/session( net::ERR_ABORTED)?$/, /\/app\/loader\.js net::ERR_ABORTED/, /ERR_CONNECTION_REFUSED/, /ERR_CONNECTION_RESET/, /ERR_EMPTY_RESPONSE/, /\/api\/ws-ticket net::/, /\/rpc\?ticket=/,
-        // Headless Chromium has no GPU: rune says which effects its CPU canvas leaves out.
-        /web CPU canvas degraded GPU-only feature/];
+    const expected = [/status of 401/, /401 http/, /sw\.js/, /\/api\/auth\/(session|sign-out)( net::ERR_ABORTED)?$/, /\/app\/loader\.js net::ERR_ABORTED/, /ERR_CONNECTION_REFUSED/, /ERR_CONNECTION_RESET/, /ERR_EMPTY_RESPONSE/, /\/api\/ws-ticket net::/, /\/rpc\?ticket=/,
+        // Headless Chromium has no GPU: rune says that it draws on the CPU, and which effects that leaves out.
+        /web CPU canvas degraded GPU-only feature/, /No available adapters/, /rune: the page draws on the CPU/];
     const unexpected = Object.values(problems)
         .flat()
         .filter((line) => !expected.some((pattern) => pattern.test(line)));

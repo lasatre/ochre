@@ -1,0 +1,34 @@
+# Checks the Linux build: formatting, clippy and the tests, on the oldest glibc it supports.
+# Started by hand, or by a v* tag beside the release.
+name: linux
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      # What the build links or generates bindings from. The rest (Vulkan, Wayland, X11, WebKitGTK) is
+      # opened at run time. The runner has CMake, Clang and Git; Mesa's software Vulkan lets a
+      # window be drawn without a screen.
+      - name: Install the libraries the build needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends pkg-config libasound2-dev libxkbcommon-dev mesa-vulkan-drivers
+      - run: cmake --version && clang --version
+      # Debug builds of the whole workspace fill the runner's disk otherwise.
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked -- --test-threads=4

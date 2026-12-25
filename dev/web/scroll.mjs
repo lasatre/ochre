@@ -39,6 +39,10 @@ export async function scroll({ playwright, executablePath, args, profile, out, o
         };
     });
     const page = context.pages()[0] ?? (await context.newPage());
+    // Said only when the run fails: a crashed page shows no more than "unreachable".
+    const errors = [];
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('pageerror', (e) => errors.push(String(e)));
     const cdp = await context.newCDPSession(page);
     const touch = (type, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: 200, y, id: 1 }] });
     // The finger leaves while it moves, so the page goes on by its own momentum.
@@ -56,6 +60,13 @@ export async function scroll({ playwright, executablePath, args, profile, out, o
     const compare = async (what) => {
         // The chat coasts to a stop, then the scroll bar fades out.
         await sleep(6000);
+        // A busy computer takes longer: go on once two looks in a row are the same.
+        for (let before = null, tries = 0; tries < 20; tries++) {
+            const now = await page.screenshot();
+            if (before?.equals(now)) break;
+            before = now;
+            await sleep(1000);
+        }
         const scrolled = await page.screenshot({ path: join(out, `scroll-${what}.png`) });
         // Another size clears the canvas and paints everything.
         await page.setViewportSize({ width: WIDTH, height: HEIGHT + 1 });
@@ -85,7 +96,7 @@ export async function scroll({ playwright, executablePath, args, profile, out, o
         check('no GPU: the page does not count on a canvas copied onto itself', (await page.evaluate(() => globalThis.selfCopies)) === 0);
     } catch (error) {
         await page.screenshot({ path: join(out, 'scroll-99-failed.png') }).catch(() => {});
-        check('no GPU: the run completed', false, String(error?.stack ?? error));
+        check('no GPU: the run completed', false, [String(error?.stack ?? error), ...errors].join('\n'));
     } finally {
         await context.close().catch(() => {});
     }

@@ -1065,3 +1065,13 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - IBus and Fcitx5 in a page's text field: the text being composed shows in the field; the candidates open where it was clicked.
 - GNOME, KDE and Sway on Wayland: scrolling with a touchpad, the separate preview window, copy and paste with other programs.
 - Dragging a file from the file manager onto a page does nothing (not built); its file button works.
+
+### The test screens, the browser client and CI
+- The headless screens and the browser client's smoke run used Mesa's software Vulkan and a headless Chromium. On a computer with
+  a graphics card (Intel, AMD, NVIDIA) open the chat, Settings and a diff: expect the same look as in the pictures, and no
+  high processor use while nothing moves.
+- `run-all.sh --record`, then `--check`, on a Linux desktop with editors and agents installed: expect every tree `SAME` and none of
+  this computer's programs in "Open in".
+- The browser client from a phone or a second computer against a Linux host over HTTPS: pair, open a thread, send a message.
+- The `linux` workflow (`.github/workflows/linux.yml`) has not run on GitHub yet. Start it by hand once. If the disk fills up or the
+  time limit is reached, split clippy and the tests into two jobs.

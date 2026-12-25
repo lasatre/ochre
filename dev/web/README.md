@@ -37,7 +37,7 @@ closed, then open), pairs a second session and a second home on the same address
 reading the browser's storage after each. Input is synthesised inside the page; the real cursor never moves.
 
 ```sh
-export CHROMIUM_PATH=<chrome.exe of Playwright's chromium-NNNN>
+export CHROMIUM_PATH=<chrome.exe, on Linux chrome, of Playwright's chromium-NNNN>
 export PLAYWRIGHT_MODULE=<path of playwright-core/index.mjs>
 export OCHRE_SMOKE_OUT=<folder for the screenshots> OCHRE_SMOKE_PROFILE=<scratch profile folder>
 dev/web/smoke.sh                      # OCHRE_SMOKE_WEB picks the web folder (default: the dev one, then the release one)
@@ -51,7 +51,8 @@ At the end a second browser runs as a phone (`phone.mjs`: 390x844, a finger for 
 to the renderer). `OCHRE_SMOKE_ONLY=phone` runs that part alone.
 
 A third (`scroll.mjs`, `OCHRE_SMOKE_ONLY=scroll`) has WebGL and WebGPU off and drops a canvas copied onto itself;
-after flicks, the screen must equal the same place painted whole.
+after flicks, the screen must equal the same place painted whole. It needs a release build: a development
+build stops in winit's own check of the emulated pixel ratio.
 
 `manifest.webmanifest` and `icons/` make the page installable. The icons are `packaging/make_icon.py`'s
 drawing at 32, 180, 192 and 512 pixels; the maskable and Apple ones fill the square, with the mark smaller inside it.

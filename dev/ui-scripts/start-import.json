@@ -1,4 +1,5 @@
 {"events":[
 {"t":2.0,"type":"mark","name":"start"},
 {"t":2.2,"type":"tap","key":"welcome-import-t3"},
+{"t":4.0,"type":"mark","key":"chat-page","wait_s":30,"name":"there"},
 {"t":5.0,"type":"mark","name":"imported"}]}

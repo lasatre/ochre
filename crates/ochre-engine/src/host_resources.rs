@@ -334,11 +334,15 @@ fn disk_space(disks: &Disks, dirs: &[PathBuf], previous: Level) -> Option<(u64, 
 
 /// Debug builds only: `OCHRE_DEBUG_PRESSURE=memory,cpu,io,disk` feeds the grading a reading
 /// that is severe in those kinds, to look at the sidebar notice without a starved machine.
+/// `none` feeds it nothing, so that a busy computer does not show in the test screens.
 #[cfg(debug_assertions)]
 fn debug_pressure(mut s: PressureSample) -> PressureSample {
     let Ok(kinds) = std::env::var("OCHRE_DEBUG_PRESSURE") else {
         return s;
     };
+    if kinds == "none" {
+        return PressureSample::default();
+    }
     for kind in kinds.split(',').map(str::trim) {
         match kind {
             "memory" => {

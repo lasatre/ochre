@@ -1146,3 +1146,12 @@ workflow("l", { version: 1, payload: Schema.Json, triggers: [trigger] }, Effect.
         );
     }
 }
+
+#[test]
+fn a_file_the_engine_has_not_read_yet_can_be_started() {
+    let h = Harness::new();
+    std::fs::write(h.dir.path().join("counter.ts"), COUNTER).unwrap();
+    let run = h.start("counter", json!({ "n": 1 }));
+    // It ran as far as its sleep.
+    assert_eq!(h.status(&run), "waiting");
+}
