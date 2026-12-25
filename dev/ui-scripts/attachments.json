@@ -1,6 +1,6 @@
 {"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},
 {"t":0.8,"type":"tap","key":"attach-files"},
-{"t":1.0,"type":"menu-pick","id":"files"},
+{"t":1.0,"type":"tap","key":"menu-item-files"},
 {"t":1.3,"type":"file-dialog","paths":["FILES_DIR/image.png","FILES_DIR/notes.txt"]},
 {"t":1.9,"type":"tap","key":"composer"},
 {"t":2.0,"type":"type","text":"describe these","every":0.01},

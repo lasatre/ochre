@@ -1,5 +1,6 @@
 {"events":[{"t":1.0,"type":"mark","name":"groups"},
 {"t":1.2,"type":"tap","key":"THREAD_KEY"},
 {"t":3.0,"type":"tap","key":"thread-actions","wait_s":10},
-{"t":4.0,"type":"menu-pick","id":"move-workspace"},
+{"t":3.8,"type":"mark","name":"menu"},
+{"t":4.0,"type":"tap","key":"menu-item-move-workspace"},
 {"t":6.0,"type":"mark","name":"move"}]}

@@ -430,7 +430,7 @@ for script in "$here"/*.json; do
   # These need a home or a stand-in of their own, below.
   case "$name" in add-project|start-screen|start-import|start-sessions|forge-azure|forge-forgejo|network-access|palette-views|theme-search) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|broadcast|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|reply-media|viewed-images|file-links|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches|close-work|close-ended|big-thread|work-log|background-work|scroll-up) continue ;; esac
+  case "$name" in app-menus|terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|broadcast|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|reply-media|viewed-images|file-links|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches|close-work|close-ended|big-thread|work-log|background-work|scroll-up) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -512,6 +512,15 @@ for name in thread-menu diff-turns approval revert fork side-chat; do
     run_script "$here/$name.json" "$run/home7x" "$project7" "$t" "$mark"
   done
 done
+# The app's own menus, in both themes.
+for theme in light dark; do
+  tag_suffix=.$theme
+  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/app-menus.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    fresh_copy "$home7" "$run/home7x"
+    run_script "$here/app-menus.json" "$run/home7x" "$project7" "$thread7" "$mark"
+  done
+done
+unset theme tag_suffix
 # Tasks and subagents run against the ninth home, each mark from a fresh copy (opening a child marks it seen).
 # The parent is the thread that delegated or ran the subagent; the approval script asks a supervised thread to delegate a write.
 for name in task-rows subagent-rows family-approval; do

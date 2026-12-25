@@ -3,6 +3,6 @@
 {"t":0.8,"type":"tap","key":"sidebar-settled"},
 {"t":1.0,"type":"mark","name":"open"},
 {"t":1.2,"type":"tap","key":"thread-actions"},
-{"t":1.4,"type":"menu-pick","id":"settle"},
+{"t":1.4,"type":"tap","key":"menu-item-settle"},
 {"t":2.0,"type":"mark","name":"settled"},
 {"t":8.0,"type":"mark","name":"end"}]}
