@@ -542,8 +542,16 @@ pub(crate) fn named(name: &str) -> rune::Family {
 /// The system CJK families behind the UI font for a locale. Han characters are shared between
 /// Japanese, Chinese and Korean, so without a language tag the system fallback picks one font
 /// for kanji-only runs and another for runs with kana. Naming the locale's font first keeps a
-/// language's text in one face. Windows names; other platforms keep the default fallback.
+/// language's text in one face. Families that are not installed are passed over.
 fn cjk_families(locale: &str) -> &'static str {
+    if cfg!(target_os = "linux") {
+        return match locale {
+            "ja" => "Noto Sans CJK JP, Noto Sans JP, Source Han Sans JP, IPAexGothic",
+            "ko" => "Noto Sans CJK KR, Noto Sans KR, Source Han Sans KR, NanumGothic",
+            "zh" => "Noto Sans CJK SC, Noto Sans SC, Source Han Sans SC, WenQuanYi Micro Hei",
+            _ => "",
+        };
+    }
     if !cfg!(windows) {
         return "";
     }
@@ -674,6 +682,19 @@ mod tests {
             assert!(mono.starts_with("Consolas, ui-monospace, Yu Gothic UI"));
             assert!(families(&t, "zh").0.ends_with("Microsoft YaHei UI"));
             assert!(families(&t, "ko").0.ends_with("Malgun Gothic"));
+        } else if cfg!(target_os = "linux") {
+            assert!(sans.starts_with("Inter, Noto Sans CJK JP, "));
+            assert!(mono.starts_with("ui-monospace, Noto Sans CJK JP, "));
+            assert!(
+                families(&t, "zh")
+                    .0
+                    .starts_with("Inter, Noto Sans CJK SC, ")
+            );
+            assert!(
+                families(&t, "ko")
+                    .0
+                    .starts_with("Inter, Noto Sans CJK KR, ")
+            );
         } else {
             assert_eq!(sans, "Inter");
         }

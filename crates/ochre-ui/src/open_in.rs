@@ -17,9 +17,14 @@ use crate::icons;
 use crate::layout::tap;
 use crate::view::glyph;
 
-/// An editor's name in the UI: the host's own, since the editor opens on the host.
+/// An editor's name in the UI: the host's own, since the editor opens on the host. A Linux host's
+/// "Files" is a word, not a program's name.
 pub(crate) fn label(state: &AppState, id: &str) -> String {
-    state.extra.editors.label(id)
+    let label = state.extra.editors.label(id);
+    if id == FILE_MANAGER && label == "Files" {
+        return t!("Files").to_string();
+    }
+    label
 }
 
 /// How a program of the catalog is drawn; the others bring an icon of their own.
