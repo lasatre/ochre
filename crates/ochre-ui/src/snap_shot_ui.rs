@@ -1,8 +1,8 @@
 //! SnapShots in the UI (T3's `SnapShotSettings.tsx`, `SnapShotSetupDialog.tsx`,
 //! `SnapShotAttachmentDetails.tsx`, `SnapShotCoordinator.tsx`): the settings page, the setup
 //! dialog, the global shortcut that captures the window in use and attaches it to the draft, and
-//! the details strip on a snapshot's image with its accessibility data. Windows only; elsewhere
-//! the page says it is not supported.
+//! the details strip on a snapshot's image with its accessibility data. Under Wayland the desktop
+//! holds the shortcut and takes the picture; where there is no way the page says so.
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use crate::dialog::Dialog;
 use ochre_i18n::{jsx, msg, t};
 #[cfg(not(target_arch = "wasm32"))]
 use ochre_wire::snapshot::Captured;
-use ochre_wire::snapshot::{Modifier, Skipped, Sound, Source};
+use ochre_wire::snapshot::{DesktopShortcut, Modifier, Skipped, Sound, Source, Support};
 use rune::{Color, El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
@@ -18,9 +18,6 @@ use crate::app::{AppState, Incoming};
 use crate::icons;
 use crate::settings_view::{owned_select, section, settings_row, switch_row};
 use crate::view::glyph;
-
-/// Whether this build can capture windows.
-pub(crate) const SUPPORTED: bool = cfg!(windows);
 
 /// T3's `snapShotModifierPairLabel` for Windows and Linux.
 pub(crate) fn pair_label(modifier: Modifier) -> String {
@@ -89,8 +86,13 @@ fn save_capture(client: &ochre_client::Client, captured: Captured) -> Result<Sav
 /// What the app keeps for SnapShots.
 #[derive(Default)]
 pub(crate) struct SnapShots {
-    /// The keyboard watch, and the modifier it watches.
-    hook: Option<(Modifier, crate::platform::KeyWatch)>,
+    /// How this machine captures windows; `None` until it was found out.
+    support: Option<Support>,
+    asked: bool,
+    /// The watch for the shortcut, and the modifier it watches (none: the desktop's shortcut).
+    hook: Option<(Option<Modifier>, crate::platform::KeyWatch)>,
+    /// The keys the desktop gave its shortcut.
+    desktop_keys: Option<String>,
     /// Captured-window data by attachment file, read once from its sidecar.
     sources: std::cell::RefCell<std::collections::HashMap<String, Option<Arc<Source>>>>,
     /// The attachment whose accessibility data is open.
@@ -98,6 +100,12 @@ pub(crate) struct SnapShots {
     pub(crate) setup: Option<Setup>,
     /// A capture is running; a second press waits.
     busy: bool,
+}
+
+impl SnapShots {
+    fn support(&self) -> Option<Support> {
+        self.support.or(cfg!(windows).then_some(Support::Keys))
+    }
 }
 
 impl AppState {
@@ -133,25 +141,68 @@ impl AppState {
 
     /// Starts or stops the keyboard watch to match the settings.
     pub(crate) fn sync_snap_shot_hook(&mut self) {
+        let Some(support) = self.snaps.support() else {
+            self.ask_snap_shot_support();
+            return;
+        };
         let s = &self.settings.snap_shot;
-        let want = (SUPPORTED && s.enabled).then_some(s.shortcut);
+        let want = match support {
+            Support::Keys => Some(Some(s.shortcut)),
+            Support::Desktop => Some(None),
+            Support::Missing => None,
+        }
+        .filter(|_| s.enabled);
         if self.snaps.hook.as_ref().map(|(m, _)| *m) == want {
             return;
         }
         self.snaps.hook = None;
+        self.snaps.desktop_keys = None;
         let Some(modifier) = want else { return };
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        match self.platform.watch_modifier_pair(
-            modifier.keys(),
-            Box::new(move || {
-                if sender.send(Incoming::SnapShotPressed).is_ok() {
-                    wake();
-                }
-            }),
-        ) {
+        let tell = move |message| {
+            if sender.send(message).is_ok() {
+                wake();
+            }
+        };
+        let watch = match modifier {
+            Some(modifier) => self.platform.watch_modifier_pair(
+                modifier.keys(),
+                Box::new(move || tell(Incoming::SnapShotPressed)),
+            ),
+            None => self
+                .platform
+                .watch_desktop_shortcut(Box::new(move |said| match said {
+                    DesktopShortcut::Pressed => tell(Incoming::SnapShotPressed),
+                    DesktopShortcut::Keys(keys) => {
+                        tell(Incoming::Settings(Box::new(move |state: &mut AppState| {
+                            state.snaps.desktop_keys = keys
+                        })))
+                    }
+                })),
+        };
+        match watch {
             Ok(watch) => self.snaps.hook = Some((modifier, watch)),
             Err(error) => self.error = Some(error),
         }
+    }
+
+    /// Finds out once how this machine captures windows, then starts the watch.
+    fn ask_snap_shot_support(&mut self) {
+        if std::mem::replace(&mut self.snaps.asked, true) {
+            return;
+        }
+        let (platform, sender) = (self.platform.clone(), self.sender.clone());
+        let wake = self.wake.clone();
+        self.spawn_blocking(move || {
+            let support = platform.snap_shot_support();
+            let known = Box::new(move |state: &mut AppState| {
+                state.snaps.support = Some(support);
+                state.sync_snap_shot_hook();
+            });
+            if sender.send(Incoming::Settings(known)).is_ok() {
+                wake();
+            }
+        });
     }
 
     /// The shortcut was pressed: capture the window in use, off the UI thread. A browser page
@@ -163,7 +214,9 @@ impl AppState {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn snap_shot_pressed(&mut self) {
         let s = self.settings.snap_shot.clone();
-        if !s.enabled || self.snaps.busy {
+        // The desktop would capture Ochre itself, which it cannot tell from another window.
+        let own = self.snaps.support() == Some(Support::Desktop) && self.window_focused;
+        if !s.enabled || self.snaps.busy || own {
             return;
         }
         self.snaps.busy = true;
@@ -425,17 +478,18 @@ pub(crate) fn details_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>
 
 /// T3's SnapShots settings page.
 pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
-    if !SUPPORTED {
+    let support = state.snaps.support().unwrap_or(Support::Missing);
+    if support == Support::Missing {
+        let why = if cfg!(target_os = "linux") && state.snaps.support.is_some() {
+            t!("Your desktop does not let apps capture windows.")
+        } else {
+            t!("Not supported on this platform.")
+        };
         return section(
             kit,
             &t!("SnapShots"),
             "",
-            vec![settings_row(
-                kit,
-                &t!("SnapShots"),
-                Some(&t!("Not supported on this platform.")),
-                el(),
-            )],
+            vec![settings_row(kit, &t!("SnapShots"), Some(&why), el())],
         );
     }
     let s = &state.settings.snap_shot;
@@ -446,7 +500,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
         row()
             .gap(8.0)
             .center_y()
-            .children(s.enabled.then(|| {
+            .children((s.enabled && support == Support::Keys).then(|| {
                 Button::new(t!("Manage capture"))
                     .control_size(ControlSize::Small)
                     .variant(ButtonVariant::Outline)
@@ -458,9 +512,12 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                 switch_row(
                     &t!("Enable snapshots"),
                     s.enabled,
-                    |state: &mut AppState| {
+                    move |state: &mut AppState| {
                         if state.settings.snap_shot.enabled {
                             state.snap_save(|s| s.enabled = false);
+                        } else if support == Support::Desktop {
+                            // The desktop asks for the shortcut itself.
+                            state.snap_save(|s| s.enabled = true);
                         } else {
                             // T3's wizard opens on first enable; closing it early undoes it.
                             state.snap_save(|s| s.enabled = true);
@@ -493,29 +550,48 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
         } else {
             "camera-shutter"
         };
-        rows.push(settings_row(
-            kit,
-            &t!("Include app text"),
-            Some(&t!(
-                "Include text and controls when the app makes them available."
-            )),
-            switch_row(
-                &t!("Include app text in snapshots"),
-                s.include_accessibility,
-                |state: &mut AppState| {
-                    state.snap_save(|s| s.include_accessibility = !s.include_accessibility)
-                },
+        if support == Support::Keys {
+            rows.push(settings_row(
+                kit,
+                &t!("Include app text"),
+                Some(&t!(
+                    "Include text and controls when the app makes them available."
+                )),
+                switch_row(
+                    &t!("Include app text in snapshots"),
+                    s.include_accessibility,
+                    |state: &mut AppState| {
+                        state.snap_save(|s| s.include_accessibility = !s.include_accessibility)
+                    },
+                )
+                .build(kit),
+            ));
+        }
+        rows.push(if support == Support::Keys {
+            settings_row(
+                kit,
+                &t!("Capture shortcut"),
+                Some(&t!(
+                    "Capture the window you're using without switching apps."
+                )),
+                shortcut_select(kit, s.shortcut),
             )
-            .build(kit),
-        ));
-        rows.push(settings_row(
-            kit,
-            &t!("Capture shortcut"),
-            Some(&t!(
-                "Capture the window you're using without switching apps."
-            )),
-            shortcut_select(kit, s.shortcut),
-        ));
+        } else {
+            settings_row(
+                kit,
+                &t!("Capture shortcut"),
+                Some(&t!("Change it in your desktop's shortcut settings.")),
+                text(
+                    state
+                        .snaps
+                        .desktop_keys
+                        .clone()
+                        .unwrap_or_else(|| "\u{2014}".to_owned()),
+                )
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+            )
+        });
         rows.push(settings_row(
             kit,
             &t!("Capture sound"),
@@ -546,17 +622,19 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                 },
             ),
         ));
-        rows.push(settings_row(
-            kit,
-            &t!("Capture flash"),
-            Some(&t!("Show a gentle cue on the captured window.")),
-            switch_row(
-                &t!("Flash captured window"),
-                s.flash,
-                |state: &mut AppState| state.snap_save(|s| s.flash = !s.flash),
-            )
-            .build(kit),
-        ));
+        if support == Support::Keys {
+            rows.push(settings_row(
+                kit,
+                &t!("Capture flash"),
+                Some(&t!("Show a gentle cue on the captured window.")),
+                switch_row(
+                    &t!("Flash captured window"),
+                    s.flash,
+                    |state: &mut AppState| state.snap_save(|s| s.flash = !s.flash),
+                )
+                .build(kit),
+            ));
+        }
     }
     section(kit, &t!("SnapShots"), "", rows)
 }

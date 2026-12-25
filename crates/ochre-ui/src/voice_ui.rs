@@ -903,6 +903,11 @@ impl AppState {
         {
             return true;
         }
+        // Where a release cannot be seen (Wayland), every press toggles.
+        let sees_release = self.platform.capabilities().modifier_hold;
+        if !sees_release && tx.key_repeat() {
+            return true;
+        }
         self.voice.press = None;
         let target = self.voice_shortcut_target(tx);
         let state = self.voice.state_for(&target);
@@ -919,7 +924,11 @@ impl AppState {
         self.voice_start(target, tx);
         self.voice.press = Some(Press {
             since: Instant::now(),
-            mode: self.settings.voice.shortcut_mode,
+            mode: if sees_release {
+                self.settings.voice.shortcut_mode
+            } else {
+                Mode::Toggle
+            },
             key,
             stop_when_recording: false,
         });

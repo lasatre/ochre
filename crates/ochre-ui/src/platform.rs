@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ochre_core::marker::{BoxWork, MaybeSend, MaybeSync};
 use ochre_wire::background::Host;
-use ochre_wire::snapshot::{Captured, Skipped, Sound};
+use ochre_wire::snapshot::{Captured, DesktopShortcut, Skipped, Sound, Support};
 
 use crate::notify_ui::{Activation, SystemToast};
 
@@ -171,6 +171,20 @@ pub trait Platform: MaybeSend + MaybeSync {
         pair: (u32, u32),
         on_press: Box<dyn Fn() + Send + Sync>,
     ) -> Result<KeyWatch, String>;
+
+    /// How this machine captures windows. May ask the desktop: call it off the UI thread.
+    fn snap_shot_support(&self) -> Support {
+        Support::Missing
+    }
+
+    /// Asks the desktop for a shortcut of its own ([`Support::Desktop`]); `tell` runs on another
+    /// thread until the watch is dropped.
+    fn watch_desktop_shortcut(
+        &self,
+        _tell: Box<dyn Fn(DesktopShortcut) + Send>,
+    ) -> Result<KeyWatch, String> {
+        Err("this machine has no desktop shortcuts".to_owned())
+    }
 
     /// The folder holding this app's program when it is not on the user's PATH and could be
     /// added (the installer does it for installed copies).

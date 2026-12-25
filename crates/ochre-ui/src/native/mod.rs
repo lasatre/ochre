@@ -13,13 +13,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ochre_wire::background::Host;
-use ochre_wire::snapshot::{Captured, Skipped};
+use ochre_wire::snapshot::{Captured, DesktopShortcut, Skipped, Support};
 use tokio::runtime::Handle;
 
 use crate::notify_ui::{Activation, SystemToast};
 use crate::platform::{
-    AudioOutput, Cue, DirEntryInfo, KeyWatch, Platform, SpokenText, Task, Views, VoiceFake,
-    WindowRequest,
+    AudioOutput, Capabilities, Cue, DirEntryInfo, KeyWatch, Platform, SpokenText, Task, Views,
+    VoiceFake, WindowRequest,
 };
 
 /// The desktop window: its data folder is the host's own, because the owner runs in-process.
@@ -92,6 +92,24 @@ impl Platform for NativePlatform {
 
     fn watch_screen(&self, tell: Box<dyn Fn(bool) + Send + Sync>) {
         ochre_os::watch_display(tell);
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            modifier_hold: ochre_os::keys::readable(),
+            ..Capabilities::DESKTOP
+        }
+    }
+
+    fn snap_shot_support(&self) -> Support {
+        ochre_os::snapshot::support()
+    }
+
+    fn watch_desktop_shortcut(
+        &self,
+        tell: Box<dyn Fn(DesktopShortcut) + Send>,
+    ) -> Result<KeyWatch, String> {
+        ochre_os::watch_desktop_shortcut(tell).map(|watch| Box::new(watch) as KeyWatch)
     }
 
     fn notify_sound(&self, cue: Cue) {
