@@ -70,6 +70,7 @@ mod fuzzy;
 mod git_actions;
 mod goal_ui;
 mod groups_ui;
+mod held_keys;
 mod host_fs;
 mod host_runner;
 mod html_capture;
@@ -290,6 +291,7 @@ fn app(
     let app = rune::App::new(spec)
         .on_focus(|state, focused, tx| {
             if !focused {
+                state.extra.held.clear();
                 state.recent_cancel();
                 state.dismiss_menu(tx);
             }
@@ -300,6 +302,9 @@ fn app(
             }
         })
         .on_modifiers(|state, mods, tx| {
+            if !mods.ctrl {
+                state.extra.held.ctrl_released();
+            }
             if state.recent.is_open() && !mods.ctrl {
                 state.recent_commit(tx);
             }

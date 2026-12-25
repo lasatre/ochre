@@ -899,7 +899,7 @@ impl AppState {
         // Auto-repeat while the chord is still down is not another press.
         if let Some(press) = &self.voice.press
             && press.key.is_some()
-            && press.key.and_then(|vk| self.platform.key_down(vk)) == Some(true)
+            && press.key.and_then(|vk| self.key_is_down(vk)) == Some(true)
         {
             return true;
         }
@@ -970,7 +970,7 @@ impl AppState {
             }
         }
         if let Some(press) = &self.voice.press {
-            let down = press.key.and_then(|vk| self.platform.key_down(vk));
+            let down = press.key.and_then(|vk| self.key_is_down(vk));
             if down != Some(true) {
                 let press = self.voice.press.take();
                 if let Some(press) = press {

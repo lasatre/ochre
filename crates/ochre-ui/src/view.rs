@@ -99,8 +99,13 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
         .on_any_press(|state: &mut AppState, _button, _press, _tx| state.browser_focus_parent())
         // The recent threads list takes every key before the focused field does, as T3's does.
         .on_key_preview(|state: &mut AppState, event: &KeyEvent, tx: &mut Tx| {
+            state.note_key_press(event);
             state.recent.ctrl = event.mods.ctrl;
             state.recent_preview(event, tx)
+        })
+        .on_key_up(|state: &mut AppState, event: &KeyEvent, _tx: &mut Tx| {
+            state.note_key_release(event);
+            false
         })
         .on_paste_content(|state: &mut AppState, content, tx| {
             let terminal = state.terminal_open

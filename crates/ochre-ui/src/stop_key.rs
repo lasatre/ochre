@@ -52,7 +52,7 @@ impl AppState {
                 asked: Some(Asked {
                     thread,
                     until: now + WINDOW,
-                    released: self.platform.key_down(VK_ESCAPE) != Some(true),
+                    released: self.key_is_down(VK_ESCAPE) != Some(true),
                 }),
                 next_check: 0.0,
             };
@@ -62,10 +62,11 @@ impl AppState {
 
     /// Sees Escape come up, and the hint's end.
     pub(crate) fn stop_key_tick(&mut self, tx: &mut Tx) -> bool {
+        let released = self.key_is_down(VK_ESCAPE) != Some(true);
         let Some(asked) = &mut self.extra.stop_key.asked else {
             return false;
         };
-        asked.released |= self.platform.key_down(VK_ESCAPE) != Some(true);
+        asked.released |= released;
         if Instant::now() >= asked.until {
             self.extra.stop_key.asked = None;
             return true;
