@@ -4012,6 +4012,7 @@ fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El
                         .child(contrast_control),
                 ),
                 crate::appearance_ui::glass_row(state, kit),
+                crate::appearance_ui::app_icon_row(state, kit),
                 settings_row(
                     kit,
                     &t!("Chat width"),

@@ -405,6 +405,8 @@ mod tests {
         fn has_webgl(&self) -> bool {
             true
         }
+        fn icon(&self, _: &str) {}
+        fn theme_color(&self, _: &str) {}
     }
 
     struct Page {

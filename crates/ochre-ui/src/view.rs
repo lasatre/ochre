@@ -73,6 +73,7 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
     state.measure(cx);
     let compact = state.compact();
     crate::theme_editor::sync_preview(state);
+    state.sync_app_icon();
     let mut look = theme::look(&state.settings.appearance, cx.system_dark());
     if state.touch() {
         theme::for_touch(&mut look.kit, &state.settings.appearance);

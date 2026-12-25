@@ -8,6 +8,7 @@ mod annotation;
 mod annotation_card;
 mod antigravity_ui;
 mod app;
+mod app_icon;
 mod appearance_ui;
 mod archive_page;
 mod assistant_streaming;

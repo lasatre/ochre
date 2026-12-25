@@ -268,6 +268,21 @@ pub(crate) fn contrast(a: Color, b: Color) -> f32 {
     a.max(b) / a.min(b)
 }
 
+/// The accent the app icon takes, not the theme editor's draft; none in Ochre's own theme, whose
+/// icon is the shipped one.
+pub(crate) fn icon_accent(appearance: &Appearance, system_dark: bool) -> Option<Color> {
+    let dark = is_dark(appearance, system_dark);
+    let id = if dark {
+        &appearance.dark_theme
+    } else {
+        &appearance.light_theme
+    };
+    if theme(id).id == "default" {
+        return None;
+    }
+    Some(applied(appearance, system_dark, Some(dark)).1.get("accent"))
+}
+
 /// The color of links: T3's blue, but the accent in Ochre's own theme.
 pub(crate) fn link(kit: &Kit) -> Color {
     static ACCENTS: OnceLock<[Color; 2]> = OnceLock::new();

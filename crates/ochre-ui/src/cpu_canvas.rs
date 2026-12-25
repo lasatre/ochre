@@ -65,6 +65,8 @@ mod tests {
         fn has_webgl(&self) -> bool {
             self.0
         }
+        fn icon(&self, _: &str) {}
+        fn theme_color(&self, _: &str) {}
     }
 
     fn page(webgl: bool) -> Arc<dyn crate::Platform> {
