@@ -32,6 +32,8 @@ pub(crate) struct StreamingText {
     /// has been drawn.
     pub(crate) at: ochre_core::time::Instant,
     pub(crate) flushed: bool,
+    /// When the window next looks whether the pause was long enough.
+    pub(crate) wake: f64,
 }
 
 pub(crate) use crate::diff_sources::{DiffCache, DiffLoad, DiffPanel, DiffScope, DiffSource};
@@ -598,6 +600,9 @@ pub(crate) struct AppState {
     pub(crate) sender: Sender<Incoming>,
     inbox: Option<Receiver<Incoming>>,
     pub(crate) wake: Waker,
+    /// The window's own handle, for news that often changes nothing: a [`Waker`] always draws a
+    /// frame.
+    pub(crate) handle: Arc<std::sync::OnceLock<rune::AppHandle<AppState>>>,
     pub(crate) projects: Vec<Project>,
     pub(crate) threads: Vec<ThreadSummary>,
     pub(crate) selected: Option<ThreadId>,
@@ -835,6 +840,8 @@ pub(crate) struct AppState {
     pub(crate) pressure_notice: Box<crate::pressure_notice::PressureNotice>,
     /// The thread chip under the pointer in a sent message, with its rectangle (T3's hover card).
     pub(crate) chip_hover: Option<(ThreadId, [f32; 4])>,
+    /// When the elapsed labels of working threads next redraw.
+    pub(crate) working_tick_at: f64,
     /// When the working subagents' elapsed labels next redraw.
     pub(crate) subagent_tick_at: f64,
     /// `/usage-limits`'s panel: the provider and its limits when asked.
@@ -1089,6 +1096,7 @@ impl AppState {
             sender,
             inbox: Some(receiver),
             wake: Arc::new(|| {}),
+            handle: Arc::default(),
             projects,
             threads,
             selected,
@@ -1284,6 +1292,7 @@ impl AppState {
                 Box::new(browser)
             },
             pressure_notice: Default::default(),
+            working_tick_at: 0.0,
             subagent_tick_at: 0.0,
             chip_hover: None,
             diagram_code: Default::default(),
@@ -1383,6 +1392,7 @@ impl AppState {
         // A slice the client keeps (settings, reports) was read again: paint what it holds now.
         let mut slices = self.client.listen();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
+        let handle = self.handle.clone();
         self.spawn(async move {
             loop {
                 match slices.recv().await {
@@ -1418,11 +1428,18 @@ impl AppState {
                         wake();
                     }
                     Ok(update) => {
+                        let piece = matches!(update, ochre_client::ClientUpdate::TextDelta { .. });
                         if let Some(message) = incoming(update) {
                             if sender.send(message).is_err() {
                                 break;
                             }
-                            wake();
+                            match handle.get().filter(|_| piece) {
+                                Some(handle) => handle.update_if(|state, tx| {
+                                    let clock = state.clock;
+                                    state.poll(clock, tx)
+                                }),
+                                None => wake(),
+                            }
                         }
                     }
                     // A listener that fell behind reads everything again.
@@ -1436,6 +1453,22 @@ impl AppState {
                 }
             }
         });
+    }
+
+    /// The seconds beside "Working" count while a thread does. Nothing else redraws the window
+    /// for them.
+    fn working_elapsed_tick(&mut self, tx: &mut Tx) -> bool {
+        if !self.is_running()
+            && self
+                .threads
+                .iter()
+                .all(|s| s.activity == ThreadActivity::Idle)
+        {
+            return false;
+        }
+        let due = self.clock >= self.working_tick_at;
+        wake_every(self.clock, &mut self.working_tick_at, 1.0, tx);
+        due
     }
 
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
@@ -1494,6 +1527,7 @@ impl AppState {
         self.html_images_sweep();
         changed |= self.pressure_notice_tick(tx);
         changed |= self.subagent_elapsed_tick(tx);
+        changed |= self.working_elapsed_tick(tx);
         changed |= self.pr_page_tick(clock, tx);
         changed |= self.pr_detail_tick(clock, tx);
         changed |= self.issue_page_tick(clock, tx);
@@ -1614,19 +1648,7 @@ impl AppState {
                     item_id,
                     text,
                 }) => {
-                    changed = true;
-                    let entry = self
-                        .streaming
-                        .entry(item_id)
-                        .or_insert_with(|| StreamingText {
-                            thread_id,
-                            text: String::new(),
-                            at: ochre_core::time::Instant::now(),
-                            flushed: false,
-                        });
-                    entry.text.push_str(&text);
-                    entry.at = ochre_core::time::Instant::now();
-                    entry.flushed = false;
+                    changed |= self.stream_piece(thread_id, item_id, &text, tx);
                 }
                 Incoming::Update(Update::OutputDelta {
                     thread_id,
@@ -1643,6 +1665,7 @@ impl AppState {
                             text: String::new(),
                             at: ochre_core::time::Instant::now(),
                             flushed: false,
+                            wake: 0.0,
                         });
                     entry.text.push_str(&text);
                     entry.at = ochre_core::time::Instant::now();
@@ -3858,6 +3881,15 @@ impl AppState {
         let step = self.question_step.get(&request.id).copied().unwrap_or(0);
         let q = questions.get(step.min(questions.len().saturating_sub(1)))?;
         Some(Self::answer_key(&request.id, &q.question))
+    }
+
+    /// The thread waits for an answer to a question, folded or not.
+    pub(crate) fn question_open(&self) -> bool {
+        self.view().is_some_and(|thread| {
+            thread.requests.iter().any(|r| {
+                r.decision.is_none() && matches!(r.kind, ochre_core::RequestKind::Questions { .. })
+            })
+        })
     }
 
     /// The files saved for a question's answer.

@@ -12,7 +12,7 @@ use ochre_i18n::{jsx, t};
 use ochre_wire::ChildStatus;
 use ochre_wire::{ThreadSummary, ThreadView};
 use rune::{Color, Cx, El, GrowthSpec, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, ScrollBar as _, Spinner};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, ScrollBar as _};
 
 use crate::app::AppState;
 use crate::composer::{Pane, act, act_key, act_tx};
@@ -1229,6 +1229,10 @@ enum TimelineRow {
     UnansweredStop,
     /// The thread's folder is gone, and what can be done about it.
     WorkspaceMissing(ThreadId),
+    /// See [`working_line`].
+    Working(Pane),
+    /// See [`queued_messages`].
+    Queued(Pane),
     /// T3's `html-render` row: a page an agent published with `html_render`, in place of the
     /// tool's own work-log row.
     HtmlRender {
@@ -1253,6 +1257,8 @@ impl TimelineRow {
             Self::PendingHandoff { .. } => "pending-handoff".into(),
             Self::UnansweredStop => "unanswered-stop".into(),
             Self::WorkspaceMissing(_) => "workspace-missing-row".into(),
+            Self::Working(_) => "working-row".into(),
+            Self::Queued(_) => "queued-row".into(),
             Self::HtmlRender { item_id, .. } => format!("html-{item_id}"),
         }
     }
@@ -1290,7 +1296,7 @@ impl TimelineRow {
         }
     }
 
-    fn render(&self, state: &AppState, _now: Millis, kit: &Kit) -> El {
+    fn render(&self, state: &AppState, now: Millis, kit: &Kit) -> El {
         match self {
             Self::Item(item) => render_item(item, state, kit),
             Self::Streaming {
@@ -1339,6 +1345,14 @@ impl TimelineRow {
                         .shrink()
                         .min_w(0.0),
                 ),
+            Self::Working(pane) => {
+                let _entered = state.entered(pane);
+                working_line(state, now, kit).unwrap_or_else(el)
+            }
+            Self::Queued(pane) => {
+                let _entered = state.entered(pane);
+                queued_messages(state, kit, pane).unwrap_or_else(el)
+            }
             Self::ParentLink(parent, side) => render_parent_link(parent, *side, state, kit),
             Self::ModelSwitch { turn_id, label } => crate::provider_switch::model_switch_row(
                 format!("model-switch-{turn_id}"),
@@ -1484,7 +1498,7 @@ pub(crate) fn timeline_in(
     embedded: bool,
 ) -> El {
     let now = now_millis();
-    let rows = timeline_rows(thread, state);
+    let mut rows = timeline_rows(thread, state);
     if rows.is_empty() {
         if crate::thread_loading::lacks_history(thread) {
             return crate::thread_loading::placeholder(state, &thread.summary.thread.id, kit);
@@ -1529,6 +1543,27 @@ pub(crate) fn timeline_in(
                             .color(kit.c.text_muted),
                     ),
             );
+    }
+    // T3's `timelineFooter`: what the thread does now, then what waits.
+    let pane: Pane = embedded.then(|| thread.summary.thread.id.clone());
+    {
+        let _entered = state.entered(&pane);
+        let own_bar = provider_subagent_bar_of(state, kit, &thread.summary.thread).is_some();
+        let at = |rows: &[TimelineRow], after_stop: bool| {
+            rows.iter()
+                .position(|row| match row {
+                    TimelineRow::WorkspaceMissing(_) => true,
+                    TimelineRow::UnansweredStop => !after_stop,
+                    _ => false,
+                })
+                .unwrap_or(rows.len())
+        };
+        if !own_bar && working_line(state, now, kit).is_some() {
+            rows.insert(at(&rows, false), TimelineRow::Working(pane.clone()));
+        }
+        if !own_bar && !state.queued().is_empty() {
+            rows.insert(at(&rows, true), TimelineRow::Queued(pane.clone()));
+        }
     }
     // T3's minimap, beside the main timeline only.
     let minimap = (!embedded && !state.compact())
@@ -3912,6 +3947,218 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, offline: bool, 
         .children(below)
 }
 
+/// What the thread does now, at the timeline's end (T3's `ThreadNow`).
+fn working_line(state: &AppState, now: Millis, kit: &Kit) -> Option<El> {
+    let only_waits = state
+        .view()
+        .is_some_and(crate::background_work_ui::only_waits);
+    if !state.is_running() || only_waits {
+        return None;
+    }
+    let running = state
+        .view()
+        .is_some_and(|thread| thread.summary.activity == ThreadActivity::Running);
+    let elapsed = active_turn_started(state.view())
+        .map(|started| format_duration(now.saturating_sub(started)))
+        .unwrap_or_default();
+    Some(
+        row()
+            .w_full()
+            .h(20.0)
+            .px(4.0)
+            .gap(6.0)
+            .center_y()
+            .children(
+                // Still, as a spinner here would redraw the window all through every turn.
+                running.then(|| {
+                    let icon = crate::projects::lucide_icon("circle-dashed");
+                    glyph(icon.unwrap_or(&icons::CLOCK), 12.0, kit.c.info.icon)
+                }),
+            )
+            .children((!running).then(|| glyph(&icons::ALERT, 12.0, kit.c.warning.icon)))
+            .child(
+                text(if running {
+                    t!("Working… {elapsed}", elapsed = elapsed.as_str())
+                } else if state.view().is_some_and(|t| {
+                    t.requests.iter().any(|r| {
+                        r.decision.is_none() && matches!(r.kind, RequestKind::Questions { .. })
+                    })
+                }) {
+                    t!("Waiting for your answer")
+                } else {
+                    jsx!("Waiting for approval")
+                })
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+            ),
+    )
+}
+
+/// The messages that wait, at the timeline's end and in full, as T3's `QueuedRunsControl`: they
+/// scroll with the chat, however long they are.
+fn queued_messages(state: &AppState, kit: &Kit, pane: &Pane) -> Option<El> {
+    let queued = state.queued();
+    if queued.is_empty() {
+        return None;
+    }
+    let all = state.expanded.contains("queued-all");
+    let shown = if queued.len() > 3 && !all {
+        2
+    } else {
+        queued.len()
+    };
+    let mut list = col().w_full().items_end().gap(12.0);
+    for (position, (turn_id, message, _)) in queued.iter().enumerate().take(shown) {
+        let (send_id, edit_id, remove_id) = (turn_id.clone(), turn_id.clone(), turn_id.clone());
+        let editing = state
+            .cs()
+            .editing_queued
+            .as_ref()
+            .is_some_and(|(id, _)| id == turn_id);
+        let edit_text = message.clone();
+        let tool = |icon: &'static Icon, label: String| {
+            el().role("button")
+                .label(label.clone())
+                .help(label)
+                .size(tap(22.0), tap(22.0))
+                .center()
+                .radius(kit.radius.sm)
+                .hover(kit.c.hover)
+                .focusable(true)
+                .child(glyph(icon, 13.0, kit.c.icon_muted))
+        };
+        let send_help = crate::composer_extras::send_now_help(state, position, message);
+        let edit_help = match (position + 1 == queued.len())
+            .then(|| state.shortcut_label("thread.editQueuedMessage"))
+            .flatten()
+        {
+            Some(shortcut) => t!(
+                "Edit in the composer ({shortcut})",
+                shortcut = shortcut.as_str()
+            ),
+            None => t!("Edit in the composer"),
+        };
+        let mut actions = row().gap(2.0).pr(4.0).center_y();
+        if editing {
+            actions = actions
+                .child(
+                    text(jsx!("Editing in the composer"))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_base)
+                        .px(4.0),
+                )
+                .child(
+                    Button::new(jsx!("Cancel"))
+                        .control_size(ControlSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(act(pane, |state: &mut AppState| state.cancel_queued_edit()))
+                        .build(kit)
+                        .label(t!("Cancel editing queued message"))
+                        .key(format!("queued-cancel-edit-{turn_id}")),
+                );
+        } else {
+            actions = actions
+                .child(
+                    row()
+                        .role("button")
+                        .label(jsx!("Send now"))
+                        .help(send_help)
+                        .focusable(true)
+                        .h(tap(22.0))
+                        .px(6.0)
+                        .gap(4.0)
+                        .center_y()
+                        .radius(kit.radius.sm)
+                        .hover(kit.c.hover)
+                        .on_press(act(pane, move |state: &mut AppState| {
+                            state.send_queued_now(send_id.clone())
+                        }))
+                        .child(glyph(&icons::ARROW_UP, 12.0, kit.c.icon_muted))
+                        .child(
+                            text(jsx!("Send now"))
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted),
+                        ),
+                )
+                .child(tool(&icons::PENCIL, edit_help).on_press_tx(act_tx(
+                    pane,
+                    move |state: &mut AppState, tx: &mut Tx| {
+                        state.edit_queued(edit_id.clone(), edit_text.clone(), tx)
+                    },
+                )))
+                .child(
+                    tool(&icons::CLOSE, jsx!("Remove from queue"))
+                        .on_press(act(pane, move |state: &mut AppState| {
+                            state.remove_queued(remove_id.clone())
+                        })),
+                );
+        }
+        list = list.child(
+            col()
+                .key(format!("queued-{turn_id}"))
+                .w_full()
+                .items_end()
+                .gap(4.0)
+                .child(
+                    col()
+                        .max_w(560.0)
+                        .px(12.0)
+                        .py(8.0)
+                        .radius(16.0)
+                        .border(1.0, kit.c.text_muted.alpha(0.4))
+                        .border_dash(4.0, 3.0)
+                        .child(
+                            text(message.clone())
+                                .font(kit.ty.ui)
+                                .color(kit.c.text_muted)
+                                .wrap(),
+                        ),
+                )
+                .child(actions),
+        );
+    }
+    if queued.len() > 3 {
+        list = list.child(
+                row()
+                    .role("button")
+                    .label(if all {
+                        t!("Show fewer")
+                    } else {
+                        t!(
+                            "{count, plural, one {Show all {count} queued} other {Show all {count} queued}}",
+                            count = queued.len()
+                        )
+                    })
+                    .focusable(true)
+                    .gap(4.0)
+                    .center_y()
+                    .on_press(|state: &mut AppState| state.toggle_expanded("queued-all".into()))
+                    .child(
+                        text(if all {
+                            t!("Show fewer")
+                        } else {
+                            t!(
+                                "{count, plural, one {Show all {count} queued} other {Show all {count} queued}}",
+                                count = queued.len()
+                            )
+                        })
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                    )
+                    .child(glyph(
+                        if all {
+                            &icons::CHEVRON_UP
+                        } else {
+                            &icons::CHEVRON_DOWN
+                        },
+                        12.0,
+                        kit.c.icon_faint,
+                    )),
+            );
+    }
+    Some(list)
+}
+
 /// T3's `ChatComposer` for `pane`: the main thread's, or a side chat's in its pane (the embedded
 /// `ChatView`, which has no branch toolbar and no header).
 pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
@@ -4035,44 +4282,6 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         panel = panel.child(banner);
     }
     panel = panel.children(user_work);
-    let only_waits = state
-        .view()
-        .is_some_and(crate::background_work_ui::only_waits);
-    if state.is_running() && !only_waits {
-        let running = state
-            .view()
-            .is_some_and(|thread| thread.summary.activity == ThreadActivity::Running);
-        let elapsed = active_turn_started(state.view())
-            .map(|started| format_duration(now.saturating_sub(started)))
-            .unwrap_or_default();
-        panel = panel.child(
-            row()
-                .w_full()
-                .h(20.0)
-                .px(4.0)
-                .gap(6.0)
-                .center_y()
-                .children(
-                    running.then(|| Spinner::new().size(12.0).color(kit.c.info.icon).build(kit)),
-                )
-                .children((!running).then(|| glyph(&icons::ALERT, 12.0, kit.c.warning.icon)))
-                .child(
-                    text(if running {
-                        t!("Working… {elapsed}", elapsed = elapsed.as_str())
-                    } else if state.view().is_some_and(|t| {
-                        t.requests.iter().any(|r| {
-                            r.decision.is_none() && matches!(r.kind, RequestKind::Questions { .. })
-                        })
-                    }) {
-                        t!("Waiting for your answer")
-                    } else {
-                        jsx!("Waiting for approval")
-                    })
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted),
-                ),
-        );
-    }
     if let Some(goal) = crate::goal_ui::banner(state, kit) {
         panel = panel.child(goal);
     }
@@ -4120,176 +4329,6 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         && let Some(banner) = crate::pr_watch_ui::watch_banner(state, kit)
     {
         panel = panel.child(banner);
-    }
-    let queued = state.queued();
-    if !queued.is_empty() {
-        let all = state.expanded.contains("queued-all");
-        let shown = if queued.len() > 3 && !all {
-            2
-        } else {
-            queued.len()
-        };
-        let mut list = col().w_full().items_end().gap(12.0);
-        for (position, (turn_id, message, _)) in queued.iter().enumerate().take(shown) {
-            let (send_id, edit_id, remove_id) = (turn_id.clone(), turn_id.clone(), turn_id.clone());
-            let editing = state
-                .cs()
-                .editing_queued
-                .as_ref()
-                .is_some_and(|(id, _)| id == turn_id);
-            let edit_text = message.clone();
-            let tool = |icon: &'static Icon, label: String| {
-                el().role("button")
-                    .label(label.clone())
-                    .help(label)
-                    .size(tap(22.0), tap(22.0))
-                    .center()
-                    .radius(kit.radius.sm)
-                    .hover(kit.c.hover)
-                    .focusable(true)
-                    .child(glyph(icon, 13.0, kit.c.icon_muted))
-            };
-            let send_help = crate::composer_extras::send_now_help(state, position, message);
-            let edit_help = match (position + 1 == queued.len())
-                .then(|| state.shortcut_label("thread.editQueuedMessage"))
-                .flatten()
-            {
-                Some(shortcut) => t!(
-                    "Edit in the composer ({shortcut})",
-                    shortcut = shortcut.as_str()
-                ),
-                None => t!("Edit in the composer"),
-            };
-            let mut actions = row().gap(2.0).pr(4.0).center_y();
-            if editing {
-                actions = actions
-                    .child(
-                        text(jsx!("Editing in the composer"))
-                            .font(kit.ty.small)
-                            .color(kit.c.text_base)
-                            .px(4.0),
-                    )
-                    .child(
-                        Button::new(jsx!("Cancel"))
-                            .control_size(ControlSize::Small)
-                            .variant(ButtonVariant::Ghost)
-                            .on_press(act(pane, |state: &mut AppState| state.cancel_queued_edit()))
-                            .build(kit)
-                            .label(t!("Cancel editing queued message"))
-                            .key(format!("queued-cancel-edit-{turn_id}")),
-                    );
-            } else {
-                actions = actions
-                    .child(
-                        row()
-                            .role("button")
-                            .label(jsx!("Send now"))
-                            .help(send_help)
-                            .focusable(true)
-                            .h(tap(22.0))
-                            .px(6.0)
-                            .gap(4.0)
-                            .center_y()
-                            .radius(kit.radius.sm)
-                            .hover(kit.c.hover)
-                            .on_press(act(pane, move |state: &mut AppState| {
-                                state.send_queued_now(send_id.clone())
-                            }))
-                            .child(glyph(&icons::ARROW_UP, 12.0, kit.c.icon_muted))
-                            .child(
-                                text(jsx!("Send now"))
-                                    .font(kit.ty.small)
-                                    .color(kit.c.text_muted),
-                            ),
-                    )
-                    .child(tool(&icons::PENCIL, edit_help).on_press_tx(act_tx(
-                        pane,
-                        move |state: &mut AppState, tx: &mut Tx| {
-                            state.edit_queued(edit_id.clone(), edit_text.clone(), tx)
-                        },
-                    )))
-                    .child(
-                        tool(&icons::CLOSE, jsx!("Remove from queue"))
-                            .on_press(act(pane, move |state: &mut AppState| {
-                                state.remove_queued(remove_id.clone())
-                            })),
-                    );
-            }
-            list = list.child(
-                col()
-                    .key(format!("queued-{turn_id}"))
-                    .w_full()
-                    .items_end()
-                    .gap(4.0)
-                    .child(
-                        col()
-                            .max_w(560.0)
-                            .px(12.0)
-                            .py(8.0)
-                            .radius(16.0)
-                            .border(1.0, kit.c.text_muted.alpha(0.4))
-                            .border_dash(4.0, 3.0)
-                            .child(
-                                text(message.clone())
-                                    .font(kit.ty.ui)
-                                    .color(kit.c.text_muted)
-                                    .wrap(),
-                            ),
-                    )
-                    .child(actions),
-            );
-        }
-        if queued.len() > 3 {
-            list = list.child(
-                row()
-                    .role("button")
-                    .label(if all {
-                        t!("Show fewer")
-                    } else {
-                        t!(
-                            "{count, plural, one {Show all {count} queued} other {Show all {count} queued}}",
-                            count = queued.len()
-                        )
-                    })
-                    .focusable(true)
-                    .gap(4.0)
-                    .center_y()
-                    .on_press(|state: &mut AppState| state.toggle_expanded("queued-all".into()))
-                    .child(
-                        text(if all {
-                            t!("Show fewer")
-                        } else {
-                            t!(
-                                "{count, plural, one {Show all {count} queued} other {Show all {count} queued}}",
-                                count = queued.len()
-                            )
-                        })
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted),
-                    )
-                    .child(glyph(
-                        if all {
-                            &icons::CHEVRON_UP
-                        } else {
-                            &icons::CHEVRON_DOWN
-                        },
-                        12.0,
-                        kit.c.icon_faint,
-                    )),
-            );
-        }
-        let viewport = col()
-            .key(crate::composer::key(pane, "queued-messages"))
-            .w_full()
-            .max_h(crate::layout::queue_height())
-            .scroll(ScrollSpec::default())
-            .child(list);
-        panel = panel.child(
-            col()
-                .w_full()
-                .pb(8.0)
-                .child(crate::timeline_follow::inner(viewport).scroll_bar(kit)),
-        );
     }
     if !state.memory.stash.is_empty() {
         panel = panel.child(stash_badge(state, kit, pane));
@@ -4533,7 +4572,8 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 kit.c.layer_01,
                 &state.settings.appearance,
             ))
-            .backdrop_blur(crate::theme::glass_blur(&state.settings.appearance, kit))
+            // T3 blurs what scrolls behind its composer. Nothing does here, and any blur on
+            // screen has every frame draw the whole window.
             .border(1.0, kit.c.border_base)
             .children(crate::attachments::strip(state, kit, pane))
             .child(input)

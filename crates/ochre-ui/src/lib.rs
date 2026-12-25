@@ -273,6 +273,8 @@ fn app(
     let own_frame = platform
         .env("OCHRE_UI_PHONE")
         .is_none_or(|pinned| !layout::parse_pinned(&pinned).0);
+    let handle = std::sync::Arc::new(std::sync::OnceLock::new());
+    let own_handle = handle.clone();
     let app = rune::App::new(spec)
         .on_focus(|state, focused, tx| {
             if !focused {
@@ -301,12 +303,14 @@ fn app(
             // host's settings.
             let local = platform.capabilities().local_files;
             let mut state = AppState::new(client, platform);
+            state.handle = own_handle;
             if local {
                 state.first_run_gate();
             }
             ochre_client::trace::mark("state-ready");
             state
         });
+    let _ = handle.set(app.handle());
     // The window handle is for the web views' parent; a page has neither (and rune's web target
     // refuses an app that asks for native window hooks).
     #[cfg(windows)]

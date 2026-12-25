@@ -104,12 +104,6 @@ pub(crate) fn hang_height(points: f32) -> f32 {
     }
 }
 
-/// The most the messages that wait may take above the composer: the chat and the text box stay
-/// in view however long they are.
-pub(crate) fn queue_height() -> f32 {
-    (LAYOUT.get().height * 0.3).clamp(96.0, 384.0)
-}
-
 /// How visible the controls are that a mouse reveals by hovering: a finger cannot.
 pub(crate) fn at_rest() -> f32 {
     if LAYOUT.get().touch { 1.0 } else { 0.0 }

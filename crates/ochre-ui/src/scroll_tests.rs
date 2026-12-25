@@ -60,6 +60,7 @@ fn grow(state: &mut AppState, piece: &str) {
             text: String::new(),
             at: ochre_core::time::Instant::now(),
             flushed: false,
+            wake: 0.0,
         });
     stream.text.push_str(piece);
 }

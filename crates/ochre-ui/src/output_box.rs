@@ -164,21 +164,24 @@ mod tests {
                 assert!(field[1] + field[3] <= size.1, "{what}: {field:?}");
                 let chat = shown(&ui, "timeline");
                 assert!(chat[3] >= size.1 * 0.25, "{what}: {chat:?}");
-                let [x, y, w, h] = shown(&ui, "queued-messages");
-                assert!(h <= size.1 * 0.3 + 1.0, "{what}: {h} tall");
-                // Both scroll, each on its own.
-                let first = shown(&ui, "queued-waits-0")[1];
-                ui.wheel(x + w / 2.0, y + h / 2.0, -120.0);
-                for _ in 0..30 {
-                    ui.frame(1.0 / 60.0);
-                }
-                assert!(shown(&ui, "queued-waits-0")[1] < first, "{what}: the queue");
+                // They end the chat, and the reader scrolls past them to what came before.
                 assert_eq!(ui.scroll_at_bottom("timeline"), Some(true), "{what}");
-                ui.wheel(chat[0] + chat[2] / 2.0, chat[1] + chat[3] / 2.0, 120.0);
-                for _ in 0..30 {
+                let last = format!("queued-waits-{}", count - 1);
+                let end = shown(&ui, &last);
+                let end = end[1] + end[3];
+                assert!(
+                    end <= chat[1] + chat[3] + 1.0 && end > chat[1],
+                    "{what}: {end}"
+                );
+                let working = ui.presented("working-row").is_some();
+                assert!(!working || end > shown(&ui, "working-row")[1], "{what}");
+                for _ in 0..200 {
+                    ui.wheel(chat[0] + chat[2] / 2.0, chat[1] + chat[3] / 2.0, 1_200.0);
                     ui.frame(1.0 / 60.0);
                 }
                 assert_eq!(ui.scroll_at_bottom("timeline"), Some(false), "{what}");
+                assert!(ui.presented("say-0").is_some(), "{what}: the first reply");
+                assert_eq!(shown(&ui, "composer"), field, "{what}: the text box stays");
             }
         }
     }
