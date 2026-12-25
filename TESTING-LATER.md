@@ -932,3 +932,7 @@ Tested without a window: the made-up data, the process sampler, the local API wi
 - Window capture: no yellow frame, more than 60 pictures a second on a faster display, and the "done" times agree with a screen recording.
 - Ten agents: ten threads in view in both apps, and the report has no line about unequal work.
 - A 4-hour run that is stopped with Ctrl+C in the middle goes on with the same command.
+## Settings and Usage as popups (branch `fix/popups`)
+- Open Settings and Usage over a thread with a web page in the browser panel, an HTML page and an MCP app: each hides behind the popup and is back, where it was, once it closes.
+- Open Settings while an answer streams: the text goes on behind the backdrop, and the scroll position is the same after closing.
+- Close, maximize and minimize the window with its own buttons while Settings is open.
