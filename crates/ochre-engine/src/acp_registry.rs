@@ -178,9 +178,12 @@ pub(crate) fn fetch_url(
     timeout: std::time::Duration,
     mut sink: impl std::io::Write,
 ) -> Result<u64, String> {
-    let local = url
-        .strip_prefix("file:///")
-        .or_else(|| url.strip_prefix("file://"));
+    // `file:///C:/x` on Windows; elsewhere the third slash starts the path.
+    let local = url.strip_prefix("file://").map(|path| {
+        path.strip_prefix('/')
+            .filter(|_| cfg!(windows))
+            .unwrap_or(path)
+    });
     if let Some(path) = local {
         if !source.development {
             return Err("Only https downloads are allowed.".into());

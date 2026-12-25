@@ -662,6 +662,9 @@ fn huge_file_excludes(root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// T3's `--max-count`: the matches one file may give.
+const MAX_FILE_MATCHES: usize = 100;
+
 /// Searches file contents as T3's fallback does (`git grep --untracked -I -n`, at most 100
 /// matches a file), with git's own colour marks giving the match ranges.
 pub fn search_contents(root: &Path, query: &str, options: ContentOptions) -> ContentSearch {
@@ -688,8 +691,6 @@ pub fn search_contents(root: &Path, query: &str, options: ContentOptions) -> Con
         "-I",
         "-n",
         "-z",
-        "-m",
-        "100",
     ];
     args.push(if in_repo { "--untracked" } else { "--no-index" });
     if !options.case_sensitive {
@@ -699,14 +700,24 @@ pub fn search_contents(root: &Path, query: &str, options: ContentOptions) -> Con
         args.push("-w");
     }
     let excludes = huge_file_excludes(root);
-    let grep = |mode: &str, pattern: &str| {
+    let run = |limit: &[&str], mode: &str, pattern: &str| {
         std::process::Command::new("git")
             .args(&args)
+            .args(limit)
             .args([mode, "-e", pattern, "--", "."])
             .args(&excludes)
             .current_dir(root)
             .stdin(std::process::Stdio::null())
             .output()
+    };
+    let limit = MAX_FILE_MATCHES.to_string();
+    let grep = |mode: &str, pattern: &str| {
+        let out = run(&["-m", &limit], mode, pattern)?;
+        // Git before 2.38 (Ubuntu 22.04, Debian 12's is newer) has no `-m`: a usage error.
+        if out.status.code() == Some(129) {
+            return run(&[], mode, pattern);
+        }
+        Ok(out)
     };
     let out = if options.regex {
         // Git hands a CRLF line over with its `\r`, so `$` needs to know that line ending. PCRE
@@ -741,6 +752,7 @@ pub fn search_contents(root: &Path, query: &str, options: ContentOptions) -> Con
     let text = String::from_utf8_lossy(&out.stdout);
     let mut matches = Vec::new();
     let mut truncated = false;
+    let mut in_file = (String::new(), 0);
     for line in text.lines() {
         let mut fields = line.splitn(3, '\0');
         let (Some(path), Some(number), Some(content)) =
@@ -748,11 +760,18 @@ pub fn search_contents(root: &Path, query: &str, options: ContentOptions) -> Con
         else {
             continue;
         };
+        let path = strip_escapes(path);
+        if in_file.0 != path {
+            in_file = (path.clone(), 0);
+        }
+        in_file.1 += 1;
+        if in_file.1 > MAX_FILE_MATCHES {
+            continue;
+        }
         if matches.len() == MAX_CONTENT_MATCHES {
             truncated = true;
             break;
         }
-        let path = strip_escapes(path);
         let Ok(line_number) = strip_escapes(number).trim().parse::<usize>() else {
             continue;
         };
@@ -1130,6 +1149,16 @@ let Main = main;
             assert_eq!(dos.match_ranges, [(9, 10)]);
             assert!(regex("(").regex_error);
         }
+    }
+
+    #[test]
+    fn one_file_gives_at_most_a_hundred_matches_with_any_git() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(dir.path().join("a.txt"), "needle\n".repeat(300)).expect("write");
+        std::fs::write(dir.path().join("b.txt"), "needle\n").expect("write");
+        let found = search_contents(dir.path(), "needle", ContentOptions::default());
+        let of = |name: &str| found.matches.iter().filter(|m| m.path == name).count();
+        assert_eq!((of("a.txt"), of("b.txt")), (100, 1));
     }
 
     #[test]
