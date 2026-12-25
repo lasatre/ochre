@@ -54,8 +54,8 @@ export async function scroll({ playwright, executablePath, args, profile, out, o
     const seen = async (what) => (await page.getByText(what, { exact: false }).count()) > 0;
     const hint = async () => (await page.getByRole('status', { name: 'Ochre can run faster here' }).count()) > 0;
     const compare = async (what) => {
-        // The scroll bar fades out.
-        await sleep(3000);
+        // The chat coasts to a stop, then the scroll bar fades out.
+        await sleep(6000);
         const scrolled = await page.screenshot({ path: join(out, `scroll-${what}.png`) });
         // Another size clears the canvas and paints everything.
         await page.setViewportSize({ width: WIDTH, height: HEIGHT + 1 });

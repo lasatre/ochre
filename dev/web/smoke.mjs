@@ -344,8 +344,11 @@ async function main() {
         { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('picked by hand') },
         { name: 'photo', mimeType: 'application/octet-stream', buffer: redPng(64) },
     ]);
-    await until('the picked files', async () => (await said()).includes('Remove notes.txt'), 20000);
-    check('files from the picker are attached', (await said()).includes('Remove photo'));
+    // Files are chips in the text, which only the page's own field holds; a picture has a tile too.
+    const draft = () => page.evaluate(() => [...document.querySelectorAll('textarea,input')].map((e) => e.value).join('|'));
+    await until('the picked picture', async () => (await said()).includes('Remove photo'), 20000);
+    const picked = await draft();
+    check('files from the picker are attached', picked.includes('notes.txt') && picked.includes('photo'), picked);
     // A drop anywhere on the page, with a real browser File.
     await page.evaluate(() => {
         const data = new DataTransfer();
@@ -355,11 +358,11 @@ async function main() {
             at.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
         }
     });
-    await until('the dropped file', async () => (await said()).includes('Remove dropped.md'), 20000);
+    await until('the dropped file', async () => (await draft()).includes('dropped.md'), 20000);
     check('a file dropped on the page is attached', true);
     await shot('08-attached');
     await send('three files');
-    await until('the answer to the files', () => seen('echo: three files'), 60000);
+    await until('the answer to the files', () => seen('[File: dropped.md] three files'), 60000);
     await sleep(1500);
     const cards = await said();
     check('the sent files show as an image and cards (their sizes: 09-files-sent.png)', cards.includes('Preview photo') && cards.includes('Open notes.txt') && cards.includes('Open dropped.md'));
@@ -377,12 +380,14 @@ async function main() {
     const got = [download.suggestedFilename(), readFileSync(await download.path(), 'utf8')];
     check(`a sent file opens as a download, with its own bytes (${got[0]})`, got[1] === 'picked by hand');
 
-    // The mirror has no box for a link inside a paragraph: "photo" is the second word below the text.
-    const said3 = await page.getByText('three files', { exact: true }).first().boundingBox();
-    const [picture] = await Promise.all([context.waitForEvent('page', { timeout: 20000 }), page.mouse.click(said3.x + 80, said3.y + said3.height / 2 + 34)]);
-    await picture.waitForURL(/^blob:/, { timeout: 20000 });
-    check('a sent picture opens in a tab of its own', await picture.evaluate(() => document.images[0]?.naturalWidth === 64));
-    await picture.close();
+    // The mirror has no box for a link inside a paragraph: "photo" is the second word of the bubble under the last card.
+    const card = await page.getByRole('button', { name: 'Open dropped.md' }).first().boundingBox();
+    const viewer = page.getByRole('dialog');
+    await page.mouse.click(card.x + 70, card.y + card.height + 27);
+    await until('the full-screen picture', async () => (await viewer.count()) > 0, 20000);
+    await page.keyboard.press('Escape');
+    await until('the picture to close', async () => (await viewer.count()) === 0, 10000);
+    check('a sent picture opens full-screen and Escape closes it', true);
 
     // -- a short break (W12) --------------------------------------------------------------------
     const mine = async (what) => JSON.stringify(JSON.parse(cli('thread', 'read', thread))).split(`"${what}"`).length - 1;
