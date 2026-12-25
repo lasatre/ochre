@@ -1041,3 +1041,15 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - **The release workflow**: push a `v*` tag on a fork. Expect both systems to build and one release with the zip, the MSI, the AppImage,
   its `.zsync` file and one SHA256SUMS. Never run yet.
 - **A processor without AVX2**: local voice input should say the processor has no AVX2, and Ochre should keep running.
+
+### Agents and their programs
+- Started from the desktop's menu (not a terminal) with Claude Code or Codex installed by nvm, fnm, mise, volta, bun or
+  Homebrew: Settings, Providers finds each of them, and its version is right. The first start may show them a moment later.
+- A profile that takes longer than 20 s, on a real slow machine: the usual tool folders are used meanwhile, and the
+  provider list corrects itself when the shell answers (it is asked again every 30 s).
+- "Update now" for a real Homebrew, Volta and native install. For an npm global that belongs to root, Ochre names the
+  `sudo npm install -g ...` command and runs nothing.
+- An ACP registry agent that ships as `.zip` for Linux: it installs and starts.
+- A `git push` over SSH with a key in the desktop's agent, Ochre started from the menu: no password question.
+- `tailscale serve` as a user who is not the operator: the Network page names the `sudo tailscale set --operator` command.
+- Sign-in terminals of the real CLIs (`claude auth login`, `codex login`): the browser opens and the sign-in completes.

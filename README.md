@@ -129,7 +129,8 @@ cargo build --release -p ochre
 .\target\release\ochre.exe --help   # the command line
 ```
 
-The first build takes a while. Ochre keeps its data in `%APPDATA%\ochre`; set `OCHRE_HOME` to use
+The first build takes a while. Ochre keeps its data in `%APPDATA%\ochre`, on Linux in
+`~/.local/share/ochre` (or `$XDG_DATA_HOME/ochre`); set `OCHRE_HOME` to use
 another folder, for example to try it out.
 
 To make a zip of a release build:
