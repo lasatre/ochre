@@ -104,7 +104,7 @@ async fn an_agent_with_returns_hands_its_result_in_through_submit_output() {
 const { workflow, agent } = T3;
 workflow("audit", { version: 1, payload: Schema.Struct({}) },
   Effect.fn(function* () {
-    const r = yield* agent("scan", { project: "PROJECT", brief: "list things",
+    const r = yield* agent("scan", { project: "PROJECT", brief: "list things, take your time",
       returns: Schema.Struct({ items: Schema.Array(Schema.String) }) });
     return r.value;
   }));

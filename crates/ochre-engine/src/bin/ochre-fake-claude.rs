@@ -1010,6 +1010,11 @@ impl Fake {
         } else if prompt.trim() == "hang" {
             self.wait_for_interrupt();
             self.result(Some("interrupted"));
+        } else if prompt.contains("take your time") {
+            // Long enough for a test to act while the turn runs, whatever is added to the prompt.
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            self.text("done");
+            self.result(None);
         } else {
             let at = arg("--resume-session-at").unwrap_or_else(|| "none".into());
             self.text(&format!("echo: {prompt} [resume-at={at}]"));
