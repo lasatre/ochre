@@ -111,6 +111,8 @@ pub(crate) enum Incoming {
     /// A page's message left for the host ([`crate::outage`]), and how it ended.
     MessageLeft(u64),
     MessageDone(u64, crate::outage::Delivery),
+    /// The host took a message this window already shows, or refused it (`sent_now.rs`).
+    SendSettled(u64, bool),
     /// A page's new thread never left: the draft is free again.
     LaunchHeld,
     /// The client read its slices after a connection came up.
@@ -1467,6 +1469,7 @@ impl AppState {
     /// for them.
     fn working_elapsed_tick(&mut self, tx: &mut Tx) -> bool {
         if !self.is_running()
+            && self.sent_to(self.selected.as_ref()).next().is_none()
             && self
                 .threads
                 .iter()
@@ -1543,6 +1546,7 @@ impl AppState {
         changed |= self.pressure_notice_tick(tx);
         changed |= self.subagent_elapsed_tick(tx);
         changed |= self.working_elapsed_tick(tx);
+        changed |= self.sent_tick(tx);
         changed |= self.pr_page_tick(clock, tx);
         changed |= self.pr_detail_tick(clock, tx);
         changed |= self.issue_page_tick(clock, tx);
@@ -1796,9 +1800,14 @@ impl AppState {
                     changed = true;
                     self.message_left(id);
                 }
+                Incoming::SendSettled(id, taken) => {
+                    changed = true;
+                    self.send_settled(id, taken);
+                }
                 Incoming::LaunchHeld => {
                     changed = true;
                     self.launching = false;
+                    self.drop_sent(None);
                 }
                 Incoming::MessageDone(id, delivery) => {
                     changed = true;
@@ -2169,6 +2178,7 @@ impl AppState {
                         }
                         Ok(thread_id) => {
                             self.recent.record(&thread_id);
+                            self.sent_launched(&thread_id);
                             let files_root = self.files_root();
                             self.selected = Some(thread_id);
                             self.draft_project = None;
@@ -2178,6 +2188,7 @@ impl AppState {
                             refresh = true;
                         }
                         Err(error) => {
+                            self.drop_sent(None);
                             if self.cs().edit.text.is_empty() {
                                 self.cs_mut().fill(&prompt);
                             }
@@ -4166,6 +4177,16 @@ impl AppState {
             // T3 shows the end again on a send, wherever the reader was.
             let timeline = crate::timeline_follow::timeline_of(&pane);
             self.follow.come_to_end(&timeline);
+            let steer = self.is_running() && self.steers(opposite);
+            let fresh = self.fresh_armed.contains(&thread_id);
+            let way = if steer && !fresh && !self.compacts_first() {
+                crate::sent_now::Way::Steer
+            } else if self.is_running() || (!fresh && self.compacts_first()) {
+                crate::sent_now::Way::Queue
+            } else {
+                crate::sent_now::Way::Turn
+            };
+            self.show_sent(&prompt, &typed, &pending, way);
             let ticket = self.hold_message(&typed, &pending);
             let client = self.client.clone();
             // A provider picked for this message: the thread switches with it.
@@ -4193,7 +4214,6 @@ impl AppState {
                 });
                 return;
             }
-            let steer = self.is_running() && self.steers(opposite);
             self.deliver(ticket, thread, text, async move {
                 match (steer, switch) {
                     (true, _) => client.steer(&thread_id, &prompt).await,
@@ -4210,6 +4230,11 @@ impl AppState {
             self.cs_mut().fill(&prompt);
             return;
         };
+        if !self.launch_in_background {
+            let worktree = self.draft_worktree && !self.is_scratch(&project_id);
+            let way = crate::sent_now::Way::NewThread { worktree };
+            self.show_sent(&prompt, &typed, &pending, way);
+        }
         let ticket = self.hold_message(&typed, &pending);
         self.launching = true;
         let client = self.client.clone();

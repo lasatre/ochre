@@ -48,6 +48,23 @@ pub(crate) fn chip_label(name: &str) -> String {
     format!("{head}…{tail}")
 }
 
+/// [`chip_label`], told apart from the chips that already read as `used`: every pasted picture is
+/// called image.png. Only the label counts; what is sent names the file.
+pub(crate) fn chip_label_among<'a>(
+    name: &str,
+    used: impl Iterator<Item = &'a str> + Clone,
+) -> String {
+    let label = chip_label(name);
+    let numbered = |n: usize| match n {
+        1 => label.clone(),
+        n => format!("{label} ({n})"),
+    };
+    (1..)
+        .map(numbered)
+        .find(|label| !used.clone().any(|other| other == label))
+        .unwrap_or_default()
+}
+
 /// The attachment a chip stands for.
 pub(crate) fn of_chip(id: &str) -> Option<Reference> {
     let link = references(id).into_iter().next()?;
@@ -122,7 +139,15 @@ pub(crate) fn insert_chips(edit: &mut TextEdit, range: (usize, usize), files: &[
             edit.insert(" ");
         }
         for (i, file) in files.iter().enumerate() {
-            edit.insert_pill(file.link(), &chip_label(&file.name));
+            let taken: Vec<(String, String)> = edit
+                .pills()
+                .filter_map(|(range, id)| Some((of_chip(id)?.file, edit.text[range].to_owned())))
+                .collect();
+            let label = match taken.iter().find(|(name, _)| *name == file.file) {
+                Some((_, label)) => label.clone(),
+                None => chip_label_among(&file.name, taken.iter().map(|(_, l)| l.as_str())),
+            };
+            edit.insert_pill(file.link(), &label);
             if i + 1 < files.len() || !spaced {
                 edit.insert(" ");
             }
@@ -137,6 +162,17 @@ pub(crate) fn insert_chips(edit: &mut TextEdit, range: (usize, usize), files: &[
 }
 
 impl ComposerState {
+    /// What an attachment is called here: as its chip reads, if the words name it.
+    pub(crate) fn name_of(&self, attached: &Pending) -> String {
+        let mut chips = self.edit.pills();
+        chips
+            .find(|(_, id)| of_chip(id).is_some_and(|link| link.file == attached.file))
+            .map_or_else(
+                || attached.name.clone(),
+                |(range, _)| self.edit.text[range].to_owned(),
+            )
+    }
+
     fn names(&self, file: &str) -> bool {
         self.edit
             .pills()
@@ -214,6 +250,39 @@ impl ComposerState {
                 edit.insert("");
             }
         });
+    }
+}
+
+/// The picture a chip stands for, small, in its icon's place.
+pub(crate) fn chip_pictures(state: &AppState) -> impl Fn(&str) -> Option<rune::Pixels> + 'static {
+    let pictures: std::collections::HashMap<String, rune::Pixels> = state
+        .cs()
+        .pending
+        .iter()
+        .filter(|p| p.image())
+        .map(|p| {
+            let asset = crate::attachments::attachment(&p.file);
+            (p.file.clone(), state.thumb(asset, 64))
+        })
+        .collect();
+    move |id| {
+        if pictures.is_empty() {
+            return None;
+        }
+        pictures.get(&of_chip(id)?.file).cloned()
+    }
+}
+
+/// An attachment's chip is quiet, as its tile is.
+pub(crate) fn chip_look(kit: &Kit) -> impl Fn(&str) -> rune::PillStyle + 'static {
+    let look = rune::PillStyle::new()
+        .bg(kit.c.text_base.alpha(0.08))
+        .fg(kit.c.text_base)
+        .ring(kit.c.border_base, 1.0)
+        .radius(5.0);
+    move |id| match of_chip(id) {
+        Some(_) => look,
+        None => rune::PillStyle::new(),
     }
 }
 

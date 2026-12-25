@@ -592,6 +592,12 @@ pub(crate) fn prompt_kit(kit: &Kit, t: &ochre_wire::settings::Typography) -> Kit
         k.ty.ui = style;
         k.ty.ui_compact = style;
     }
+    // T3's `leading-relaxed`. The kit's own line has one height for every font size, too low for
+    // the chips of two lines to stay apart.
+    k.metrics.text_area = Some(rune_kit::TextAreaMetrics {
+        style: k.ty.ui.lh((k.ty.ui.size * 1.625).round()),
+        ..rune_kit::TextAreaMetrics::kit(&k)
+    });
     k
 }
 
@@ -681,6 +687,24 @@ mod tests {
             assert_eq!(t.light.0.len(), 61, "{} light", t.id);
             assert_eq!(t.dark.0.len(), 61, "{} dark", t.id);
         }
+    }
+
+    #[test]
+    fn the_message_box_has_lines_in_step_with_its_font() {
+        let kit = look(&Appearance::default(), true).kit;
+        let mut t = ochre_wire::settings::Typography::default();
+        let line = |t: &_| {
+            prompt_kit(&kit, t)
+                .metrics
+                .text_area
+                .expect("a line of its own")
+                .style
+                .line_height
+        };
+        assert_eq!(line(&t), 23.0);
+        t.separate_fonts = true;
+        t.prompt_size = 20;
+        assert_eq!(line(&t), 33.0);
     }
 
     #[test]

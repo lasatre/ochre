@@ -180,15 +180,16 @@ fn reply_button(item_id: &ItemId, kit: &Kit) -> El {
         .child(glyph(&icons::REPLY, 15.0, kit.c.icon_muted))
 }
 
-/// The meta row under an assistant message: copy, fork, reply, then the time (T3's order).
-pub(crate) fn assistant_meta(buttons: Vec<El>, time: El) -> El {
-    row()
-        .h(28.0)
-        .center_y()
-        .gap(2.0)
-        .group_opacity(crate::layout::at_rest(), 1.0)
-        .children(buttons)
-        .child(time)
+/// The meta row under an assistant message: copy, fork, reply, then the time (T3's order). It
+/// comes with the pointer, unless it `stays`.
+pub(crate) fn assistant_meta(buttons: Vec<El>, time: El, stays: bool) -> El {
+    let meta = row().h(28.0).center_y().gap(2.0);
+    let meta = if stays {
+        meta
+    } else {
+        meta.group_opacity(crate::layout::at_rest(), 1.0)
+    };
+    meta.children(buttons).child(time)
 }
 
 /// The buttons under assistant message `item_id`: copy (only the last message of a turn, as
@@ -397,7 +398,8 @@ fn user_markdown(body: &str, refs: &[crate::view::InlineRef]) -> (String, Vec<(u
         out.push('[');
         added.push((reference.range.start, 1));
         for (i, c) in body[reference.range.clone()].char_indices() {
-            if c.is_ascii_punctuation() {
+            // Escaped parentheses would be a formula.
+            if c.is_ascii_punctuation() && !matches!(c, '(' | ')') {
                 out.push('\\');
                 added.push((reference.range.start + i, 1));
             }
@@ -604,7 +606,14 @@ pub(crate) fn delivery(
 pub(crate) fn steer_marker(state: &AppState, item: &ochre_core::Item, kit: &Kit) -> Option<El> {
     let thread = state.thread.as_ref()?;
     let turn = thread.turns.iter().find(|t| t.id == item.turn_id);
-    let delivery = delivery(&thread.items, turn, item)?;
+    let delivery = if thread.items.iter().any(|i| i.id == item.id) {
+        delivery(&thread.items, turn, item)
+    } else {
+        // On its way: labelled as it will be.
+        let sent = state.sent_steers(&thread.summary.thread.id, &item.turn_id);
+        let items: Vec<_> = thread.items.iter().cloned().chain(sent).collect();
+        delivery(&items, turn, item)
+    }?;
     let small = |s: String, color| text(s).font(kit.ty.small).color(color);
     let marker = row()
         .key(format!("steer-{}", item.id))
@@ -796,6 +805,15 @@ mod tests {
         );
         assert_eq!(thread_link_id("t3-thread://v2/env-1"), None);
         assert_eq!(thread_link_id("https://example.com"), None);
+    }
+
+    #[test]
+    fn a_name_with_a_number_in_parentheses_is_no_formula() {
+        let (body, refs) = crate::view::inline_refs(
+            "[image.png](attachment:one.png) or [image.png](attachment:two.png)?",
+        );
+        let (source, _) = user_markdown(&body, &refs);
+        assert!(source.contains("[image\\.png (2)]("), "{source}");
     }
 
     #[test]

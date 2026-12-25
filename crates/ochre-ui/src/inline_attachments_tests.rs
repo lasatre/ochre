@@ -203,3 +203,35 @@ fn a_long_name_keeps_its_start_and_its_end() {
     assert_eq!(label.chars().count(), 36);
     assert!(label.starts_with("a-very-long") && label.ends_with("ken-today.png"));
 }
+
+#[test]
+fn pictures_of_one_name_are_told_apart_and_sent_as_they_are() {
+    let mut state = state();
+    write(&mut state, "compare with", 7);
+    paste(&mut state, vec![file("image.png", "one.png")]);
+    let at = state.cs().edit.text.len();
+    state.cs_mut().edit.set_caret(at);
+    paste(&mut state, vec![file("image.png", "two.png")]);
+    assert_eq!(
+        state.cs().edit.text,
+        "compare image.png with image.png (2) "
+    );
+    let words = crate::commands::serialize(&state.cs().edit);
+    assert_eq!(words.matches("[image.png](").count(), 2, "{words}");
+    assert!(!words.contains("(2)"), "{words}");
+    let names: Vec<String> = state
+        .cs()
+        .pending
+        .iter()
+        .map(|p| state.cs().name_of(p))
+        .collect();
+    assert_eq!(names, ["image.png", "image.png (2)"]);
+    // The sent bubble and a draft that comes back read the same.
+    let (shown, _) = crate::view::inline_refs(&words);
+    assert_eq!(shown.trim(), "compare image.png with image.png (2)");
+    let draft = state.cs().draft_text();
+    let mut again = ComposerState::default();
+    again.fill(&draft);
+    assert_eq!(again.edit.text, state.cs().edit.text);
+    assert_eq!(again.pending.len(), 2);
+}
