@@ -9,6 +9,8 @@ import sys
 
 text = open(sys.argv[1], encoding="utf-8").read()
 text = re.sub(r',\n +"target": \[[^\]]*\]', "", text)
+# How long a turn has run, in the narrow runs' German.
+text = re.sub(r"\bseit [0-9]+ s\b", "seit AMOUNT", text)
 if sys.platform == "linux":
     text = re.sub(r'\n +"hover": N,', "", text)
     text = re.sub(r'\n +"name": "[^"\n]*",(?=\n +"role": "status",\n +"states": \[\n +"live-polite")', "", text)
