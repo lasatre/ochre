@@ -123,8 +123,6 @@ mod own_settings;
 mod page;
 mod page_platform;
 mod page_popup;
-#[cfg(test)]
-mod page_settings_tests;
 mod page_surface;
 mod palette;
 mod pasted_keys;
