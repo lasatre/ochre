@@ -784,14 +784,23 @@ impl Core {
 
     fn start_run(&self, spec: StartSpec, validate: bool) -> Result<Started, String> {
         let now = self.now();
-        let (version, meta) = {
+        let find = || {
             let defs = self.defs.lock().unwrap_or_else(|e| e.into_inner());
             let found = match spec.version {
                 Some(v) => defs.find(&spec.workflow, v),
                 None => defs.latest(&spec.workflow),
             };
+            found.map(|(_, m)| (m.version, m.clone()))
+        };
+        // The folder is read in the background, so a file may be newer than the last look.
+        let found = find().or_else(|| {
+            self.reload_defs();
+            find()
+        });
+        let (version, meta) = {
+            let defs = self.defs.lock().unwrap_or_else(|e| e.into_inner());
             match found {
-                Some((_, m)) => (m.version, m.clone()),
+                Some(found) => found,
                 None => {
                     let known: Vec<String> = {
                         let mut v: Vec<String> =
