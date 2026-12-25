@@ -996,6 +996,21 @@ The fake Claude answers `/goal <objective>` (an objective containing `unmet` fai
 `/goal clear`. Codex goals came with "Codex", pause and resume included. Not ported: OpenCode goals (native RPC in T3, not ACP), and the "slash commands wait until the turn ends"
 exemption, since Ochre has no such rule.
 
+**A fork never pursues its source's goal** (side chats and ordinary forks; `claude_session/goals.rs`, `codex.rs` tests). A native
+fork copies the goal, and only the source keeps it:
+- Claude Code: the first message of a `--fork-session` process is `/goal clear`, and the turn's own message waits for the answer
+  (`DroppingGoal` in `provider/claude.rs`). The answer is swallowed. The new session id and `TurnStarted` come only after it, because
+  `MarkTurnStarted` ends the thread's `provider_fork`: a start that fails, is stopped or is cut off by a restart before that forks
+  again from the source. Any answer lets the turn go on, so a CLI without `/goal` still forks.
+- Codex: `thread/fork` copies a goal only with `deferGoalContinuation` (read in Codex's source, 2026-12-25), which Ochre does not
+  send. `thread/goal/clear` runs after every fork all the same, before the session id is reported; a refusal is ignored.
+- Pi has no goals; its branch is a copy of the session file. Muse, OpenCode, Kiro, Grok, fx, Antigravity and added ACP agents are never
+  forked natively (`ProviderKind::can_rewind`): the fork is a fresh session with the history as context. They resume only a
+  thread's own session, whose goal is the thread's own.
+- The history and the digest can quote the source's `/goal ...` message. Both already say that they are context and not a request,
+  so nothing is filtered. Delegated tasks and scheduled runs beside a conversation start fresh sessions.
+- A fork that got its session before this fix keeps the copied goal until `/goal clear` is sent in it.
+
 ## Small batch 3 (2026-12-10, branch `feat/small-batch-3`, on top of `feat/small-batch-1`)
 
 **Timeline minimap** (`timeline_minimap.rs`; T3 `TimelineMinimap.tsx`, `timelineMinimapItems.ts`, the

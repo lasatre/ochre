@@ -1076,3 +1076,13 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - The browser client from a phone or a second computer against a Linux host over HTTPS: pair, open a thread, send a message.
 - The `linux` workflow (`.github/workflows/linux.yml`) has not run on GitHub yet. Start it by hand once. If the disk fills up or the
   time limit is reached, split clippy and the tests into two jobs.
+
+## Goals and forks (branch `fix/side-chat-goal`; needs a real Claude Code and Codex)
+- Claude Code: set a goal that stays unmet (`/goal the file done.txt exists`), open a side chat while it is active and ask something.
+  Expect one answer, no "Goal cleared" row, no goal banner and no further work in the side chat, while the parent's goal goes on. The
+  same with an ordinary fork, with `/goal ...` as the side chat's first message (that goal is then the side chat's), and after
+  restarting Ochre between opening the side chat and its first message.
+- Restart Ochre after the side chat's first answer and send another message: the resumed session must not bring the goal back. The
+  recordings show the goal cleared only within one process.
+- Press Stop within the first second of a side chat's first message, then send another: expect a normal answer.
+- Codex: the same with a paused or active goal; `thread/goal/clear` after `thread/fork` must be accepted.
