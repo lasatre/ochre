@@ -76,7 +76,13 @@ fn nudge_on_wake(window: &web_sys::Window, client: &Client, keep: &Rc<Keep>) {
     visible.forget();
 }
 
-pub(crate) fn start(who: Who, store: Store, build: String, records: &js_sys::Array) {
+pub(crate) fn start(
+    who: Who,
+    store: Store,
+    build: String,
+    records: &js_sys::Array,
+    opening: Option<ochre_wire::Slices>,
+) {
     let window = web_sys::window().expect("a page has a window");
     let languages: Vec<String> = window
         .navigator()
@@ -91,6 +97,9 @@ pub(crate) fn start(who: Who, store: Store, build: String, records: &js_sys::Arr
     let client = Client::over(link, Spawner::new(spawn_local));
     let (keep, kept) = Keep::new(who, store, build, records);
     keep.follow(&client, &kept);
+    if let Some(opening) = opening {
+        client.open_with(opening);
+    }
     spawn_local(Box::pin(supervise(
         Web::here(keep.clone()),
         Timers,

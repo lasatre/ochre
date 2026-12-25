@@ -86,17 +86,20 @@ pub fn ticket_from(status: u16, body: &str) -> Result<Ticket, TicketError> {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 /// Starts the app: `dev/web/loader.js` calls this once it knows whom the page is for (`home` and
-/// `session`, as the host names them) and has read what was kept for them from `store`.
+/// `session`, as the host names them) and has read what was kept for them from `store`. `opening`
+/// is the look the host gave with that answer (`Slices::opening`, as JSON).
 pub fn run(
     build: String,
     home: String,
     session: String,
     records: js_sys::Array,
     store: wasm_bindgen::JsValue,
+    opening: Option<String>,
 ) {
     use wasm_bindgen::JsCast;
     let who = keep::Who { home, session };
-    platform::start(who, store.unchecked_into(), build, &records);
+    let opening = opening.and_then(|text| serde_json::from_str(&text).ok());
+    platform::start(who, store.unchecked_into(), build, &records, opening);
 }
 
 #[cfg(test)]
