@@ -130,6 +130,17 @@ fall (`OCHRE_RATCHET_UPDATE=1` rewrites the file).
 `run-all.sh` waits for what the host answers in the background before it takes a tree (`seed/await_keys.py`; the key list is there; `attachments`, `clear-compact`, `new-thread` and `prompt-suggestion` also run with `OCHRE_UI_SETTLE_MARKS=1`, which keys the latest turn's empty changed-files row as `diff-settled` so the script can wait for the row and its diff) and runs in `D:/ochre-run` when D: has `ochre-target`. `parity.sh` runs the whole set on both links (`OCHRE_PARITY=ws` is the second one: the window attaches to an `ochre serve` on the same home); the baselines are shared, so a tree that differs between the links is a bug on one of them.
 `parity.sh` runs every script on both links; `failover.sh` kills the owner under a window (auto takes the home over, ws reconnects when the owner returns, ws without an owner shows the band) on a scratch home of its own.
 
+## On Linux
+
+The scripts run in Git Bash on Windows and in bash on Linux; `dev/platform.sh` holds what differs (paths, program names,
+stopping an owner by its PID after a look at `/proc/<pid>/exe`). Baselines belong to one platform: fonts, shortcut
+labels and program names differ, so record on Linux before you check there. On Linux:
+- The run folder is `$TMPDIR/ochre-run` (`/tmp` without `TMPDIR`), or `OCHRE_RUN_DIR`. A script that finds a process of an earlier run in it lists the process and stops.
+- The programs get a PATH of links to plain tools (`<run dir>/tools`), so this machine's editors and agents never show, and no screen or message bus.
+- Without a graphics card Mesa's software Vulkan draws every frame, which takes most of the time. Build with
+  `--config profile.dev.opt-level=1 --target-dir target/fast` and set `OCHRE_TARGET=target/fast/debug`: still a debug build, and many times faster.
+- Split a full run with `OCHRE_ONLY` and a run folder for each part (`^[a-d]`, `^[f-n]`, `^[o-r]`, `^[s-z]`). Keep the folders' names equally long: a tree holds widths of paths.
+
 ## Link matrix, failover, traces and big homes (Phase 7.3)
 
 The window reaches the engine over one of two links: the in-process one (`OCHRE_UI_LINK=local`, the window owns the home) or the `/rpc` WebSocket of an owner that runs on the same home

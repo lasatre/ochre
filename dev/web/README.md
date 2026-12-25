@@ -37,7 +37,7 @@ closed, then open), pairs a second session and a second home on the same address
 reading the browser's storage after each. Input is synthesised inside the page; the real cursor never moves.
 
 ```sh
-export CHROMIUM_PATH=<chrome.exe of Playwright's chromium-NNNN>
+export CHROMIUM_PATH=<chrome.exe, on Linux chrome, of Playwright's chromium-NNNN>
 export PLAYWRIGHT_MODULE=<path of playwright-core/index.mjs>
 export OCHRE_SMOKE_OUT=<folder for the screenshots> OCHRE_SMOKE_PROFILE=<scratch profile folder>
 dev/web/smoke.sh                      # OCHRE_SMOKE_WEB picks the web folder (default: the dev one, then the release one)

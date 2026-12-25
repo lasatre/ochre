@@ -8,7 +8,7 @@
 #   OCHRE_PARITY=ws dev/ui-scripts/run-all.sh --check   the same, the window attached to `ochre serve`
 #
 # Environment: OCHRE_TARGET (default D:/ochre-target/debug when it exists, else target/debug)
-# holds ochre.exe and the ochre-fake-* binaries; OCHRE_RUN_DIR is where the scratch home and
+# holds ochre and the ochre-fake-* binaries; OCHRE_RUN_DIR is where the scratch home and
 # the binary copies go (default: a new directory under $TEMP, removed at the end). A directory an
 # earlier run left is emptied first, so every run starts from the same world.
 # OCHRE_SUITE=<file> runs that file's list of scripts on the same homes instead (run-narrow.sh).
@@ -19,6 +19,7 @@ set -u
 mode="${1:---check}"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
+. "$root/dev/platform.sh"
 target="${OCHRE_TARGET:-}"
 if [ -z "$target" ]; then
   if [ -d /d/ochre-target/debug ]; then target=/d/ochre-target/debug; else target="$root/target/debug"; fi
@@ -27,6 +28,7 @@ fi
 # dir has a fixed name (and length) wherever there is room for it.
 own_run=${OCHRE_RUN_DIR:+}
 if [ -z "${OCHRE_RUN_DIR:-}" ] && [ -d /d/ochre-target ]; then OCHRE_RUN_DIR=/d/ochre-run; own_run=1; fi
+if [ -z "${OCHRE_RUN_DIR:-}" ] && [ -z "$exe_suffix" ]; then OCHRE_RUN_DIR="${TMPDIR:-/tmp}/ochre-run"; own_run=1; fi
 run="${OCHRE_RUN_DIR:-$(mktemp -d "${TEMP:-/tmp}/ochre-run-all.XXXXXX")}"
 # Windows keeps a folder whose files a process still has open, and `rm` only complains: an owner
 # that outlived an interrupted run keeps its home, the next run seeds that home a second time
@@ -38,14 +40,18 @@ clear_dir() {
     if [ $tries -ge 40 ]; then
       echo "cannot remove what an earlier run left: $*" >&2
       echo "processes that still run from $run (stop them by PID):" >&2
-      powershell -NoProfile -Command "Get-Process | Where-Object { \$_.Path -like '$(winpath "$run")\*' } | ForEach-Object { \"\$(\$_.Id) \$(\$_.Path)\" }" >&2
+      processes_in "$run" >&2
       exit 1
     fi
     sleep 0.5
   done
 }
 fresh_copy() { clear_dir "$2"; cp -r "$1" "$2"; }
-winpath() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$1"; fi; }
+# Linux removes a folder under a running process, so an owner left behind is looked for first.
+if [ -z "$exe_suffix" ] && [ -d "$run" ] && left="$(processes_in "$(cd "$run" && pwd -P)")" && [ -n "$left" ]; then
+  printf 'processes still run from %s (stop them by PID):\n%s\n' "$run" "$left" >&2
+  exit 1
+fi
 # Everything goes, or the scripts see an older world (a second thread in the same repo takes the
 # branch ochre/fake-hello-2, and the card's branch row reads differently). Only in a directory
 # this script made: the marker keeps it from ever emptying another.
@@ -55,9 +61,10 @@ fi
 baseline="$here/${OCHRE_BASELINE:-baseline}"
 mkdir -p "$run/bin" "$run/home" "$run/out" "$run/repo" "$baseline"
 : > "$run/.run-all"
-cp "$target"/ochre.exe "$target"/ochre-fake-*.exe "$run/bin/" 2>/dev/null || cp "$target"/ochre "$target"/ochre-fake-* "$run/bin/"
-exe="$run/bin/ochre"; [ -f "$exe.exe" ] && exe="$exe.exe"
-fake() { local f="$run/bin/ochre-fake-$1"; [ -f "$f.exe" ] && f="$f.exe"; winpath "$f"; }
+copy_programs "$target" "$run/bin"
+exe="$run/bin/ochre$exe_suffix"
+fake() { winpath "$run/bin/ochre-fake-$1$exe_suffix"; }
+platform_iso "$run/bin"
 export OCHRE_HOME="$(winpath "$run/home")"
 export OCHRE_CLAUDE_BIN="$(fake claude)" OCHRE_GH_BIN="$(fake gh)" OCHRE_GLAB_BIN="$(fake glab)"
 # Models come from the built-in manifest: no run asks GitHub for a newer one.
@@ -82,11 +89,11 @@ export OCHRE_UI_SAME_DAY=1
 export OCHRE_FOLDER_HANDLER=explorer OCHRE_OPEN_DRY_RUN=1
 # The model picker's default follows this variable; this machine's own must not reach the trees.
 unset ANTHROPIC_MODEL
-iso=(USERPROFILE="$(winpath "$run/iso/home")" HOME="$(winpath "$run/iso/home")"
+iso=("${iso_unset[@]}" USERPROFILE="$(winpath "$run/iso/home")" HOME="$(winpath "$run/iso/home")"
   APPDATA="$(winpath "$run/iso/appdata")" LOCALAPPDATA="$(winpath "$run/iso/localappdata")"
   XDG_DATA_HOME="$(winpath "$run/iso/xdg/data")" XDG_CONFIG_HOME="$(winpath "$run/iso/xdg/config")"
   XDG_CACHE_HOME="$(winpath "$run/iso/xdg/cache")" XDG_STATE_HOME="$(winpath "$run/iso/xdg/state")"
-  PATH="$run/bin:/mingw64/bin:/usr/bin:/c/Windows/system32:/c/Windows:/c/Windows/System32/WindowsPowerShell/v1.0")
+  PATH="$iso_path")
 
 # One git project with two files and one thread, so every page has something to show.
 (cd "$run/repo" && git init -q . && printf 'fn main() {}\n' > main.rs && printf '# todo\n' > todo.md &&
@@ -96,13 +103,10 @@ project="$(env "${iso[@]}" "$exe" project create "$(winpath "$run/repo")" 2>/dev
 thread="$(env "${iso[@]}" "$exe" thread launch --project "$project" --wait "hello" 2>/dev/null | field thread_id)"
 # The background owner those commands started keeps the home; stop exactly that process.
 stop_owner() {
-  local endpoint="$1/endpoint.json" pid
-  if [ -f "$endpoint" ]; then
-    pid="$(grep -oE '"pid" *: *[0-9]+' "$endpoint" | grep -oE '[0-9]+')"
+  if [ -f "$1/endpoint.json" ]; then
     # Only a process that is this run's own copy of the binary, and not before it is gone.
-    powershell -NoProfile -Command "\$p = Get-Process -Id ${pid:-0} -ErrorAction SilentlyContinue
-      if (\$p -and \$p.Path -eq '$(winpath "$exe")') { \$p.Kill(); [void]\$p.WaitForExit(30000) }" >/dev/null 2>&1
-    rm -f "$endpoint"
+    kill_exe "$(endpoint_pid "$1")" "$exe"
+    rm -f "$1/endpoint.json"
   fi
 }
 # An interrupted run must not leave an owner behind, nor the theme registry.
@@ -242,7 +246,7 @@ request8="$(eight request list | field id)"
 eight request allow "$request8" >/dev/null
 eight thread wait "$plan8" >/dev/null
 settle_home "$home8"
-files_dir="$(cygpath -m "$run/files" 2>/dev/null || echo "$run/files")"
+files_dir="$(slashpath "$run/files")"
 
 # A ninth home for tasks and subagents: a thread that delegated a task (a child thread), a thread
 # that ran a provider subagent, a supervised thread the delegating script asks for a write, a thread
@@ -276,7 +280,7 @@ thread14="$(work thread launch --project "$project14" --wait "replay-tools:$(win
 thread14b="$(work thread launch --project "$project14" --wait "hello" | field thread_id)"
 settle_home "$home14"
 read -r fold_item thought_item output_item < <(python3 -I "$here/seed/work_rows.py" "$(winpath "$home14/ochre.sqlite")" "$thread14" | tr -d '\r')
-background_file="$(cygpath -m "$run/background-work.json" 2>/dev/null || echo "$run/background-work.json")"
+background_file="$(slashpath "$run/background-work.json")"
 
 # A tenth home for the other code hosts: a project on codeberg.org and one on dev.azure.com, their
 # hosts answered by the fake gt and az from `seed/`.
@@ -361,7 +365,7 @@ json.dump(d, open(p, "w", encoding="utf-8", newline="\n"))' "$(winpath "$home/se
   # Ids, clock times and sub-point layout jitter differ between runs.
   # The run directory's name differs on every run; JSON writes each backslash twice.
   rundir_json="$(winpath "$run" | sed 's/\\/\\\\\\\\/g')"
-  rundir_slash="$(cygpath -m "$run" 2>/dev/null || echo "$run")"
+  rundir_slash="$(slashpath "$run")"
   sed -E "s|$rundir_json|RUNDIR|g; s|$rundir_slash|RUNDIR|g; s/$thread/THREAD/g; s/$project/PROJECT/g; s/wfr_[0-9a-f]+/RUN/g; s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/UUID/g; s/(127\.0\.0\.[0-9]+|localhost):[0-9]{5}/\1:PORT/g; s/[0-9]{13}/MILLIS/g; s/[0-9]{1,2}:[0-9]{2}( [AP]M)?/CLOCK/g" \
     "$run/out/$tag.tree.json" | FOCUSLESS="$([ "$name" = workflows ] && echo 1)" SUITE="${OCHRE_SUITE:-}" python3 -c '
 import os, re, sys
