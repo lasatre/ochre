@@ -2905,9 +2905,9 @@ Different from T3:
 - T3's buttons beside several own messages in a row are not ported.
 
 ## Linux (branch `feat/linux`, 2026-12-25)
-Ochre runs on X11 and Wayland and ships as an AppImage (ADR-036). Tested only without a screen: Xvfb with openbox, nested Weston and Sway,
+Ochre runs on X11 and Wayland and ships as an AppImage (ADR-036). The AppImage has run on one Fedora desktop. Everything else was tested without a screen: Xvfb with openbox, nested Weston and Sway,
 Mesa's software Vulkan, virtual sound devices, fake agents, and the AppImage's command line and window in Debian 12, Ubuntu 24.04,
-Fedora 44, Arch and openSUSE Tumbleweed root systems. Real desktops, graphics cards and sound hardware: `TESTING-LATER.md`, "Linux".
+Fedora 44, Arch and openSUSE Tumbleweed root systems. Other desktops, graphics cards and sound hardware: `TESTING-LATER.md`, "Linux".
 
 - **Where the code is**: `ochre-os/src/linux/` beside `win/`, `ochre/src/service/linux.rs`, `ochre-ui/src/own_frame.rs`, `ochre-webview/src/chromium/`, `packaging/linux/`.
 - **The program's path** is `clean_env::stable_exe()`, never `current_exe()`, wherever it is stored: in an AppImage the running file lies in a mount that goes away. Children get an environment without the AppImage's variables.

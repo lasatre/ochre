@@ -4052,7 +4052,7 @@ dependencies = [
 
 [[package]]
 name = "ochre"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -4079,7 +4079,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-client"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -4097,7 +4097,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-core"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4108,7 +4108,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-engine"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
@@ -4160,7 +4160,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-git"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "ochre-testdir",
  "ochre-wire",
@@ -4173,7 +4173,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-host"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4197,7 +4197,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-i18n"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "fixed_decimal",
@@ -4215,7 +4215,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-import"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "ochre-core",
  "rusqlite",
@@ -4227,7 +4227,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-mcp"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4251,7 +4251,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-os"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4272,7 +4272,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-page"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "fancy-regex 0.21.0",
@@ -4286,7 +4286,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-terminal"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "alacritty_terminal",
  "ochre-testdir",
@@ -4299,7 +4299,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-testdir"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "tempfile",
  "tokio",
@@ -4307,7 +4307,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-ui"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4347,7 +4347,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-video"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "bzip2-rs",
  "openh264",
@@ -4359,7 +4359,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-voice"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "cpal",
@@ -4378,7 +4378,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-web"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "js-sys",
  "ochre-client",
@@ -4396,7 +4396,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-webview"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -4413,7 +4413,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-wire"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4428,7 +4428,7 @@ dependencies = [
 
 [[package]]
 name = "ochre-workflows"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",

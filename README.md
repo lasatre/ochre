@@ -17,9 +17,10 @@ Rust. It is an unofficial port of the desktop app of [T3 Code](https://github.co
 
 Early. Expect rough edges.
 
-- **Windows and Linux** (x64). Linux support is new and has mostly run in test systems, not on
-  people's desktops.
-- **No releases yet.** You build it from source.
+- **Windows and Linux** (x64). Linux support is new and has run on few desktops so far.
+- **Prereleases only.** Get them from [Releases](https://github.com/lasatre/ochre/releases), or
+  [build Ochre from source](#build-from-source). The files are not signed, so Windows warns before
+  it runs the installer.
 - **Mostly tested against stand-ins.** Much of Ochre has only run against scripted fakes of the
   agents and code hosts, not real accounts. [TESTING-LATER.md](TESTING-LATER.md) lists what is
   still to be tried.
@@ -80,8 +81,8 @@ Ochre for Linux is an [AppImage](https://appimage.org/): one file that runs with
 installed. It needs a 64-bit PC (x86-64), glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36
 or anything later) and X11 or Wayland. Alpine and other musl systems are not supported.
 
-Until there is a release to download, make the file yourself with the steps under
-[Build on Linux](#build-on-linux). Then:
+Download it from [Releases](https://github.com/lasatre/ochre/releases), or make it yourself with
+the steps under [Build on Linux](#build-on-linux). Then:
 
 ```sh
 chmod +x ochre-*-linux-x86_64.AppImage
