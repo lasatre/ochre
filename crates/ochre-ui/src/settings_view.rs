@@ -595,6 +595,7 @@ pub(crate) fn scoped_row(
     description: Option<&str>,
     control: El,
 ) -> El {
+    crate::settings_search::record(title, description);
     let status = match &state.settings_project {
         Some(p) => Some(if overridden(state, p.as_str(), key) {
             t!("Overridden for this project")
@@ -635,8 +636,7 @@ pub(crate) fn scoped_row(
                 .child(rune::icon(&icons::UNDO, 14.0).color(kit.c.icon_faint))
         });
     let narrow = crate::layout::narrow();
-    let least = if narrow { 200.0 } else { 0.0 };
-    let mut words = col().grow(1.0).shrink().min_w(least).gap(2.0).child(
+    let mut words = col().grow(1.0).shrink().min_w(LEAST_WORDS).gap(2.0).child(
         text(title)
             .font(kit.ty.ui_medium)
             .color(kit.c.text_base)
@@ -654,7 +654,9 @@ pub(crate) fn scoped_row(
                 .child(text(s).font(kit.ty.small).color(kit.c.text_faint)),
         );
     }
-    crate::layout::flow(row())
+    row()
+        .flex_wrap()
+        .key(crate::settings_search::row_key(title))
         .w_full()
         .px(16.0)
         .py(12.0)
@@ -662,11 +664,7 @@ pub(crate) fn scoped_row(
         .center_y()
         .child(words)
         .children(reset)
-        .child(if narrow {
-            control.shrink().min_w(0.0)
-        } else {
-            control
-        })
+        .child(control.shrink().min_w(0.0))
 }
 
 /// A project-overridable row with a body under it (a dictionary): [`scoped_row`]'s status and
@@ -699,11 +697,15 @@ pub(crate) fn settings_row(kit: &Kit, title: &str, description: Option<&str>, co
 }
 
 /// A settings row that stays usable in project scope (a project's own rules).
+/// The least width of a row's words. A control that does not fit beside it goes to its own line.
+const LEAST_WORDS: f32 = 200.0;
+
 pub(crate) fn plain_row(kit: &Kit, title: &str, description: Option<&str>, control: El) -> El {
     crate::settings_search::record(title, description);
     let narrow = crate::layout::narrow();
 
-    crate::layout::flow(row())
+    row()
+        .flex_wrap()
         .key(crate::settings_search::row_key(title))
         .w_full()
         .px(16.0)
@@ -714,8 +716,7 @@ pub(crate) fn plain_row(kit: &Kit, title: &str, description: Option<&str>, contr
             col()
                 .grow(1.0)
                 .shrink()
-                // A switch fits beside this much text; a wider control goes to a line of its own.
-                .min_w(if narrow { 200.0 } else { 0.0 })
+                .min_w(LEAST_WORDS)
                 .gap(2.0)
                 .child(
                     text(title)
@@ -728,11 +729,7 @@ pub(crate) fn plain_row(kit: &Kit, title: &str, description: Option<&str>, contr
                         .map(|line| text(line).font(kit.ty.small).color(kit.c.text_muted).wrap()),
                 ),
         )
-        .child(if narrow {
-            control.shrink().min_w(0.0)
-        } else {
-            control
-        })
+        .child(control.shrink().min_w(0.0))
 }
 
 fn icon_action_tx(

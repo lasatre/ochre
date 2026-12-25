@@ -504,3 +504,32 @@ fn back_and_the_undo_notice_fit_the_footer_together() {
         assert!(!ui.state.issues.open);
     }
 }
+
+#[test]
+fn a_settings_rows_words_keep_their_room_beside_a_wide_control() {
+    for width in [900.0, 1000.0, 1200.0, 1600.0] {
+        let mut ui = window(crate::palette::tests::state_with_threads(), (width, 800.0));
+        ui.update(|state, _| state.open_settings());
+        settle(&mut ui);
+        let row = rect(&ui, &crate::settings_search::row_key("Model"));
+        let select = rect(&ui, "settings-model-provider");
+        let words = row[0] + 16.0 + 200.0;
+        assert!(
+            select[0] >= words || select[1] > row[1] + 40.0,
+            "at {width}: {row:?} {select:?}"
+        );
+        assert!(select[0] + select[2] <= row[0] + row[2]);
+    }
+}
+
+#[test]
+fn search_finds_and_shows_a_setting_that_a_project_can_override() {
+    let mut ui = threads((1200.0, 600.0));
+    for name in ["Model", "Permissions", "Workspace"] {
+        let found = crate::settings_search::search(&ui.state, name);
+        let entry = found.iter().find(|e| e.title == name).expect(name).clone();
+        ui.update(|state, _| state.open_setting(&entry));
+        settle(&mut ui);
+        assert!(shown(&ui, &crate::settings_search::row_key(name)), "{name}");
+    }
+}
