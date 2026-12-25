@@ -62,8 +62,8 @@ jobs:
       - run: packaging/appimage.sh
       # Runs it once as a user without FUSE would.
       - run: |
-          chmod +x dist/ochre-*-linux-x86_64.AppImage
-          dist/ochre-*-linux-x86_64.AppImage --appimage-extract-and-run --version
+          app=$(echo dist/ochre-*-linux-x86_64.AppImage)
+          "$app" --appimage-extract-and-run --version
       - uses: actions/upload-artifact@v4
         with:
           name: linux
