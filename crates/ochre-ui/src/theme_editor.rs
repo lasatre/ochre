@@ -407,7 +407,7 @@ impl AppState {
         let Some(t) = self.client.theme(id) else {
             return;
         };
-        let name = t!("{label} copy", label = t.label);
+        let name = t!("{label} copy", label = theme::name(&theme::theme(id)));
         self.open_theme_editor(Some(t), false, name);
     }
 
@@ -1605,11 +1605,14 @@ pub(crate) fn card_actions(t: &theme::Theme, kit: &Kit) -> El {
     let id = t.id.clone();
     let mut out = row().gap(2.0).child({
         let id2 = id.clone();
-        button(&icons::COPY, t!("Duplicate {label}", label = t.label))
-            .on_press(move |state: &mut AppState| state.duplicate_theme(&id2))
-            .build(kit)
-            .key(format!("theme-{id}-duplicate"))
-            .help(jsx!("Duplicate theme"))
+        button(
+            &icons::COPY,
+            t!("Duplicate {label}", label = theme::name(t)),
+        )
+        .on_press(move |state: &mut AppState| state.duplicate_theme(&id2))
+        .build(kit)
+        .key(format!("theme-{id}-duplicate"))
+        .help(jsx!("Duplicate theme"))
     });
     if t.custom.is_some() {
         let (e, x, r) = (id.clone(), id.clone(), id.clone());

@@ -5040,7 +5040,7 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             &icons::ARROW_UP,
             16.0,
             if enabled {
-                Color::WHITE
+                kit.c.submit_icon
             } else {
                 kit.c.icon_faint
             },

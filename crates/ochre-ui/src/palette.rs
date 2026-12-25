@@ -808,7 +808,7 @@ fn theme_rows() -> Vec<Row> {
         .iter()
         .map(|t| {
             row_of(
-                t!("Change theme: {theme}", theme = t.label.clone()),
+                t!("Change theme: {theme}", theme = crate::theme::name(t)),
                 Glyph::Theme(t.light.get("accent"), t.dark.get("accent")),
                 Target::Theme(t.id.clone()),
             )
@@ -834,7 +834,7 @@ fn theme_choices(state: &AppState) -> Vec<Row> {
         .iter()
         .map(|t| {
             let r = row_of(
-                t.label.clone(),
+                crate::theme::name(t),
                 Glyph::Theme(t.light.get("accent"), t.dark.get("accent")),
                 Target::Theme(t.id.clone()),
             )

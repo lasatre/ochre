@@ -477,8 +477,12 @@ pub(crate) fn with_fence_titles(
 }
 
 /// T3's `--context-chip-file`: one blue, as light or dark as it takes to read on the page (a
-/// contrast of 5).
+/// contrast of 5). In Ochre's own theme, the color of its other links.
 fn file_link_ink(kit: &Kit) -> Color {
+    let link = crate::theme::link(kit);
+    if link == kit.c.text_accent {
+        return link;
+    }
     let page = kit.c.bg_base.luminance();
     let contrast = |c: Color| {
         let (a, b) = (c.luminance() + 0.05, page + 0.05);
@@ -503,6 +507,7 @@ pub(crate) fn style(kit: &Kit) -> MarkdownStyle {
     let prose = ink.alpha(0.9 * ink.a);
     let block = 0.65 * rem;
     let rule = kit.c.border_base.alpha(0.6 * kit.c.border_base.a);
+    let link = crate::theme::link(kit);
     let mut style = MarkdownStyle::from_kit(kit)
         .text(prose)
         .muted(prose)
@@ -523,9 +528,9 @@ pub(crate) fn style(kit: &Kit) -> MarkdownStyle {
         .inline_code_text(ink)
         .inline_code_font(0.85, 400.0)
         .inline_code_pad(0.35 * 0.85 * em)
-        .link(kit.c.info.fg)
-        .link_underline(kit.c.info.fg.alpha(0.0))
-        .link_hover(kit.c.info.fg)
+        .link(link)
+        .link_underline(link.alpha(0.0))
+        .link_hover(link)
         .code_block_font({
             // `--font-size-code`, 13 by default, one more than the work log's code.
             let size = kit.ty.mono.size + 1.0;
@@ -644,7 +649,8 @@ mod tests {
             let (a, b) = (a.luminance() + 0.05, b.luminance() + 0.05);
             a.max(b) / a.min(b)
         };
-        for theme in ["default", "blossom", "grove", "ocean", "ember", "iris"] {
+        for theme in ochre_wire::themes::built_in() {
+            let theme = &theme.id;
             for dark in [true, false] {
                 let appearance = ochre_wire::settings::Appearance {
                     dark_theme: theme.into(),

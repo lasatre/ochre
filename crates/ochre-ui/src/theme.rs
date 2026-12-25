@@ -72,6 +72,15 @@ impl Roles {
     }
 }
 
+/// A built-in theme's name. The rest are names of their own, the same in every language.
+pub(crate) fn name(t: &Theme) -> String {
+    if t.id == "neutral" {
+        ochre_i18n::t!("Neutral", context = "color theme name")
+    } else {
+        t.label.clone()
+    }
+}
+
 fn convert(t: &Engine) -> Theme {
     use ochre_wire::themes::Mode;
     let light = t.colors_for(Mode::Light);
@@ -253,6 +262,24 @@ fn applied(appearance: &Appearance, system_dark: bool, ask: Option<bool>) -> (bo
     }
 }
 
+/// WCAG's contrast of two opaque colors.
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
+    let (a, b) = (a.luminance() + 0.05, b.luminance() + 0.05);
+    a.max(b) / a.min(b)
+}
+
+/// The color of links: T3's blue, but the accent in Ochre's own theme.
+pub(crate) fn link(kit: &Kit) -> Color {
+    static ACCENTS: OnceLock<[Color; 2]> = OnceLock::new();
+    let accents =
+        ACCENTS.get_or_init(|| [false, true].map(|dark| roles("default", dark).get("accent")));
+    if kit.c.text_accent == accents[usize::from(kit.dark)] {
+        kit.c.text_accent
+    } else {
+        kit.c.info.fg
+    }
+}
+
 /// The theme an HTML page is shown in: what the window paints with now (or in the asked-for
 /// appearance), with the contrast slider applied to the same roles as the window's own.
 pub(crate) fn html_theme(
@@ -314,6 +341,7 @@ pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
 
     let mut kit = Kit::neutral(dark);
     crate::motion::set_kit(&mut kit);
+    let mut flat_knob = false;
     let c = &mut kit.c;
     c.page = canvas;
     // T3's `.dialog-backdrop`: the background at 64% (dark) or 60% (light).
@@ -331,6 +359,11 @@ pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
     c.bg_accent = action;
     c.submit_fg = r.get("messageActionForeground");
     c.submit_icon = c.submit_fg;
+    // A white knob is lost on a light accent, whose own ink is dark.
+    if contrast(c.knob_on, action) < 3.0 {
+        c.knob_on = c.submit_fg;
+        flat_knob = true;
+    }
     c.text_base = text;
     c.text_muted = muted;
     c.text_faint = secondary_label;
@@ -382,6 +415,13 @@ pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
     c.std_text = text;
     typography(&mut kit, &appearance.typography);
     kit.metrics.field = Some(field_metrics(&kit, 32.0));
+    if flat_knob {
+        // The depth gradient is made for a white knob; on a dark one it looks like metal.
+        kit.metrics.switch_look = Some(rune_kit::SwitchLook {
+            knob_depth: false,
+            ..rune_kit::SwitchLook::kit(&kit)
+        });
+    }
 
     let side_bg = r.get("sidebar");
     let side_fg = k.text(r.get("sidebarForeground"), side_bg);
@@ -615,7 +655,7 @@ mod tests {
     #[test]
     fn every_theme_parses_every_role_in_both_appearances() {
         let all = themes();
-        assert_eq!(all.len(), 6);
+        assert_eq!(all.len(), 7);
         for t in all.iter() {
             assert_eq!(t.light.0.len(), 61, "{} light", t.id);
             assert_eq!(t.dark.0.len(), 61, "{} dark", t.id);
@@ -626,7 +666,7 @@ mod tests {
     fn contrast_100_keeps_the_theme_and_lower_fades_text() {
         let a = Appearance::default();
         let plain = look(&a, true);
-        assert_eq!(plain.kit.c.text_base.hex(), "#f5f5f5ff");
+        assert_eq!(plain.kit.c.text_base.hex(), "#efeeeaff");
         let faded = look(&Appearance { contrast: 50, ..a }, true);
         assert!(faded.kit.c.text_base.luminance() < plain.kit.c.text_base.luminance());
     }
