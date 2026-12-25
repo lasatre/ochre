@@ -3132,12 +3132,19 @@ fn default_project_name(root: &str) -> String {
         .to_owned()
 }
 
-/// Whether two project roots name the same folder (case-insensitive on Windows).
+/// Whether two project roots name the same folder. The paths say how to compare them: this also
+/// runs in clients on another system than the host. `C:\...` and `\\server\...` ignore case and
+/// the kind of slash; in a Unix path both tell folders apart.
 pub fn same_path(a: &str, b: &str) -> bool {
-    let norm = |s: &str| s.trim_end_matches(['/', '\\']).replace('\\', "/");
-    if cfg!(windows) {
+    let windows = |s: &str| {
+        let bytes = s.as_bytes();
+        s.starts_with("\\\\")
+            || (bytes.len() > 1 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+    };
+    if cfg!(windows) || (windows(a) && windows(b)) {
+        let norm = |s: &str| s.trim_end_matches(['/', '\\']).replace('\\', "/");
         norm(a).eq_ignore_ascii_case(&norm(b))
     } else {
-        norm(a) == norm(b)
+        a.trim_end_matches('/') == b.trim_end_matches('/')
     }
 }
