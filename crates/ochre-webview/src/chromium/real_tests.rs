@@ -445,7 +445,7 @@ fn pictures_are_as_sharp_as_the_display_and_a_still_page_sends_none() {
         (2.0, 802, 600),
     ] {
         b.show(401.0, 300.0, scale);
-        let (across, _, rgba) = b.sized(w, h);
+        b.sized(w, h);
         assert_eq!(
             b.ask("devicePixelRatio").as_f64(),
             Some(scale.into()),
@@ -456,8 +456,13 @@ fn pictures_are_as_sharp_as_the_display_and_a_still_page_sends_none() {
         assert!((401..=402).contains(&wide), "{wide} at {scale}");
         let high = b.ask("innerHeight").as_u64().expect("a height");
         assert!((300..=302).contains(&high), "{high} at {scale}");
-        let last = (((h - 1) * across + w - 1) * 4) as usize;
-        assert_eq!(rgba[last..last + 4], [0, 0, 255, 255], "at {scale}");
+        // Painted to its last corner, once the page has laid itself out for the new size.
+        b.until("the corner's blue", |b| {
+            let picture = locked(&b.picture);
+            let (across, _, rgba) = picture.as_ref()?;
+            let last = (((h - 1) * across + w - 1) * 4) as usize;
+            (rgba.get(last..last + 4)? == [0, 0, 255, 255]).then_some(())
+        });
     }
     b.view.set_zoom(2.0);
     b.becomes("[innerWidth, devicePixelRatio]", json!([201, 4]));
