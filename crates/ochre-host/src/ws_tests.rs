@@ -1472,3 +1472,75 @@ async fn threads_imported_under_an_attached_window_open_with_their_history() {
         drop(opened);
     }
 }
+
+/// Messages queue up and are withdrawn while the window goes back and forth between threads:
+/// whenever it looks, it holds what the host holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_that_switches_threads_never_keeps_a_withdrawn_message() {
+    for link in [Link::Local, Link::Ws] {
+        let (_home, ochre) = engine().await;
+        let project = make_project(&ochre, "one").await;
+        let busy = make_thread(&ochre, &project).await;
+        let other = make_thread(&ochre, &project).await;
+        let (client, _proxy) = client(link, &ochre).await;
+        with_limit("first sync", client.synced()).await;
+        let mut withdrawn = 0;
+        let mut watch = client.watch(&busy);
+        for round in 0..60 {
+            let work = tokio::spawn({
+                let (ochre, busy, client) = (ochre.clone(), busy.clone(), client.clone());
+                async move {
+                    let mut withdrawn = 0;
+                    for n in 0..4 {
+                        say(&ochre, &busy).await;
+                        let waits = ochre.read(|s| {
+                            let mut turns = s.turns_of(&busy);
+                            turns.find(|t| t.waiting).map(|t| t.id.clone())
+                        });
+                        if let Some(turn) = waits {
+                            // From the window, or by somebody else.
+                            let done = match (round + n) % 2 {
+                                0 => client.cancel_queued(&turn).await.is_ok(),
+                                _ => ochre.cancel_queued(&turn).await.is_ok(),
+                            };
+                            withdrawn += usize::from(done);
+                        }
+                    }
+                    withdrawn
+                }
+            });
+            if round % 3 != 0 {
+                let away = client.watch(&other);
+                drop(watch);
+                if round % 3 == 1 {
+                    tokio::task::yield_now().await;
+                } else {
+                    with_limit("the other thread", client.thread_ready(&other)).await;
+                }
+                watch = client.watch(&busy);
+                drop(away);
+            }
+            withdrawn += work.await.unwrap();
+            until(&client, "the host's turns", |c| {
+                let held: Option<Vec<_>> = c.thread(&busy).map(|t| {
+                    let items = t.items.into_iter().map(|i| i.id.to_string());
+                    t.turns
+                        .into_iter()
+                        .map(|t| t.id.to_string())
+                        .chain(items)
+                        .collect()
+                });
+                let theirs: Vec<_> = ochre.read(|s| {
+                    let items = s.items_of(&busy).map(|i| i.id.to_string());
+                    s.turns_of(&busy)
+                        .map(|t| t.id.to_string())
+                        .chain(items)
+                        .collect()
+                });
+                held == Some(theirs)
+            })
+            .await;
+        }
+        assert!(withdrawn > 20, "{link:?}: only {withdrawn} were withdrawn");
+    }
+}
