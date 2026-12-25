@@ -57,9 +57,10 @@ else:
     t = events[at]["t"] - 0.001
 waits = [{"t": t, "type": "mark", "name": "settled", "key": k, "wait_s": 30} for k in keys]
 events[at:at] = waits
-# What the answer set moving comes to rest before the tree is taken. The Windows trees were recorded
-# without this pause.
-if waits and sys.platform == "linux":
+# What the answer set moving comes to rest before the tree is taken, unless the mark lies in the
+# middle of a drag. The Windows trees were recorded without this pause.
+dragging = any(e["t"] + e.get("dur", 0) > t for e in events[:at] if e.get("type") == "drag")
+if waits and not dragging and sys.platform == "linux":
     for e in events[at + len(waits) :]:
         e["t"] += 1.0
     if at + len(waits) == len(events):
