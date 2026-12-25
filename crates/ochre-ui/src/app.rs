@@ -769,6 +769,8 @@ pub(crate) struct AppState {
     pub(crate) outage: Box<crate::outage::Outage>,
     /// The window's layout, and what only a narrow one keeps.
     pub(crate) phone: Box<crate::layout::Phone>,
+    /// The page is drawn on the CPU for good (`cpu_canvas.rs`).
+    pub(crate) cpu_canvas: bool,
 
     /// The sidebar draft row under the pointer.
     pub(crate) hovered_draft: Option<String>,
@@ -1241,6 +1243,7 @@ impl AppState {
             extra: Default::default(),
             outage: Default::default(),
             phone: Default::default(),
+            cpu_canvas: false,
 
             hovered_draft: None,
             search_focused: false,

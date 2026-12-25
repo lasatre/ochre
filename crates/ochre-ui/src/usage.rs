@@ -186,7 +186,7 @@ pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Opti
             .backdrop_blur(if state.details_inline() {
                 0.0
             } else {
-                crate::theme::glass_blur(&state.settings.appearance, kit)
+                crate::theme::glass_blur(state, kit)
             })
             .border(1.0, kit.c.border_muted)
             // T3: right-click the card for its checklist.

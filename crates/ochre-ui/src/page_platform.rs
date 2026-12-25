@@ -22,6 +22,8 @@ pub trait Browser: MaybeSend + MaybeSync {
     fn sign_out(&self);
     /// The browser says it has no network at all.
     fn has_no_network(&self) -> bool;
+    /// Whether a page may draw with WebGL here.
+    fn has_webgl(&self) -> bool;
 }
 
 #[cfg(not(target_arch = "wasm32"))]
