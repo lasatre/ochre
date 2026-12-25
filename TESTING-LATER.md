@@ -945,3 +945,7 @@ Checked with scripted agents and headless pictures. These need a real agent or a
 - Scroll up in a thread, a subagent's thread and a side chat while text streams in, with a wheel, a trackpad (slowly, less than a line at a time), the scrollbar and by touch: the text stays where it is until "Scroll to end" or the end is reached by hand.
 - The wheel over an opened long output scrolls the output, and at its end the chat.
 - A large imported thread opened while another one streams, from the window and from a phone.
+## Settings and Usage as popups (branch `fix/popups`)
+- Open Settings and Usage over a thread with a web page in the browser panel, an HTML page and an MCP app: each hides behind the popup and is back, where it was, once it closes.
+- Open Settings while an answer streams: the text goes on behind the backdrop, and the scroll position is the same after closing.
+- Close, maximize and minimize the window with its own buttons while Settings is open.

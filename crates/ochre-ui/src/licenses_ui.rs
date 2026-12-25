@@ -65,21 +65,6 @@ impl AppState {
     }
 }
 
-/// T3's `SettingsBreadcrumb`: "Settings > Open source licenses".
-pub(crate) fn breadcrumb(kit: &Kit) -> El {
-    row()
-        .key("settings-breadcrumb")
-        .gap(6.0)
-        .center_y()
-        .child(text(t!("Settings")).font(kit.ty.ui).color(kit.c.text_muted))
-        .child(rune::icon(&icons::CHEVRON_RIGHT, 12.0).color(kit.c.icon_faint))
-        .child(
-            text(t!("Open source licenses"))
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_base),
-        )
-}
-
 /// The entries whose name or license has every word of `query`.
 fn filtered(query: &str) -> Vec<usize> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();

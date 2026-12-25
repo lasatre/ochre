@@ -33,32 +33,26 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         state.diagnostics.open && PAGES.get(state.settings_page) == Some(&"Maintenance");
     let licenses_shown =
         state.extra.licenses.open && PAGES.get(state.settings_page) == Some(&"About");
-    let header = row()
-        .w_full()
-        .h(crate::frame::bar(44.0))
-        .pl(12.0)
-        .pr(crate::frame::end(12.0))
-        .gap(8.0)
-        .center_y()
-        .fill(kit.c.bg_base)
-        .child(icon_action(
-            &icons::ARROW_LEFT,
-            &t!("Back"),
-            kit,
-            |state: &mut AppState| state.close_settings(),
-        ))
-        .child(if diagnostics_shown {
-            crate::diagnostics_ui::breadcrumb(kit)
-        } else if licenses_shown {
-            crate::licenses_ui::breadcrumb(kit)
-        } else {
-            text(t!("Settings"))
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_base)
-        });
 
     // T3 splits settings into sub-pages; a page taller than the window scrolls.
     let page = PAGES.get(state.settings_page).copied().unwrap_or(PAGES[0]);
+    let header = row()
+        .w_full()
+        .h(crate::page_popup::HEADER)
+        .pl(20.0)
+        .pr(8.0)
+        .gap(12.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
+        .child(if diagnostics_shown {
+            breadcrumb(kit, &t!("Diagnostics"))
+        } else if licenses_shown {
+            breadcrumb(kit, &t!("Open source licenses"))
+        } else {
+            breadcrumb(kit, &page_label(page))
+        })
+        .child(el().grow(1.0))
+        .child(crate::page_popup::close_button(kit));
     let scoped_page = SCOPED_PAGES.contains(&page);
     PROJECT_SCOPE.set(scoped_page && state.settings_project.is_some() && page != "Projects");
     let section = page_content(state, kit, overlays, page, diagnostics_shown);
@@ -124,7 +118,15 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .scroll(ScrollSpec::default())
             .pb(16.0)
     } else {
-        col().w(180.0)
+        col()
+            .key("settings-list")
+            .w(240.0)
+            .h_full()
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .pb(12.0)
+            .fill(side.bg)
+            .border_sides([0.0, 1.0, 0.0, 0.0], side.border)
     }
     .gap(8.0)
     .pt(12.0)
@@ -186,22 +188,36 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .children(crate::connection_ui::strip(state, kit))
             .child(if list { sidebar } else { body.w_full() });
     }
-    col()
+    row()
         .w_full()
         .h_full()
-        .grow(1.0)
-        .shrink()
         .min_w(0.0)
         .min_h(0.0)
-        .fill(kit.c.bg_base)
-        .child(header)
+        .child(sidebar)
         .child(
-            row()
-                .w_full()
+            col()
+                .h_full()
                 .grow(1.0)
+                .shrink()
+                .min_w(0.0)
                 .min_h(0.0)
-                .child(sidebar)
-                .child(body),
+                .child(header)
+                .child(body.w_full()),
+        )
+}
+
+/// "Settings > Appearance", as T3's header names every page.
+fn breadcrumb(kit: &Kit, page: &str) -> El {
+    row()
+        .key("settings-breadcrumb")
+        .gap(6.0)
+        .center_y()
+        .child(text(t!("Settings")).font(kit.ty.ui).color(kit.c.text_muted))
+        .child(rune::icon(&icons::CHEVRON_RIGHT, 12.0).color(kit.c.icon_faint))
+        .child(
+            text(page.to_owned())
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
         )
 }
 
@@ -717,24 +733,6 @@ pub(crate) fn plain_row(kit: &Kit, title: &str, description: Option<&str>, contr
         } else {
             control
         })
-}
-
-fn icon_action(
-    icon: &'static Icon,
-    label: &str,
-    kit: &Kit,
-    on_press: impl Fn(&mut AppState) + 'static,
-) -> El {
-    el().role("button")
-        .label(label)
-        .help(label)
-        .size(tap(28.0), tap(28.0))
-        .center()
-        .radius(kit.radius.md)
-        .focusable(true)
-        .hover(kit.c.hover)
-        .on_press(on_press)
-        .child(rune::icon(icon, 15.0).color(kit.c.icon_muted))
 }
 
 fn icon_action_tx(

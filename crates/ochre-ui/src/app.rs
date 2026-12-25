@@ -2502,6 +2502,11 @@ impl AppState {
 
     /// Steps through history, skipping entries whose thread or project was deleted since.
     pub(crate) fn go_back(&mut self, tx: &mut Tx) {
+        // A popup was the last step: back is the page behind it, as in T3.
+        if self.popup_shown().is_some() {
+            self.leave_popup(tx);
+            return;
+        }
         while let Some(target) = self.back.pop() {
             if self.exists(&target) {
                 if let Some(here) = self.location() {
@@ -2514,6 +2519,9 @@ impl AppState {
     }
 
     pub(crate) fn go_forward(&mut self, tx: &mut Tx) {
+        if self.popup_shown().is_some() {
+            return;
+        }
         while let Some(target) = self.forward.pop() {
             if self.exists(&target) {
                 if let Some(here) = self.location() {
@@ -2859,12 +2867,9 @@ impl AppState {
 
     fn show_thread(&mut self, thread_id: ThreadId, tx: &mut Tx) {
         self.find = None;
-        self.close_pr_page();
-        self.close_issues_page();
-        self.close_workflows();
-        // Picking a thread navigates to it, as in T3, even from the settings page.
-        self.settings_open = false;
-        self.workflows.open = false;
+        // Picking a thread navigates to it, as in T3, even from a popup or a full page.
+        self.close_popup();
+        self.close_utility_page();
         self.keep_multi();
         self.notify_thread_opened(&thread_id);
         self.recent.record(&thread_id);
@@ -2988,10 +2993,8 @@ impl AppState {
 
     fn show_draft(&mut self, project_id: ProjectId) {
         self.extra.groups.draft = self.extra.groups.next.take();
-        self.settings_open = false;
-        self.close_pr_page();
-        self.close_issues_page();
-        self.close_workflows();
+        self.close_popup();
+        self.close_utility_page();
         self.keep_multi();
         self.selected = None;
         self.thread = None;
@@ -4744,9 +4747,7 @@ impl AppState {
 
     pub(crate) fn open_settings(&mut self) {
         self.close_usage();
-        self.close_pr_page();
-        self.close_issues_page();
-        self.close_workflows();
+        self.make_way_for_popup();
         self.settings_open = true;
         self.refresh_database_storage();
         self.refresh_all_auth();
@@ -4796,6 +4797,15 @@ impl AppState {
     }
 
     pub(crate) fn close_settings(&mut self) {
+        // These save as they are left, which a field that goes with its page is not told.
+        if self.settings_open && self.project_name_edit.focused {
+            self.project_name_edit.focused = false;
+            self.save_project_name();
+        }
+        if self.settings_open && self.source_hosts.email.focused {
+            self.source_hosts.email.focused = false;
+            self.save_bitbucket_email();
+        }
         self.settings_open = false;
         self.phone.settings_list = None;
         self.close_diagnostics();
@@ -5798,6 +5808,7 @@ impl AppState {
             Target::File(path) => {
                 self.palette_open = false;
                 self.palette_view.clear();
+                self.close_popup();
                 self.open_file(&path, None);
             }
             Target::LocalFolder => self.open_browser(None),
@@ -5833,6 +5844,21 @@ impl AppState {
     /// Runs a named action, shared by the palette and the keybindings.
     pub(crate) fn run_action(&mut self, action: crate::palette::PaletteAction, tx: &mut Tx) {
         use crate::palette::PaletteAction;
+        // These show something of the thread, which a popup would leave behind it.
+        if matches!(
+            action,
+            PaletteAction::ToggleTerminal
+                | PaletteAction::ToggleDiff
+                | PaletteAction::SearchContents
+                | PaletteAction::ShowLinkedItems
+                | PaletteAction::ShowSubagents
+                | PaletteAction::FindInThread
+                | PaletteAction::FindInBrowser
+                | PaletteAction::FocusNext
+                | PaletteAction::FocusPrevious
+        ) {
+            self.close_popup();
+        }
         match action {
             PaletteAction::NewThread => self.start_new_thread(tx),
             PaletteAction::NewScratchThread => {
@@ -5961,6 +5987,9 @@ impl AppState {
         }
         if self.quit_key(event, tx) {
             return true;
+        }
+        if self.popup_shown().is_some() {
+            return self.popup_key(event, tx);
         }
         // T3's details popover closes on Escape unless a menu opened from it takes the key.
         if matches!(event.key, RuneKey::Escape)

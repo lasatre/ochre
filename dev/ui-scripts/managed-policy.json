@@ -5,6 +5,10 @@
   {"t": 1.4, "type": "mark", "name": "general"},
   {"t": 1.8, "type": "tap", "key": "settings-nav-Providers"},
   {"t": 2.4, "type": "mark", "name": "providers"},
+  {"t": 2.50, "type": "move", "key": "settings-nav-Voice"},
+  {"t": 2.52, "type": "wheel", "dx": 0, "dy": -400, "phase": "began"},
+  {"t": 2.54, "type": "wheel", "dx": 0, "dy": -400, "phase": "moved"},
+  {"t": 2.56, "type": "wheel", "dx": 0, "dy": 0, "phase": "ended"},
   {"t": 2.8, "type": "tap", "key": "settings-nav-About"},
   {"t": 3.4, "type": "mark", "name": "about"}
 ]}

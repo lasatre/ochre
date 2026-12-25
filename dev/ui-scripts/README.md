@@ -57,6 +57,8 @@ every answer to `<file>.out.json`. An argument written `aria-ref=@text` becomes 
 `scroll-up.json` scrolls up while a reply streams (`STREAMING_FILE` is `seed/streaming.json`): `up`, and `held` seconds later must show the reader's place and "Scroll to end". How far the reply is differs per run, so it is one to look at, not to compare. `big-thread.json` opens a thread of a `synth_home` home (below; for example `synth_home <dir> 2 6 4000`), its `end` and `earlier`; `OCHRE_UI_LINK=ws` with `ochre serve` running shows it arrive from another process.
 `clear-compact.json` picks `/clear`, sends a message, then sends `/compact` (open a thread first).
 `schedules.json` and `workflows.json` run in `run-all.sh` against a second home (`seed/`: Workflows on, `greet.ts`, a run that asks a question, three scheduled tasks with fixed ids); the harness takes one tree per mark (`name@mark`).
+`page-popup.json` opens Settings and Usage over `THREAD_KEY` (`settings`, `usage`), closing them with Escape and a press on the
+backdrop, goes to Issues and Back (`issues`), then has Usage over the Pull requests page (`over-page`).
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
 `run-all.sh` empties `OCHRE_RUN_DIR` of what it seeds before it starts, so a folder can be used again; it stops with a list of PIDs when a process of an earlier run still holds something there.
 `add-project.json` adds the first project of an empty home through the folder picker (`typed`, `tabbed`: Tab completes the folder, `end`). `palette-views.json` goes from the project filter to Add project and back to a new thread.

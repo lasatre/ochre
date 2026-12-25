@@ -379,20 +379,47 @@ impl AppState {
         self.selected.is_some() || self.draft_project.is_some()
     }
 
-    /// The page in the chat's place, in the order the view picks one.
-    pub(crate) fn page_shown(&self) -> Option<Page> {
+    /// Settings or Usage: a popup over the rest, or a page of a compact window.
+    fn popup(&self) -> Option<Page> {
         if self.usage_page.open {
             Some(Page::Usage)
-        } else if self.pr.open {
+        } else if self.settings_open {
+            Some(Page::Settings)
+        } else {
+            None
+        }
+    }
+
+    /// A full page in the chat's place (T3's `isSidebarUtilityPage`), in the order the view
+    /// picks one.
+    pub(crate) fn utility_page(&self) -> Option<Page> {
+        if self.pr.open {
             Some(Page::PullRequests)
         } else if self.issues.open {
             Some(Page::Issues)
         } else if self.workflows.open {
             Some(Page::Workflows)
-        } else if self.settings_open {
-            Some(Page::Settings)
         } else {
             None
+        }
+    }
+
+    /// The page on top, whether it covers the chat or lies over it.
+    pub(crate) fn page_shown(&self) -> Option<Page> {
+        self.popup().or_else(|| self.utility_page())
+    }
+
+    /// Settings or Usage while it is a popup: everything behind it is drawn and inert.
+    pub(crate) fn popup_shown(&self) -> Option<Page> {
+        self.popup().filter(|_| !self.compact())
+    }
+
+    /// The page drawn in the chat's place.
+    pub(crate) fn page_drawn(&self) -> Option<Page> {
+        if self.compact() {
+            self.page_shown()
+        } else {
+            self.utility_page()
         }
     }
 
@@ -424,13 +451,15 @@ impl AppState {
         if !compact || self.chat_open() {
             stack.push(Screen::Chat);
         }
-        if let Some(page) = self.page_shown() {
-            stack.push(Screen::Page(page));
-            if compact && self.detail_open(page) {
-                stack.push(Screen::Detail(page));
-            }
-            if page == Page::Settings && self.settings_sub() {
-                stack.push(Screen::Sub);
+        if self.page_shown().is_some() {
+            for page in [self.utility_page(), self.popup()].into_iter().flatten() {
+                stack.push(Screen::Page(page));
+                if compact && self.detail_open(page) {
+                    stack.push(Screen::Detail(page));
+                }
+                if page == Page::Settings && self.settings_sub() {
+                    stack.push(Screen::Sub);
+                }
             }
         } else if compact && self.chat_open() {
             if self.right_panel_open() || self.surfaces_open {
@@ -524,11 +553,12 @@ impl AppState {
             }
             return;
         }
-        self.close_usage();
-        self.close_pr_page();
-        self.close_issues_page();
-        self.close_workflows();
-        self.close_settings();
+        self.close_popup();
+        // A popup keeps the page it opens over.
+        let popup = matches!(page, Some(Page::Usage | Page::Settings));
+        if self.compact() || !popup {
+            self.close_utility_page();
+        }
         match page {
             None => {}
             Some(Page::Usage) => self.toggle_usage(),

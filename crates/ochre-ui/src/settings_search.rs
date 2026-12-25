@@ -187,22 +187,27 @@ impl AppState {
     pub(crate) fn settings_search_opens(&self, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         let free = tx
             .focused()
-            .is_none_or(|key| key.starts_with("settings-nav-"));
+            .is_none_or(|key| key.starts_with("settings-nav-") || key == crate::page_popup::KEY);
         let slash = matches!(&event.key, Key::Text(text) if text == "/")
             && !(event.mods.ctrl || event.mods.cmd || event.mods.alt);
         let opens = self.settings_open && !self.palette_open && free && slash;
         if opens {
-            tx.focus(INPUT, false);
-            tx.select_all_text(INPUT);
+            self.focus_settings_search(tx);
         }
         opens
+    }
+
+    pub(crate) fn focus_settings_search(&self, tx: &mut Tx) {
+        tx.focus(INPUT, false);
+        tx.select_all_text(INPUT);
     }
 
     fn settings_search_key(&mut self, event: &rune::KeyEvent) -> bool {
         let found = search(self, &self.extra.settings_search.edit.text.clone());
         let n = found.len();
         match event.key {
-            Key::Escape => {
+            // An empty search leaves it to the popup.
+            Key::Escape if !self.extra.settings_search.edit.text.is_empty() => {
                 self.extra.settings_search = SettingsSearch::default();
                 true
             }

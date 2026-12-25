@@ -115,6 +115,7 @@ impl AppState {
             .collect();
         let (order, own) = self.recent.list(&openable);
         let covered = self.settings_open
+            || self.usage_page.open
             || self.draft_project.is_some()
             || self.selected.as_ref() != order.first();
         let Some(highlight) = start(&order, backwards, covered, own) else {

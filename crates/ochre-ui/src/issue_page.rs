@@ -227,10 +227,8 @@ impl AppState {
 
     /// Opens the page with the controls it was left with (T3's `readIssueListPreferences`).
     pub(crate) fn open_issues(&mut self) {
-        self.close_usage();
-        self.close_workflows();
-        self.close_pr_page();
-        self.settings_open = false;
+        self.close_popup();
+        self.close_utility_page();
         let prefs = self.settings.issues.list.clone();
         let projects = self.read_projects();
         let page = &mut self.issues;
@@ -527,11 +525,11 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         .min_w(0.0)
         .h_full()
         .fill(kit.c.bg_base)
-        .child(header(kit))
+        .child(header(state, kit))
         .child(body)
 }
 
-fn header(kit: &Kit) -> El {
+fn header(state: &AppState, kit: &Kit) -> El {
     row()
         .w_full()
         .h(crate::frame::bar(48.0))
@@ -540,20 +538,13 @@ fn header(kit: &Kit) -> El {
         .gap(8.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
+        .children(crate::page_popup::page_back(state, kit))
         .child(
             text(t!("Issues"))
                 .key("issues-title")
                 .font(kit.ty.ui_medium)
                 .color(kit.c.text_base),
         )
-        .child(el().grow(1.0))
-        .child(crate::pr_page::icon_button(
-            "issues-close",
-            &icons::CLOSE,
-            &t!("Close issues"),
-            kit,
-            |state| state.close_issues_page(),
-        ))
 }
 
 fn list_column(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {

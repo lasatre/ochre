@@ -60,6 +60,10 @@ fn nothing_stands_under_the_windows_buttons_on_any_page() {
             let mut state = crate::palette::tests::state_with_threads();
             open(&mut state);
             let mut ui = window(state, size);
+            // Its backdrop takes the press; `page_popup_tests.rs` has where its own X stands.
+            if ui.state.popup_shown().is_some() {
+                continue;
+            }
             corner_is_free(&mut ui, size.0, &format!("{page} at {}", size.0));
         }
     }

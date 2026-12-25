@@ -2826,7 +2826,7 @@ Popped-out pages have a bar of 32 points with the title and one close button. It
 Left as they are:
 - Pictures inside an agent's reply and `view_image` results do not open the lightbox (T3's do).
 - An inline picture reads as a link in the sent bubble, not as T3's chip, and the agent gets pictures in the order of the text, where T3 sends them in the order they were attached.
-- The settings navigation has no icons or groups and is 180 points wide (T3: 240).
+- The settings navigation has no icons or groups.
 - Discarding a draft cannot be undone, so T3's "Discarded" hint is missing.
 - Every field is 32 points high; T3 uses its 28-point size for some in Settings. A rune-kit menu behind a select keeps its own row height.
 ## The chat: histories, scrolling, tool output, thoughts, background work (branch `fix/chat`)
@@ -2847,3 +2847,14 @@ Different from T3, on purpose or for now:
 - While an agent waits for work only the user can finish, the sidebar says "Working"; T3 says that it needs input.
 - Details is offered by the length of a label, not by whether it was really cut off.
 - A tool's input, output and error share one box; T3 has a box for each.
+
+## Settings and Usage as popups, "Back" (branch `fix/popups`)
+- **`page_popup.rs`** draws Settings and Usage over the page they were opened from (T3's `AppRouteModal`). `layout.rs` tells the three apart: `popup_shown()` is what lies on top, `page_drawn()` the full page that is drawn (also behind a popup), `page_shown()` what the person looks at. In a compact window there is no popup and Settings and Usage are pages.
+- **One modal layer.** What `view.rs` builds after the popup (dialogs, menus, toasts, the palette) is placed inside the popup's own layer: rune makes everything outside the last modal inert, so a toast beside it could not be pressed. A new overlay needs nothing for this.
+- **Shortcuts** in a popup are a short list (`takes_command`); the thread behind gets none.
+- **A field that saves on blur** is not told when it goes with its page, so `close_settings` saves the two there are (project name, Bitbucket email). A third one belongs there too.
+- **"Back"** stands in the sidebar's footer on Pull requests, Issues and Workflows (T3's `isSidebarUtilityPage`), and at the start of the page's bar while the sidebar is hidden. It closes the page over the thread or start screen, which is where T3's leads.
+
+Different from T3:
+- After a close with the pointer the message box has the keyboard; T3 leaves it nowhere and sends typing there.
+- The popup fades as Ochre's dialogs do and does not scale.
