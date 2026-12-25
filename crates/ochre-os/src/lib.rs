@@ -16,6 +16,8 @@ pub mod programs;
 pub mod snapshot;
 pub mod speech;
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 mod win;
 
@@ -23,28 +25,32 @@ mod win;
 #[cfg(all(windows, any(test, feature = "scratch")))]
 pub use win::scratch;
 
-/// How many hard links the file has (1 for an ordinary file); none when it cannot be read or
-/// off Windows, where the caller reads it from the file's metadata.
+/// How many hard links the file has (1 for an ordinary file); none when it cannot be read.
 pub fn hard_link_count(path: &std::path::Path) -> Option<u32> {
     #[cfg(windows)]
     {
         win::links::hard_link_count(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        let _ = path;
-        None
+        use std::os::unix::fs::MetadataExt;
+        let links = path.metadata().ok()?.nlink();
+        Some(u32::try_from(links).unwrap_or(u32::MAX))
     }
 }
 
 /// Tells `tell` whether this session's screen is on, at once and at every change, until the
-/// process ends; `false` when it cannot (off Windows).
+/// process ends; `false` when it cannot.
 pub fn watch_display(tell: Box<dyn Fn(bool) + Send + Sync>) -> bool {
     #[cfg(windows)]
     {
         win::display::watch(tell)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::display::watch(tell)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         drop(tell);
         false
@@ -447,7 +453,7 @@ mod windows_tests {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod link_tests {
     #[test]
     fn a_second_name_raises_the_link_count() {

@@ -4203,6 +4203,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "image",
+ "libc",
  "ochre-wire",
  "serde",
  "serde_json",
@@ -4210,6 +4211,8 @@ dependencies = [
  "thiserror 2.0.21",
  "windows",
  "windows-core",
+ "x11rb",
+ "zbus",
 ]
 
 [[package]]

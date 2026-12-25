@@ -1,5 +1,5 @@
-//! Which of the machine's addresses new internet connections use, read from Windows' own route,
-//! address and interface tables. Nothing is opened or sent, so no firewall has a reason to ask.
+//! Which of the machine's addresses new internet connections use, read from the system's own
+//! route, address and interface tables. Nothing is opened or sent, so no firewall has a reason to ask.
 
 use std::net::Ipv4Addr;
 
@@ -24,14 +24,18 @@ impl Network {
     }
 }
 
-/// Reads the tables; empty off Windows and when Windows does not say. Takes about a
+/// Reads the tables; empty when the system does not say. Takes about a
 /// millisecond.
 pub fn read() -> Network {
     #[cfg(windows)]
     {
         crate::win::network::read()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::network::read()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Network::default()
     }
@@ -70,7 +74,7 @@ mod tests {
     }
 
     /// Reads this machine's tables, whatever they hold.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn the_tables_can_be_read() {
         let now = read();
