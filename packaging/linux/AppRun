@@ -1,0 +1,23 @@
+#!/bin/sh
+# What the AppImage runs. Without arguments (or with an `ochre://` link) it opens the window; with
+# any other argument, or through a symlink named `ochre`, it is the command line.
+self=$(readlink -f "$0")
+here=${self%/*}
+
+# The runtime names the AppImage in these. An unpacked copy started by some other AppImage's
+# program inherits that one's instead.
+if [ -n "${APPDIR-}" ] && [ "$(readlink -f "$APPDIR")" = "$here" ]; then
+    name=${ARGV0##*/}
+else
+    unset APPIMAGE APPDIR OWD
+    name=
+fi
+# zsh takes ARGV0 from its environment as the name of every program it starts.
+unset ARGV0
+
+if [ "$name" != ochre ]; then
+    case ${1-} in
+        '' | ochre:*) exec "$here/usr/bin/ochre-app" "$@" ;;
+    esac
+fi
+exec "$here/usr/bin/ochre" "$@"

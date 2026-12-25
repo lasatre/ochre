@@ -1,5 +1,5 @@
 """Writes crates/ochre-ui/assets/third-party-licenses.json: the notices of the crates the `ochre`
-binary links (normal dependencies, Windows target), read offline from Cargo's registry, plus T3
+binary links (normal dependencies, on Windows or on Linux), read offline from Cargo's registry, plus T3
 Code's MIT notice (Ochre ports its source and translations) and the toolkit's own asset notices.
 
     python dev/licenses/generate.py          (from the workspace root, after `cargo fetch`)
@@ -12,23 +12,24 @@ import sys
 
 ROOT = os.getcwd()
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)([-_.].*)?$", re.I)
-TARGET = "x86_64-pc-windows-msvc"
+TARGETS = ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu")
 
 
 def run(*args):
     return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", check=True, cwd=ROOT).stdout
 
 
-meta = json.loads(run("cargo", "metadata", "--format-version", "1", "--offline", "--filter-platform", TARGET))
-by_key = {(p["name"], p["version"]): p for p in meta["packages"]}
-workspace = set(meta["workspace_members"])
-tree = run("cargo", "tree", "-p", "ochre", "--edges", "normal", "--prefix", "none",
-           "--format", "{p}", "--offline", "--target", TARGET)
-linked = set()
-for line in tree.splitlines():
-    m = re.match(r"^(\S+) v(\S+)", line)
-    if m:
-        linked.add((m.group(1), m.group(2)))
+by_key, workspace, linked = {}, set(), set()
+for target in TARGETS:
+    meta = json.loads(run("cargo", "metadata", "--format-version", "1", "--offline", "--filter-platform", target))
+    by_key.update({(p["name"], p["version"]): p for p in meta["packages"]})
+    workspace.update(meta["workspace_members"])
+    tree = run("cargo", "tree", "-p", "ochre", "--edges", "normal", "--prefix", "none",
+               "--format", "{p}", "--offline", "--target", target)
+    for line in tree.splitlines():
+        m = re.match(r"^(\S+) v(\S+)", line)
+        if m:
+            linked.add((m.group(1), m.group(2)))
 
 texts, index = [], {}
 

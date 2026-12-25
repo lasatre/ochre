@@ -31,7 +31,7 @@ fi
 target=$("$cargo" metadata --format-version 1 --no-deps | "$python" -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 [[ -n $out ]] || out="$target/ochre-web"
 mkdir -p "$out"
-version=$("$python" -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock","rb"))["package"] if p["name"]=="wasm-bindgen"))')
+version=$(tr -d '\r' < Cargo.lock | grep -A1 '^name = "wasm-bindgen"$' | sed -n 's/^version = "\(.*\)"$/\1/p')
 if ! command -v wasm-bindgen >/dev/null || [[ $(wasm-bindgen --version) != "wasm-bindgen $version" ]]; then
     echo "Install the matching CLI: cargo install wasm-bindgen-cli --version $version --locked" >&2
     exit 2

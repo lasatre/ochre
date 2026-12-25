@@ -1031,3 +1031,13 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - "Open in" with real editors: a flatpak, a snap, JetBrains Toolbox, Zed as `zeditor`; "Show in file manager" with
   Nautilus, Dolphin, Thunar and Nemo selects the file; each installed terminal opens in the folder.
 - A laptop: battery and mains, and that the screen going off is noticed on GNOME, KDE and Sway.
+
+### The AppImage
+- **The AppImage on real desktops** (checked only in unpacked distributions on a virtual X screen with a software renderer): start it
+  by double click on Ubuntu, Fedora, Arch and openSUSE with GNOME and KDE, on an NVIDIA, an AMD and an Intel card. Expect the window
+  within a few seconds, the ochre icon in the dock and Alt+Tab once a desktop entry exists (Gear Lever or AppImageLauncher makes one).
+- **Updating**: after two releases, run AppImageUpdate or Gear Lever on the older file. Expect it to find the newer one and fetch only
+  the parts that differ.
+- **The release workflow**: push a `v*` tag on a fork. Expect both systems to build and one release with the zip, the MSI, the AppImage,
+  its `.zsync` file and one SHA256SUMS. Never run yet.
+- **A processor without AVX2**: local voice input should say the processor has no AVX2, and Ochre should keep running.

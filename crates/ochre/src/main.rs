@@ -1248,6 +1248,10 @@ fn open_link(link: String) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if ochre::started_as_app() {
+        return ochre::app_main();
+    }
     ochre_engine::compat_layer::keep_detectors_from_children();
     ochre_engine::clean_env::adopt();
     if let Some(link) = ochre::link_arg() {

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>codes.ochre.desktop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Ochre</name>
+  <summary>Run coding agents such as Claude Code and Codex</summary>
+  <description>
+    <p>
+      Ochre is a native desktop app for running coding agents on your machine. You install and
+      sign in to each agent yourself; Ochre gives them threads, approvals, diffs, git worktrees,
+      terminals and a page for pull requests.
+    </p>
+    <p>Other agents can drive it through its MCP server and its command line.</p>
+    <p>
+      It is an unofficial port of the desktop app of T3 Code and is not affiliated with or
+      endorsed by T3 Tools, Inc.
+    </p>
+  </description>
+  <launchable type="desktop-id">codes.ochre.desktop.desktop</launchable>
+  <developer id="com.github.lasatre">
+    <name>lasatre</name>
+  </developer>
+  <url type="homepage">https://github.com/lasatre/ochre</url>
+  <url type="bugtracker">https://github.com/lasatre/ochre/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A thread with the agent's reply and the diff of its changes</caption>
+      <image>https://raw.githubusercontent.com/lasatre/ochre/main/docs/images/thread-diff.png</image>
+    </screenshot>
+  </screenshots>
+  <provides>
+    <binary>ochre</binary>
+    <mediatype>x-scheme-handler/ochre</mediatype>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>
