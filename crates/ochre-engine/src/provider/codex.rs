@@ -76,6 +76,8 @@ enum Pending {
     GoalSetPaused(TurnId, String),
     GoalActivate,
     GoalSync,
+    /// A new fork drops the goal it may have copied from its source.
+    GoalDrop,
     Limits,
     Sample(TurnId),
     Control(i64),
@@ -399,9 +401,11 @@ impl Translator {
     /// Forget what a dead process knew; the next one resumes the same Codex thread.
     pub fn reset_session(&mut self) {
         if let Some(thread) = self.native_thread.take() {
-            self.resume = Some(thread);
-            self.fork = false;
-            self.resume_at = None;
+            // A fork that may still have its source's goal is made anew.
+            if !self.fork {
+                self.resume = Some(thread);
+                self.resume_at = None;
+            }
         }
         self.pending.clear();
         self.requests.clear();
@@ -573,6 +577,14 @@ impl Translator {
                 };
                 self.native_thread = Some(id.to_owned());
                 self.thread_model = result["model"].as_str().map(str::to_owned);
+                if self.fork {
+                    out.push(self.call(
+                        "thread/goal/clear",
+                        json!({ "threadId": id }),
+                        Pending::GoalDrop,
+                    ));
+                    return out;
+                }
                 out.push(Action::Out(SessionOutput::SessionId(id.to_owned())));
                 match (&self.resume_at, resumed) {
                     (Some(keep), true) => {
@@ -764,6 +776,17 @@ impl Translator {
                 if error.is_none() {
                     out.extend(self.set_goal(goal_of(&result["goal"])));
                 }
+            }
+            Pending::GoalDrop => {
+                // Refused by a Codex without goals, which has none to drop.
+                if let Some(e) = error {
+                    tracing::debug!(error = %e, "Codex did not clear the fork's goal");
+                }
+                self.fork = false;
+                self.resume_at = None;
+                let id = self.native_thread.clone().unwrap_or_default();
+                out.push(Action::Out(SessionOutput::SessionId(id)));
+                out.extend(self.finish_open());
             }
             Pending::Limits => {
                 if error.is_none() {
@@ -3948,6 +3971,38 @@ mod tests {
         assert_eq!(w[1]["method"], "thread/fork");
         assert_eq!(w[1]["params"]["lastTurnId"], "t2");
         assert_eq!(w[1]["params"]["excludeTurns"], true);
+    }
+
+    #[test]
+    fn a_fork_is_open_once_its_goal_is_cleared_and_is_made_anew_when_that_breaks_off() {
+        let opened = |tr: &mut Translator| {
+            let init = tr.begin();
+            let w = handshake(tr, &init);
+            assert_eq!(w[1]["method"], "thread/fork");
+            let a = tr.on_line(
+                &line(json!({ "id": w[1]["id"], "result": { "thread": { "id": "new" } } })),
+                2,
+            );
+            assert!(outs(&a).is_empty() && !tr.ready());
+            let clear = writes(&a)[0].clone();
+            assert_eq!(clear["method"], "thread/goal/clear");
+            assert_eq!(clear["params"]["threadId"], "new");
+            clear
+        };
+        let mut tr = Translator::new(&config(Some("src"), Some("t2"), true));
+        opened(&mut tr);
+        tr.reset_session();
+        let clear = opened(&mut tr);
+        let refused = json!({ "id": clear["id"], "error": { "code": -32601, "message": "no" } });
+        let a = tr.on_line(&line(refused), 3);
+        assert!(matches!(outs(&a)[0], SessionOutput::SessionId(id) if id == "new"));
+        assert!(tr.ready());
+        // From here on it is a conversation of its own.
+        tr.reset_session();
+        let init = tr.begin();
+        let w = handshake(&mut tr, &init);
+        assert_eq!(w[1]["method"], "thread/resume");
+        assert_eq!(w[1]["params"]["threadId"], "new");
     }
 
     #[test]

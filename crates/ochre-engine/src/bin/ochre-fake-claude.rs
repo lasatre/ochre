@@ -14,6 +14,10 @@
 //! - `quiet`: ends the turn with no reply at all; `quiet-task` leaves a background task running.
 //! - `fail`: ends the turn with an error result.
 //! - `OCHRE_FAKE_CLAUDE_FAIL_FORK=1`: `--fork-session` exits at once, the way a missing session does.
+//! - `OCHRE_FAKE_CLAUDE_GOALS=<dir>`: keeps each conversation's goal there, so `--resume` and
+//!   `--fork-session` go on with it, as Claude Code does. A kept goal is never met: its Stop hook sends every
+//!   later echo turn on ("going on with: <goal>"). `OCHRE_FAKE_CLAUDE_NO_GOALS=1`: `/goal` is an unknown command;
+//!   `OCHRE_FAKE_CLAUDE_GOAL_DELAY=<ms>`: `/goal clear` takes that long.
 //! - `die`: the process exits in the middle of the turn, as a crash does.
 //! - `die-steered`: the process exits when a steer arrives, without having read it out.
 //! - `hang`: waits until it receives an interrupt.
@@ -272,6 +276,11 @@ fn control_response(id: &Value, request: &Value) -> Value {
     }
 }
 
+/// Where the conversation's goal is kept between processes, when asked to.
+fn goal_file(session: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os("OCHRE_FAKE_CLAUDE_GOALS").map(|dir| std::path::Path::new(&dir).join(session))
+}
+
 struct Fake {
     session: String,
     lines: Input,
@@ -328,23 +337,38 @@ impl Fake {
     /// `/goal`: `/goal <objective>` sets it (an objective naming `unmet` fails its Stop hook
     /// once, as a real check can), `/goal` shows it, `/goal clear` clears it.
     fn goal_turn(&mut self, argument: &str) {
+        if std::env::var_os("OCHRE_FAKE_CLAUDE_NO_GOALS").is_some() {
+            return self.local_command("Unknown command: /goal");
+        }
         match argument {
-            "" | "edit" => match &self.goal {
-                Some((objective, 0)) => {
-                    self.synthetic(&format!("Goal active: {objective} (not yet evaluated)"))
+            "" | "edit" => {
+                let shown = match &self.goal {
+                    Some((objective, 0)) => {
+                        format!("Goal active: {objective} (not yet evaluated)")
+                    }
+                    Some((objective, n)) => format!("Goal active: {objective} ({n} turns)"),
+                    None => "No goal set".to_owned(),
+                };
+                return self.local_command(&shown);
+            }
+            "clear" => {
+                if let Some(ms) = std::env::var("OCHRE_FAKE_CLAUDE_GOAL_DELAY")
+                    .ok()
+                    .and_then(|ms| ms.parse().ok())
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
                 }
-                Some((objective, n)) => {
-                    self.synthetic(&format!("Goal active: {objective} ({n} turns)"))
-                }
-                None => self.synthetic("No goal set"),
-            },
-            "clear" => match self.goal.take() {
-                Some((objective, _)) => self.synthetic(&format!("Goal cleared: {objective}")),
-                None => self.synthetic("No goal set"),
-            },
+                let said = match self.goal.take() {
+                    Some((objective, _)) => format!("Goal cleared: {objective}"),
+                    None => "No goal set".to_owned(),
+                };
+                self.keep_goal();
+                return self.local_command(&said);
+            }
             objective => {
                 self.synthetic(&format!("Goal set: {objective}"));
                 self.goal = Some((objective.to_owned(), 0));
+                self.keep_goal();
                 self.text("working on the goal");
                 if objective.contains("unmet") {
                     emit(&json!({
@@ -362,6 +386,46 @@ impl Fake {
             }
         }
         self.result(None);
+    }
+
+    /// A command the CLI answers itself: no call of the model, `num_turns` 0.
+    fn local_command(&self, said: &str) {
+        self.synthetic(said);
+        emit(&json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "num_turns": 0,
+            "duration_api_ms": 0,
+            "result": said,
+            "local_command": "goal",
+            "session_id": self.session,
+            "modelUsage": { "claude-fake": { "contextWindow": 200000 } },
+        }));
+    }
+
+    fn keep_goal(&self) {
+        if let Some(file) = goal_file(&self.session) {
+            let goal = self.goal.as_ref().map_or("", |(objective, _)| objective);
+            let _ = std::fs::write(file, goal);
+        }
+    }
+
+    /// The Stop hook of a kept goal, which finds it unmet.
+    fn stop_hook(&self) {
+        if let Some((objective, _)) = &self.goal
+            && goal_file(&self.session).is_some()
+        {
+            emit(&json!({
+                "type": "user",
+                "isSynthetic": true,
+                "goal_not_met": true,
+                "parent_tool_use_id": null,
+                "message": { "role": "user", "content": [{ "type": "text",
+                    "text": format!("Stop hook feedback:\n[{objective}]: not yet") }] },
+            }));
+            self.text(&format!("going on with: {objective}"));
+        }
     }
 
     fn result(&self, error: Option<&str>) {
@@ -1018,6 +1082,7 @@ impl Fake {
         } else {
             let at = arg("--resume-session-at").unwrap_or_else(|| "none".into());
             self.text(&format!("echo: {prompt} [resume-at={at}]"));
+            self.stop_hook();
             self.result(None);
         }
     }
@@ -1355,8 +1420,12 @@ fn main() {
     let mut fake = Fake {
         session,
         lines: Input::spawn(),
-        goal: None,
+        goal: arg("--resume")
+            .and_then(|id| std::fs::read_to_string(goal_file(&id)?).ok())
+            .filter(|goal| !goal.is_empty())
+            .map(|goal| (goal, 0)),
     };
+    fake.keep_goal();
     let mut init = json!({
         "type": "system",
         "subtype": "init",
@@ -1377,6 +1446,7 @@ fn main() {
         });
     }
     emit(&init);
+    let mut turns = 0;
     while let Some(Ok(line)) = fake.lines.next() {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -1409,6 +1479,11 @@ fn main() {
                     prompt.push_str(&format!(" [notes={}]", notes.join("|")));
                 }
                 IN_TURN.store(true, std::sync::atomic::Ordering::Relaxed);
+                // As Claude Code: every turn starts with an `init`.
+                turns += 1;
+                if turns > 1 {
+                    emit(&init);
+                }
                 fake.turn(&prompt);
                 IN_TURN.store(false, std::sync::atomic::Ordering::Relaxed);
             }

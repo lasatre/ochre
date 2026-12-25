@@ -9,6 +9,8 @@ use std::time::Duration;
 
 #[path = "claude_session/background.rs"]
 mod background;
+#[path = "claude_session/goals.rs"]
+mod goals;
 #[path = "claude_session/settings.rs"]
 mod settings;
 #[path = "claude_session/steers.rs"]
@@ -20,6 +22,19 @@ struct Env {
     ochre: Ochre,
     project: ProjectId,
     dirs: (ochre_testdir::TempDir, ochre_testdir::TempDir),
+}
+
+async fn open(home: &std::path::Path) -> Ochre {
+    Ochre::open(Config {
+        home: home.to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        glab_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap()
 }
 
 async fn env() -> Env {
@@ -38,16 +53,7 @@ async fn env() -> Env {
             .success();
         assert!(ok, "git {args:?}");
     }
-    let ochre = Ochre::open(Config {
-        home: home.path().to_path_buf(),
-        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
-        opencode_binary: None,
-        gh_binary: None,
-        glab_binary: None,
-        mcp_port: 0,
-    })
-    .await
-    .unwrap();
+    let ochre = open(home.path()).await;
     let project = ochre
         .create_project("", repo.path().to_str().unwrap())
         .await

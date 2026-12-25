@@ -43,7 +43,8 @@
 //!
 //! `OCHRE_FAKE_CODEX_STATE=<file>` keeps the threads and counters between processes, so a thread
 //! resumes with the turns it had. A thread whose goal is active gets one more turn of its own after a turn completes (as Codex
-//! does), which completes the goal. `OCHRE_FAKE_CODEX_LOG=<file>` appends every frame it reads.
+//! does), which completes the goal. With `OCHRE_FAKE_CODEX_FORK_GOAL=1` a fork has its source's goal;
+//! `OCHRE_FAKE_CODEX_NO_GOALS=1` refuses to clear one, as a Codex without goals does. `OCHRE_FAKE_CODEX_LOG=<file>` appends every frame it reads.
 //! `OCHRE_FAKE_CODEX_MCP_AUTH=<server>`: the MCP server needs a sign-in: it fails to start in the
 //! first turn, `mcpServer/oauth/login` gives a page, and a file `<state>.approved` next to
 //! `OCHRE_FAKE_CODEX_STATE` (its text `no` refuses) stands for the answer Codex's own listener gets.
@@ -387,6 +388,12 @@ impl Fake {
                 self.next_thread += 1;
                 let tid = format!("thr-{}", self.next_thread);
                 let source = p["threadId"].as_str().unwrap_or_default();
+                // Codex copies the goal when a client asks for it (`deferGoalContinuation`).
+                let goal = self
+                    .threads
+                    .get(source)
+                    .and_then(|t| t.goal.clone())
+                    .filter(|_| std::env::var_os("OCHRE_FAKE_CODEX_FORK_GOAL").is_some());
                 let mut turns = self
                     .threads
                     .get(source)
@@ -403,7 +410,7 @@ impl Fake {
                     Thread {
                         cwd: cwd.clone(),
                         turns,
-                        goal: None,
+                        goal,
                     },
                 );
                 self.save();
@@ -483,6 +490,9 @@ impl Fake {
                 );
             }
             "thread/goal/clear" => {
+                if std::env::var_os("OCHRE_FAKE_CODEX_NO_GOALS").is_some() {
+                    return fail(&id, -32600, "goals feature is disabled");
+                }
                 let tid = p["threadId"].as_str().unwrap_or_default().to_owned();
                 let cleared = self
                     .threads

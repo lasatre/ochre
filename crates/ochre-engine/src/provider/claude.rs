@@ -231,7 +231,22 @@ pub struct Translator {
     /// The CLI replied as the model (not as itself) while the goal was active this turn: its
     /// Stop hook has checked the goal, so a turn that ends now met it.
     goal_checked: bool,
+    /// Set while a new fork drops the goal it copied from its source.
+    dropping_goal: Option<DroppingGoal>,
 }
+
+/// A fork's first message to Claude Code is `/goal clear`: the copied goal's Stop hook would
+/// otherwise push the fork on with its source's work. Until that is answered the fork does not
+/// count as made (no session id, no started turn), so a start that breaks off forks again.
+struct DroppingGoal {
+    /// The turn that waits, and its message.
+    turn_id: TurnId,
+    message: Value,
+    /// The session's `init`, read once the goal is gone.
+    init: Option<String>,
+}
+
+const CLEAR_GOAL: &str = "/goal clear";
 
 // T3 reads `/goal` from the transcript: the CLI answers it with replies of its own, and its Stop
 // hook reports an unmet check back to the model.
@@ -267,6 +282,17 @@ fn removal_warning(v: &Value) -> Option<String> {
         || reason == "This shell -c script runs rm and could not be checked"
         || reason == "A permission rule denies a command in this shell -c script")
         .then(|| reason.to_owned())
+}
+
+/// A `result` saying that the conversation to resume is gone.
+fn conversation_not_found(v: &Value) -> bool {
+    v["type"] == "result"
+        && v["errors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|e| e.starts_with(CONVERSATION_NOT_FOUND))
 }
 
 /// The text of a message's content, blocks joined.
@@ -495,6 +521,11 @@ pub use ochre_wire::providers::USAGE_LIMIT_MESSAGE;
 pub enum Action {
     Out(SessionOutput),
     Write(Value),
+    /// The message a turn waited to send, now that the fork has no goal.
+    Begin {
+        turn_id: TurnId,
+        message: Value,
+    },
     /// A finished MCP tool call that may name an app: the item (output as text) and the call's
     /// result as MCP gives it. The session reads the app's document and then reports the item,
     /// with or without it.
@@ -553,6 +584,44 @@ impl Translator {
             holds: HashMap::new(),
             goal: None,
             goal_checked: false,
+            dropping_goal: None,
+        }
+    }
+
+    /// Holds the turn's message back until Claude Code has answered [`CLEAR_GOAL`].
+    fn drop_goal_first(&mut self, turn_id: TurnId, message: Value) {
+        self.dropping_goal = Some(DroppingGoal {
+            turn_id,
+            message,
+            init: None,
+        });
+    }
+
+    /// What a line means while the fork drops its goal; `None` when it is read as usual.
+    fn while_dropping_goal(&mut self, line: &str, v: &Value, now: Millis) -> Option<Vec<Action>> {
+        let dropping = self.dropping_goal.as_mut()?;
+        match v["type"].as_str().unwrap_or_default() {
+            "control_request" | "control_response" | "rate_limit_event" => None,
+            "system" if v["subtype"] == "init" => {
+                dropping.init = Some(line.to_owned());
+                Some(vec![])
+            }
+            "result" if v["origin"]["kind"] == "task-notification" => Some(vec![]),
+            // Any other answer lets the turn go on: a CLI without goals has none to drop.
+            "result" => {
+                let DroppingGoal {
+                    turn_id,
+                    message,
+                    init,
+                } = self.dropping_goal.take()?;
+                if conversation_not_found(v) {
+                    return None;
+                }
+                let mut out = init.map_or_else(Vec::new, |init| self.on_line(&init, now));
+                out.push(Action::Begin { turn_id, message });
+                Some(out)
+            }
+            _ => Some(vec![]),
         }
     }
 
@@ -808,6 +877,9 @@ impl Translator {
         if self.of_an_earlier_run(&v) {
             return vec![];
         }
+        if let Some(actions) = self.while_dropping_goal(line, &v, now) {
+            return actions;
+        }
         if let Some(warning) = self.full_access.then(|| removal_warning(&v)).flatten() {
             return vec![Action::Write(answer(
                 v["request_id"].as_str().unwrap_or_default(),
@@ -911,14 +983,7 @@ impl Translator {
             }
             _ => {}
         }
-        if v["type"] == "result"
-            && v["errors"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .any(|e| e.starts_with(CONVERSATION_NOT_FOUND))
-        {
+        if conversation_not_found(&v) {
             self.missing = true;
             // Nothing read them, and nothing will.
             let item_ids = self.take_unread();
@@ -1840,6 +1905,7 @@ impl Translator {
         self.compaction = None;
         self.owes_wake = false;
         self.scheduled = false;
+        self.dropping_goal = None;
     }
 
     /// Whether the process has work that would be lost with it: background tasks, or a job or
@@ -2635,22 +2701,25 @@ async fn run(
                     running_model(&config).as_deref(),
                     &config.model_options,
                 );
-                if let Err(e) = write(
-                    &mut p.stdin,
-                    &user_message(
-                        &prompt,
-                        &config.attachments,
-                        &skills_now(&tr, &config),
-                        &notes,
-                    ),
-                )
-                .await
-                {
+                let message = user_message(
+                    &prompt,
+                    &config.attachments,
+                    &skills_now(&tr, &config),
+                    &notes,
+                );
+                let forking = config.fork && config.resume.is_some();
+                let first = if forking {
+                    tr.drop_goal_first(turn_id.clone(), message);
+                    user_message(CLEAR_GOAL, &config.attachments, &[], &[])
+                } else {
+                    message
+                };
+                if let Err(e) = write(&mut p.stdin, &first).await {
                     // It ended before it read the message. What it said last tells why, and
                     // fails the turn once its output ends.
                     tracing::debug!(error = %e, "claude closed its input");
                     hang_up(p);
-                } else {
+                } else if !forking {
                     send(SessionOutput::TurnStarted(turn_id));
                 }
             }
@@ -2699,6 +2768,15 @@ async fn run(
                     queue.retain(|(t, _)| t != &turn_id);
                     no_suggestion.remove(&turn_id);
                     if tr.current_turn() == Some(&turn_id)
+                        && tr.dropping_goal.is_some()
+                        && let Some(mut p) = proc.take()
+                    {
+                        // Its message never went out, and the next turn makes the fork anew.
+                        end(&mut p.child).await;
+                        tr.process_gone();
+                        offered = None;
+                        end_turn(&config, turn_id, TurnStatus::Interrupted, &send).await;
+                    } else if tr.current_turn() == Some(&turn_id)
                         && let Some(p) = proc.as_mut()
                     {
                         let (writes, ended) = tr.interrupt();
@@ -2722,7 +2800,7 @@ async fn run(
                     }
                 }
                 Some(SessionInput::Steer { turn_id, item_id, .. })
-                    if tr.current_turn() != Some(&turn_id) =>
+                    if tr.current_turn() != Some(&turn_id) || tr.dropping_goal.is_some() =>
                 {
                     send(SessionOutput::SteersUnread {
                         turn_id,
@@ -2918,6 +2996,15 @@ async fn run(
                                     .await;
                             }
                             Action::Out(o) => send(o),
+                            Action::Begin { turn_id, message } => {
+                                if let Some(p) = proc.as_mut() {
+                                    if write(&mut p.stdin, &message).await.is_err() {
+                                        hang_up(p);
+                                    } else {
+                                        send(SessionOutput::TurnStarted(turn_id));
+                                    }
+                                }
+                            }
                             Action::Write(v) => {
                                 if let Some(p) = proc.as_mut() {
                                     let _ = write(&mut p.stdin, &v).await;
@@ -3028,6 +3115,53 @@ mod tests {
     use super::*;
 
     const FIXTURE: &str = include_str!("../../fixtures/claude-approval-turn.jsonl");
+
+    /// The lines are those of a real Claude Code 2.1.357, shortened.
+    #[test]
+    fn a_fork_drops_its_goal_before_the_turn_and_shows_nothing_of_it() {
+        let init = r#"{"type":"system","subtype":"init","session_id":"fork","model":"m"}"#;
+        let said = r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Goal cleared: ship"}]},"parent_tool_use_id":null,"uuid":"ack"}"#;
+        let result = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"Goal cleared: ship","local_command":"goal"}"#;
+        let note = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","origin":{"kind":"task-notification"}}"#;
+        let message = json!({ "type": "user" });
+        let start = || {
+            let mut tr = Translator::new(ThreadId::new());
+            let turn = TurnId::new();
+            tr.begin_turn(turn.clone());
+            tr.drop_goal_first(turn.clone(), message.clone());
+            (tr, turn)
+        };
+        let (mut tr, turn) = start();
+        for line in [init, note, said] {
+            assert_eq!(tr.on_line(line, 1), []);
+        }
+        let acts = tr.on_line(result, 2);
+        assert!(matches!(&acts[0], Action::Out(SessionOutput::SessionId(id)) if id == "fork"));
+        let begin = Action::Begin {
+            turn_id: turn.clone(),
+            message: message.clone(),
+        };
+        assert_eq!(acts.last(), Some(&begin));
+        assert_eq!(tr.current_turn(), Some(&turn));
+        assert_eq!(tr.cursor, None);
+
+        // An answer that is an error lets the turn go on too, but not a conversation that is gone.
+        let failed = r#"{"type":"result","subtype":"success","is_error":true,"result":"Unknown command: /goal"}"#;
+        let (mut tr, _) = start();
+        assert!(matches!(tr.on_line(failed, 1)[..], [Action::Begin { .. }]));
+        let gone = json!({ "type": "result", "subtype": "error_during_execution", "is_error": true,
+            "errors": [format!("{CONVERSATION_NOT_FOUND}: s")] });
+        let (mut tr, _) = start();
+        let acts = tr.on_line(&gone.to_string(), 1);
+        assert!(matches!(
+            acts.last(),
+            Some(Action::Out(SessionOutput::TurnFinished {
+                status: TurnStatus::Failed { .. },
+                ..
+            }))
+        ));
+        assert!(!acts.iter().any(|a| matches!(a, Action::Begin { .. })));
+    }
 
     #[test]
     fn a_prompt_suggestion_follows_a_finished_turn_that_is_not_a_continuation() {

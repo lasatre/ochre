@@ -739,6 +739,48 @@ async fn goals_are_set_shown_paused_resumed_and_cleared_through_the_app_server()
     );
 }
 
+/// Today's Codex copies a goal only for a client that asks; one that always did changes nothing.
+#[tokio::test]
+async fn a_side_chat_and_a_fork_leave_the_goal_to_their_source() {
+    let e = env_with(&[("OCHRE_FAKE_CODEX_FORK_GOAL", "1")]).await;
+    let (parent, _) = e.launch("/goal ship the release").await;
+    e.send(&parent, "/goal pause").await;
+    e.send(&parent, "hello").await;
+    let goal = e.goal(&parent);
+    assert!(goal.is_some());
+    let side = e.ochre.start_side_chat(&parent, None, None).await.unwrap();
+    let turn = e.last_turn(&parent).id;
+    let fork = e.ochre.fork_thread(&parent, &turn, "").await.unwrap();
+    for thread in [side, fork] {
+        assert!(e.ochre.read(|s| s.threads[&thread].provider_fork));
+        let from = e.sent().len();
+        e.send(&thread, "a question").await;
+        assert!(e.last_text(&thread).starts_with("echo: "));
+        assert_eq!(e.goal(&thread), None);
+        let sent: Vec<String> = e.sent()[from..].iter().map(|(m, _)| m.clone()).collect();
+        let at = |method: &str| sent.iter().position(|m| m == method).unwrap();
+        assert!(at("thread/fork") < at("thread/goal/clear"));
+        assert!(at("thread/goal/clear") < at("turn/start"));
+    }
+    assert_eq!(e.goal(&parent), goal);
+    // The side chat's own goal is its own.
+    let side = e.ochre.start_side_chat(&parent, None, None).await.unwrap();
+    assert!(e.ochre.read(|s| s.threads[&side].provider_fork));
+    e.send(&side, "/goal answer it").await;
+    assert_eq!(e.goal(&side).unwrap().objective, "answer it");
+    assert_eq!(e.goal(&parent), goal);
+}
+
+#[tokio::test]
+async fn a_codex_without_goals_still_forks() {
+    let e = env_with(&[("OCHRE_FAKE_CODEX_NO_GOALS", "1")]).await;
+    let (parent, _) = e.launch("hello").await;
+    let side = e.ochre.start_side_chat(&parent, None, None).await.unwrap();
+    assert!(e.ochre.read(|s| s.threads[&side].provider_fork));
+    e.send(&side, "a question").await;
+    assert!(e.last_text(&side).contains("a question"));
+}
+
 #[tokio::test]
 async fn a_rolled_back_thread_resumes_at_the_kept_turn_and_a_fork_starts_there() {
     let e = env().await;
