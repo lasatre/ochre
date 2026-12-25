@@ -609,7 +609,7 @@ pub(crate) fn cite_button(
     let (_, too_long) = state.cite_source.as_ref()?;
     let last = rects.last()?;
     let end_at = (last[0] + last[2], last[1] + last[3]);
-    let (w, h) = (if *too_long { 140.0 } else { 64.0 }, 28.0);
+    let (w, h) = (if *too_long { 148.0 } else { 72.0 }, 36.0);
     let x = (last[0] + last[2] - w / 2.0).clamp(8.0, (window.0 - w - 8.0).max(8.0));
     let y = (last[1] + last[3] + 6.0).clamp(8.0, (window.1 - h - 8.0).max(8.0));
     // T3 disables it past 8,000 characters.
@@ -631,11 +631,16 @@ pub(crate) fn cite_button(
         el().key("cite-layer")
             .absolute(x, y)
             .keeps_text_selection()
+            .padding(4.0)
+            .radius(kit.radius.lg)
+            .fill(kit.c.surface_float.alpha(1.0))
+            .border(1.0, kit.c.border_muted)
+            .shadow(4.0, 16.0, rune::Color::BLACK.alpha(0.18))
             .child(
                 Button::new(label)
                     .icon(&icons::QUOTE)
                     .control_size(ControlSize::Regular)
-                    .variant(ButtonVariant::Outline)
+                    .variant(ButtonVariant::Ghost)
                     .help(help)
                     .disabled(*too_long)
                     .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
@@ -784,4 +789,40 @@ pub(crate) fn cite_editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         },
         6.0,
     ));
+}
+
+#[cfg(test)]
+mod cite_button_tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn no_text_shows_through_the_cite_button() {
+        fn view(state: &AppState, _: &mut rune::Cx<AppState>) -> El {
+            let look = crate::theme::look(&state.settings.appearance, false);
+            let button = cite_button(
+                state,
+                &[[100.0, 100.0, 80.0, 20.0]],
+                (800.0, 600.0),
+                &look.kit,
+            );
+            el().w_full().h_full().children(button)
+        }
+        for glass in [40, 80, 100] {
+            let mut state = crate::palette::tests::state_with_threads();
+            state.settings.appearance.glass_opacity = glass;
+            state.cite_source = Some(("m1".into(), false));
+            let mut ui = Runtime::new(state, view, (800.0, 600.0), Env::new(true, 1.0));
+            for _ in 0..10 {
+                ui.frame(1.0 / 60.0);
+            }
+            let layer = ui
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("cite-layer"))
+                .expect("the button's card");
+            assert_eq!(layer.fill.a, 1.0, "glass {glass}");
+            assert!(layer.border_color.is_some());
+        }
+    }
 }
