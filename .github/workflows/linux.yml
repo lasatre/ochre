@@ -25,7 +25,7 @@ jobs:
       - name: Install the libraries the build needs
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends pkg-config libclang-dev libasound2-dev libxkbcommon-dev libfontconfig1-dev mesa-vulkan-drivers
+          sudo apt-get install -yq --no-install-recommends pkg-config libasound2-dev libxkbcommon-dev mesa-vulkan-drivers
       - run: cmake --version && clang --version
       # Debug builds of the whole workspace fill the runner's disk otherwise.
       - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
