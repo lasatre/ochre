@@ -584,6 +584,7 @@
   "ee1d86f7faea19f0": "모델 선택기",
   "ee3f5e9f37bb273a": "{count, plural, other {프로젝트 재정의 {count}개}}",
   "eec86b059b8041db": "1분 안에",
+  "ef343cf97105733c": "중지하려면 {shortcut}을(를) 한 번 더 누르세요",
   "ef7e6dd9ae9cb24a": "{base_ref}와(과) 병합 충돌",
   "efb263d45987cf47": "꺼진 제공자는 스레드를 시작할 수 없습니다.",
   "efc4127b64404c03": "스레드 도구",

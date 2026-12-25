@@ -584,6 +584,7 @@
   "ee1d86f7faea19f0": "Selector de modelo",
   "ee3f5e9f37bb273a": "{count, plural, one {{count} anulación de proyecto} many {{count} anulaciones de proyecto} other {{count} anulaciones de proyecto}}",
   "eec86b059b8041db": "en un minuto",
+  "ef343cf97105733c": "Pulsa {shortcut} otra vez para detener",
   "ef7e6dd9ae9cb24a": "Conflictos de merge con {base_ref}",
   "efb263d45987cf47": "Los proveedores desactivados no pueden iniciar hilos.",
   "efc4127b64404c03": "Herramientas del hilo",

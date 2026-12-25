@@ -49,6 +49,7 @@ impl QuitPress {
 pub(crate) struct Extra {
     pub(crate) thread_confirm: Option<ThreadConfirm>,
     pub(crate) quit: QuitPress,
+    pub(crate) stop_key: crate::stop_key::StopKey,
     /// The question before closing while work runs.
     pub(crate) closing: Option<crate::close_ui::Asking>,
     pub(crate) snooze: crate::snooze_ui::SnoozeEdits,
@@ -94,6 +95,7 @@ pub(crate) struct Extra {
 pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     thread_confirm(state, kit, overlays);
     quit_hint(state, kit, overlays);
+    overlays.extend(crate::stop_key::hint(state, kit));
     crate::text_generators_ui::dialogs(state, kit, overlays);
     crate::secrets_ui::dialogs(state, kit, overlays);
     crate::mcp_use_ui::dialog(state, kit, overlays);
@@ -190,30 +192,33 @@ fn quit_hint(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             shortcut = shortcut
         ),
     };
+    overlays.push(press_hint(kit, "quit-hint", message));
+}
+
+/// The pill that says which key finishes what the last press began.
+pub(crate) fn press_hint(kit: &Kit, key: &'static str, message: String) -> El {
     let style = rune::TextStyle {
         size: 20.0,
         weight: 700.0,
         line_height: 28.0,
         ..kit.ty.body
     };
-    overlays.push(
-        row()
-            .key("quit-hint")
-            .role("status")
-            .label(message.clone())
-            .absolute(0.0, 0.0)
-            .w_full()
-            .pt(120.0)
-            .justify_center()
-            .child(
-                row()
-                    .px(32.0)
-                    .py(14.0)
-                    .radius(999.0)
-                    .fill(kit.c.text_base.alpha(0.95))
-                    .child(text(message).font(style).color(kit.c.bg_base)),
-            ),
-    );
+    row()
+        .key(key)
+        .role("status")
+        .label(message.clone())
+        .absolute(0.0, 0.0)
+        .w_full()
+        .pt(120.0)
+        .justify_center()
+        .child(
+            row()
+                .px(32.0)
+                .py(14.0)
+                .radius(999.0)
+                .fill(kit.c.text_base.alpha(0.95))
+                .child(text(message).font(style).color(kit.c.bg_base)),
+        )
 }
 
 fn title_of(state: &AppState, id: &ThreadId) -> String {

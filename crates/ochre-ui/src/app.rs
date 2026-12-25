@@ -1523,6 +1523,7 @@ impl AppState {
         changed |= self.outage_tick(tx);
         changed |= self.phone_tick(tx);
         changed |= self.quit_tick(clock, tx);
+        changed |= self.stop_key_tick(tx);
         self.closing_tick(clock, tx);
         changed |= self.proactive_tick(tx);
         changed |= self.timeline_follow_tick(tx);

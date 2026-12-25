@@ -182,6 +182,7 @@ mod snap_shot_ui;
 mod snooze_ui;
 mod start_screen;
 mod status_icon;
+mod stop_key;
 mod stream_filter;
 mod task_news_ui;
 mod terminal_keys;

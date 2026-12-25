@@ -584,6 +584,7 @@
   "ee1d86f7faea19f0": "Wybór modelu",
   "ee3f5e9f37bb273a": "{count, plural, one {{count} nadpisanie projektu} few {{count} nadpisania projektu} many {{count} nadpisań projektu} other {{count} nadpisania projektu}}",
   "eec86b059b8041db": "za minutę",
+  "ef343cf97105733c": "Naciśnij {shortcut} ponownie, aby zatrzymać",
   "ef7e6dd9ae9cb24a": "Konflikty scalania z {base_ref}",
   "efb263d45987cf47": "Wyłączeni dostawcy nie mogą rozpoczynać wątków.",
   "efc4127b64404c03": "Narzędzia wątku",

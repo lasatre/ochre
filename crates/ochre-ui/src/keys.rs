@@ -222,7 +222,7 @@ impl AppState {
         self.shortcut_of(command)?.encode().parse().ok()
     }
 
-    fn shortcut_of(&self, command: &str) -> Option<ochre_wire::keybindings::Shortcut> {
+    pub(crate) fn shortcut_of(&self, command: &str) -> Option<ochre_wire::keybindings::Shortcut> {
         let kb = self.client.keybindings();
         let mine =
             |r: &&Resolved| r.rule.command == command && r.rule.when.as_deref() != Some("false");
@@ -445,7 +445,7 @@ impl AppState {
                 {
                     return false;
                 }
-                self.interrupt();
+                self.stop_key(tx);
             }
             "thread.previousTurn" | "thread.nextTurn" => {
                 return self.step_turn(command == "thread.nextTurn", tx);
