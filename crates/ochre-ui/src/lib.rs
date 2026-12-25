@@ -216,6 +216,7 @@ mod thread_source;
 mod timeline_follow;
 mod timeline_minimap;
 mod tool_diff;
+mod tool_names;
 mod tool_sentences;
 mod tools_ui;
 mod triage_ui;

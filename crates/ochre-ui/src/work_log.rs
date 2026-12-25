@@ -662,8 +662,15 @@ pub(crate) mod tests {
                 None,
                 false
             )),
-            "mcp__other__pull_request_read"
+            "Pull request read · other"
         );
+        // Ochre's other tools: T3's sentence, or their own words.
+        assert_eq!(
+            call("thread_read", json!({}), Some("{}")),
+            "Read an Ochre thread"
+        );
+        assert_eq!(call("theme_set", json!({}), None), "Setting the theme");
+        assert_eq!(call("usage_read", json!({}), None), "Read usage");
     }
 
     #[test]

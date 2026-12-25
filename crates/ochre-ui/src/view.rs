@@ -3248,6 +3248,7 @@ fn render_work_entry(
         .flatten();
     let detail = match &item.kind {
         ItemKind::ToolCall {
+            name,
             input,
             output,
             is_error,
@@ -3259,6 +3260,8 @@ fn render_work_entry(
             let mut detail = match command {
                 _ if read => String::new(),
                 Some(c) => crate::command_label::with_visible_control_characters(c.trim()),
+                // The line has the readable name; here is the one the agent called.
+                None if name.starts_with("mcp__") => format!("{name}\n{}", pretty_json(input)),
                 None => pretty_json(input),
             };
             let output = output
@@ -4215,13 +4218,16 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, offline: bool, 
                 .center_y()
                 .child(glyph(&icons::ALERT, 15.0, kit.c.warning.icon))
                 .child(
-                    text(t!("Approve {tool}", tool = tool_name.as_str()))
-                        .font(kit.ty.ui_medium)
-                        .color(kit.c.text_base)
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate(),
+                    text(t!(
+                        "Approve {tool}",
+                        tool = crate::tool_names::title(tool_name)
+                    ))
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.text_base)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
                 )
                 .children(beside.into_iter().flatten())
                 .children(session_grant.then(|| {

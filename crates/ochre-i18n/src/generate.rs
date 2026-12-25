@@ -184,7 +184,7 @@ fn lookup_source(t3: &T3Catalog, source: &str, call: &Call) -> Option<String> {
 
 /// Ochre's strings say "Ochre" where T3's catalogs know "T3 Code", so when the Ochre wording has
 /// no match the lookup retries with the T3 wording, and a translation found that way has its
-/// "T3 Code" renamed back to "Ochre".
+/// "T3 Code" renamed back to "Ochre". The same goes for "T3" alone ("a T3 thread").
 fn lookup(t3: &T3Catalog, call: &Call) -> Option<(String, bool)> {
     if let Some(found) = lookup_source(t3, &call.source, call) {
         return Some((found, false));
@@ -193,6 +193,13 @@ fn lookup(t3: &T3Catalog, call: &Call) -> Option<(String, bool)> {
         let t3_source = call.source.replace(OCHRE_NAME, T3_NAME);
         if let Some(found) = lookup_source(t3, &t3_source, call) {
             return Some((found.replace(T3_NAME, OCHRE_NAME), true));
+        }
+        let t3_source = call
+            .source
+            .replace("an Ochre", "a T3")
+            .replace(OCHRE_NAME, "T3");
+        if let Some(found) = lookup_source(t3, &t3_source, call) {
+            return Some((found.replace("T3", OCHRE_NAME), true));
         }
     }
     None

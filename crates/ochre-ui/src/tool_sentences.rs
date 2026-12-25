@@ -49,7 +49,7 @@ fn labels(tool: &str, searching: bool) -> Option<Labels> {
 
 /// The tool's own name, whichever way the provider carried it: Claude's `mcp__server__tool`,
 /// Codex's `server.tool`, or the bare name; any server of T3's or Ochre's spelling.
-fn tool_id(name: &str) -> Option<&str> {
+pub(crate) fn tool_id(name: &str) -> Option<&str> {
     let ours = |server: &str| {
         matches!(
             server.to_ascii_lowercase().as_str(),
@@ -116,7 +116,7 @@ fn outcome(tool: &str, input: &Value, output: &str) -> Option<String> {
     }
 }
 
-/// The row label for one of these tools, or `None` for any other call.
+/// The row label for an MCP tool, or `None` for any other call.
 pub(crate) fn row_label(item: &Item) -> Option<String> {
     let ItemKind::ToolCall {
         name,
@@ -128,16 +128,23 @@ pub(crate) fn row_label(item: &Item) -> Option<String> {
     else {
         return None;
     };
-    let tool = tool_id(name)?;
+    let Some(tool) = tool_id(name) else {
+        return crate::tool_names::plain(name);
+    };
     let searching = input_field(input, "query")
         .and_then(Value::as_str)
         .is_some_and(|q| !q.trim().is_empty());
-    let (action, running, completed, detail) = labels(tool, searching)?;
     let failed = *is_error || output.as_deref().is_some_and(result_failed);
     let status = match output {
         _ if failed => "failed",
         None => "inProgress",
         Some(_) => "completed",
+    };
+    let Some((action, running, completed, detail)) = labels(tool, searching) else {
+        return Some(
+            crate::tool_names::sentence(tool, status)
+                .unwrap_or_else(|| crate::tool_names::own(tool)),
+        );
     };
     if status == "completed"
         && let Some(label) = outcome(tool, input, output.as_deref().unwrap_or_default())
