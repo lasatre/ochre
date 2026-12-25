@@ -159,7 +159,7 @@ cargo build --release -p ochre
 To make the AppImage, with the browser client in it:
 
 ```sh
-sudo apt install --no-install-recommends desktop-file-utils appstream zsync
+sudo apt install --no-install-recommends file desktop-file-utils appstream zsync
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version <the version in Cargo.lock> --locked
 packaging/appimage.sh           # writes dist/ochre-<version>-linux-x86_64.AppImage

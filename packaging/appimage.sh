@@ -8,7 +8,7 @@
 # beside it), the bundled skill and the licenses. Build on the oldest system it should run on: the
 # program needs the glibc it was built with or a newer one, and releases use Ubuntu 22.04 (2.35).
 #
-# Needs what a normal build needs, plus curl, desktop-file-utils, appstream and zsync; the browser
+# Needs what a normal build needs, plus curl, file, desktop-file-utils, appstream and zsync; the browser
 # client needs the wasm32-unknown-unknown target and the wasm-bindgen CLI of Cargo.lock's version
 # (--no-web packages without it). Honours CARGO_TARGET_DIR; JOBS limits cargo.
 set -euo pipefail
@@ -34,7 +34,7 @@ while (($#)); do
 done
 die() { echo "appimage.sh: $*" >&2; exit 1; }
 
-for tool in cargo python3 curl desktop-file-validate appstreamcli zsyncmake; do
+for tool in cargo python3 curl file desktop-file-validate appstreamcli zsyncmake; do
     command -v "$tool" >/dev/null || die "$tool is missing"
 done
 meta=$(cargo metadata --no-deps --format-version 1)
