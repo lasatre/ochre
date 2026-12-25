@@ -973,3 +973,28 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - Open a menu, then switch to another app: it closes.
 - Open menus with a finger in the browser client on a phone: they stay inside the screen, rows are easy to hit, and a tap outside closes them without pressing what is under it.
 - Listen to a menu with Narrator: it says menu, each item's name, and whether it is checked.
+
+## Linux
+
+### The window (checked on Xvfb with openbox and in a nested weston, always on the CPU renderer)
+- Real desktops: GNOME, KDE Plasma, Sway and Hyprland. Expect Ochre's own bar and no second one from the desktop; drag, double
+  click, resize from every edge and corner, and Super+arrow tiling (a tiled side has no resize edge and no outline).
+- KDE and Cinnamon: move the window buttons to the left in the desktop's settings. Expect Ochre's to follow, at once on GNOME
+  and at the next change of the file elsewhere.
+- Right click on the bar: expect the desktop's window menu where it has one.
+- `OCHRE_SYSTEM_FRAME=1`: expect the desktop's frame instead of Ochre's.
+- A real graphics card (Mesa and NVIDIA): expect no "stays on the CPU renderer" line, and close to no CPU while idle.
+- Two screens with different scales, and 125 % and 150 %: expect sharp text after moving the window between them.
+- GNOME's Large Text on Wayland: expect the whole window to grow at once. On X11 it comes with the font DPI.
+- The themed icon: on Wayland the taskbar shows the `.desktop` file's icon, so a changed theme may not show there.
+- The browser's popped out window: keeping it on top is up to the desktop on Wayland.
+
+### Input
+- IBus and Fcitx5: type Chinese or Japanese in the composer and in a terminal. Expect the candidates beside the caret.
+- A touchpad: two-finger scrolling should be smooth and keep going after the fingers lift.
+- Hold Escape during a run: expect one press. Press it twice: expect the run to stop.
+
+### Files
+- KDE's and GNOME's own portals: attach files and a folder, save a picture, choose a project folder.
+- Without a portal: expect `zenity` or `kdialog` to ask, and a notice naming what to install when neither is there.
+- Drag files from Nautilus and Dolphin on Wayland, and paste a copied file and a screenshot.
