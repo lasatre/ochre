@@ -78,7 +78,7 @@ Things that need a real account, provider, device or network service. One bullet
   file; JetBrains: in the thread's project) and with File Manager chosen shows it selected in Explorer.
 - JetBrains IDEs: with `idea` only reachable through Toolbox scripts or `C:\Program Files\JetBrains\...`, expect it to
   appear in the list. With both Zed Preview and Zed stable installed, expect stable to open.
-- File Manager: with a replacement file manager (Files, Directory Opus) expect reveal to use it (PowerShell path); with stock
+- File Manager: with a replacement file manager (Files, Directory Opus) expect reveal to use it; with stock
   Explorer expect `/select` to highlight the file.
 
 ### Thread notifications (needs the real desktop session)
@@ -956,3 +956,6 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - A folder and a file with a space, a comma, an apostrophe and Japanese letters, one on a network share, and the root of a drive.
 - Close Ochre while a file manager it opened is still up: the file manager stays.
 - A project folder that was deleted: a message, and no window of another folder.
+- The menu and buttons name the replacement file manager and show its icon; after switching back to Explorer, both are Explorer's again.
+- Settings > Appearance > Open in: add a program with Browse, once with no arguments and once with `{path}:{line}`. A folder and a file with spaces open in it, a console program gets a window of its own, and it stays open after Ochre quits. Move or delete its file: it is dimmed as not found, and works again once the file is back.
+- From a paired device without permission to change settings: the group is dimmed and says why.

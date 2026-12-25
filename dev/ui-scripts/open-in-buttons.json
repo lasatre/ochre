@@ -1,0 +1,1 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":3.0,"type":"mark","name":"details"},{"t":3.2,"type":"tap","key":"toggle-right-panel"},{"t":3.8,"type":"tap","key":"surface-files"},{"t":5.7,"type":"double-click","key":"main.rs"},{"t":8.2,"type":"mark","name":"file"}]}

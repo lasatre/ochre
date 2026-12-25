@@ -239,7 +239,12 @@ fn editor_menu(
     }
     for program in available {
         let favorite = preferred == Some(program.id.as_str());
-        let mut item = rune::PopupItem::new(program.id.clone(), program.label.clone())
+        let name = if program.missing {
+            t!("{name} (not found)", name = program.label.as_str())
+        } else {
+            program.label.clone()
+        };
+        let mut item = rune::PopupItem::new(program.id.clone(), name)
             .checked(favorite)
             .enabled(!program.missing);
         // T3 shows the open-favorite shortcut beside the favorite.
@@ -281,6 +286,51 @@ fn favorite_icon(state: &AppState, preferred: Option<&str>, size: f32, kit: &Kit
     }
 }
 
+/// A button for each program, `size` points square, when the setting asks for them and they fit
+/// in `width`; without, the caller shows the one with the menu.
+fn button_row(
+    state: &AppState,
+    kit: &Kit,
+    key: &str,
+    size: f32,
+    width: f32,
+    open: impl Fn(&mut AppState, &str) + Clone + 'static,
+) -> Option<El> {
+    const GAP: f32 = 2.0;
+    let programs = state.extra.editors.shown(&state.settings.open_in);
+    let needed = programs.len() as f32 * (tap(size) + GAP) - GAP;
+    if !state.settings.open_in.buttons || programs.is_empty() || needed > width {
+        return None;
+    }
+    let mut buttons = row().gap(GAP).center_y();
+    for program in programs {
+        let tip = if program.missing {
+            t!("{name} (not found)", name = program.label.as_str())
+        } else {
+            t!("Open in {editor}", editor = program.label.as_str())
+        };
+        let button = el()
+            .key(format!("{key}-{}", program.id))
+            .role("button")
+            .label(tip.clone())
+            .help(tip)
+            .size(tap(size), tap(size))
+            .center()
+            .radius(kit.radius.md)
+            .child(item_icon(state, &program.id, 16.0, kit));
+        buttons = buttons.child(if program.missing {
+            button.opacity(0.4)
+        } else {
+            let (open, id) = (open.clone(), program.id.clone());
+            button
+                .focusable(true)
+                .hover(kit.c.hover)
+                .on_press(move |state: &mut AppState| open(state, &id))
+        });
+    }
+    Some(buttons)
+}
+
 /// T3's panel presentation: "Open in {editor}" with a chevron that picks the favorite. Shown in
 /// the details card while the thread has a folder.
 pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
@@ -290,6 +340,21 @@ pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
         return None;
     }
     let folder = state.workspace_root();
+    // The card's width inside its padding, less what lines the icons up with the other rows'.
+    let buttons = button_row(state, kit, "details-open-in", 32.0, 264.0, |state, id| {
+        if let Some(folder) = state.workspace_root() {
+            state.open_in_editor(Some(id), folder, false);
+        }
+    });
+    if let Some(buttons) = buttons.filter(|_| folder.is_some()) {
+        return Some(
+            col()
+                .key("details-open-in-row")
+                .w_full()
+                .px(2.0)
+                .child(buttons),
+        );
+    }
     let (available, preferred) = state.editor_choices();
     let name = match &preferred {
         Some(id) => t!("Open in {editor}", editor = label(state, id)),
@@ -360,6 +425,24 @@ pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
 /// T3's compact presentation in the file viewer's header: an icon button that opens the file
 /// (the file manager shows it in its folder) and a chevron that picks the favorite.
 pub(crate) fn file_picker(state: &AppState, kit: &Kit, absolute: PathBuf) -> El {
+    /// What the path and the header's other buttons keep.
+    const REST: f32 = 300.0;
+    let panel = if state.compact() {
+        state.window_width()
+    } else {
+        state.right_panel_width_for_children()
+    };
+    let target = absolute.clone();
+    if let Some(buttons) = button_row(
+        state,
+        kit,
+        "file-open-in",
+        28.0,
+        panel - REST,
+        move |state, id| state.open_in_editor(Some(id), target.clone(), true),
+    ) {
+        return buttons;
+    }
     let (available, preferred) = state.editor_choices();
     let has_favorite = preferred.is_some();
     let tip = t!("Open file in preferred editor");
@@ -421,6 +504,38 @@ mod tests {
             ],
             may_change: true,
         }
+    }
+
+    #[test]
+    fn a_button_for_each_program_shows_when_asked_for_and_where_they_fit() {
+        let mut state = crate::browser_ui::tests::state();
+        state.extra.editors = have();
+        let kit = crate::theme::look(&state.settings.appearance, false)
+            .kit
+            .clone();
+        let fits = |state: &AppState, width: f32| {
+            button_row(state, &kit, "k", 32.0, width, |_, _| {}).is_some()
+        };
+        assert!(!fits(&state, 268.0));
+        state.settings.open_in.buttons = true;
+        assert!(fits(&state, 268.0));
+        // Three of 32 with 2 between them.
+        assert!(fits(&state, 100.0) && !fits(&state, 99.0));
+        state.settings.open_in.hidden.push("zed".into());
+        assert!(fits(&state, 66.0) && !fits(&state, 65.0));
+        let more = |n: usize| EditorInfo::new(&format!("custom-{n}"), "Mine");
+        state.extra.editors.editors.extend((0..5).map(more));
+        assert!(fits(&state, 268.0));
+        state.extra.editors.editors.push(more(6));
+        assert!(!fits(&state, 268.0));
+        state.settings.open_in.hidden = state
+            .extra
+            .editors
+            .editors
+            .iter()
+            .map(|e| e.id.clone())
+            .collect();
+        assert!(!fits(&state, 268.0));
     }
 
     #[test]
