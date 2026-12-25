@@ -690,8 +690,8 @@ mod tests {
               "kind": { "type": "user-message", "text": "use the other port" } }
         ));
         page.say(shown(items, true, 3));
-        let patience = std::time::Instant::now() + Duration::from_secs(20);
-        while ui.presented("c-steer").is_none() && std::time::Instant::now() < patience {
+        let patience = Instant::now() + Duration::from_secs(20);
+        while ui.presented("c-steer").is_none() && Instant::now() < patience {
             std::thread::sleep(Duration::from_millis(5));
             ui.update(|state, tx| {
                 state.poll(31.0, tx);

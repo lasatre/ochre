@@ -1,9 +1,10 @@
 //! Escape stops a run only when pressed twice: one stray press must not end hours of work, and
 //! that of the subagents with it. A shortcut the user chose for Stop instead works at once.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ochre_core::ThreadId;
+use ochre_core::time::Instant;
 use ochre_i18n::t;
 use rune::{El, Tx};
 use rune_kit::Kit;
