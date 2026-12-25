@@ -1514,10 +1514,8 @@ impl AppState {
         } else if let Some((_, at)) = self.font_edit_at {
             tx.wake_at(at + 0.4);
         }
-        let mut changed = browser
-            | self.sync_review_annotations()
-            | self.sync_file_gaps()
-            | self.welcome_latch();
+        let mut changed =
+            browser | self.sync_review_annotations() | self.sync_file_gaps() | self.welcome_latch();
         if !self.links_attached {
             self.links_attached = true;
             self.drain_prompt_links(tx);

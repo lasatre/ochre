@@ -112,6 +112,7 @@ impl Painted {
             .role("document")
             .label(t!("Browser"))
             .focusable(true)
+            .no_focus_ring()
             .cursor(self.cursor.get());
         if width > 0 {
             page = page.pixels_wrap(&self.pixels, picture, PixelsWrap::Extend);
@@ -210,11 +211,12 @@ impl Painted {
             }
         });
         let on = self.clone();
-        let page =
-            page.on_key(move |_: &mut S, event: &KeyEvent, tx: &mut Tx| on.key_down::<S>(event, tx));
+        let page = page
+            .on_key(move |_: &mut S, event: &KeyEvent, tx: &mut Tx| on.key_down::<S>(event, tx));
         let on = self.clone();
         page.on_key_up(move |_: &mut S, event: &KeyEvent, tx: &mut Tx| {
-            if let Some(stroke) = stroke(event, tx, false) {
+            // A paste presses and releases its own.
+            if let Some(stroke) = stroke(event, tx, false).filter(|_| !event.is_command('v')) {
                 on.view.input(Input::Key(stroke));
             }
             true
@@ -233,6 +235,22 @@ impl Painted {
     fn key_down<S: 'static>(self: &Rc<Self>, event: &KeyEvent, tx: &mut Tx) -> bool {
         if self.kept.contains(&combo(event)) {
             return false;
+        }
+        // What a browser does with these itself.
+        match (&event.key, event.mods.alt) {
+            (Key::Function(5), false) => {
+                self.view.reload();
+                return true;
+            }
+            (Key::Left, true) => {
+                self.view.go_back();
+                return true;
+            }
+            (Key::Right, true) => {
+                self.view.go_forward();
+                return true;
+            }
+            _ => {}
         }
         let shift_insert = event.key == Key::Insert && event.mods.shift;
         if event.is_command('v') || shift_insert {
@@ -356,7 +374,11 @@ fn combo(event: &KeyEvent) -> String {
     let m = event.mods;
     let key = dom_key(event).unwrap_or_default().to_lowercase();
     let mut out = String::new();
-    for (held, name) in [(m.ctrl || m.logo, "mod+"), (m.alt, "alt+"), (m.shift, "shift+")] {
+    for (held, name) in [
+        (m.ctrl || m.logo, "mod+"),
+        (m.alt, "alt+"),
+        (m.shift, "shift+"),
+    ] {
         if held {
             out.push_str(name);
         }
@@ -369,7 +391,9 @@ fn dom_key(event: &KeyEvent) -> Option<String> {
     Some(
         match &event.key {
             Key::Text(text) if text.chars().count() == 1 => return Some(text.clone()),
-            Key::Command(letter) if event.mods.shift => return Some(letter.to_uppercase().collect()),
+            Key::Command(letter) if event.mods.shift => {
+                return Some(letter.to_uppercase().collect());
+            }
             Key::Command(letter) => return Some(letter.to_string()),
             Key::Function(n) => return Some(format!("F{n}")),
             Key::Enter => "Enter",
@@ -522,8 +546,8 @@ impl AppState {
     }
 }
 
-/// `alert`, `confirm`, `prompt` and "leave this page?", as a card between the toolbar and the
-/// page (as the sign-in's).
+/// `alert`, `confirm`, `prompt` and "leave this page?", as a card over the page's top: a page
+/// that waits for its dialog cannot lay itself out for less room.
 pub(crate) fn dialog_card(state: &AppState, tab: &str, kit: &Kit) -> Option<El> {
     let waiting = state.browser.tools.dialogs.get(tab)?;
     let dialog = waiting.dialog.as_ref()?;
@@ -570,6 +594,7 @@ pub(crate) fn dialog_card(state: &AppState, tab: &str, kit: &Kit) -> Option<El> 
             .key("browser-dialog")
             .role("dialog")
             .label(t!("Browser dialog"))
+            .absolute(0.0, 0.0)
             .w_full()
             .gap(8.0)
             .px(12.0)
@@ -584,13 +609,20 @@ pub(crate) fn dialog_card(state: &AppState, tab: &str, kit: &Kit) -> Option<El> 
             )
             .children(field)
             .child(
-                row().w_full().gap(8.0).justify_end().children(cancel).child(
-                    rune_kit::Button::new(jsx!("Accept"))
-                        .control_size(ControlSize::Small)
-                        .on_press(move |state: &mut AppState| state.answer_page_dialog(&yes, true))
-                        .build(kit)
-                        .key("browser-dialog-ok"),
-                ),
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .justify_end()
+                    .children(cancel)
+                    .child(
+                        rune_kit::Button::new(jsx!("Accept"))
+                            .control_size(ControlSize::Small)
+                            .on_press(move |state: &mut AppState| {
+                                state.answer_page_dialog(&yes, true)
+                            })
+                            .build(kit)
+                            .key("browser-dialog-ok"),
+                    ),
             ),
     )
 }
@@ -684,7 +716,10 @@ mod tests {
         };
         assert_eq!(combo(&event(Key::Command('l'), ctrl)), "mod+l");
         assert_eq!(combo(&event(Key::Command('j'), both)), "mod+shift+j");
-        assert_eq!(combo(&event(Key::Text("a".into()), rune::Mods::default())), "a");
+        assert_eq!(
+            combo(&event(Key::Text("a".into()), rune::Mods::default())),
+            "a"
+        );
     }
 
     #[test]
@@ -702,6 +737,9 @@ mod tests {
             shift: true,
             ..none
         };
-        assert_eq!(dom_key(&event(Key::Command('z'), shift)).as_deref(), Some("Z"));
+        assert_eq!(
+            dom_key(&event(Key::Command('z'), shift)).as_deref(),
+            Some("Z")
+        );
     }
 }

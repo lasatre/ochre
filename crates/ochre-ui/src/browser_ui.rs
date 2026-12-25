@@ -463,7 +463,9 @@ impl AppState {
     }
 
     fn make_factory(&mut self) -> Option<Box<dyn ViewFactory>> {
-        let views = self.platform.view_factory(main_parent(), self.wake.clone())?;
+        let views = self
+            .platform
+            .view_factory(main_parent(), self.wake.clone())?;
         #[cfg(any(test, debug_assertions))]
         {
             self.browser.fake = views.fake;

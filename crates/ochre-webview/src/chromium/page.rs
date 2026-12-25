@@ -1293,6 +1293,18 @@ impl View for PageView {
         let (method, session) = (method.to_owned(), session.map(str::to_owned));
         self.0.when_ready(move |page| {
             let session = session.or_else(|| page.place.borrow().public.clone());
+            let own = page.place.borrow().own.clone();
+            let reply = match own.filter(|_| method == "Page.captureScreenshot") {
+                Some(own) => {
+                    let frames = page.browser().frames().clone();
+                    frames.capture(&own);
+                    Box::new(move |answer| {
+                        frames.captured(&own);
+                        reply(answer);
+                    })
+                }
+                None => reply,
+            };
             page.browser()
                 .call(&method, params, session.as_deref(), reply);
         });

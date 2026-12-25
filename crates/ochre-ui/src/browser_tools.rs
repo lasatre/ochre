@@ -261,8 +261,7 @@ impl AppState {
             .item(PopupItem::new("hard-reload", jsx!("Hard reload")).enabled(live));
         // They are a window of the browser's, which one that only paints has not.
         if self.browser.painted(tab).is_none() {
-            menu =
-                menu.item(PopupItem::new("devtools", jsx!("Open DevTools")).enabled(live));
+            menu = menu.item(PopupItem::new("devtools", jsx!("Open DevTools")).enabled(live));
         }
         menu = menu
             .item(

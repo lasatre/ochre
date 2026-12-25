@@ -482,6 +482,52 @@ fn pictures_are_as_sharp_as_the_display_and_a_still_page_sends_none() {
 }
 
 #[test]
+fn a_page_nobody_watches_can_be_photographed() {
+    let (port, _) = serve(&[("/", "<h1>hi</h1>")]);
+    let Some(bench) = bench(at(format!("http://127.0.0.1:{port}/"))) else {
+        return;
+    };
+    bench.loaded();
+    let photograph = |view: &dyn View, what: &str| {
+        let taken: Rc<std::cell::RefCell<Option<bool>>> = Rc::default();
+        let kept = taken.clone();
+        view.cdp_send(
+            "Page.captureScreenshot",
+            json!({"format": "png"}),
+            None,
+            Box::new(move |answer| {
+                let png = answer.is_ok_and(|a| a["data"].as_str().is_some_and(|d| d.len() > 100));
+                *kept.borrow_mut() = Some(png);
+            }),
+        );
+        assert!(bench.until(what, |_| *taken.borrow()));
+    };
+    for (visible, what) in [(true, "a picture"), (false, "one of a hidden page")] {
+        bench.view.set_visible(visible);
+        photograph(bench.view.as_ref(), what);
+        photograph(bench.view.as_ref(), what);
+    }
+    let url = format!("http://127.0.0.1:{port}/");
+    let never_shown = bench.factory.create(at(url), Rc::new(|_| {}));
+    let never_shown = never_shown.expect("a view");
+    let point = Bounds {
+        width: 1.0,
+        height: 1.0,
+        ..Bounds::default()
+    };
+    never_shown.set_bounds(point, 1.0);
+    never_shown.set_visible(true);
+    never_shown.cdp_send(
+        "Emulation.setDeviceMetricsOverride",
+        json!({"width": 688, "height": 800, "deviceScaleFactor": 1, "mobile": false}),
+        None,
+        Box::new(|_| {}),
+    );
+    bench.rest(Duration::from_millis(700));
+    photograph(never_shown.as_ref(), "one of a page that is never shown");
+}
+
+#[test]
 fn a_person_types_clicks_scrolls_copies_and_pastes() {
     let (port, _) = serve(&[(
         "/",

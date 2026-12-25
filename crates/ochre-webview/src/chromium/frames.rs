@@ -32,19 +32,29 @@ enum Job {
     End,
 }
 
+/// What a session's pictures are for now.
+#[derive(Default)]
+struct Use {
+    shown: bool,
+    captures: usize,
+}
+
 #[derive(Clone)]
 pub struct Frames {
     jobs: Sender<Job>,
+    link: Arc<Link>,
     /// The sessions whose pictures are ours; a recording has a session of its own.
-    ours: Arc<Mutex<Vec<String>>>,
+    ours: Arc<Mutex<HashMap<String, Use>>>,
 }
 
 impl Frames {
     pub fn new(link: Arc<Link>) -> Self {
         let (jobs, queue) = channel();
-        std::thread::spawn(move || decode(&link, &queue));
+        let to = link.clone();
+        std::thread::spawn(move || decode(&to, &queue));
         Self {
             jobs,
+            link,
             ours: Arc::default(),
         }
     }
@@ -52,14 +62,40 @@ impl Frames {
     /// Starts showing a page's pictures in `sink`.
     pub fn show(&self, session: &str, sink: FrameSink) {
         let mut ours = locked(&self.ours);
-        if !ours.iter().any(|s| s == session) {
-            ours.push(session.to_owned());
-        }
+        ours.entry(session.to_owned()).or_default().shown = true;
         let _ = self.jobs.send(Job::Show(session.to_owned(), sink));
     }
 
     pub fn hide(&self, session: &str) {
-        let _ = self.jobs.send(Job::Hide(session.to_owned()));
+        let mut ours = locked(&self.ours);
+        if let Some(page) = ours.get_mut(session).filter(|p| p.shown) {
+            page.shown = false;
+            let _ = self.jobs.send(Job::Hide(session.to_owned()));
+        }
+    }
+
+    /// Keeps the page drawing until [`Frames::captured`]: `Page.captureScreenshot` waits for a
+    /// picture, and a page nobody watches on a screen of its own never draws one. Call it before
+    /// the screenshot is asked for.
+    pub fn capture(&self, session: &str) {
+        let mut ours = locked(&self.ours);
+        let page = ours.entry(session.to_owned()).or_default();
+        if !page.shown && page.captures == 0 {
+            cast(&self.link, session, "jpeg");
+        }
+        page.captures += 1;
+    }
+
+    pub fn captured(&self, session: &str) {
+        let mut ours = locked(&self.ours);
+        let Some(page) = ours.get_mut(session) else {
+            return;
+        };
+        page.captures = page.captures.saturating_sub(1);
+        if !page.shown && page.captures == 0 {
+            self.link
+                .send("Page.stopScreencast", &json!({}), Some(session));
+        }
     }
 
     /// Takes a message that is one of our pictures; gives back any other.
@@ -68,7 +104,7 @@ impl Frames {
             return Some(message);
         }
         let session = message["sessionId"].as_str().unwrap_or_default().to_owned();
-        if !locked(&self.ours).contains(&session) {
+        if !locked(&self.ours).contains_key(&session) {
             return Some(message);
         }
         let ack = message["params"]["sessionId"].take();
