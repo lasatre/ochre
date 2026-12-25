@@ -190,12 +190,13 @@ pub(crate) fn section_of(state: &AppState, kit: &Kit) -> El {
                     .color(kit.c.text_muted)
             })),
     );
-    let reset = (!same_presets(presets, &default_snooze_presets())).then(|| {
+    let default = state.defaults.snooze_presets.clone();
+    let reset = (!same_presets(presets, &default)).then(|| {
         reset_button(
             kit,
             &t!("Reset snooze options to default"),
-            |state: &mut AppState| {
-                state.edit_snooze(|p| *p = default_snooze_presets());
+            move |state: &mut AppState| {
+                state.edit_snooze(|p| p.clone_from(&default));
             },
         )
     });

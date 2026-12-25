@@ -449,7 +449,8 @@ const LANE_GAP: f32 = 6.0;
 const CHIP_W: f32 = 120.0;
 
 pub(crate) fn settings_control(state: &AppState, kit: &Kit) -> El {
-    let changed = !state.settings.appearance.sidebar_row_layout.is_empty();
+    let default = state.defaults.appearance.sidebar_row_layout.clone();
+    let changed = state.settings.appearance.sidebar_row_layout != default;
     row()
         .gap(8.0)
         .center_y()
@@ -463,8 +464,8 @@ pub(crate) fn settings_control(state: &AppState, kit: &Kit) -> El {
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
-                .on_press(|state: &mut AppState| {
-                    state.set_appearance(true, |a| a.sidebar_row_layout.clear())
+                .on_press(move |state: &mut AppState| {
+                    state.set_appearance(true, |a| a.sidebar_row_layout.clone_from(&default))
                 })
                 .child(rune::icon(&icons::UNDO, 12.0).color(kit.c.icon_muted))
         }))

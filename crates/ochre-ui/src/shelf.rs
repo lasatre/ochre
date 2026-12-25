@@ -278,6 +278,11 @@ pub(crate) fn set_working_shelf(on: bool) {
     WORKING_SHELF.set(on);
 }
 
+#[cfg(test)]
+pub(crate) fn working_shelf() -> bool {
+    WORKING_SHELF.get()
+}
+
 /// Where a thread lists that `waits` for its subagents or not: one that waits still works, until
 /// it has a plan to show (T3's `isThreadWorking`).
 pub(crate) fn place_waiting(summary: &ThreadSummary, waits: bool, now: Millis) -> Place {

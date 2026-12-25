@@ -160,6 +160,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .as_deref()
                 .map(|error| error_banner(error, kit).max_w(PAGE_WIDTH)),
         )
+        .children(crate::own_settings::notice(state, kit).map(|notice| notice.max_w(PAGE_WIDTH)))
         .children(
             scoped_page.then(|| crate::projects::scope_sentence(state, kit).max_w(PAGE_WIDTH)),
         )
@@ -840,14 +841,13 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
         }),
     );
     let workspace_reset = (!project
-        && state.settings.default_thread_env_mode != ochre_wire::settings::ThreadEnvMode::Local)
+        && state.settings.default_thread_env_mode != state.defaults.default_thread_env_mode)
         .then(|| {
             reset_button(
                 kit,
                 &t!("Reset default workspace to default"),
                 |state: &mut AppState| {
-                    state.settings.default_thread_env_mode =
-                        ochre_wire::settings::ThreadEnvMode::Local;
+                    state.settings.default_thread_env_mode = state.defaults.default_thread_env_mode;
                     state.save_settings();
                 },
             )
@@ -2024,12 +2024,12 @@ pub(crate) fn reset_button(
 fn time_format_row(state: &AppState, kit: &Kit) -> El {
     use ochre_i18n::format::TimeFormat;
     let current = TimeFormat::parse(&state.settings.timestamp_format);
-    let reset = (current != TimeFormat::Locale).then(|| {
+    let reset = (current != TimeFormat::parse(&state.defaults.timestamp_format)).then(|| {
         reset_button(
             kit,
             &t!("Reset time format to default"),
             |state: &mut AppState| {
-                state.settings.timestamp_format = TimeFormat::Locale.as_str().to_owned();
+                state.settings.timestamp_format = state.defaults.timestamp_format.clone();
                 state.save_settings();
             },
         )
@@ -2079,12 +2079,12 @@ fn display_section(state: &AppState, kit: &Kit) -> El {
             native_language_name(locale).to_owned(),
         )
     }));
-    let reset = (state.settings.language != "en").then(|| {
+    let reset = (state.settings.language != state.defaults.language).then(|| {
         reset_button(
             kit,
             &t!("Reset language to default"),
             |state: &mut AppState| {
-                state.settings.language = "en".to_owned();
+                state.settings.language = state.defaults.language.clone();
                 state.save_settings();
             },
         )
@@ -2107,7 +2107,7 @@ fn display_section(state: &AppState, kit: &Kit) -> El {
                     &t!("Show usage consumed"),
                     &t!("Reset usage limit bar direction to default"),
                     state.settings.usage_limits_show_used,
-                    false,
+                    state.defaults.usage_limits_show_used,
                     |s, on| s.usage_limits_show_used = on,
                 ),
                 settings_row(
@@ -2146,12 +2146,12 @@ fn side_threads_section(state: &AppState, kit: &Kit) -> El {
     } else {
         "Ctrl"
     };
-    let reset = (current != SideThreadOpenTarget::default()).then(|| {
+    let reset = (current != state.defaults.side_thread_open_target).then(|| {
         reset_button(
             kit,
             &t!("Reset where subagents and side chats open to default"),
             |state: &mut AppState| {
-                state.settings.side_thread_open_target = SideThreadOpenTarget::default();
+                state.settings.side_thread_open_target = state.defaults.side_thread_open_target;
                 state.save_settings();
             },
         )
@@ -2314,7 +2314,7 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
             &t!("Open threads at your last message"),
             &t!("Reset open threads at your last message to default"),
             state.settings.open_threads_at_last_user_message,
-            false,
+            state.defaults.open_threads_at_last_user_message,
             |s, v| s.open_threads_at_last_user_message = v,
         )],
     );
@@ -3355,7 +3355,7 @@ fn labs_page(state: &AppState, kit: &Kit) -> El {
             &t!("Thread groups"),
             &t!("Reset thread groups to default"),
             state.settings.thread_groups_enabled,
-            false,
+            state.defaults.thread_groups_enabled,
             |s, on| s.thread_groups_enabled = on,
         ),
         crate::settings_rows::switch_setting(
@@ -3367,7 +3367,7 @@ fn labs_page(state: &AppState, kit: &Kit) -> El {
             &t!("Group color background"),
             &t!("Reset group color background to default"),
             state.settings.thread_group_tint,
-            false,
+            state.defaults.thread_group_tint,
             |s, on| s.thread_group_tint = on,
         ),
         crate::broadcast::labs_row(state, kit),
@@ -3895,6 +3895,10 @@ fn diffs_section(state: &AppState, kit: &Kit) -> El {
 
 fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let a = &state.settings.appearance;
+    let (contrast_default, width_default) = (
+        state.defaults.appearance.contrast,
+        state.defaults.appearance.chat_width,
+    );
     let schemes = [
         (ColorScheme::System, &t!("System")),
         (ColorScheme::Light, &t!("Light")),
@@ -4047,10 +4051,10 @@ fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El
                         .gap(8.0)
                         .center_y()
                         .children(crate::appearance_ui::reset_button(
-                            a.contrast != 100,
+                            a.contrast != contrast_default,
                             t!("Reset contrast to default"),
                             kit,
-                            |a| a.contrast = 100,
+                            move |a| a.contrast = contrast_default,
                         ))
                         .child(contrast_control),
                 ),
@@ -4064,10 +4068,10 @@ fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El
                         .gap(8.0)
                         .center_y()
                         .children(crate::appearance_ui::reset_button(
-                            a.chat_width != ChatWidth::Comfortable,
+                            a.chat_width != width_default,
                             t!("Reset chat width to default"),
                             kit,
-                            |a| a.chat_width = ChatWidth::Comfortable,
+                            move |a| a.chat_width = width_default,
                         ))
                         .child(width_control),
                 ),

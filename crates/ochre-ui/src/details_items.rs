@@ -144,27 +144,36 @@ fn block_label(block: &str) -> String {
     }
 }
 
-pub(crate) fn is_default(a: &Appearance) -> bool {
-    a.thread_details_items.is_empty() && a.thread_details_order.is_empty()
+fn is_default(a: &Appearance, default: &Appearance) -> bool {
+    a.thread_details_items == default.thread_details_items
+        && a.thread_details_order == default.thread_details_order
+}
+
+fn reset(a: &mut Appearance, default: &Appearance) {
+    a.thread_details_items
+        .clone_from(&default.thread_details_items);
+    a.thread_details_order
+        .clone_from(&default.thread_details_order);
 }
 
 /// The checklist (T3's `ThreadDetailsItemsMenuItems`).
-pub(crate) fn menu(a: &Appearance) -> rune::PopupMenu {
+pub(crate) fn menu(a: &Appearance, default: &Appearance) -> rune::PopupMenu {
     let mut m = rune::PopupMenu::new()
         .item(rune::PopupItem::new("_title", jsx!("Show in thread details")).enabled(false));
     for (id, label, _) in ITEMS {
         m = m.item(rune::PopupItem::new(id, label.text()).checked(visible(a, id)));
     }
-    m.separator()
-        .item(rune::PopupItem::new("_reset", jsx!("Reset to default")).enabled(!is_default(a)))
+    m.separator().item(
+        rune::PopupItem::new("_reset", jsx!("Reset to default")).enabled(!is_default(a, default)),
+    )
 }
 
 fn pick(state: &mut AppState, picked: Option<&str>) {
     match picked {
-        Some("_reset") => state.set_appearance(true, |a| {
-            a.thread_details_items.clear();
-            a.thread_details_order.clear();
-        }),
+        Some("_reset") => {
+            let default = state.defaults.appearance.clone();
+            state.set_appearance(true, |a| reset(a, &default));
+        }
         Some(id) if ITEMS.iter().any(|i| i.0 == id) => {
             let id = id.to_owned();
             state.set_appearance(true, move |a| {
@@ -183,7 +192,7 @@ fn pick(state: &mut AppState, picked: Option<&str>) {
 }
 
 pub(crate) fn open_menu(state: &mut AppState, press: rune::PointerPress, tx: &mut Tx) {
-    let menu = menu(&state.settings.appearance);
+    let menu = menu(&state.settings.appearance, &state.defaults.appearance);
     state.show_menu(tx, menu, press, |state: &mut AppState, picked, _| {
         pick(state, picked)
     });
@@ -194,18 +203,16 @@ pub(crate) fn settings_control(state: &AppState, kit: &Kit) -> El {
     let a = &state.settings.appearance;
     let on = ITEMS.iter().filter(|i| visible(a, i.0)).count();
     let label = t!("{enabled} of {total} on", enabled = on, total = ITEMS.len());
-    let menu = menu(a);
+    let default = state.defaults.appearance.clone();
+    let menu = menu(a, &default);
     row()
         .gap(8.0)
         .center_y()
         .children(crate::appearance_ui::reset_button(
-            !is_default(a),
+            !is_default(a, &default),
             t!("Reset thread details to default"),
             kit,
-            |a| {
-                a.thread_details_items.clear();
-                a.thread_details_order.clear();
-            },
+            move |a| reset(a, &default),
         ))
         .child(
             row()

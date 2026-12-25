@@ -472,6 +472,9 @@ pub struct Slices {
     /// The effective settings; `None` for a session that may not read them (they hold tokens).
     #[serde(default)]
     pub settings: Option<crate::settings::Settings>,
+    /// How the host's own window looks and behaves, for a session that gets no `settings`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looks: Option<crate::looks::Looks>,
     /// Thread groups is on here. Beside `settings`, which a session without `admin` does not get.
     #[serde(default)]
     pub thread_groups: bool,
@@ -499,4 +502,36 @@ pub struct Slices {
     /// once, here), and the project that holds them once it exists.
     #[serde(default)]
     pub scratch: crate::scratch::ScratchState,
+}
+
+impl Slices {
+    /// What a page paints its first frame with, before its link is up: the look, and the themes
+    /// it names. The settings of a session with `admin` are cut to their look here too, and carry
+    /// no revision, so a write based on them is refused.
+    pub fn opening(
+        settings: &crate::settings::Settings,
+        admin: bool,
+        themes: &[crate::themes::Theme],
+    ) -> Self {
+        let looks = crate::looks::Looks::shared(settings);
+        let picked = [
+            &settings.appearance.light_theme,
+            &settings.appearance.dark_theme,
+        ]
+        .map(|id| crate::themes::canonical_id(id));
+        Self {
+            settings: admin.then(|| crate::settings::Settings {
+                thread_groups_enabled: settings.thread_groups_enabled,
+                ..looks.settings()
+            }),
+            looks: (!admin).then_some(looks),
+            thread_groups: settings.thread_groups_enabled,
+            custom_themes: themes
+                .iter()
+                .filter(|theme| picked.iter().any(|id| *id == theme.id))
+                .cloned()
+                .collect(),
+            ..Self::default()
+        }
+    }
 }

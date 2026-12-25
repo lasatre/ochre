@@ -137,7 +137,7 @@ impl AppState {
         self.ask_then(async move { client.refresh().await }, move |state, ()| {
             state.clear_host_reads();
             if state.settings_writes == 0 {
-                state.settings = state.client.settings();
+                state.adopt_settings();
             }
             then(state);
         });
@@ -149,12 +149,16 @@ impl AppState {
         &mut self,
         then: impl FnOnce(&mut AppState, Result<(), String>) + Send + 'static,
     ) {
-        let write = self.client.update_settings(self.settings.clone());
+        let shown = std::mem::replace(&mut *self.settings_shown, self.settings.clone());
+        let write = self
+            .client
+            .update_settings_from(shown, self.settings.clone());
         self.settings_writes += 1;
         self.ask_then(
             async move { write.await.map_err(|e| e.message()) },
             move |state, saved| {
                 state.settings_writes = state.settings_writes.saturating_sub(1);
+                state.own_settings_written(saved.is_ok());
                 then(state, saved);
             },
         );

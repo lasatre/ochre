@@ -652,7 +652,7 @@ impl AppState {
         self.save_settings_then(|state, saved| match saved {
             Ok(()) => then(state, true),
             Err(_) => {
-                state.settings = state.client.settings();
+                state.restore_settings();
                 then(state, false);
             }
         });
@@ -776,7 +776,7 @@ impl AppState {
                     true,
                     ochre_wire::source_control::Cta::None,
                 );
-                state.settings = state.client.settings();
+                state.restore_settings();
                 return;
             }
             match &target {

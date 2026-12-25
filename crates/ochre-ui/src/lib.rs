@@ -118,6 +118,7 @@ mod outage;
 mod output_box;
 #[cfg(target_os = "linux")]
 mod own_frame;
+mod own_settings;
 #[cfg(target_arch = "wasm32")]
 mod page;
 mod page_platform;

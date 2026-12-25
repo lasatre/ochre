@@ -80,7 +80,7 @@ async function who() {
     if (!response.ok) return null;
     try {
         const session = await response.json();
-        return { home: session.home_id, session: session.session_id ?? 'owner' };
+        return { home: session.home_id, session: session.session_id ?? 'owner', opening: session.opening };
     } catch {
         return null;
     }
@@ -145,7 +145,8 @@ async function main() {
     ]);
     scrollFromMemory();
     limitPixels();
-    app.run(BUILD, me.home, me.session, kept, store);
+    // The desktop's look, so the first frame has it on a first visit too.
+    app.run(BUILD, me.home, me.session, kept, store, me.opening ? JSON.stringify(me.opening) : undefined);
     status.remove();
 }
 

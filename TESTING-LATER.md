@@ -1086,3 +1086,13 @@ The choice of handler, verb and argument is tested with made-up registries; no r
   recordings show the goal cleared only within one process.
 - Press Stop within the first second of a side chat's first message, then send another: expect a normal answer.
 - Codex: the same with a paused or active goal; `thread/goal/clear` after `thread/fork` must be accepted.
+
+## A browser looks like its desktop (branch `feat/browser-looks`)
+
+- Pair a real phone or browser with read rights, one with operate rights and one with full access. Expect the desktop's theme,
+  fonts, sizes, language and time format in the very first frame, with no flash of the default look.
+- Change the theme and the text size on the desktop: each browser follows without a reload.
+- With operate rights change the text size in the browser: only that browser changes, it survives a reload, and the reset arrow
+  and "Use the computer's settings" bring the desktop's value back.
+- Widen the right panel in a browser: the desktop's panel keeps its width.
+- Pick a font on the desktop that the phone does not have: the text stays readable in a fallback font.
