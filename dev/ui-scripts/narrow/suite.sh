@@ -6,6 +6,8 @@ narrow_marks() { grep -oE '"mark", *"name": *"[a-z-]+"' "$narrow/$1.json" | grep
 narrow_run() {
   local name="$1" home="$2" project="$3" thread="$4" mark; shift 4
   sed "s/FIRST_DIFF/$first_diff/g; s/RUN_ROW/workflow-row-run:$run_key/g" "$narrow/$name.json" > "$run/narrow/$name.json"
+  # A phone on its side has no room for the first turn's files above the second's answer.
+  [ "${tag_suffix:-}" = .side ] && sed -i '/"name":"read1"/d' "$run/narrow/$name.json"
   for mark in ${*:-$(narrow_marks "$name")}; do
     fresh_copy "$home" "$run/homenx"
     [ -n "$language" ] && python3 -I -c '
