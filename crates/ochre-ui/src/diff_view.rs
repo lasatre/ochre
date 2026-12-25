@@ -24,13 +24,8 @@ pub(crate) fn changed_files_card(
     kit: &Kit,
 ) -> El {
     match &cache.load {
-        DiffLoad::Loading => card_shell(kit).child(
-            row().w_full().h(36.0).px(12.0).center_y().child(
-                text(t!("Reading changed files…"))
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted),
-            ),
-        ),
+        // Most turns change nothing: a card that says it is looking would only flash.
+        DiffLoad::Loading => el(),
         DiffLoad::Failed(error) => card_shell(kit).child(
             row()
                 .w_full()
