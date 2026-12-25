@@ -57,6 +57,7 @@
   "112e0b4c1ab2ce97": "Archiver le fil actuel",
   "12348ad5c1deef71": "Étape {index} sur {total}",
   "1286148af2370194": "Exécutez {command} dans ce terminal.",
+  "129396f9358bc631": "Ochre peut être plus rapide ici",
   "12d80aea57fd7c82": "Modèles vocaux",
   "12d9181b7aff77d0": "Afficher aussi mes statistiques d’utilisation de ces agents",
   "133d2f173e34d23e": "{count, plural, one {Afficher {count} projet} other {Afficher les {count} projets}}",
@@ -313,6 +314,7 @@
   "83766b478f7c8f65": "Aperçu limité au premier 1 Mo d’un fichier de {byte_length} octets.",
   "83c3c3681ee66fd9": "Ajouté au PATH de votre utilisateur. Ouvrez un nouveau terminal pour utiliser ochre.",
   "83ce5ef1a3e36282": "Impossible de se déconnecter",
+  "83f37208a066437c": "Ce navigateur bloque WebGL pour ce site, ce qui ralentit le défilement. Vous pouvez l'autoriser dans les paramètres du site du navigateur.",
   "8461a2e071441195": "Comment le panneau de diff affiche les modifications.",
   "84ce000dbcf41393": "Tunnel nommé",
   "851d16c6be8ab0c1": "Commencer par les tests. Ignorer les fichiers générés.",
@@ -618,7 +620,5 @@
   "ff8fd5e102dc44f6": "La création de pull request est actuellement indisponible.",
   "3b78b30b08e714b3": "Position de lecture",
   "4acd198d86a05fe1": "Réactiver le son",
-  "7c9d104d5fc75704": "Couper le son",
-  "129396f9358bc631": "Ochre peut être plus rapide ici",
-  "83f37208a066437c": "Ce navigateur bloque WebGL pour ce site, ce qui ralentit le défilement. Vous pouvez l'autoriser dans les paramètres du site du navigateur."
+  "7c9d104d5fc75704": "Couper le son"
 }

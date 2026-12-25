@@ -57,6 +57,7 @@
   "112e0b4c1ab2ce97": "Arquivar a thread atual",
   "12348ad5c1deef71": "Parada {index} de {total}",
   "1286148af2370194": "Execute {command} neste terminal.",
+  "129396f9358bc631": "O Ochre pode ficar mais rápido aqui",
   "12d80aea57fd7c82": "Modelos de fala",
   "12d9181b7aff77d0": "Mostrar também minhas estatísticas de uso desses agentes",
   "133d2f173e34d23e": "{count, plural, one {Mostrar {count} projeto} other {Mostrar todos os {count} projetos}}",
@@ -313,6 +314,7 @@
   "83766b478f7c8f65": "Pré-visualização limitada ao primeiro 1 MB de um arquivo de {byte_length} bytes.",
   "83c3c3681ee66fd9": "Adicionado ao PATH do seu usuário. Abra um novo terminal para usar o ochre.",
   "83ce5ef1a3e36282": "Não foi possível sair",
+  "83f37208a066437c": "Este navegador bloqueia o WebGL neste site, por isso a rolagem fica mais lenta. Você pode permiti-lo nas configurações do site no navegador.",
   "8461a2e071441195": "Como o painel de diff mostra as alterações.",
   "84ce000dbcf41393": "Túnel nomeado",
   "851d16c6be8ab0c1": "Comece pelos testes. Ignore os arquivos gerados.",
@@ -618,7 +620,5 @@
   "ff8fd5e102dc44f6": "Criar pull request não está disponível no momento.",
   "3b78b30b08e714b3": "Posição da reprodução",
   "4acd198d86a05fe1": "Ativar som",
-  "7c9d104d5fc75704": "Silenciar",
-  "129396f9358bc631": "O Ochre pode ficar mais rápido aqui",
-  "83f37208a066437c": "Este navegador bloqueia o WebGL neste site, por isso a rolagem fica mais lenta. Você pode permiti-lo nas configurações do site no navegador."
+  "7c9d104d5fc75704": "Silenciar"
 }
