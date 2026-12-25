@@ -112,6 +112,38 @@ impl Ochre {
         }
     }
 
+    /// Runs `command` for news that joins the thread's running turn as a new item; false when no
+    /// turn takes it, one that only waits on background work included.
+    pub(crate) async fn steer_notice(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+        notification: &Notification,
+        command: impl FnOnce(ItemId) -> Command,
+    ) -> bool {
+        if self.rests(thread_id) || !self.unattended_steer_ok(thread_id, Some(text)) {
+            return false;
+        }
+        let Some(turn) = self.read(|s| {
+            let mut turns = s.turns_of(thread_id);
+            let running = turns.find(|t| t.status == TurnStatus::Running)?;
+            Some(running.id.clone())
+        }) else {
+            return false;
+        };
+        let item_id = ItemId::new();
+        let from = SteerFrom::Notice(notification.clone());
+        // Known before it is sent: a turn that ends without reading it hands it back.
+        self.steer_book()
+            .steers
+            .insert(item_id.clone(), (thread_id.clone(), turn, from));
+        let sent = self.dispatch(command(item_id.clone())).await;
+        if sent.is_err() {
+            self.steer_book().steers.remove(&item_id);
+        }
+        sent.is_ok()
+    }
+
     /// Ochre's news for a thread's agent: into the running turn when that can take it (with
     /// `only_goal`, only while a goal keeps the turn going), else as a message behind it.
     pub(crate) async fn send_notice(

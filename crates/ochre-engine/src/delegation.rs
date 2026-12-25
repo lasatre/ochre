@@ -574,15 +574,25 @@ impl Ochre {
         let text = task_news::result_text(child, &title, view.status, &result);
         // One commit: a result is never noted as handed over without its message, nor sent
         // without the note.
-        let woken = self
-            .dispatch(Command::WakeParent {
-                thread_id: child.clone(),
-                turn_id: TurnId::new(),
-                item_id: ItemId::new(),
-                text,
-                notification: task_news::notification(child, &title, view.status),
-            })
-            .await;
+        let notification = task_news::notification(child, &title, view.status);
+        let wake = |steer: bool, item_id: ItemId| Command::WakeParent {
+            thread_id: child.clone(),
+            steer,
+            turn_id: TurnId::new(),
+            item_id,
+            text: text.clone(),
+            notification: notification.clone(),
+        };
+        let parent = &d.parent_thread_id;
+        // As T3: a parent at work reads it now, and one that only waits starts on it.
+        if self
+            .steer_notice(parent, &text, &notification, |item| wake(true, item))
+            .await
+        {
+            return;
+        }
+        self.end_resting(parent).await;
+        let woken = self.dispatch(wake(false, ItemId::new())).await;
         if let Err(e) = woken {
             tracing::warn!(error = %e, "could not wake the parent of a delegated task");
         }
@@ -703,18 +713,10 @@ impl Ochre {
         }) else {
             return;
         };
-        let sent = self
-            .dispatch(Command::SendMessage {
-                thread_id: parent,
-                turn_id: TurnId::new(),
-                item_id: ItemId::new(),
-                text: task_news::question_text(child, request),
-                scheduled_task_id: None,
-                notification: Some(task_news::notification(child, &title, task_news::QUESTION)),
-                selection: None,
-                output_schema: None,
-            })
-            .await;
+        let text = task_news::question_text(child, request);
+        let notification = task_news::notification(child, &title, task_news::QUESTION);
+        self.end_resting(&parent).await;
+        let sent = self.send_notice(&parent, &text, notification, false).await;
         if let Err(e) = sent {
             tracing::warn!(error = %e, "could not tell the parent of a delegated task's question");
         }

@@ -237,6 +237,9 @@ pub enum Command {
     /// that it was handed over.
     WakeParent {
         thread_id: ThreadId,
+        /// Into the parent's running turn, rather than as a turn of its own.
+        #[serde(default)]
+        steer: bool,
         turn_id: TurnId,
         item_id: ItemId,
         text: String,

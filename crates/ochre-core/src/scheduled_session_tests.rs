@@ -555,6 +555,7 @@ fn a_tasks_result_goes_to_the_session_that_delegated_it() {
     run(
         &mut s,
         Command::WakeParent {
+            steer: false,
             thread_id: child.clone(),
             turn_id: id.clone(),
             item_id: ItemId::new(),

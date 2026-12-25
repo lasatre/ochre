@@ -167,3 +167,38 @@ async fn a_message_to_a_turn_that_only_waits_starts_one_of_its_own() {
     e.ochre.interrupt(&thread).await.unwrap();
     e.idle(&thread).await;
 }
+
+#[tokio::test]
+async fn a_task_result_starts_a_turn_when_its_parent_only_waits() {
+    let e = env().await;
+    let calls = serde_json::json!([starts()[0], { "sleep_ms": 1500 }]);
+    let thread = e.start(&e.script("news.json", calls), None).await;
+    e.until_background(&thread, "the task", |w| w.tasks.len() == 1)
+        .await;
+    e.ochre
+        .await_background(&thread, &["b1".to_owned()], true, false)
+        .await
+        .unwrap();
+    e.until_background(&thread, "the resting turn", |w| w.turn_over)
+        .await;
+
+    let task = ochre_engine::delegation::DelegateTask {
+        task: "child work".into(),
+        ..Default::default()
+    };
+    e.ochre.delegate_task(&thread, task).await.unwrap();
+    e.until("the agent's answer to the result", |s| {
+        s.items_of(&thread)
+            .any(|i| {
+                matches!(&i.kind, ItemKind::AssistantText { text }
+                    if text.starts_with("echo: Delegated task "))
+            })
+            .then_some(())
+    })
+    .await;
+    let turns = e.turns(&thread);
+    assert_eq!(turns.len(), 2, "the result has a turn of its own");
+    assert_eq!(turns[0].status, TurnStatus::Completed);
+    e.ochre.interrupt(&thread).await.unwrap();
+    e.idle(&thread).await;
+}

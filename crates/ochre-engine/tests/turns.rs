@@ -129,7 +129,8 @@ impl Env {
             let got = s
                 .items_of(parent)
                 .filter(|i| {
-                    matches!(&i.kind, ItemKind::UserMessage { text } if text.starts_with(&start))
+                    matches!(&i.kind, ItemKind::UserMessage { text } | ItemKind::NoticeMessage { text, .. }
+                        if text.starts_with(&start))
                 })
                 .count();
             (got >= count).then_some(())
@@ -287,6 +288,29 @@ async fn a_failed_task_with_a_queued_follow_up_reports_both_results_once() {
         "{}",
         results[1]
     );
+}
+
+/// As in T3: the running turn reads it, ahead of what the user queued.
+#[tokio::test]
+async fn a_result_joins_the_turn_its_parent_is_working_on() {
+    let e = env().await;
+    let parent = e.start("slow", None).await;
+    e.until_running(&parent).await;
+    e.queue(&parent, "after that").await;
+    let child = e.child(&parent, task("child work")).await;
+    e.until_results(&parent, &child, 1).await;
+    let turn = e.ochre.read(|s| {
+        s.items_of(&parent).find_map(|i| match &i.kind {
+            ItemKind::NoticeMessage { text, .. } if text.contains("[completed]:") => {
+                Some(i.turn_id.clone())
+            }
+            _ => None,
+        })
+    });
+    assert_eq!(turn.as_ref(), Some(&e.turns(&parent)[0].id));
+    e.idle(&parent).await;
+    assert_eq!(e.results(&parent, &child).len(), 1);
+    assert_eq!(e.turns(&parent).len(), 2, "no turn of its own");
 }
 
 #[tokio::test]

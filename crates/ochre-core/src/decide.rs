@@ -650,6 +650,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
         }
         Command::WakeParent {
             thread_id,
+            steer,
             turn_id,
             item_id,
             text,
@@ -662,6 +663,18 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             delegation.delivered = true;
             let parent = delegation.parent_thread_id.clone();
             keep_waiting_follow_ups(state, &mut t);
+            if *steer {
+                let steer = Command::SteerMessage {
+                    thread_id: parent,
+                    item_id: item_id.clone(),
+                    text: text.clone(),
+                    by_user: false,
+                    notification: Some(notification.clone()),
+                };
+                let mut sent = decide(state, &steer, now)?;
+                sent.events.push(Event::ThreadUpserted { thread: t });
+                return Ok(sent);
+            }
             t.track.task.wakes.push(turn_id.clone());
             let since = t.created_at;
             let mut sent = send_message(
