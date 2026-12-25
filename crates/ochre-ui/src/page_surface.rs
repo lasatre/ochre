@@ -233,7 +233,10 @@ impl Painted {
     }
 
     fn key_down<S: 'static>(self: &Rc<Self>, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.kept.contains(&combo(event)) {
+        let combo = combo(event);
+        // A sign on a shifted key (`+`) is written without its Shift.
+        let sign = !combo.ends_with(char::is_alphanumeric);
+        if self.kept.contains(&combo) || sign && self.kept.contains(&combo.replace("shift+", "")) {
             return false;
         }
         // What a browser does with these itself.
