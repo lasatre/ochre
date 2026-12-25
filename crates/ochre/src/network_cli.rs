@@ -133,11 +133,21 @@ pub fn tailscale_text(state: &TailscaleState) -> String {
 pub fn tunnel_text(state: &TunnelState) -> String {
     match state {
         TunnelState::Off => "off".into(),
-        TunnelState::NotInstalled => "the cloudflared command was not found; install it (winget install Cloudflare.cloudflared)".into(),
+        TunnelState::NotInstalled => {
+            "the cloudflared command was not found; install it (".to_owned()
+                + if cfg!(windows) {
+                    "winget install Cloudflare.cloudflared"
+                } else {
+                    "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/"
+                }
+                + ")"
+        }
         TunnelState::MissingToken => "a named tunnel needs its token".into(),
         TunnelState::Starting => "starting".into(),
         TunnelState::Connecting => "connecting to Cloudflare".into(),
-        TunnelState::Unreachable { url } => format!("{url} (connected, but that name does not reach Ochre; point the tunnel's service at the host port)"),
+        TunnelState::Unreachable { url } => format!(
+            "{url} (connected, but that name does not reach Ochre; point the tunnel's service at the host port)"
+        ),
         TunnelState::Ready { url } => format!("{url} (answers as this Ochre)"),
         TunnelState::Failed { message } => format!("failed: {message}"),
     }

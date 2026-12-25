@@ -100,7 +100,12 @@ fn tailscale_text(state: &TailscaleState, port: u16) -> String {
         ),
         TailscaleState::PermissionDenied => t!(
             "Tailscale could not publish Ochre: {message}",
-            message = "permission denied".to_owned()
+            // Serve is the operator's; Ochre never asks for administrator rights itself.
+            message = if cfg!(target_os = "linux") {
+                "permission denied (`sudo tailscale set --operator=$USER`)".to_owned()
+            } else {
+                "permission denied".to_owned()
+            }
         ),
         TailscaleState::Failed { message } => t!(
             "Tailscale could not publish Ochre: {message}",

@@ -456,7 +456,11 @@ pub(crate) fn add_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .child(local_input(
             &add.local_command,
             t!("Executable"),
-            "C:\\path\\to\\agent.exe".to_owned(),
+            if cfg!(target_os = "linux") {
+                "/path/to/agent".to_owned()
+            } else {
+                "C:\\path\\to\\agent.exe".to_owned()
+            },
             1,
         ))
         .child(local_input(

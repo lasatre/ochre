@@ -34,6 +34,18 @@ pub(crate) const STRIPPED_ENV: &[&str] = &[
     "GIT_TRACE",
 ];
 
+/// The system's "no such file" when git itself is missing says nothing about git. `cwd` exists, so
+/// the program is what was not found.
+pub(crate) fn spawn_error(error: std::io::Error, cwd: &Path) -> std::io::Error {
+    if cfg!(target_os = "linux") && error.kind() == std::io::ErrorKind::NotFound && cwd.is_dir() {
+        return std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "git is not installed. Install the package `git` with your system's package manager",
+        );
+    }
+    error
+}
+
 pub struct GitOutput {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -97,7 +109,7 @@ pub fn git(
         .spawn()
         .map_err(|source| CheckpointError::GitSpawn {
             operation: operation.clone(),
-            source,
+            source: spawn_error(source, cwd),
         })?;
 
     // The writer thread keeps a full stdin pipe from deadlocking a child that also writes output.
@@ -338,4 +350,21 @@ pub fn workspace_is_ignored(workspace: &Path, info: &RepoInfo) -> Result<bool, C
         true,
     )?;
     Ok(out.code == 0)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod missing_git {
+    use super::spawn_error;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn only_a_missing_program_reads_as_git_not_installed() {
+        let here = tempfile::tempdir().expect("dir");
+        let not_found = || Error::from(ErrorKind::NotFound);
+        let said = |e: Error| e.to_string().contains("git is not installed");
+        assert!(said(spawn_error(not_found(), here.path())));
+        assert!(!said(spawn_error(not_found(), &here.path().join("gone"))));
+        let denied = Error::from(ErrorKind::PermissionDenied);
+        assert!(!said(spawn_error(denied, here.path())));
+    }
 }

@@ -2979,7 +2979,11 @@ fn threads_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
 fn worktrees_page(state: &AppState, kit: &Kit) -> El {
     let folder = TextInput::new(&state.settings_edits.worktrees)
         .label(t!("Worktrees folder"))
-        .placeholder(r"C:\src\ochre-worktrees")
+        .placeholder(if cfg!(target_os = "linux") {
+            "/home/me/ochre-worktrees"
+        } else {
+            r"C:\src\ochre-worktrees"
+        })
         .width(Some(240.0))
         .on_edit(|state: &mut AppState| &mut state.settings_edits.worktrees)
         .on_change(|state: &mut AppState, _| state.save_settings())
