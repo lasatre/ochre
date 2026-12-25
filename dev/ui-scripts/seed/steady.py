@@ -9,6 +9,8 @@ import sys
 
 text = open(sys.argv[1], encoding="utf-8").read()
 text = re.sub(r',\n +"target": \[[^\]]*\]', "", text)
+# The animation clock lands a rounding error before or after a whole second.
+text = re.sub(r'\n +"anim_t": [^\n]*', "", text)
 # How long a turn has run, in the narrow runs' German.
 text = re.sub(r"\bseit [0-9]+ s\b", "seit AMOUNT", text)
 if sys.platform == "linux":
