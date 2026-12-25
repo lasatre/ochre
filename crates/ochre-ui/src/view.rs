@@ -1526,9 +1526,9 @@ pub(crate) fn last_user_row(thread: &ThreadView) -> Option<String> {
         .find(|item| {
             matches!(item.kind, ItemKind::UserMessage { .. })
                 && thread.turns.iter().any(|turn| {
+                    let started = turn.continuation || turn.scheduled_task_id.is_some();
                     turn.id == item.turn_id
-                        && !turn.continuation
-                        && turn.scheduled_task_id.is_none()
+                        && !(started && crate::task_news_ui::opens_turn(thread, item))
                 })
                 && crate::task_news_ui::notice(thread, item).is_none()
         })
@@ -1866,12 +1866,13 @@ fn minimap_items(rows: &[TimelineRow], thread: &ThreadView) -> Vec<crate::timeli
         .filter(|turn| turn.continuation || turn.notification.is_some())
         .map(|turn| &turn.id)
         .collect();
+    let sent_by_ochre =
+        |item: &Item| own.contains(&item.turn_id) && crate::task_news_ui::opens_turn(thread, item);
     crate::timeline_minimap::derive_items(rows.iter().map(|row| {
         let role = match row {
             TimelineRow::Item(item) | TimelineRow::Answer(item) => match &item.kind {
                 ItemKind::UserMessage { text }
-                    if !own.contains(&item.turn_id)
-                        && ochre_core::task_news::recognise(text).is_none() =>
+                    if !sent_by_ochre(item) && ochre_core::task_news::recognise(text).is_none() =>
                 {
                     RowRole::User(text)
                 }
@@ -2445,6 +2446,13 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
     let turn = state
         .view()
         .and_then(|t| t.turns.iter().find(|turn| turn.id == item.turn_id));
+    // A message sent into a turn is its own, whatever started that turn.
+    let turn = turn.filter(|turn| {
+        !(turn.continuation || turn.scheduled_task_id.is_some())
+            || state
+                .view()
+                .is_some_and(|t| crate::task_news_ui::opens_turn(t, item))
+    });
     let continuation = turn.is_some_and(|turn| turn.continuation);
     let notice = state
         .view()

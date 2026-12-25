@@ -3480,11 +3480,11 @@ impl AppState {
                 .items
                 .iter()
                 .filter(|i| {
-                    !thread
-                        .turns
-                        .iter()
-                        .any(|t| t.id == i.turn_id && (t.continuation || t.waiting))
-                        && crate::task_news_ui::notice(thread, i).is_none()
+                    !thread.turns.iter().any(|t| {
+                        t.id == i.turn_id
+                            && (t.waiting
+                                || t.continuation && crate::task_news_ui::opens_turn(thread, i))
+                    }) && crate::task_news_ui::notice(thread, i).is_none()
                 })
                 .filter_map(|i| match &i.kind {
                     ochre_core::ItemKind::UserMessage { text } => Some(text.clone()),

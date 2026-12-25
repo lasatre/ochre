@@ -18,6 +18,16 @@ use crate::view::{glyph, subagent_title};
 /// As much of a result as a line can show.
 const DETAIL: usize = 300;
 
+/// Whether this message started its turn. The later ones are the user's, sent into it while it
+/// ran, whatever started the turn.
+pub(crate) fn opens_turn(thread: &ThreadView, item: &Item) -> bool {
+    thread
+        .items
+        .iter()
+        .find(|i| i.turn_id == item.turn_id && matches!(i.kind, ItemKind::UserMessage { .. }))
+        .is_none_or(|first| first.id == item.id)
+}
+
 /// What Ochre itself told the agent with this message, if nobody wrote it.
 pub(crate) fn notice<'a>(thread: &'a ThreadView, item: &'a Item) -> Option<Cow<'a, Notification>> {
     match &item.kind {
@@ -27,6 +37,7 @@ pub(crate) fn notice<'a>(thread: &'a ThreadView, item: &'a Item) -> Option<Cow<'
             .iter()
             .find(|turn| turn.id == item.turn_id)
             .and_then(|turn| turn.notification.as_ref())
+            .filter(|_| opens_turn(thread, item))
             .map(Cow::Borrowed)
             .or_else(|| task_news::recognise(text).map(Cow::Owned)),
         _ => None,
@@ -278,6 +289,35 @@ mod tests {
                     || state.side_chats.panes.contains_key(&child)
             );
         });
+    }
+
+    #[test]
+    fn a_message_sent_into_a_turn_that_something_else_started_is_a_bubble() {
+        let news = task_news::notification(&CHILD.into(), "Fix the login", "completed");
+        let resumed = Turn {
+            continuation: true,
+            ..news_turn(None)
+        };
+        let scheduled = Turn {
+            scheduled_task_id: Some("s1".into()),
+            ..news_turn(None)
+        };
+        for turn in [news_turn(Some(news)), resumed, scheduled] {
+            let mut ui = window(turn, message("completed", "Done."));
+            let text = "which folders can go?".to_owned();
+            ui.update(move |state, _| {
+                let thread = state.thread.as_mut().expect("open");
+                let steer = item("steer", 3, ItemKind::UserMessage { text });
+                thread.items.push(steer);
+            });
+            settle(&mut ui);
+            assert!(labelled(&ui, "Copy message"));
+            assert!(ui.presented("task-news-steer-open").is_none());
+            ui.update(|state, _| {
+                let thread = state.thread.as_ref().expect("open");
+                assert_eq!(crate::view::last_user_row(thread), Some("steer".into()));
+            });
+        }
     }
 
     #[test]
