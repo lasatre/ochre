@@ -29,7 +29,13 @@ pub fn hard_link_count(path: &std::path::Path) -> Option<u32> {
     {
         win::links::hard_link_count(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let links = std::fs::symlink_metadata(path).ok()?.nlink();
+        Some(u32::try_from(links).unwrap_or(u32::MAX))
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = path;
         None
@@ -446,7 +452,7 @@ mod windows_tests {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod link_tests {
     #[test]
     fn a_second_name_raises_the_link_count() {

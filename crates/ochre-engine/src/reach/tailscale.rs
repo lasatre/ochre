@@ -2,6 +2,7 @@
 //! MagicDNS name, publish Ochre's host port as `https://<name>[:port]/`, and take the route down
 //! again when it is ours. Everything goes through the `tailscale` CLI (`OCHRE_TAILSCALE_BIN`).
 
+use crate::process::Tie as _;
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -195,6 +196,7 @@ impl Cli {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
+        command.tie();
         #[cfg(windows)]
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let child = command.spawn().map_err(|e| Error::Spawn(e.to_string()))?;

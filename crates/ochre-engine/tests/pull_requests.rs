@@ -1080,7 +1080,7 @@ async fn a_checkout_that_moves_during_the_push_does_not_open_the_other_branchs_r
         "state": "open", "draft": false, "merged_at": null,
         "head": { "ref": "other", "sha": "abc123" }, "base": { "ref": "main" },
     }] }));
-    std::fs::write(
+    ochre_testdir::write_script(
         e.repo.join(".git/hooks/pre-push"),
         "#!/bin/sh\ngit switch --quiet other\n",
     )

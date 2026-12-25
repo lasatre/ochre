@@ -2,6 +2,7 @@
 //! cheap, tool-less Claude Code call with structured output. Prompts follow T3's
 //! `packages/provider-core/src/server/textGenerationPrompts.ts`.
 
+use crate::process::Tie as _;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Stdio;
@@ -343,6 +344,7 @@ async fn run_claude(
     .stdout(Stdio::piped())
     .stderr(Stdio::null())
     .kill_on_drop(true);
+    cmd.tie();
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let run = async {
@@ -503,6 +505,7 @@ async fn run_codex(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    cmd.tie();
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let run = async {
@@ -556,6 +559,7 @@ async fn codex_enabled_mcp(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    cmd.tie();
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), cmd.output()).await else {
@@ -661,6 +665,7 @@ pub async fn generate_acp(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    cmd.tie();
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let run = async {
@@ -847,6 +852,7 @@ pub async fn probe_catalog(
     .stdout(Stdio::piped())
     .stderr(Stdio::null())
     .kill_on_drop(true);
+    cmd.tie();
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let run = async {
@@ -908,6 +914,7 @@ pub async fn probe_acp_models(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    cmd.tie();
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let run = async {

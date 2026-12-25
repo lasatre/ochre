@@ -3686,9 +3686,7 @@ pub(crate) fn read_skill_text(
 
 /// The host's home folder.
 fn host_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(std::path::PathBuf::from)
+    ochre_engine::paths::user_home().map(std::path::PathBuf::from)
 }
 
 /// The folder a request names; a thread or project that does not exist (or has no folder) is

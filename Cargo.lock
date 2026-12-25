@@ -4083,6 +4083,7 @@ dependencies = [
  "ochre-workflows",
  "pulldown-cmark",
  "rusqlite",
+ "rustix 1.1.6",
  "ruzstd",
  "serde",
  "serde_json",
@@ -4110,6 +4111,7 @@ dependencies = [
 name = "ochre-git"
 version = "0.1.0"
 dependencies = [
+ "ochre-testdir",
  "ochre-wire",
  "serde",
  "serde_json",
@@ -4235,6 +4237,7 @@ dependencies = [
  "ochre-wire",
  "parking_lot",
  "portable-pty",
+ "rustix 1.1.6",
  "thiserror 2.0.21",
 ]
 

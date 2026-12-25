@@ -406,7 +406,11 @@ pub async fn serve_on_with(
         opencode_bin: ochre.config().opencode_binary.clone(),
         managed_policy: Some(ochre.managed_policy().loaded()),
     };
-    std::fs::write(Endpoint::path(&home), serde_json::to_vec_pretty(&endpoint)?)?;
+    // It holds the token that lets its reader do anything Ochre can.
+    ochre_engine::secrets::write_private(
+        &Endpoint::path(&home),
+        &serde_json::to_vec_pretty(&endpoint)?,
+    )?;
     ochre.set_mcp_port(endpoint.port);
     let app = axum::Router::new()
         .route("/mcp", post(post_mcp))
@@ -444,7 +448,7 @@ pub fn load_or_create_token(home: &Path) -> std::io::Result<String> {
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    std::fs::write(&path, &token)?;
+    ochre_engine::secrets::write_private(&path, token.as_bytes())?;
     Ok(token)
 }
 
@@ -462,6 +466,27 @@ mod tests {
                 .await
                 .expect("an answer");
             assert_eq!(answer["result"]["instructions"].is_string(), told);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nobody_else_reads_the_token_the_threads_or_the_home_folder() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (home, ochre) = throwaway().await;
+        super::serve(ochre, 0).await.expect("serves");
+        let mode = |name: &str| {
+            let meta = std::fs::metadata(home.path().join(name)).expect(name);
+            meta.permissions().mode() & 0o777
+        };
+        assert_eq!(mode(""), 0o700);
+        for name in [
+            "endpoint.json",
+            "mcp-token",
+            "ochre.sqlite",
+            "ochre.sqlite-wal",
+        ] {
+            assert_eq!(mode(name), 0o600, "{name}");
         }
     }
 

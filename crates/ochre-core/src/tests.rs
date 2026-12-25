@@ -1954,6 +1954,21 @@ fn event_logs_without_side_chats_replay_and_the_lineage_roundtrips() {
 }
 
 #[test]
+fn a_paths_shape_says_whether_case_and_slashes_count() {
+    use crate::decide::same_path;
+    assert!(same_path("C:\\Code\\App", "c:/code/app/"));
+    assert!(same_path(
+        "\\\\wsl.localhost\\u\\App",
+        "\\\\WSL.localhost\\u\\app"
+    ));
+    assert!(same_path("/code/app/", "/code/app"));
+    if !cfg!(windows) {
+        assert!(!same_path("/code/App", "/code/app"));
+        assert!(!same_path("/code/a\\b", "/code/a/b"));
+    }
+}
+
+#[test]
 fn a_project_tracks_added_folders_up_to_a_limit_and_never_its_own_folder() {
     let (mut s, t) = setup();
     let project = s.threads[&t].project_id.clone();

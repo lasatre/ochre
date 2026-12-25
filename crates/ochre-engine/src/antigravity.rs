@@ -365,7 +365,7 @@ fn agy_name(path: &Path) -> bool {
 
 fn expand_home(p: &str) -> PathBuf {
     if let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\"))
-        && let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+        && let Some(home) = crate::paths::user_home()
     {
         return PathBuf::from(home).join(rest);
     }

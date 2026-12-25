@@ -43,6 +43,43 @@ impl Drop for Parked {
     }
 }
 
+/// Writes a Git hook, or any script something is to run: Git skips a hook that is not executable.
+pub fn write_script(path: impl AsRef<Path>, text: &str) -> std::io::Result<()> {
+    let path = path.as_ref();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let draft = path.with_extension("draft");
+        std::fs::write(&draft, text)?;
+        std::fs::set_permissions(&draft, std::fs::Permissions::from_mode(0o755))?;
+        copy_program(&draft, path)?;
+        std::fs::remove_file(&draft)
+    }
+    #[cfg(not(unix))]
+    std::fs::write(path, text)
+}
+
+/// Copies a program that is to be started. On Unix another process does it: a program cannot be
+/// started while it is open for writing, and one that another test starts at that moment would
+/// inherit this process's open file for an instant ("Text file busy").
+pub fn copy_program(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
+    let (from, to) = (from.as_ref(), to.as_ref());
+    #[cfg(unix)]
+    {
+        let status = std::process::Command::new("cp")
+            .arg("-p")
+            .args([from, to])
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!("cp ended with {status}")))
+        }
+    }
+    #[cfg(not(unix))]
+    std::fs::copy(from, to).map(|_| ())
+}
+
 /// A new empty folder that lives until the calling test's thread ends.
 #[derive(Clone, Debug)]
 pub struct TempDir(PathBuf);

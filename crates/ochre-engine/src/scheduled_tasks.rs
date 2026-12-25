@@ -3,6 +3,7 @@
 //! thread. Kept in `<home>/scheduled-tasks.json`, apart from the event log as T3 keeps them
 //! apart; a 5-second tick runs what is due.
 
+use crate::process::Tie as _;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -1304,6 +1305,7 @@ async fn run_gate(script: &str, cwd: &std::path::Path) -> Gate {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+    cmd.tie();
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => return Gate::Failed(format!("Gate script could not run: {e}")),
@@ -1313,17 +1315,12 @@ async fn run_gate(script: &str, cwd: &std::path::Path) -> Gate {
         Ok(Ok(_)) => Gate::Skipped,
         Ok(Err(e)) => Gate::Failed(format!("Gate script could not run: {e}")),
         Err(_) => {
+            // A shell leaves its children: take down the whole tree.
             #[cfg(windows)]
             if let Some(pid) = child.id() {
-                // `cmd.exe` leaves its children: take down the whole tree.
-                let _ = std::process::Command::new("taskkill")
-                    .args(["/PID", &pid.to_string(), "/T", "/F"])
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
+                crate::process::kill_tree(pid);
             }
-            let _ = child.kill().await;
+            crate::process::end(&mut child).await;
             Gate::Failed(format!(
                 "Gate script timed out after {} seconds.",
                 GATE_TIMEOUT.as_secs()

@@ -22,6 +22,7 @@ pub mod network_watch;
 pub mod pi;
 pub mod pi_wire;
 
+use crate::process::Tie as _;
 use ochre_core::{
     CheckpointPhase, CheckpointRef, Item, ItemId, PermissionMode, ProviderKind, Request,
     RequestDecision, ThreadId, TurnId, TurnStatus,
@@ -598,6 +599,7 @@ pub async fn sign_in_check(
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    cmd.tie();
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let out = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output())

@@ -1,4 +1,4 @@
-//! Integration tests: spawn a real shell through ConPTY and drive it end to end.
+//! Integration tests: spawn a real shell in a pseudo-terminal and drive it end to end.
 //! Waiting uses a deadline loop on the waker's condvar, never fixed sleeps.
 
 use std::sync::Arc;
@@ -94,7 +94,11 @@ fn spawn_shell_echo_and_snapshot() {
     // executed output has the contiguous `ochre-ok`, so the snapshot check
     // cannot pass on input echo alone.
     terminal
-        .write(b"Write-Output (\"ochre-\" + \"ok\")\r")
+        .write(if cfg!(windows) {
+            b"Write-Output (\"ochre-\" + \"ok\")\r".as_slice()
+        } else {
+            b"printf '%s%s\\n' ochre- ok\r"
+        })
         .expect("write echo");
 
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -183,7 +187,11 @@ fn scroll_and_selection_read_back_scrollback() {
     let terminal = Terminal::spawn(options).expect("spawn a shell");
     // Fill the 10-row viewport with distinct lines.
     terminal
-        .write(b"1..40 | ForEach-Object { \"line-$_\" }\r")
+        .write(if cfg!(windows) {
+            b"1..40 | ForEach-Object { \"line-$_\" }\r".as_slice()
+        } else {
+            b"i=0; while [ $i -lt 40 ]; do i=$((i+1)); echo line-$i; done\r"
+        })
         .expect("write generator");
 
     let deadline = Instant::now() + Duration::from_secs(30);

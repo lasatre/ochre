@@ -7,6 +7,7 @@
 //! The built-in CLIs (Kiro, Grok, fx, Claude Code) sign in with their own login command in the
 //! same terminal.
 
+use crate::process::Tie as _;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -135,6 +136,8 @@ pub fn is_auth_error(code: i64, message: &str) -> bool {
 
 /// A short-lived ACP connection for discovery, sign-in, sign-out and session management.
 pub(crate) struct Conn {
+    /// Dropped before `child`.
+    _tree: crate::process::TreeGuard,
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
     lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
@@ -184,6 +187,7 @@ impl Conn {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
+        cmd.tie();
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
         let mut child = cmd
@@ -207,6 +211,7 @@ impl Conn {
             });
         }
         Ok(Conn {
+            _tree: crate::process::TreeGuard::new(&child),
             child,
             stdin,
             lines: tokio::io::BufReader::new(stdout).lines(),
@@ -329,7 +334,7 @@ impl Conn {
     }
 
     pub(crate) async fn close(mut self) {
-        let _ = self.child.kill().await;
+        crate::process::end(&mut self.child).await;
     }
 }
 
@@ -368,7 +373,7 @@ impl Ochre {
             spec.args,
             env,
             spec.auth_method,
-            std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+            crate::paths::user_home()
         );
         crate::acp_registry::sha256_hex(text.as_bytes())
     }
@@ -1190,6 +1195,7 @@ impl Ochre {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
+        cmd.tie();
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
         let mut child = cmd

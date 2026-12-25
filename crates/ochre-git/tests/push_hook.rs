@@ -4,6 +4,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use ochre_testdir::write_script;
+
 fn git(cwd: &Path, args: &[&str]) {
     let out = Command::new("git")
         .current_dir(cwd)
@@ -41,7 +43,7 @@ fn clone_with_remote() -> (tempfile::TempDir, std::path::PathBuf) {
 fn a_failing_pre_push_hook_is_named() {
     let (_dir, work) = clone_with_remote();
     let hook = work.join(".git/hooks/pre-push");
-    fs::write(&hook, "#!/bin/sh\necho nope >&2\nexit 3\n").expect("ok");
+    write_script(&hook, "#!/bin/sh\necho nope >&2\nexit 3\n").expect("ok");
     let err = ochre_git::vcs::push(&work).expect_err("fails").to_string();
     assert!(
         err.contains("The pre-push hook exited with status 3. Push this branch from a terminal"),
@@ -52,7 +54,7 @@ fn a_failing_pre_push_hook_is_named() {
 #[test]
 fn a_passing_pre_push_hook_pushes() {
     let (_dir, work) = clone_with_remote();
-    fs::write(work.join(".git/hooks/pre-push"), "#!/bin/sh\nexit 0\n").expect("ok");
+    write_script(work.join(".git/hooks/pre-push"), "#!/bin/sh\nexit 0\n").expect("ok");
     assert!(ochre_git::vcs::push(&work).is_ok());
 }
 

@@ -3,6 +3,7 @@
 //! A terminal is a plain process with its output kept in memory (cut from the start at a limit,
 //! on a character boundary), not one of the user's terminal panes.
 
+use crate::process::Tie as _;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -65,6 +66,30 @@ fn trim_front(term: &mut Term) {
         term.output.drain(..cut);
         term.truncated = true;
     }
+}
+
+/// How a command a signal ended is told of, as Node names it.
+#[cfg(unix)]
+fn signal_name(status: std::process::ExitStatus) -> Option<String> {
+    use std::os::unix::process::ExitStatusExt as _;
+    let number = status.signal()?;
+    let known = [
+        (1, "SIGHUP"),
+        (2, "SIGINT"),
+        (3, "SIGQUIT"),
+        (6, "SIGABRT"),
+        (9, "SIGKILL"),
+        (11, "SIGSEGV"),
+        (13, "SIGPIPE"),
+        (15, "SIGTERM"),
+    ];
+    let name = known.iter().find(|(n, _)| *n == number);
+    Some(name.map_or_else(|| format!("SIG{number}"), |(_, name)| (*name).to_owned()))
+}
+
+#[cfg(not(unix))]
+fn signal_name(_: std::process::ExitStatus) -> Option<String> {
+    None
 }
 
 impl Terminals {
@@ -170,6 +195,7 @@ impl Terminals {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+        cmd.tie();
         for e in params["env"].as_array().into_iter().flatten() {
             if let (Some(n), Some(v)) = (e["name"].as_str(), e["value"].as_str()) {
                 cmd.env(n, v);
@@ -207,6 +233,7 @@ impl Terminals {
                 params["command"].as_str().unwrap_or_default()
             ))
         })?;
+        let tree = crate::process::TreeGuard::new(&child);
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
         let args = params["args"]
             .as_array()
@@ -268,10 +295,12 @@ impl Terminals {
         }
         let (state, key2) = (self.state.clone(), key.clone());
         tokio::spawn(async move {
+            // Ends what the command started when the agent goes before it.
+            let _tree = tree;
             let status = tokio::select! {
                 s = child.wait() => s.ok(),
                 () = kill.notified() => {
-                    let _ = child.kill().await;
+                    crate::process::end(&mut child).await;
                     child.wait().await.ok()
                 }
             };
@@ -282,7 +311,10 @@ impl Terminals {
                 }
             })
             .await;
-            let exit = (status.and_then(|s| s.code()).map(i64::from), None);
+            let exit = (
+                status.and_then(|s| s.code()).map(i64::from),
+                status.and_then(signal_name),
+            );
             let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(term) = state.terms.get_mut(&key2) {
                 term.exit = Some(exit);

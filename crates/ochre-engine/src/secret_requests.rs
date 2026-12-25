@@ -433,8 +433,7 @@ fn write_secret_file(file: &Path, value: &str) -> Result<(), OchreError> {
     crate::secrets::owner_only(dir, 0o700);
     let partial = file.with_extension("partial");
     let _ = std::fs::remove_file(&partial);
-    std::fs::write(&partial, value)?;
-    crate::secrets::owner_only(&partial, 0o600);
+    crate::secrets::write_private(&partial, value.as_bytes())?;
     std::fs::rename(&partial, file)?;
     Ok(())
 }

@@ -58,15 +58,10 @@ impl App {
     }
 
     fn project_of(&self, text: &str) -> Option<ochre_core::ProjectId> {
-        let norm = |p: &str| {
-            p.replace('\\', "/")
-                .trim_end_matches('/')
-                .to_ascii_lowercase()
-        };
         self.ochre.read(|s| {
             s.projects
                 .values()
-                .find(|p| p.id.as_str() == text || norm(&p.root) == norm(text))
+                .find(|p| p.id.as_str() == text || ochre_core::same_path(&p.root, text))
                 .map(|p| p.id.clone())
         })
     }

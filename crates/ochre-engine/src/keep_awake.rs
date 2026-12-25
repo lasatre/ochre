@@ -299,6 +299,9 @@ impl ProcessInhibitor {
 
     fn stop(&mut self) {
         if let Some(mut run) = self.child.take() {
+            // On Linux the lock's holder is `tail` below `systemd-inhibit`, and would stay.
+            #[cfg(target_os = "linux")]
+            crate::process::kill_tree(run.child.id());
             let _ = run.child.kill();
             let _ = run.child.wait();
             for reader in run.readers {
@@ -331,6 +334,7 @@ impl Inhibitor for ProcessInhibitor {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
+        crate::process::Tie::tie(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| e.to_string())?;
         let held = Arc::new(AtomicBool::new(false));
         let stderr = Arc::new(Mutex::new(String::new()));
@@ -339,12 +343,13 @@ impl Inhibitor for ProcessInhibitor {
             let held = held.clone();
             readers.push(std::thread::spawn(move || {
                 let mut line = String::new();
-                if BufReader::new(out)
-                    .read_line(&mut line)
-                    .is_ok_and(|n| n > 0)
-                {
+                let mut out = BufReader::new(out);
+                if out.read_line(&mut line).is_ok_and(|n| n > 0) {
                     held.store(true, Ordering::Release);
                 }
+                // `tail -f` ends, and the hold with it, once nobody reads its output.
+                #[cfg(target_os = "linux")]
+                let _ = std::io::copy(&mut out, &mut std::io::sink());
             }));
         }
         if let Some(mut err) = child.stderr.take() {
@@ -383,6 +388,13 @@ impl Inhibitor for ProcessInhibitor {
                 let code = status.code().unwrap_or(-1);
                 let mut stderr = String::new();
                 if let Some(mut run) = self.child.take() {
+                    // The holder outlives a `systemd-inhibit` that someone else ended, with the
+                    // pipes open. It is in the group its parent led.
+                    #[cfg(target_os = "linux")]
+                    crate::proc_net::signal_group(
+                        run.child.id(),
+                        ochre_terminal::procs::Signal::KILL,
+                    );
                     for reader in run.readers.drain(..) {
                         let _ = reader.join();
                     }
@@ -506,6 +518,68 @@ mod tests {
 
     fn s(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    /// `systemd-inhibit` starts the holder as its child; ended alone, it would leave that behind,
+    /// and the lock with it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_released_hold_leaves_no_process() {
+        use ochre_terminal::procs;
+        let mut spec = inhibitor_command(Platform::Linux, std::process::id(), false, "".into())
+            .expect("a command");
+        // In place of systemd-inhibit, which needs logind: skips its own options and runs the rest.
+        let script = r#"while [ "${1#--}" != "$1" ]; do shift; done; "$@" & wait"#;
+        let mut args = vec!["-c".to_owned(), script.to_owned(), "inhibit".to_owned()];
+        args.append(&mut spec.args);
+        spec.program = "sh".into();
+        spec.args = args;
+        let mut hold = ProcessInhibitor::new(spec);
+        hold.engage().expect("starts");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match hold.poll() {
+                Poll::Running { held: true } => break,
+                Poll::Running { held: false } => {}
+                Poll::Exited { code, stderr } => panic!("ended with {code}: {stderr}"),
+            }
+            assert!(std::time::Instant::now() < deadline, "never held");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let pid = hold.child.as_ref().expect("runs").child.id();
+        // The shell writes its line before it becomes `tail`.
+        let tree = loop {
+            let tree = procs::tree(pid);
+            if tree.iter().any(|p| p.name == "tail") {
+                break tree;
+            }
+            assert!(std::time::Instant::now() < deadline, "{tree:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(tree.iter().all(procs::runs), "it holds until told");
+        hold.release();
+        assert!(!tree.iter().any(procs::runs));
+        // Ended from outside, the parent alone.
+        hold.engage().expect("starts");
+        let pid = hold.child.as_ref().expect("runs").child.id();
+        let tree = loop {
+            let tree = procs::tree(pid);
+            if tree.iter().any(|p| p.name == "tail") {
+                break tree;
+            }
+            assert!(std::time::Instant::now() < deadline, "{tree:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        procs::signal(&procs::read(pid).expect("runs"), procs::Signal::KILL);
+        while !matches!(hold.poll(), Poll::Exited { .. }) {
+            assert!(std::time::Instant::now() < deadline, "still held");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        while tree.iter().any(procs::runs) {
+            assert!(std::time::Instant::now() < deadline, "the holder stayed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

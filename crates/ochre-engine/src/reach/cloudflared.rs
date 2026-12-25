@@ -6,6 +6,7 @@
 //! addresses), and a connector that ignores a polite stop is killed after a grace period.
 
 use super::{Reach, ReachSettings, Timing, Tunnel, TunnelState, changed};
+use crate::process::Tie as _;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -185,6 +186,7 @@ async fn supervise(reach: &Arc<Reach>, key: &Key) {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        command.tie();
         match &key.tunnel {
             Tunnel::Quick => {
                 command.args(["--url", &format!("http://127.0.0.1:{}", key.host_port)]);
@@ -297,12 +299,7 @@ fn spawn_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
 async fn stop(child: &mut Child, grace: Duration) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
-        let _ = Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+        crate::process::ask_to_end(pid);
         if tokio::time::timeout(grace, child.wait()).await.is_ok() {
             return;
         }

@@ -48,8 +48,7 @@ fn keys_paths(over: Option<&Path>) -> Vec<PathBuf> {
     if let Some(p) = over {
         return vec![p.to_owned()];
     }
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
+    let home = crate::paths::user_home()
         .map(PathBuf::from)
         .unwrap_or_default();
     if cfg!(windows) {

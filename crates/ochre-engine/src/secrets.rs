@@ -59,10 +59,8 @@ impl SecretStore {
         let tmp = self
             .dir
             .join(format!("{name}.bin.{}.tmp", uuid::Uuid::new_v4()));
-        let written = std::fs::write(&tmp, value).and_then(|()| {
-            owner_only(&tmp, 0o600);
-            std::fs::rename(&tmp, &path)
-        });
+        let written =
+            write_private(&tmp, value.as_bytes()).and_then(|()| std::fs::rename(&tmp, &path));
         if written.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
@@ -75,6 +73,19 @@ impl SecretStore {
             _ => Ok(()),
         }
     }
+}
+
+/// Writes a file that only this user may read: on Unix it is made so, never open for a moment
+/// first. On Windows the user's own folders are private already.
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    // One that was there keeps the mode it had.
+    owner_only(path, 0o600);
+    io::Write::write_all(&mut file, bytes)
 }
 
 #[cfg(unix)]

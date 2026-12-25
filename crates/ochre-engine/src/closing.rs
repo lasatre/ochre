@@ -43,7 +43,7 @@ type Row = (u32, u32, String);
 
 /// Shells, and the console host Windows puts beside them: a shell inside a shell (Git Bash
 /// starts itself twice) is as idle as one alone. What runs inside WSL cannot be seen from here.
-const IDLE: [&str; 14] = [
+const IDLE: [&str; 19] = [
     "powershell",
     "pwsh",
     "cmd",
@@ -53,6 +53,11 @@ const IDLE: [&str; 14] = [
     "fish",
     "nu",
     "dash",
+    "ash",
+    "ksh",
+    "mksh",
+    "tcsh",
+    "csh",
     "wsl",
     "wslhost",
     "wslrelay",
@@ -74,7 +79,10 @@ fn runs_a_program(root: u32, rows: &[Row]) -> bool {
                 continue;
             }
             let name = name.to_ascii_lowercase();
-            if !IDLE.contains(&name.strip_suffix(".exe").unwrap_or(&name)) {
+            // A zsh prompt theme's helper, which lives as long as its shell.
+            let idle = IDLE.contains(&name.strip_suffix(".exe").unwrap_or(&name))
+                || name.starts_with("gitstatusd");
+            if !idle {
                 return true;
             }
             open.push(*child);
@@ -379,6 +387,28 @@ mod tests {
         busy.push(row(14, 13, "cargo.exe"));
         assert!(runs_a_program(10, &busy), "a program two shells down");
         assert!(!runs_a_program(99, &busy), "a shell that is gone");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_real_shell_is_idle_until_it_runs_something() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut shell = Command::new("sh")
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("sh");
+        let works = || runs_a_program(shell.id(), &own_processes().expect("listed"));
+        assert!(!works());
+        let mut input = shell.stdin.as_ref().expect("stdin");
+        input.write_all(b"sleep 60\n").expect("write");
+        let found = (0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            works()
+        });
+        crate::process::kill_tree(shell.id());
+        let _ = shell.wait();
+        assert!(found, "sleep runs below the shell");
     }
 
     #[cfg(windows)]

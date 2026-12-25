@@ -13,7 +13,8 @@
 //! descendants; see `process_monitor`). So on every platform Ochre walks the listener's parent
 //! chain up to a root it knows: a terminal's shell, or a provider process (`register_agent`).
 //! `OCHRE_THREAD_ID` is still set on everything Ochre spawns for a thread, for the user's own
-//! scripts and tools. Once a listener is attributed, the answer is kept while it keeps listening,
+//! scripts and tools; on Linux it also tells whose a server is that outlived its parent, since
+//! reading a process's own environment opens nothing there. Once a listener is attributed, the answer is kept while it keeps listening,
 //! so a server that outlives its shell or agent stays attributed.
 
 use std::collections::{HashMap, HashSet};
@@ -38,6 +39,7 @@ const LISTENER_TIMEOUT: Duration = Duration::from_secs(5);
 const PS_MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 /// `netstat -ano` lists every connection, not just listeners.
 const NETSTAT_MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(not(target_os = "linux"))]
 const LSOF_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const WEB_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const WEB_PROBE_CACHE_TTL: Duration = Duration::from_secs(15);
@@ -191,6 +193,14 @@ fn read_table() -> Option<Table> {
         let (code, out) = run_capture(cmd, Duration::from_secs(10), PS_MAX_OUTPUT_BYTES)?;
         return (code == Some(0)).then(|| parse_cim_table(&out));
     }
+    #[cfg(target_os = "linux")]
+    return Some(crate::proc_net::table());
+    #[cfg(not(target_os = "linux"))]
+    read_ps_table()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_ps_table() -> Option<Table> {
     let mut cmd = Command::new("ps");
     cmd.args(["-A", "-ww", "-o", "pid=,ppid=,pgid=,args="]);
     let (code, out) = run_capture(cmd, LISTENER_TIMEOUT, PS_MAX_OUTPUT_BYTES)?;
@@ -244,6 +254,16 @@ pub fn listener_owner(pid: u32, table: &Table, roots: &[Root]) -> Option<Owner> 
         .get(&pid)
         .is_some_and(|r| r.command.contains(DEVTOOLS_PORT_ARGUMENT));
     (!devtools).then_some(owner)
+}
+
+fn attribute(pid: u32, table: &Table, roots: &[Root]) -> Option<Owner> {
+    let owner = listener_owner(pid, table, roots);
+    #[cfg(target_os = "linux")]
+    let owner = owner.or_else(|| {
+        let browser = table.get(&pid)?.command.contains(DEVTOOLS_PORT_ARGUMENT);
+        (!browser).then(|| crate::proc_net::orphan_owner(pid, table, roots))?
+    });
+    owner
 }
 
 // ---- Listeners ------------------------------------------------------------------------------
@@ -363,6 +383,14 @@ fn read_listeners() -> Option<Vec<Listener>> {
         }
         return Some(parse_netstat(&format!("{}\n{}", tcp4.1, tcp6.1)));
     }
+    #[cfg(target_os = "linux")]
+    return crate::proc_net::listeners();
+    #[cfg(not(target_os = "linux"))]
+    read_lsof()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_lsof() -> Option<Vec<Listener>> {
     let mut cmd = Command::new("lsof");
     cmd.args(["-iTCP", "-sTCP:LISTEN", "-P", "-n", "-F", "pcn"]);
     let (code, out) = run_capture(cmd, LISTENER_TIMEOUT, LSOF_MAX_OUTPUT_BYTES)?;
@@ -707,6 +735,18 @@ pub fn plan_stop(
     Ok(StopPlan::Tree(pid))
 }
 
+#[cfg(target_os = "linux")]
+fn signal_group(group: u32, signal: &str) -> bool {
+    use ochre_terminal::procs::Signal;
+    let signal = if signal == "-KILL" {
+        Signal::KILL
+    } else {
+        Signal::TERM
+    };
+    crate::proc_net::signal_group(group, signal)
+}
+
+#[cfg(not(target_os = "linux"))]
 fn signal_group(group: u32, signal: &str) -> bool {
     let mut cmd = Command::new("kill");
     cmd.args([signal, "--", &format!("-{group}")]);
@@ -890,7 +930,7 @@ impl PortScanner {
                 state.attributed.insert(
                     *pid,
                     Attribution {
-                        owner: listener_owner(*pid, table, &roots),
+                        owner: attribute(*pid, table, &roots),
                         name: table.get(pid).and_then(|r| display_process_name(&r.name)),
                     },
                 );

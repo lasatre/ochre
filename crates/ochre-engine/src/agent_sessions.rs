@@ -731,8 +731,7 @@ impl Ochre {
             .find(|r| r.provider == crate::usage::Provider::Claude)
             .map(|r| r.dir)
             .unwrap_or_default();
-        let home = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
+        let home = crate::paths::user_home()
             .map(PathBuf::from)
             .unwrap_or_default();
         let owned = owned_folders(

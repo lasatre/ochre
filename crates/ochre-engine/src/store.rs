@@ -25,6 +25,12 @@ pub enum StoreError {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
+        // Threads hold whatever was said in them. SQLite gives its other files the same mode.
+        #[cfg(unix)]
+        if !path.exists() {
+            let _ = crate::secrets::write_private(path, b"");
+        }
+        crate::secrets::owner_only(path, 0o600);
         let conn = Connection::open(path)?;
         Self::init(conn, Some(path.to_path_buf()))
     }

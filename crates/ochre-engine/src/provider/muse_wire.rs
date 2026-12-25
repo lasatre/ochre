@@ -7,6 +7,7 @@
 //! and Meta's MIT-licensed `@muse-code/sdk` transport.
 
 use crate::models::{AcpCatalog, Choice, ModelOption};
+use crate::process::Tie as _;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -138,6 +139,7 @@ pub fn command(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    cmd.tie();
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     cmd
@@ -175,19 +177,9 @@ pub fn workspace_root(path: &Path) -> String {
 
 /// The process and everything it started, ended.
 pub fn kill_tree(child: &Child) {
-    #[cfg(windows)]
     if let Some(pid) = child.id() {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .creation_flags(0x0800_0000)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        crate::process::kill_tree(pid);
     }
-    #[cfg(not(windows))]
-    let _ = child;
 }
 
 /// Muse's home folder by binary, once a read-only host has said (`None`: being asked).

@@ -11,8 +11,10 @@ pub fn home() -> PathBuf {
     } else if cfg!(target_os = "macos") {
         std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
     } else {
+        // The XDG rules say to ignore an empty or relative one.
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
     };
     let base = base.unwrap_or_else(|| PathBuf::from("."));
@@ -23,6 +25,13 @@ pub fn home() -> PathBuf {
         let _ = std::fs::rename(&legacy, &home);
     }
     home
+}
+
+/// The user's home folder as the environment names it. WSL can hand Linux programs Windows' own
+/// `USERPROFILE`, which is not their home.
+pub fn user_home() -> Option<std::ffi::OsString> {
+    let windows = std::env::var_os("USERPROFILE").filter(|_| cfg!(windows));
+    windows.or_else(|| std::env::var_os("HOME"))
 }
 
 /// Renames a data dir's pre-rename database (`hermit.sqlite` and its WAL files) to the current
@@ -41,11 +50,7 @@ pub fn migrate_legacy_database(home: &std::path::Path) {
 
 /// `~` or `~/...` from the user's home folder (T3's `expandHomePath`); other paths as given.
 pub fn expand_home(path: &str) -> std::path::PathBuf {
-    let home = || {
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(std::path::PathBuf::from)
-    };
+    let home = || crate::paths::user_home().map(std::path::PathBuf::from);
     match path.strip_prefix('~') {
         Some("") => home().unwrap_or_else(|| path.into()),
         Some(rest) if rest.starts_with(['/', '\\']) => home()

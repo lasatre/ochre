@@ -48,6 +48,9 @@ ab_glyph = "0.2"
 fancy-regex = "0.21.0"
 pulldown-cmark = { version = "0.13", default-features = false }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [target.'cfg(windows)'.dependencies]
 win32job = "2"
 winapi-util = "0.1"

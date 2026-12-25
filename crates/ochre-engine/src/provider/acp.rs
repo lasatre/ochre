@@ -14,6 +14,7 @@
 //! `SessionConfig::resume_at` is ignored too.
 
 use super::{Capabilities, SessionConfig, SessionInput, SessionOutput, now_ms};
+use crate::process::Tie as _;
 use ochre_core::*;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -1812,9 +1813,7 @@ fn kimi_log(config: &SessionConfig, session: Option<&str>) -> Option<std::path::
         .map(|(_, v)| std::path::PathBuf::from(v))
         .or_else(|| std::env::var_os("KIMI_CODE_HOME").map(Into::into))
         .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(|h| std::path::PathBuf::from(h).join(".kimi-code"))
+            crate::paths::user_home().map(|h| std::path::PathBuf::from(h).join(".kimi-code"))
         })?;
     std::fs::read_dir(home.join("sessions"))
         .ok()?
@@ -2078,6 +2077,8 @@ pub fn spawn(
 }
 
 struct Proc {
+    /// Dropped before `child`.
+    _tree: crate::process::TreeGuard,
     child: Child,
     stdin: ChildStdin,
     lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
@@ -2097,6 +2098,7 @@ fn start(config: &SessionConfig, args: &[String], remove: &[String]) -> std::io:
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    cmd.tie();
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW: no console flashes from a GUI parent.
@@ -2125,6 +2127,7 @@ fn start(config: &SessionConfig, args: &[String], remove: &[String]) -> std::io:
         }
     });
     Ok(Proc {
+        _tree: crate::process::TreeGuard::new(&child),
         child,
         stdin,
         lines: BufReader::new(stdout).lines(),
