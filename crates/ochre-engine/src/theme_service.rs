@@ -33,6 +33,57 @@ fn load(home: &std::path::Path) -> Vec<Theme> {
     out
 }
 
+/// Ochre's old grey look became the built-in theme `neutral` (2026-12), an id a theme of the
+/// user's may have had: that one moves to a free id, in the library and where it is in use.
+/// Says whether the settings changed.
+pub(crate) fn free_neutral(
+    home: &std::path::Path,
+    appearance: &mut crate::settings::Appearance,
+) -> bool {
+    const TAKEN: &str = "neutral";
+    let Some(mut items) = std::fs::read_to_string(path(home))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok())
+    else {
+        return false;
+    };
+    let id_of = |item: &Value| match item.get("id") {
+        Some(id) => id.as_str().map(str::to_owned),
+        None => item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(themes::id_from_name),
+    };
+    let ids: Vec<Option<String>> = items.iter().map(id_of).collect();
+    let Some(at) = ids.iter().position(|id| id.as_deref() == Some(TAKEN)) else {
+        return false;
+    };
+    let mut free = String::new();
+    for n in 2.. {
+        free = format!("{TAKEN}-{n}");
+        if !ids.iter().flatten().any(|id| *id == free) {
+            break;
+        }
+    }
+    items[at]["id"] = Value::String(free.clone());
+    let target = path(home);
+    let tmp = target.with_extension("json.tmp");
+    let written = serde_json::to_string_pretty(&items)
+        .is_ok_and(|text| std::fs::write(&tmp, text).is_ok())
+        && std::fs::rename(&tmp, &target).is_ok();
+    if !written {
+        return false;
+    }
+    let mut changed = false;
+    for slot in [&mut appearance.light_theme, &mut appearance.dark_theme] {
+        if slot == TAKEN {
+            slot.clone_from(&free);
+            changed = true;
+        }
+    }
+    changed
+}
+
 impl Ochre {
     /// The user's themes, in the order they were added.
     pub fn custom_themes(&self) -> Arc<Vec<Theme>> {
@@ -252,5 +303,37 @@ impl Ochre {
         } else {
             self.install_theme(theme)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_theme_of_the_users_named_neutral_moves_out_of_the_built_ins_way() {
+        let dir = tempfile::tempdir().expect("dir");
+        let theme = |id: &str, name: &str| {
+            json!({
+                "version": 1, "id": id, "name": name, "appearance": "dark",
+                "colors": { "canvas": "#101018" },
+            })
+        };
+        let library = json!([theme("neutral-2", "Other"), theme("neutral", "Neutral")]);
+        std::fs::write(path(dir.path()), library.to_string()).expect("written");
+        let mut appearance = crate::settings::Appearance {
+            dark_theme: "neutral".into(),
+            ..Default::default()
+        };
+        assert!(free_neutral(dir.path(), &mut appearance));
+        assert_eq!(appearance.dark_theme, "neutral-3");
+        assert_eq!(appearance.light_theme, "default");
+        let ids: Vec<String> = load(dir.path()).into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["neutral-2", "neutral-3"]);
+        // Once: from now on the id means the built-in.
+        appearance.light_theme = "neutral".into();
+        assert!(!free_neutral(dir.path(), &mut appearance));
+        assert_eq!(appearance.light_theme, "neutral");
     }
 }

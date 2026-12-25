@@ -216,8 +216,17 @@ pub fn theme_with_fonts(colors: &Colors, dark: bool, sans: &str, mono: &str) -> 
     set("--info-foreground", fixed.info_foreground.into());
     set("--code-background", role("codeBackground"));
     set("--code-foreground", role("codeForeground"));
+    // Amber beside an ochre accent would be one color twice.
+    let hue = |color: &str| themes::palette::parse(color).map_or(0.0, |c| c.color.h);
+    let amber = fixed.chart[1];
+    let twice = (hue(&accent) - hue(amber)).abs() < 20.0;
     set("--chart-1", accent);
     for (index, color) in fixed.chart.iter().enumerate() {
+        let color = if twice && *color == amber {
+            &fixed.info
+        } else {
+            color
+        };
         set(&format!("--chart-{}", index + 2), (*color).into());
     }
     set("--radius", "0.625rem".into());
@@ -260,6 +269,17 @@ mod tests {
         assert_eq!(theme.get("--radius"), Some("0.625rem"));
         assert_eq!(theme.get("--chart-1"), theme.get("--accent"));
         assert_eq!(theme.appearance(), "dark");
+    }
+
+    #[test]
+    fn an_ochre_accent_takes_the_amber_out_of_the_charts() {
+        let ochre = |dark: bool| {
+            let mode = if dark { Mode::Dark } else { Mode::Light };
+            theme(themes::built_in()[0].colors_for(mode).expect("both"), dark)
+        };
+        assert_eq!(ochre(true).get("--chart-3"), Some("#3b82f6"));
+        assert_eq!(ochre(false).get("--chart-3"), Some("#3b82f6"));
+        assert_eq!(default_theme(true).get("--chart-3"), Some("#fbbf24"));
     }
 
     #[test]
