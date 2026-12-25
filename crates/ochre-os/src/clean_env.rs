@@ -7,7 +7,7 @@
 //! user had. Outside an AppImage, and off Linux, nothing changes.
 
 use std::ffi::{OsStr, OsString};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// Set by the AppImage runtime about itself.
@@ -136,8 +136,12 @@ fn without(name: &OsStr, value: &OsStr, dir: &Path) -> Option<Option<OsString>> 
 }
 
 /// Where `..` leads depends on links, so an entry with one stays.
+#[cfg(unix)]
 fn below(entry: &Path, dir: &Path) -> bool {
-    entry.starts_with(dir) && !entry.components().any(|c| c == Component::ParentDir)
+    entry.starts_with(dir)
+        && !entry
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
 }
 
 /// Takes the AppImage's variables out of this process, and remembers them. Call it first in

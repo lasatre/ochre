@@ -1015,3 +1015,19 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - SnapShots on Wayland (GNOME 48 or later, KDE Plasma 6): Settings asks the desktop for its shortcut, shows the keys the desktop chose, and a press takes a picture. Only tested against a stand-in for the portal. On a desktop without both portals the page says that it does not let apps capture windows.
 - Read aloud: voices are listed when espeak-ng is installed, and stop works; without it Settings names the package.
 - Recording a browser tab on a machine without ffmpeg and GStreamer: the first recording downloads Cisco's OpenH264 and works; without a network it says why it cannot record.
+
+### The system
+- The service on a real login: `ochre service install`, log out and in, reboot. Expect `ochre service status` without a
+  problem and `ochre endpoint` answering. With `loginctl enable-linger` it should run before the first login.
+- The service on a system without systemd (Devuan, Void, Artix): expect an autostart entry, and one owner after a login.
+- An AppImage as the service, mounted and with `APPIMAGE_EXTRACT_AND_RUN=1`: a restart should leave no process and no mount.
+- Second start on GNOME and KDE under Wayland from the dock and the menu: the open window should come to the front, not
+  only ask for attention. The same for a click on a notification and an `ochre://` link in a browser.
+- The AppImage's window opened once: expect Ochre with its icon in the menus and on the dock, and links that open it.
+  After moving the file and opening it again the entry should start the new place.
+- Log out and shut down with a turn running, on GNOME, KDE and Xfce: expect no "is not responding" and a clean next start.
+- Notifications on GNOME, KDE, dunst and mako: a second one of a thread replaces the first, opening the thread closes it.
+  Ubuntu's dock and KDE's task bar should count the unread ones.
+- "Open in" with real editors: a flatpak, a snap, JetBrains Toolbox, Zed as `zeditor`; "Show in file manager" with
+  Nautilus, Dolphin, Thunar and Nemo selects the file; each installed terminal opens in the folder.
+- A laptop: battery and mains, and that the screen going off is noticed on GNOME, KDE and Sway.

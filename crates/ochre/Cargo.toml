@@ -26,6 +26,7 @@ ochre-core.workspace = true
 ochre-engine.workspace = true
 ochre-mcp.workspace = true
 ochre-host.workspace = true
+ochre-os = { path = "../ochre-os" }
 ochre-ui = { path = "../ochre-ui", optional = true }
 ochre-client = { workspace = true, optional = true, features = ["ws"] }
 anyhow.workspace = true
