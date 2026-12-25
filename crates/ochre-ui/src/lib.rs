@@ -160,6 +160,7 @@ mod scm_hosts_ui;
 
 mod scope_picker;
 mod scratch_ui;
+mod screen_sleep;
 #[cfg(test)]
 mod scroll_tests;
 mod search;
@@ -277,6 +278,10 @@ fn app(
         .is_none_or(|pinned| !layout::parse_pinned(&pinned).0);
     let handle = std::sync::Arc::new(std::sync::OnceLock::new());
     let own_handle = handle.clone();
+    let screen_off = screen_sleep::ScreenOff::default();
+    let own_screen = screen_off.clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    let screen_platform = platform.clone();
     let app = rune::App::new(spec)
         .on_focus(|state, focused, tx| {
             if !focused {
@@ -306,6 +311,7 @@ fn app(
             let local = platform.capabilities().local_files;
             let mut state = AppState::new(client, platform);
             state.handle = own_handle;
+            state.screen_off = own_screen;
             if local {
                 state.first_run_gate();
             }
@@ -314,6 +320,10 @@ fn app(
         });
     let window = app.handle();
     let _ = handle.set(window.clone());
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut screen_watch = Some((screen_platform, window.clone(), screen_off));
+    #[cfg(target_arch = "wasm32")]
+    drop(screen_off);
     let app = app.on_gpu_fallback(move |_| window.update(|state, _| state.stay_on_cpu()));
     // The window handle is for the web views' parent; a page has neither (and rune's web target
     // refuses an app that asks for native window hooks).
@@ -325,7 +335,16 @@ fn app(
     };
     #[cfg(not(target_arch = "wasm32"))]
     let app = app
-        .on_window(browser_ui::register_window)
+        .on_window(move |shown| {
+            browser_ui::register_window(shown);
+            if let Some((platform, window, screen)) = screen_watch.take() {
+                platform.watch_screen(Box::new(move |on| {
+                    if screen.set(!on) {
+                        window.update(|_, _| {});
+                    }
+                }));
+            }
+        })
         .on_close_request(|state, tx| {
             // Windows ending the session, or an installer, is never held up. It does not come
             // this way (rune answers `WM_QUERYENDSESSION` and quits), but a close it sends

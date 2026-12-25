@@ -1,6 +1,7 @@
 //! The Win32 and COM calls behind the safe API in `lib.rs`.
 
 pub(crate) mod capture;
+pub(crate) mod display;
 pub(crate) mod flash;
 pub(crate) mod hook;
 pub(crate) mod icon;

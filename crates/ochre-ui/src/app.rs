@@ -603,6 +603,7 @@ pub(crate) struct AppState {
     /// The window's own handle, for news that often changes nothing: a [`Waker`] always draws a
     /// frame.
     pub(crate) handle: Arc<std::sync::OnceLock<rune::AppHandle<AppState>>>,
+    pub(crate) screen_off: crate::screen_sleep::ScreenOff,
     pub(crate) projects: Vec<Project>,
     pub(crate) threads: Vec<ThreadSummary>,
     pub(crate) selected: Option<ThreadId>,
@@ -1099,6 +1100,7 @@ impl AppState {
             inbox: Some(receiver),
             wake: Arc::new(|| {}),
             handle: Arc::default(),
+            screen_off: Default::default(),
             projects,
             threads,
             selected,
@@ -1364,6 +1366,7 @@ impl AppState {
     }
 
     pub(crate) fn setup(&mut self, wake: Waker) {
+        let wake = crate::screen_sleep::quiet(wake, self.handle.clone(), self.screen_off.clone());
         self.wake = wake.clone();
         self.host_fs.tell(self.sender.clone(), wake.clone());
         #[cfg(target_arch = "wasm32")]
@@ -1474,7 +1477,12 @@ impl AppState {
         due
     }
 
+    /// Takes in what happened; `true` when the window has to be drawn again.
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        self.take_in(clock, tx) && !self.screen_off.get()
+    }
+
+    fn take_in(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.clock = clock;
         // The interface and code fonts follow Typography (T3's `--font-sans` / `--font-mono`).
         ochre_i18n::ensure_language(&self.settings.language);

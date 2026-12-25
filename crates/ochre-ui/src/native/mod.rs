@@ -68,6 +68,10 @@ impl Platform for NativePlatform {
         ochre_os::host_power::read()
     }
 
+    fn watch_screen(&self, tell: Box<dyn Fn(bool) + Send + Sync>) {
+        ochre_os::watch_display(tell);
+    }
+
     fn notify_sound(&self, cue: Cue) {
         notify::play(cue);
     }

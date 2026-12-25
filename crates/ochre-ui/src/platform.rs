@@ -224,6 +224,10 @@ pub trait Platform: MaybeSend + MaybeSync {
     /// query (about half a second): call it off the UI thread.
     fn power(&self) -> Host;
 
+    /// Tells `tell` whether this machine's screen is on, now and at every change. A machine that
+    /// cannot say never calls it.
+    fn watch_screen(&self, _tell: Box<dyn Fn(bool) + Send + Sync>) {}
+
     /// Plays a sound; bursts of the same cue coalesce.
     fn notify_sound(&self, cue: Cue);
 

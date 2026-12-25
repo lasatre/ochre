@@ -34,6 +34,20 @@ pub fn hard_link_count(path: &std::path::Path) -> Option<u32> {
     }
 }
 
+/// Tells `tell` whether this session's screen is on, at once and at every change, until the
+/// process ends; `false` when it cannot (off Windows).
+pub fn watch_display(tell: Box<dyn Fn(bool) + Send + Sync>) -> bool {
+    #[cfg(windows)]
+    {
+        win::display::watch(tell)
+    }
+    #[cfg(not(windows))]
+    {
+        drop(tell);
+        false
+    }
+}
+
 /// The user's `PATH` as the registry stores it (`%VARIABLES%` unexpanded); `None` when unset or
 /// off Windows.
 pub fn user_path() -> Option<String> {
