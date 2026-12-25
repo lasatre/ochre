@@ -43,6 +43,18 @@ impl Drop for Parked {
     }
 }
 
+/// Writes a Git hook, or any script something is to run: Git skips a hook that is not executable.
+pub fn write_script(path: impl AsRef<Path>, text: &str) -> std::io::Result<()> {
+    let path = path.as_ref();
+    std::fs::write(path, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
 /// A new empty folder that lives until the calling test's thread ends.
 #[derive(Clone, Debug)]
 pub struct TempDir(PathBuf);

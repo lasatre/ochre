@@ -4110,6 +4110,7 @@ dependencies = [
 name = "ochre-git"
 version = "0.1.0"
 dependencies = [
+ "ochre-testdir",
  "ochre-wire",
  "serde",
  "serde_json",

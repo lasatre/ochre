@@ -249,7 +249,9 @@ async fn sec_files_scope_runs_no_command_from_a_folder_it_names() {
     probe_runs_ssh_command(false).await;
 }
 
-/// The same with the folder on a network share (this machine's own loopback share).
+/// The same with the folder on a network share (this machine's own loopback share). Only Windows
+/// opens a share by its path.
+#[cfg(windows)]
 #[tokio::test]
 async fn sec_files_scope_runs_no_command_from_a_share_it_names() {
     probe_runs_ssh_command(true).await;
@@ -275,7 +277,10 @@ async fn probe_runs_ssh_command(share: bool) {
     git(&["config", "remote.origin.url", "ssh://127.0.0.1/none"]);
     git(&["config", "remote.origin.promisor", "true"]);
     git(&["config", "core.sshCommand", "echo ran > MARKER; false"]);
-    let local = repo.path().to_string_lossy().replace('/', "\\");
+    let mut local = repo.path().to_string_lossy().into_owned();
+    if cfg!(windows) {
+        local = local.replace('/', "\\");
+    }
     let root = if share {
         format!("\\\\127.0.0.1\\{}$\\{}", &local[..1], &local[3..])
     } else {
@@ -313,11 +318,19 @@ async fn sec_only_an_admin_sees_child_command_lines() {
     let (_home, ochre) = engine().await;
     // As the owner does at start: the monitor lists the job object's processes on Windows.
     ochre_engine::process::contain_child_processes();
-    let mut child = std::process::Command::new("cmd")
-        .args(["/k", "rem --mcp-config Authorization:Bearer-CANARY123"])
+    let (shell, args) = if cfg!(windows) {
+        let line = "rem --mcp-config Authorization:Bearer-CANARY123";
+        ("cmd", ["/k", line])
+    } else {
+        let line = "read -r _; : --mcp-config Authorization:Bearer-CANARY123";
+        ("sh", ["-c", line])
+    };
+    let mut child = std::process::Command::new(shell)
+        .args(args)
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();
+    let listed = format!("\"pid\":{},", child.id());
     let watch = async |scope: Scope| {
         let mut c = paired(&ochre, &[Scope::Read, scope]);
         let topic = json!({"topic": "process-monitor"});
@@ -333,7 +346,7 @@ async fn sec_only_an_admin_sees_child_command_lines() {
             while let Ok(message) = c.rx.try_recv() {
                 seen.push_str(&serde_json::to_string(&message).unwrap());
             }
-            if history.to_string().contains("cmd.exe") && seen.contains("\"topic\"") {
+            if history.to_string().contains(&listed) && seen.contains("\"topic\"") {
                 return seen;
             }
         }
@@ -420,6 +433,7 @@ async fn sec_read_scope_reads_no_folder_but_those_of_projects_and_threads() {
 
 /// The same over SMB to this machine's own loopback: naming a server must not make the host dial
 /// it, since that signs this user in there.
+#[cfg(windows)]
 #[tokio::test]
 async fn sec_a_session_never_makes_the_host_dial_a_share() {
     let (_home, ochre) = engine().await;
@@ -445,6 +459,41 @@ async fn sec_a_session_never_makes_the_host_dial_a_share() {
     let listed = ask(&mut c, "folder_list", json!({"path": other.path()}));
     assert_eq!(listed.await.unwrap()["folders"], json!([".claude"]));
     assert!(Path::new(&unc).is_dir(), "the share is there to be dialled");
+}
+
+/// Linux reaches no server through a path's spelling: a share's name is no absolute folder, or
+/// names a folder of this machine's own disk.
+#[cfg(unix)]
+#[tokio::test]
+async fn sec_a_shares_name_is_only_a_local_path() {
+    let (_home, ochre) = engine().await;
+    let other = ochre_testdir::tempdir().unwrap();
+    skill(other.path());
+    let mut c = paired(&ochre, &Scope::ALL);
+    let local = other.path().to_str().unwrap();
+    for share in [
+        "\\\\127.0.0.1\\c$\\x",
+        "//127.0.0.1/c$/x",
+        "smb://127.0.0.1/x",
+    ] {
+        for (method, params) in [
+            ("skill_text", json!({"name": "leak", "project_root": share})),
+            ("skill_descriptions", json!({"project_root": share})),
+        ] {
+            let refused = ask(&mut c, method, params).await.unwrap_err();
+            assert_eq!(refused.code, "forbidden", "{method} {share}");
+        }
+        let refused = ask(&mut c, "folder_list", json!({"path": share}));
+        let code = refused.await.unwrap_err().code;
+        let expected = if share.starts_with('/') {
+            ochre_wire::workspace::MISSING
+        } else {
+            "invalid"
+        };
+        assert_eq!(code, expected, "{share}");
+    }
+    let listed = ask(&mut c, "folder_list", json!({"path": format!("/{local}")}));
+    assert_eq!(listed.await.unwrap()["folders"], json!([".claude"]));
 }
 
 #[tokio::test]

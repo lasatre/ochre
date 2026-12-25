@@ -107,7 +107,7 @@ fn a_push_sends_the_branch_it_started_on() {
     git(p, &["commit", "-q", "--allow-empty", "-m", "feature work"]);
     let feature = git(p, &["rev-parse", "feature"]);
     let hook = p.join(".git/hooks/moves");
-    fs::write(
+    ochre_testdir::write_script(
         &hook,
         "#!/bin/sh\ngit symbolic-ref HEAD refs/heads/other\nprintf '/\\0'\n",
     )

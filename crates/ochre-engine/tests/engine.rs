@@ -2199,7 +2199,7 @@ async fn cancelling_a_worktree_setup_removes_the_worktree_and_makes_no_thread() 
 async fn cancelling_after_the_checkout_takes_the_new_branch_away_too() {
     let e = env().await;
     // Holds the checkout until the cancel is in.
-    std::fs::write(
+    ochre_testdir::write_script(
         e.repo.join(".git/hooks/post-checkout"),
         "#!/bin/sh\ntouch \"$(git rev-parse --git-common-dir)/made\"\nsleep 2\n",
     )
@@ -2363,6 +2363,11 @@ async fn terminals_are_per_id_and_keep_their_history_until_closed() {
 async fn project_actions_run_in_a_terminal_and_the_setup_one_on_a_new_worktree() {
     use ochre_core::{ProjectScript, ScriptIcon};
     let e = env().await;
+    let print_root = if cfg!(windows) {
+        "echo ochre-root=$env:T3CODE_PROJECT_ROOT"
+    } else {
+        "echo \"ochre-root=$T3CODE_PROJECT_ROOT\""
+    };
     let script = |id: &str, command: &str, setup: bool| ProjectScript {
         id: id.into(),
         name: id.into(),
@@ -2377,7 +2382,7 @@ async fn project_actions_run_in_a_terminal_and_the_setup_one_on_a_new_worktree()
             &e.project,
             vec![
                 script("setup", "echo ochre-setup-ran", true),
-                script("root", "echo ochre-root=$env:T3CODE_PROJECT_ROOT", false),
+                script("root", print_root, false),
             ],
         )
         .await
@@ -4798,11 +4803,12 @@ async fn cleanup_reports_a_scratch_folder_no_thread_uses_and_leaves_a_live_threa
     std::fs::create_dir_all(&orphan).unwrap();
     // Folders are reported only once they are an hour old.
     let old = std::time::SystemTime::now() - Duration::from_secs(7200);
-    // A folder opens only with backup semantics on Windows.
+    // A folder opens only with backup semantics on Windows, and only to read on Unix.
     let mut options = std::fs::OpenOptions::new();
-    options.write(true);
     #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0200_0000);
+    std::os::windows::fs::OpenOptionsExt::custom_flags(options.write(true), 0x0200_0000);
+    #[cfg(unix)]
+    options.read(true);
     options.open(&orphan).unwrap().set_modified(old).unwrap();
     let report = ochre.run_cleanup().await;
     let orphan_entry = report
