@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Ochre
+GenericName=Coding agent workspace
+Comment=Run coding agents such as Claude Code and Codex
+Exec=ochre-app %u
+Icon=codes.ochre.desktop
+Terminal=false
+Categories=Development;
+Keywords=agent;AI;code;Claude;Codex;MCP;
+MimeType=x-scheme-handler/ochre;
+StartupWMClass=codes.ochre.desktop
+StartupNotify=true
