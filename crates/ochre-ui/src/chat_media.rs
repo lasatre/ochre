@@ -822,8 +822,8 @@ impl AppState {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let source = self.local_path(&asset);
-            tx.save_file(options, move |state: &mut AppState, picked, _| {
-                let Ok(Some(target)) = picked else {
+            crate::dialogs::save_file(tx, options, move |state, picked| {
+                let Some(target) = crate::dialogs::told(state, picked) else {
                     return;
                 };
                 if let Some(source) = &source {

@@ -1584,27 +1584,23 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
     }
 
     let dir = folders::split(&state.palette_query.text).0;
-    let explorer = Button::new(if cfg!(target_os = "macos") {
-        t!("Open in Finder")
-    } else {
-        t!("Open in Explorer")
-    })
-    .control_size(ControlSize::Small)
-    .variant(ButtonVariant::Ghost)
-    .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-        let options = rune::FileDialogOptions {
-            title: t!("Choose a folder"),
-            directory: folders::expand(&state.host_fs, &dir),
-            ..Default::default()
-        };
-        tx.open_folder(options, |state: &mut AppState, picked, _| {
-            if let Ok(Some(path)) = picked {
-                state.submit_folder(path);
-            }
-        });
-    })
-    .build(kit)
-    .key("browse-explorer");
+    let explorer = Button::new(crate::browser_capture::system_picker_label())
+        .control_size(ControlSize::Small)
+        .variant(ButtonVariant::Ghost)
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+            let options = rune::FileDialogOptions {
+                title: t!("Choose a folder"),
+                directory: folders::expand(&state.host_fs, &dir),
+                ..Default::default()
+            };
+            crate::dialogs::open_folder(tx, options, |state, picked| {
+                if let Some(path) = crate::dialogs::told(state, picked) {
+                    state.submit_folder(path);
+                }
+            });
+        })
+        .build(kit)
+        .key("browse-explorer");
 
     panel_frame(
         kit,

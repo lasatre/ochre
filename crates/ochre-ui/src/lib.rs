@@ -52,6 +52,7 @@ mod details_items;
 mod details_layout;
 mod diagnostics_ui;
 mod dialog;
+mod dialogs;
 mod diff_sources;
 mod diff_view;
 mod emoji_aliases;
