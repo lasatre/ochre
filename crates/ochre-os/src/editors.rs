@@ -137,12 +137,20 @@ pub struct Env {
     pub program_files: Vec<PathBuf>,
     /// Who opens a folder.
     pub folders: Handlers,
+    /// The user's home folder; off Windows only.
+    pub home: Option<PathBuf>,
+    /// A screen to open something on. Windows always has one.
+    pub screen: bool,
 }
 
 impl Env {
     pub fn from_process() -> Self {
         let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
         let windows = cfg!(windows);
+        let home = var("HOME").map(PathBuf::from).filter(|_| !windows);
+        #[cfg(target_os = "linux")]
+        let path = crate::linux::editors::folders(home.as_deref().unwrap_or(Path::new("/")));
+        #[cfg(not(target_os = "linux"))]
         let path = var("PATH")
             .map(|p| std::env::split_paths(&p).collect())
             .unwrap_or_default();
@@ -161,6 +169,11 @@ impl Env {
                 .filter_map(|n| var(n).map(PathBuf::from))
                 .collect(),
             folders: crate::file_manager::registered(),
+            home,
+            #[cfg(target_os = "linux")]
+            screen: crate::linux::session::here() || !crate::linux::session::vars().is_empty(),
+            #[cfg(not(target_os = "linux"))]
+            screen: true,
         }
     }
 }
@@ -362,7 +375,14 @@ pub fn resolve_editor(editor: &Editor, env: &Env) -> Option<Resolved> {
                     base_args: if ide { Vec::new() } else { base },
                 });
             }
-            if let Some(found) = resolve_command_path(command, env) {
+            #[cfg(target_os = "linux")]
+            let found =
+                resolve_command_paths(command, env, |p| !crate::linux::editors::is_zfs_daemon(p))
+                    .into_iter()
+                    .find(|p| !crate::linux::editors::is_zfs_daemon(p));
+            #[cfg(not(target_os = "linux"))]
+            let found = resolve_command_path(command, env);
+            if let Some(found) = found {
                 return Some(Resolved {
                     command: found,
                     base_args: base,
@@ -372,21 +392,26 @@ pub fn resolve_editor(editor: &Editor, env: &Env) -> Option<Resolved> {
     }
     for candidate in fallback_candidates(editor, env) {
         if let Some(found) = resolve_command_path(&candidate.to_string_lossy(), env) {
+            #[cfg(target_os = "linux")]
+            if crate::linux::editors::is_zfs_daemon(&found) {
+                continue;
+            }
+            let ide = editor.id == "kiro" && (env.windows || is_kiro_ide_launcher(&found));
             return Some(Resolved {
                 command: found,
-                base_args: if editor.id == "kiro" {
-                    Vec::new()
-                } else {
-                    base
-                },
+                base_args: if ide { Vec::new() } else { base },
             });
         }
     }
     None
 }
 
-/// Where a Windows installer leaves an editor that is not on PATH.
+/// Where an installer leaves an editor that is not on PATH.
 fn fallback_candidates(editor: &Editor, env: &Env) -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(home) = &env.home {
+        return crate::linux::editors::candidates(editor, home, &env.path, Path::new("/"));
+    }
     if !env.windows {
         return Vec::new();
     }
@@ -472,20 +497,32 @@ fn fallback_candidates(editor: &Editor, env: &Env) -> Vec<PathBuf> {
 }
 
 /// The editors this machine has, as ids in catalog order. The file manager is always offered
-/// where there is one (Windows and macOS have one built in).
+/// where there is one (Windows and macOS have one built in), and on Linux the terminal.
 pub fn available(env: &Env) -> Vec<&'static str> {
-    EDITORS
+    let found = EDITORS
         .iter()
         .filter(|e| {
             if e.commands.is_empty() {
-                cfg!(any(windows, target_os = "macos")) || !env.path.is_empty()
+                // A server without a desktop has none, and one without a handler would do nothing.
+                cfg!(any(windows, target_os = "macos"))
+                    || crate::file_manager::is_pinned()
+                    || (env.screen && env.folders != Handlers::default())
             } else {
                 resolve_editor(e, env).is_some()
             }
         })
-        .map(|e| e.id)
-        .collect()
+        .map(|e| e.id);
+    #[cfg(target_os = "linux")]
+    let found = found.chain(
+        (env.screen && !crate::file_manager::is_pinned() && crate::programs::terminal().is_some())
+            .then_some(TERMINAL),
+    );
+    found.collect()
 }
+
+/// The id of the entry that opens a folder in the user's terminal. Linux only: there a desktop
+/// has one that a program can find.
+pub const TERMINAL: &str = "terminal";
 
 const CACHE_TTL: Duration = Duration::from_secs(60);
 
@@ -670,10 +707,19 @@ pub struct Launch {
     pub raw_arg: Option<String>,
     /// Gets a console window of its own if it is a console program (one the user added).
     pub console: bool,
+    /// The folder it starts in, when that matters.
+    pub cwd: Option<PathBuf>,
 }
 
 /// T3's `resolveEditorLaunch`: the command that opens `request` in editor `id`.
 pub fn plan(id: &str, request: &OpenRequest, env: &Env) -> Result<Plan, EditorError> {
+    #[cfg(target_os = "linux")]
+    if id == TERMINAL {
+        let (label, command) = ("The terminal", "x-terminal-emulator");
+        return crate::programs::in_terminal(&request.target)
+            .map(Plan::Run)
+            .ok_or(EditorError::NotInstalled { label, command });
+    }
     let editor = find(id).ok_or_else(|| EditorError::Unknown(id.to_owned()))?;
     let target = request.target.as_str();
     let mut position = request.position;
@@ -710,14 +756,25 @@ pub fn plan(id: &str, request: &OpenRequest, env: &Env) -> Result<Plan, EditorEr
             args,
             raw_arg: None,
             console: false,
+            cwd: None,
         }));
     }
-    if !env.windows {
+    if !env.windows && !(cfg!(target_os = "linux") && env.screen) {
         return Err(EditorError::NoFileManager);
     }
     // Explorer answers a missing path by opening its default folder.
     if !Path::new(target).exists() {
         return Err(EditorError::TargetMissing(target.to_owned()));
+    }
+    if !env.windows {
+        let path = target.to_owned();
+        return Ok(Plan::Files(if request.reveal {
+            Step::Select { path }
+        } else {
+            // A file opened with the file manager opens in its own program.
+            let verb = Path::new(target).is_dir().then(|| "open".to_owned());
+            Step::Verb { verb, path }
+        }));
     }
     Ok(Plan::Files(if request.reveal {
         file_manager::reveal(target, &env.folders)
@@ -756,6 +813,18 @@ pub fn spawn(launch: &Launch) -> Result<(), EditorError> {
     if shim && launch.args.iter().any(|a| is_unsafe_shim_arg(a)) {
         return Err(EditorError::UnsafeArgument);
     }
+    #[cfg(target_os = "linux")]
+    return crate::linux::spawn::detached(&launch.program, &launch.args, launch.cwd.as_deref())
+        .map_err(|source| EditorError::Spawn {
+            command: launch.program.display().to_string(),
+            source,
+        });
+    #[cfg(not(target_os = "linux"))]
+    spawn_job(launch, shim)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spawn_job(launch: &Launch, shim: bool) -> Result<(), EditorError> {
     let build = |breakaway: bool| {
         let mut command = std::process::Command::new(&launch.program);
         if !launch.console {
@@ -768,6 +837,9 @@ pub fn spawn(launch: &Launch) -> Result<(), EditorError> {
             .args(&launch.args)
             // An inherited ELECTRON_RUN_AS_NODE makes Electron editors run as Node and exit.
             .env_remove("ELECTRON_RUN_AS_NODE");
+        if let Some(cwd) = &launch.cwd {
+            command.current_dir(cwd);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -859,6 +931,7 @@ fn carry_out(plan: Plan) -> Result<(), EditorError> {
             args: Vec::new(),
             raw_arg: Some(raw_arg),
             console: false,
+            cwd: None,
         }),
         #[cfg(windows)]
         Plan::Files(Step::Verb { verb, path }) => {
@@ -868,7 +941,17 @@ fn carry_out(plan: Plan) -> Result<(), EditorError> {
         Plan::Files(Step::Select { path }) => {
             crate::win::shell::select(path).map_err(EditorError::FileManager)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        Plan::Files(Step::Select { path }) => {
+            crate::linux::files::select(&path).map_err(EditorError::FileManager)
+        }
+        #[cfg(target_os = "linux")]
+        Plan::Files(Step::Verb { verb, path }) => match verb {
+            Some(_) => crate::linux::files::open_folder(&path),
+            None => crate::linux::spawn::open(&path),
+        }
+        .map_err(EditorError::FileManager),
+        #[cfg(not(any(windows, target_os = "linux")))]
         Plan::Files(_) => Err(EditorError::NoFileManager),
     }
 }
@@ -989,6 +1072,7 @@ mod tests {
             args: vec!["x\" & calc".into()],
             raw_arg: None,
             console: false,
+            cwd: None,
         };
         assert!(matches!(spawn(&launch), Err(EditorError::UnsafeArgument)));
     }
@@ -998,6 +1082,106 @@ mod tests {
         assert_eq!(parse_pathext(None), [".COM", ".EXE", ".BAT", ".CMD"]);
         assert_eq!(parse_pathext(Some(".exe; cmd ;;.EXE")), [".EXE", ".CMD"]);
         assert_eq!(parse_pathext(Some(" ; ")), [".COM", ".EXE", ".BAT", ".CMD"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use super::*;
+        use crate::linux::entries::testing::Desk;
+
+        fn env(desk: &Desk) -> Env {
+            Env {
+                path: desk.dirs.path.clone(),
+                home: Some(desk.dirs.home.clone()),
+                screen: true,
+                ..Env::default()
+            }
+        }
+
+        fn found(id: &str, env: &Env) -> Option<String> {
+            let found = resolve_editor(editor_by(id), env)?.command;
+            let home = env.home.as_ref()?;
+            let found = found.strip_prefix(home).unwrap_or(&found);
+            Some(found.to_string_lossy().into_owned())
+        }
+
+        #[test]
+        fn editors_are_found_on_path_in_flatpaks_and_in_toolbox() {
+            let desk = Desk::new();
+            let env = env(&desk);
+            assert_eq!(found("vscode", &env), None);
+            desk.program("bin/com.visualstudio.code");
+            assert_eq!(
+                found("vscode", &env).as_deref(),
+                Some("bin/com.visualstudio.code")
+            );
+            // Its own command wins.
+            desk.program("bin/code");
+            assert_eq!(found("vscode", &env).as_deref(), Some("bin/code"));
+            desk.write("bin/cursor", "not a program");
+            assert_eq!(found("cursor", &env), None);
+            desk.program("bin/zeditor");
+            assert_eq!(found("zed", &env).as_deref(), Some("bin/zeditor"));
+
+            let toolbox = ".local/share/JetBrains/Toolbox";
+            desk.program(&format!("{toolbox}/scripts/idea2"));
+            assert!(found("idea", &env).is_some_and(|p| p.ends_with("scripts/idea2")));
+            desk.program(&format!("{toolbox}/apps/intellij/bin/idea.sh"));
+            assert!(found("idea", &env).is_some_and(|p| p.ends_with("bin/idea.sh")));
+            desk.program(&format!("{toolbox}/scripts/idea"));
+            assert!(found("idea", &env).is_some_and(|p| p.ends_with("scripts/idea")));
+        }
+
+        #[test]
+        fn the_event_daemon_of_zfs_is_not_an_editor() {
+            let desk = Desk::new();
+            let sbin = desk.program("sbin/zed");
+            let env = Env {
+                path: vec![desk.dir.path().join("sbin"), desk.dir.path().join("bin")],
+                ..env(&desk)
+            };
+            assert!(sbin.exists());
+            assert_eq!(found("zed", &env), None);
+            desk.program("bin/zed");
+            desk.program("libexec/zed-editor");
+            assert_eq!(found("zed", &env).as_deref(), Some("bin/zed"));
+        }
+
+        #[test]
+        fn the_file_manager_needs_a_screen_and_a_target() {
+            let desk = Desk::new();
+            let file = desk.write("a b.txt", "x").display().to_string();
+            let ask = |target: &str, reveal: bool, screen: bool| {
+                let request = OpenRequest {
+                    target: target.to_owned(),
+                    reveal,
+                    ..OpenRequest::default()
+                };
+                let env = Env {
+                    screen,
+                    ..env(&desk)
+                };
+                plan(FILE_MANAGER, &request, &env)
+            };
+            let select = Plan::Files(Step::Select { path: file.clone() });
+            assert_eq!(ask(&file, true, true).expect("reveal"), select);
+            let folder = desk.dir.path().display().to_string();
+            assert_eq!(
+                ask(&folder, false, true).expect("folder"),
+                Plan::Files(Step::Verb {
+                    verb: Some("open".into()),
+                    path: folder.clone()
+                })
+            );
+            assert!(matches!(
+                ask("/no/such", true, true),
+                Err(EditorError::TargetMissing(_))
+            ));
+            assert!(matches!(
+                ask(&folder, false, false),
+                Err(EditorError::NoFileManager)
+            ));
+        }
     }
 
     #[cfg(windows)]
@@ -1021,6 +1205,8 @@ mod tests {
                 local_app_data: Some(dir.join("Local")),
                 program_files: vec![dir.join("PF")],
                 folders: Handlers::default(),
+                home: None,
+                screen: true,
             }
         }
 

@@ -270,13 +270,18 @@ pub fn capture_window(id: isize) -> Option<Image> {
     }
 }
 
-/// The icon of the program at `exe_path`, as Explorer shows it.
+/// The icon of the program at `exe_path`, as Explorer or the desktop's menu shows it. On Linux it
+/// may be a desktop entry too.
 pub fn file_icon(exe_path: &str) -> Option<Image> {
     #[cfg(windows)]
     {
         win::icon::of_file(exe_path)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::icons::of_file(exe_path)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = exe_path;
         None

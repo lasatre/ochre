@@ -4205,6 +4205,7 @@ dependencies = [
  "image",
  "libc",
  "ochre-wire",
+ "resvg",
  "serde",
  "serde_json",
  "tempfile",
