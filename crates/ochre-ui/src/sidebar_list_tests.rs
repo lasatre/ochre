@@ -202,3 +202,33 @@ fn a_turn_held_open_for_background_work_says_it_waits() {
         assert!(said.starts_with(word), "{said}");
     }
 }
+
+#[test]
+fn a_thread_left_with_unsent_text_is_marked_until_it_opens_or_the_text_goes() {
+    for boring in [false, true] {
+        let mut ui = listing(1, 2, 700.0, boring);
+        ui.update(|state, _| {
+            state.selected = Some("t0-1".into());
+            state.memory.set_draft("t0-0", "half a thought");
+            state.memory.set_draft("t0-1", "in the open thread");
+        });
+        settle(&mut ui);
+        assert!(ui.presented("draft-mark-t0-0").is_some(), "{boring}");
+        assert!(ui.presented("draft-mark-t0-1").is_none(), "{boring}");
+        ui.update(|state, _| state.hovered_row = Some("t0-0".into()));
+        settle(&mut ui);
+        let button = rect(&ui, "draft-discard-t0-0");
+        let (x, y) = (button[0] + button[2] / 2.0, button[1] + button[3] / 2.0);
+        ui.pointer_down(x, y);
+        ui.pointer_up(x, y);
+        settle(&mut ui);
+        assert!(!ui.state.memory.has_draft("t0-0"));
+        assert!(ui.state.memory.has_draft("t0-1"));
+        assert!(ui.presented("draft-mark-t0-0").is_none(), "{boring}");
+        assert_eq!(
+            ui.state.selected,
+            Some("t0-1".into()),
+            "the row did not open"
+        );
+    }
+}

@@ -186,6 +186,10 @@ impl ComposerMemory {
         self.drafts.keys().map(String::as_str)
     }
 
+    pub(crate) fn has_draft(&self, key: &str) -> bool {
+        self.drafts.contains_key(key)
+    }
+
     pub(crate) fn draft(&self, key: &str) -> String {
         self.drafts.get(key).cloned().unwrap_or_default()
     }
