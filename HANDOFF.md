@@ -2862,7 +2862,9 @@ Different from T3:
 ## What was just sent, the working rows (branch `fix/chat-feel`)
 - **A sent message shows before the host answers** (`sent_now.rs`). The window keeps its own copy and draws it as the row the host's answer will become: in the turn for a steer, in the queue, or with the turn it starts. The copy goes when the thread holds one more message with that text, so it is never there twice. A message the host refuses goes back into the composer. New ways to send go through `show_sent`.
 - **"Working for 5s" stands where "Worked for" will**, with the same height, and "Thinking" is the last row while nothing else is at work (T3's rows). The newest finished call says "Thinking" itself until something follows it, so no row comes and goes between two calls.
+- **Gaps between rows are `TimelineRow::space_after`** and nothing else: a row brings no empty room of its own. The row with copy, fork, reply and the time is only under the last reply of a finished turn (`with_metas`), or below the work that came after it.
 
 Different from T3:
 - "Thinking" does not shimmer: a loop draws the whole window again. A faint time counts beside the last row instead, once the header is no longer right above.
 - A steer the agent has not read yet stands where it will stay; T3 puts it under "Thinking" and moves it. It has the "Steer" label from the start, not T3's label for one that waits to be read.
+- T3's buttons beside several own messages in a row are not ported.

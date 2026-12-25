@@ -1193,6 +1193,11 @@ pub(crate) fn drop_overlay(kit: &Kit) -> El {
 
 enum TimelineRow {
     Item(Item),
+    /// A finished turn's last reply, with T3's meta row (copy, fork, reply, the time) under it.
+    Answer(Item),
+    /// That meta row on its own, below the work that came after the reply (T3's
+    /// `attachTrailingToolGroupsToAssistant`).
+    Meta(Item),
     Streaming {
         item_id: ItemId,
         text: String,
@@ -1267,7 +1272,8 @@ enum TimelineRow {
 impl TimelineRow {
     fn key(&self) -> String {
         match self {
-            Self::Item(item) => item.id.to_string(),
+            Self::Item(item) | Self::Answer(item) => item.id.to_string(),
+            Self::Meta(item) => format!("meta-{}", item.id),
             Self::Streaming { item_id, .. } => format!("stream-{item_id}"),
             Self::Fold { key, .. } => key.clone(),
             Self::Group { items, .. } => format!("group-{}", items[0].id),
@@ -1286,42 +1292,50 @@ impl TimelineRow {
         }
     }
 
-    /// A tool call or a thought: T3's work log, whose lines stand close together.
+    /// A line of T3's work log (`timelineRowIsWorkLog`), which stand close together.
     fn is_work(&self) -> bool {
         match self {
-            Self::Group { .. } | Self::Thinking { .. } => true,
-            Self::Item(item) => matches!(
-                item.kind,
-                ItemKind::ToolCall { .. } | ItemKind::Reasoning { .. }
-            ),
+            Self::Group { .. } | Self::Thinking { .. } | Self::Outcome { failed: None, .. } => true,
+            Self::Item(item) => match item.kind {
+                ItemKind::ToolCall { .. } => sent_message_of(item).is_none(),
+                ItemKind::Reasoning { .. } => true,
+                _ => false,
+            },
             _ => false,
         }
     }
 
-    fn is_reply(&self) -> bool {
-        match self {
-            Self::Item(item) => matches!(item.kind, ItemKind::AssistantText { .. }),
-            Self::Streaming { .. } => true,
-            _ => false,
-        }
-    }
-
-    /// The room under a row before `next` (T3's `TimelineRowContent` and `WorkLogBlock`).
+    /// The room under a row before `next` (T3's `TimelineRowContent` and `WorkLogBlock`). A
+    /// work-log line stands 2 points inside its row (T3's `py-0.5`), as a reply does, so the gap
+    /// between the two is the same whichever comes first.
     fn space_after(&self, next: Option<&Self>) -> f32 {
-        match self {
+        let under = match self {
             Self::Item(item) if matches!(item.kind, ItemKind::UserMessage { .. }) => 16.0,
-            Self::Diff(_) => 16.0,
+            Self::Item(item) if matches!(item.kind, ItemKind::ProposedPlan { .. }) => 16.0,
+            Self::Diff(_) | Self::Meta(_) => 16.0,
+            // The files belong to the reply; its meta row is already between them.
+            Self::Answer(_) if matches!(next, Some(Self::Diff(_))) => 8.0,
+            Self::Answer(_) => 16.0,
+            Self::Outcome {
+                failed: Some(_), ..
+            } => 16.0,
             Self::Fold { .. } | Self::Working { .. } => 6.0,
             _ if self.is_work() && next.is_some_and(Self::is_work) => 0.0,
-            // The turn's last words carry its buttons and time.
-            _ if self.is_reply() && !next.is_some_and(|n| n.is_work() || n.is_reply()) => 16.0,
             _ => 8.0,
-        }
+        };
+        let inset = |row: &Self| if row.is_work() { 2.0 } else { 0.0 };
+        inset(self) + under + next.map_or(0.0, inset)
     }
 
     fn render(&self, state: &AppState, now: Millis, kit: &Kit) -> El {
         match self {
             Self::Item(item) => render_item(item, state, kit),
+            Self::Answer(item) => render_reply(item, true, state, kit),
+            Self::Meta(item) => el()
+                .key(format!("meta-{}", item.id))
+                .w_full()
+                .px(4.0)
+                .child(reply_meta(item, true, state, kit)),
             Self::Streaming {
                 item_id,
                 text: source,
@@ -1845,7 +1859,7 @@ fn minimap_items(rows: &[TimelineRow], thread: &ThreadView) -> Vec<crate::timeli
         .collect();
     crate::timeline_minimap::derive_items(rows.iter().map(|row| {
         let role = match row {
-            TimelineRow::Item(item) => match &item.kind {
+            TimelineRow::Item(item) | TimelineRow::Answer(item) => match &item.kind {
                 ItemKind::UserMessage { text }
                     if !own.contains(&item.turn_id)
                         && ochre_core::task_news::recognise(text).is_none() =>
@@ -1868,7 +1882,7 @@ pub(crate) fn shown_items(thread: &ThreadView, state: &AppState, unfold: bool) -
     timeline_rows_with(thread, state, unfold)
         .into_iter()
         .filter_map(|row| match row {
-            TimelineRow::Item(item) => Some(item),
+            TimelineRow::Item(item) | TimelineRow::Answer(item) => Some(item),
             _ => None,
         })
         .collect()
@@ -2054,7 +2068,7 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
             thread.summary.thread.id.clone(),
         ));
     }
-    rows
+    with_metas(rows, thread)
 }
 
 /// The turn the agent works on: not one that only waits for background work, nor a bare
@@ -2072,6 +2086,56 @@ fn working_turn(thread: &ThreadView) -> Option<&TurnId> {
     };
     let only_compacts = items.clone().next().is_some() && items.all(compacts);
     (!only_compacts).then_some(&turn.id)
+}
+
+/// Gives each finished turn's last reply its meta row: under it, or below the work that came
+/// after it.
+fn with_metas(rows: Vec<TimelineRow>, thread: &ThreadView) -> Vec<TimelineRow> {
+    let ended: std::collections::HashSet<&TurnId> = thread
+        .turns
+        .iter()
+        .filter(|turn| !turn.status.is_open())
+        .map(|turn| &turn.id)
+        .collect();
+    let mut last: std::collections::HashMap<&TurnId, &ItemId> = std::collections::HashMap::new();
+    for item in &thread.items {
+        if matches!(item.kind, ItemKind::AssistantText { .. }) && ended.contains(&item.turn_id) {
+            last.insert(&item.turn_id, &item.id);
+        }
+    }
+    let mut out: Vec<TimelineRow> = Vec::with_capacity(rows.len() + 1);
+    let mut rows = rows.into_iter().peekable();
+    while let Some(row) = rows.next() {
+        let item = match row {
+            TimelineRow::Item(item) if last.get(&item.turn_id) == Some(&&item.id) => item,
+            row => {
+                out.push(row);
+                continue;
+            }
+        };
+        let mut after = Vec::new();
+        let mut below = false;
+        while let Some(next) = rows.next_if(|next| match next {
+            TimelineRow::Diff(turn) | TimelineRow::Outcome { turn_id: turn, .. } => {
+                turn == &item.turn_id
+            }
+            TimelineRow::Group { items, .. } => items[0].turn_id == item.turn_id,
+            TimelineRow::Item(next) => next.turn_id == item.turn_id && is_subagent(next),
+            _ => false,
+        }) {
+            below |= !matches!(next, TimelineRow::Diff(_));
+            after.push(next);
+        }
+        if below {
+            out.push(TimelineRow::Item(item.clone()));
+            out.append(&mut after);
+            out.push(TimelineRow::Meta(item));
+        } else {
+            out.push(TimelineRow::Answer(item));
+            out.append(&mut after);
+        }
+    }
+    out
 }
 
 /// The replies of a turn, by position, that stay in view although they are not its last one.
@@ -2360,7 +2424,7 @@ pub(crate) fn fold_over(thread: &ThreadView, state: &AppState, id: &ItemId) -> O
     for row in timeline_rows_with(thread, state, true) {
         match row {
             TimelineRow::Fold { key, .. } => fold = Some(key),
-            TimelineRow::Item(item) if &item.id == id => return fold,
+            TimelineRow::Item(item) | TimelineRow::Answer(item) if &item.id == id => return fold,
             _ => {}
         }
     }
@@ -2483,49 +2547,13 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                 })
         }
         ItemKind::SecretRequest { .. } => crate::secret_card::render(item, state, kit),
-        ItemKind::AssistantText { text: source } => {
-            // T3 says so when a finished reply has no text.
-            let empty = t!("(empty response)");
-            let source = if source.trim().is_empty() {
-                &empty
-            } else {
-                source
-            };
-            // Only an agent's reply holds a Codex question block; plans stay as written.
-            let shown = crate::md::blank_question_fences(source);
-            let titled = crate::message_actions::with_thread_titles(state, &shown);
-            let source: &str = &titled;
-            let mut marks = crate::find::markdown_highlights(state, &item.id, source, kit);
-            marks.extend(crate::read_aloud_ui::highlights(
-                state,
-                &item.id.to_string(),
-                source,
-                kit,
-            ));
-            assistant_markdown(
-                state,
-                &item.id,
-                source,
-                false,
-                marks,
-                Some(item.created_at),
-                kit,
-            )
-        }
+        ItemKind::AssistantText { .. } => render_reply(item, false, state, kit),
         ItemKind::ToolCall { .. } if is_subagent(item) => render_subagent(item, state, kit),
         ItemKind::ToolCall { .. } if sent_message_of(item).is_some() => {
             let source = sent_message_of(item).unwrap_or_default();
             let source = crate::message_actions::with_thread_titles(state, &source).into_owned();
             let marks = crate::find::markdown_highlights(state, &item.id, &source, kit);
-            assistant_markdown(
-                state,
-                &item.id,
-                &source,
-                false,
-                marks,
-                Some(item.created_at),
-                kit,
-            )
+            assistant_markdown(state, &item.id, &source, false, marks, None, kit)
         }
         ItemKind::Reasoning { .. } | ItemKind::ToolCall { .. } => render_work_entry(
             item,
@@ -2780,13 +2808,50 @@ pub(crate) fn message_markdown(
         .build(kit)
 }
 
+/// What an agent's reply shows for its text.
+fn reply_source(item: &Item, state: &AppState) -> String {
+    let ItemKind::AssistantText { text } = &item.kind else {
+        return String::new();
+    };
+    // T3 says so when a finished reply has no text.
+    if text.trim().is_empty() {
+        return t!("(empty response)");
+    }
+    // Only an agent's reply holds a Codex question block; plans stay as written.
+    let shown = crate::md::blank_question_fences(text);
+    crate::message_actions::with_thread_titles(state, &shown).into_owned()
+}
+
+fn render_reply(item: &Item, meta: bool, state: &AppState, kit: &Kit) -> El {
+    let source = reply_source(item, state);
+    let mut marks = crate::find::markdown_highlights(state, &item.id, &source, kit);
+    marks.extend(crate::read_aloud_ui::highlights(
+        state,
+        &item.id.to_string(),
+        &source,
+        kit,
+    ));
+    let meta = meta.then(|| reply_meta(item, false, state, kit));
+    assistant_markdown(state, &item.id, &source, false, marks, meta, kit)
+}
+
+/// T3's assistant meta row: copy, fork, reply and the time; on hover, unless it `stays`.
+fn reply_meta(item: &Item, stays: bool, state: &AppState, kit: &Kit) -> El {
+    let source = reply_source(item, state);
+    crate::message_actions::assistant_meta(
+        crate::message_actions::assistant_buttons(state, &item.id, &source, kit),
+        crate::usage::message_time(item.created_at, kit),
+        stays,
+    )
+}
+
 fn assistant_markdown(
     state: &AppState,
     item_id: &ItemId,
     source: &str,
     streaming: bool,
     marks: Marks,
-    at: Option<Millis>,
+    meta: Option<El>,
     kit: &Kit,
 ) -> El {
     let message_id = item_id.to_string();
@@ -2808,14 +2873,7 @@ fn assistant_markdown(
             marks,
             kit,
         ))
-        // T3's assistant meta row: copy, fork, reply and the time, on hover, once the message has
-        // finished.
-        .children(at.filter(|_| !streaming).map(|at| {
-            crate::message_actions::assistant_meta(
-                crate::message_actions::assistant_buttons(state, item_id, source, kit),
-                crate::usage::message_time(at, kit),
-            )
-        }))
+        .children(meta)
 }
 
 /// Splits a turn's narration from its tool work: runs of tool calls and reasoning become one
@@ -2991,16 +3049,17 @@ fn render_group(items: &[Item], live: bool, time: Option<&str>, state: &AppState
             )),
         );
     if is_open {
-        for item in items {
-            group = group.child(render_work_entry(
-                item,
-                false,
-                None,
-                expanded.contains(&item.id.to_string()),
-                state,
-                kit,
-            ));
-        }
+        // Under their summary, and a step in from it (T3's `ps-4`).
+        group = group.child(
+            col()
+                .w_full()
+                .pl(16.0)
+                .gap(1.0)
+                .children(items.iter().map(|item| {
+                    let open = expanded.contains(&item.id.to_string());
+                    render_work_entry(item, false, None, open, state, kit)
+                })),
+        );
     }
     group.children(pictures)
 }
@@ -6212,6 +6271,61 @@ pub(crate) mod tests {
 
     fn wrote(id: &str, at: i64, text: &str) -> Item {
         item(id, at, ItemKind::AssistantText { text: text.into() })
+    }
+
+    #[test]
+    fn the_gaps_between_rows_are_even() {
+        let group = || super::TimelineRow::Group {
+            items: vec![bash("b", 2)],
+            live: false,
+            time: None,
+        };
+        let text = || super::TimelineRow::Item(reply("r", 3));
+        let thinking = || super::TimelineRow::Thinking {
+            agents: 0,
+            time: None,
+        };
+        let user = || super::TimelineRow::Item(said("u", 1, "hi"));
+        let answer = || super::TimelineRow::Answer(reply("a", 9));
+        let diff = || super::TimelineRow::Diff("turn-1".into());
+        for (above, below, gap) in [
+            (text(), group(), 10.0),
+            (group(), text(), 10.0),
+            (text(), text(), 8.0),
+            (text(), thinking(), 10.0),
+            (group(), group(), 4.0),
+            (group(), thinking(), 4.0),
+            (user(), text(), 16.0),
+            (user(), group(), 18.0),
+            (answer(), user(), 16.0),
+            (answer(), diff(), 8.0),
+            (diff(), user(), 16.0),
+        ] {
+            let pair = (above.key(), below.key());
+            assert_eq!(above.space_after(Some(&below)), gap, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_last_reply_of_a_finished_turn_has_the_row_with_its_time() {
+        let state = crate::browser_ui::tests::state();
+        let answers = |items: Vec<Item>, status: TurnStatus| -> Vec<String> {
+            super::timeline_rows_with(&view_of(items, status), &state, true)
+                .into_iter()
+                .filter_map(|row| match row {
+                    super::TimelineRow::Answer(item) => Some(item.id.to_string()),
+                    super::TimelineRow::Meta(item) => Some(format!("below {}", item.id)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let turn = || vec![reply("a", 1), bash("b", 2), reply("c", 3)];
+        assert_eq!(answers(turn(), TurnStatus::Completed), ["c"]);
+        assert!(answers(turn(), TurnStatus::Running).is_empty());
+        // Work that came after the last reply stands between it and that row.
+        let mut late = turn();
+        late.push(bash("d", 4));
+        assert_eq!(answers(late, TurnStatus::Completed), ["below c"]);
     }
 
     /// The keys of the rows with every fold closed.

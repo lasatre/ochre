@@ -180,15 +180,16 @@ fn reply_button(item_id: &ItemId, kit: &Kit) -> El {
         .child(glyph(&icons::REPLY, 15.0, kit.c.icon_muted))
 }
 
-/// The meta row under an assistant message: copy, fork, reply, then the time (T3's order).
-pub(crate) fn assistant_meta(buttons: Vec<El>, time: El) -> El {
-    row()
-        .h(28.0)
-        .center_y()
-        .gap(2.0)
-        .group_opacity(crate::layout::at_rest(), 1.0)
-        .children(buttons)
-        .child(time)
+/// The meta row under an assistant message: copy, fork, reply, then the time (T3's order). It
+/// comes with the pointer, unless it `stays`.
+pub(crate) fn assistant_meta(buttons: Vec<El>, time: El, stays: bool) -> El {
+    let meta = row().h(28.0).center_y().gap(2.0);
+    let meta = if stays {
+        meta
+    } else {
+        meta.group_opacity(crate::layout::at_rest(), 1.0)
+    };
+    meta.children(buttons).child(time)
 }
 
 /// The buttons under assistant message `item_id`: copy (only the last message of a turn, as
