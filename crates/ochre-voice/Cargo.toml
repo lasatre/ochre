@@ -27,6 +27,11 @@ fancy-regex = "0.21.0"
 unicode-normalization.workspace = true
 whisper-rs = { version = "0.16", optional = true }
 
+# PulseAudio's protocol, which PipeWire speaks too: the desktop's own names, choice and changes of
+# devices. Without such a server it is ALSA.
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18", features = ["pulseaudio"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 

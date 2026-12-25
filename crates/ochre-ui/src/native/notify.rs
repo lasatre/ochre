@@ -95,7 +95,7 @@ mod sound {
     use super::{CLICK_SOUND, COMPLETION_SOUND, Cue, INPUT_SOUND, Sound, WHOOSH_SOUND};
     use std::io::Cursor;
     use std::sync::OnceLock;
-    use std::sync::mpsc::{Sender, channel};
+    use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
     use std::time::{Duration, Instant};
 
     /// A sound and the slot that coalesces bursts of it.
@@ -125,13 +125,52 @@ mod sound {
         let _ = sender.send(cue);
     }
 
+    /// How long the speakers stay open after a sound. Linux desktops show a program that has them
+    /// open as playing and keep the hardware awake for it, and a device that went away or came
+    /// back is noticed by opening it again. Elsewhere they stay open.
+    const RELEASE_AFTER: Option<Duration> = if cfg!(target_os = "linux") {
+        Some(Duration::from_secs(10))
+    } else {
+        None
+    };
+
+    fn open() -> Option<rodio::MixerDeviceSink> {
+        if !ochre_voice::capture::sound_reachable() {
+            return None;
+        }
+        let mut speakers = rodio::DeviceSinkBuilder::open_default_sink().ok()?;
+        speakers.log_on_drop(false);
+        Some(speakers)
+    }
+
     fn run(receiver: std::sync::mpsc::Receiver<Slot>) {
-        let Ok(device) = rodio::DeviceSinkBuilder::open_default_sink() else {
-            return;
-        };
+        let mut speakers = None;
         let mut playing_until: [Option<Instant>; 4] = [None; 4];
         let mut players: Vec<rodio::Player> = Vec::new();
-        while let Ok((bytes, slot)) = receiver.recv() {
+        loop {
+            let next = match RELEASE_AFTER.filter(|_| speakers.is_some()) {
+                Some(after) => receiver.recv_timeout(after),
+                None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            let (bytes, slot) = match next {
+                Ok(cue) => cue,
+                Err(RecvTimeoutError::Timeout) => {
+                    players.clear();
+                    speakers = None;
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            if speakers.is_none() {
+                speakers = open();
+            }
+            let Some(device) = &speakers else {
+                // A machine without speakers may get some, where asking again costs nothing.
+                if RELEASE_AFTER.is_none() {
+                    return;
+                }
+                continue;
+            };
             players.retain(|p| !p.empty());
             // Same-sound bursts coalesce; every sound keeps its own slot.
             if playing_until[slot].is_some_and(|until| Instant::now() < until) {
