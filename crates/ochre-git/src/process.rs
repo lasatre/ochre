@@ -258,15 +258,16 @@ pub fn index_config_args() -> Vec<OsString> {
 
 /// Ref and object writes are flushed like the original's: batched on Windows and macOS.
 pub fn durable_write_args() -> Vec<OsString> {
-    let mut args = os_args(&[
+    os_args(&[
         "-c",
         "core.fsync=objects,reference",
         "-c",
         "core.fsyncMethod=fsync",
-    ]);
-    #[cfg(any(windows, target_os = "macos"))]
-    args.extend(os_args(&["-c", "core.fsyncMethod=batch"]));
-    args
+        #[cfg(any(windows, target_os = "macos"))]
+        "-c",
+        #[cfg(any(windows, target_os = "macos"))]
+        "core.fsyncMethod=batch",
+    ])
 }
 
 /// The scratch index lives in the common Git directory, never in the worktree, and removes itself.

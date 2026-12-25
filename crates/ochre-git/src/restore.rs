@@ -56,16 +56,16 @@ pub fn restore(workspace: &Path, checkpoint: &Checkpoint) -> Result<(), Checkpoi
         rewrite_case_renames(workspace, &commit, &checkpoint_paths, prefix, &info)?;
     }
 
-    let untracked = || -> Result<Vec<String>, CheckpointError> {
+    let untracked = || -> Result<Vec<(String, OsString)>, CheckpointError> {
         let mut found = list_untracked(workspace, &checkpoint_paths, prefix)?;
-        found.retain(|path| !kept_links.iter().any(|link| is_under(path, link)));
+        found.retain(|(path, _)| !kept_links.iter().any(|link| is_under(path, link)));
         Ok(found)
     };
     let mut sweep = untracked()?;
     let mut pass = 0;
     while !sweep.is_empty() && pass < SWEEP_PASSES {
-        for repo_relative in &sweep {
-            delete_entry(workspace, prefix, repo_relative)?;
+        for (repo_relative, name) in &sweep {
+            delete_entry(workspace, prefix, repo_relative, name)?;
         }
         sweep = untracked()?;
         pass += 1;
@@ -256,12 +256,13 @@ fn rewrite_case_renames(
     git(workspace, &args, &[], Some(missing), false).map(|_| ())
 }
 
-/// Untracked non-ignored files of the workspace, repository-relative, minus the checkpoint's own.
+/// Untracked non-ignored files of the workspace, repository-relative, minus the checkpoint's own: each to
+/// compare and as it is on disk.
 fn list_untracked(
     workspace: &Path,
     checkpoint_paths: &HashSet<String>,
     prefix: &str,
-) -> Result<Vec<String>, CheckpointError> {
+) -> Result<Vec<(String, OsString)>, CheckpointError> {
     let listed = git(
         workspace,
         &os_args(&[
@@ -283,27 +284,47 @@ fn list_untracked(
     } else {
         HashSet::new()
     };
-    Ok(String::from_utf8_lossy(&listed.stdout)
-        .split('\0')
+    Ok(listed
+        .stdout
+        .split(|b| *b == 0)
         .filter(|entry| !entry.is_empty())
-        .map(|entry| entry.to_owned())
-        .filter(|entry| entry.starts_with(prefix))
-        .filter(|entry| !checkpoint_paths.contains(entry))
-        .filter(|entry| !folded.contains(&entry.to_lowercase()))
+        .map(|entry| {
+            (
+                String::from_utf8_lossy(entry).into_owned(),
+                file_name(entry),
+            )
+        })
+        .filter(|(entry, _)| entry.starts_with(prefix))
+        .filter(|(entry, _)| !checkpoint_paths.contains(entry))
+        .filter(|(entry, _)| !folded.contains(&entry.to_lowercase()))
         .collect())
+}
+
+/// A name as Git gives it. On Unix it may hold any bytes.
+fn file_name(bytes: &[u8]) -> OsString {
+    #[cfg(unix)]
+    {
+        std::os::unix::ffi::OsStringExt::from_vec(bytes.to_vec())
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8_lossy(bytes).into_owned().into()
+    }
 }
 
 fn delete_entry(
     workspace: &Path,
     prefix: &str,
     repo_relative: &str,
+    name: &std::ffi::OsStr,
 ) -> Result<(), CheckpointError> {
     // Entries ending in '/' are embedded repositories; `git clean` refuses them the same way, and
     // the empty-directory sweep cannot reach a non-empty one.
     if repo_relative.ends_with('/') {
         return Ok(());
     }
-    let path = workspace_path(workspace, prefix, repo_relative);
+    let relative = Path::new(name);
+    let path = workspace.join(relative.strip_prefix(prefix).unwrap_or(relative));
     std::fs::remove_file(&path).map_err(|source| CheckpointError::Io {
         operation: format!("remove {repo_relative}"),
         source,

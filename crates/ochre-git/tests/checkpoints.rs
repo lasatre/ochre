@@ -715,3 +715,29 @@ fn restore_reverts_edits_inside_a_submodule() {
     let left = run_git(&ws.join("lib"), &["for-each-ref", "refs/ochre"]);
     assert_eq!(left, "");
 }
+
+/// Linux allows any bytes in a name, and names that differ only in case.
+#[cfg(target_os = "linux")]
+#[test]
+fn names_that_are_not_text_and_names_apart_by_case_restore() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let (_dir, ws) = repo();
+    let named = |bytes: &[u8]| ws.join(std::ffi::OsStr::from_bytes(bytes));
+    std::fs::write(named(b"old\xff"), "old").expect("works");
+    write_file(&ws, "Readme", "upper");
+    write_file(&ws, "readme", "lower");
+    let before = snap(&ws, "names");
+    std::fs::write(named(b"old\xff"), "changed").expect("works");
+    std::fs::write(named(b"new\xfe"), "new").expect("works");
+    std::fs::create_dir(named(b"dir\xfd")).expect("works");
+    std::fs::write(named(b"dir\xfd/x"), "new").expect("works");
+    remove_file(&ws, "readme");
+    write_file(&ws, "Readme", "changed");
+    write_file(&ws, "README", "new");
+    restore(&ws, &before).expect("works");
+    assert_eq!(std::fs::read(named(b"old\xff")).expect("works"), b"old");
+    assert!(!named(b"new\xfe").exists() && !named(b"dir\xfd").exists());
+    assert_eq!(read_file(&ws, "Readme"), "upper");
+    assert_eq!(read_file(&ws, "readme"), "lower");
+    assert!(!ws.join("README").exists());
+}
