@@ -32,4 +32,6 @@ jobs:
       - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked -- --test-threads=4
+      # Tests of the commit actions need an author, as Ochre does.
+      - run: git config --global user.name ci && git config --global user.email ci@example.com
+      - run: cargo test --workspace --locked --no-fail-fast -- --test-threads=4
