@@ -144,6 +144,7 @@ async fn forward_when_up(link: &str) -> anyhow::Result<()> {
 /// What `ochre-app` does: the window, started from a desktop rather than a terminal.
 pub fn app_main() -> ExitCode {
     ochre_engine::compat_layer::keep_detectors_from_children();
+    ochre_engine::clean_env::adopt();
     let link = link_arg();
     let _trace = init_tracing(true);
     let result = tokio::runtime::Builder::new_multi_thread()
