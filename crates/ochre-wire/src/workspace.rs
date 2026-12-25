@@ -90,6 +90,10 @@ pub enum AssetRef {
     /// A picture, video or audio file outside the workspace, by its absolute path: anything on
     /// the host's own disks for the owner, only what lies in a known folder for a paired session.
     Media { path: String },
+    /// The icon of a program "Open in" lists, read from the program by the host. `revision` is
+    /// [`crate::editors::EditorInfo::icon`] and only keeps a changed program from reusing a
+    /// cached image.
+    ProgramIcon { id: String, revision: String },
     /// A picture on the web that a reply of `thread` shows, fetched by the host.
     Remote {
         thread: Option<ochre_core::ThreadId>,

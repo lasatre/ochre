@@ -2210,6 +2210,90 @@ async fn scratch_worktree_editor_and_history_methods_answer_on_the_host() {
     }
 }
 
+/// A program added to "Open in" is one the host will run: a client below admin sees the list and
+/// the icons, and can neither add one nor reach one by naming a file.
+#[tokio::test]
+async fn only_an_admin_adds_a_program_to_open_in() {
+    let (home, ochre) = engine().await;
+    let tool = home.path().join("tool.exe");
+    std::fs::write(&tool, "x").unwrap();
+    let mut settings = ochre.settings();
+    settings.open_in.programs = vec![
+        ochre_wire::editors::Program {
+            id: "custom-1".into(),
+            name: "Mine".into(),
+            path: tool.to_string_lossy().into_owned(),
+            args: String::new(),
+        },
+        ochre_wire::editors::Program {
+            id: "custom-2".into(),
+            name: "Gone".into(),
+            path: home.path().join("gone.exe").to_string_lossy().into_owned(),
+            args: String::new(),
+        },
+    ];
+    let mut wanted = settings.clone();
+    wanted.open_in.programs[0].path = "elsewhere.exe".into();
+
+    let (mut guest, mut rx) = session(&ochre, Scopes::only([Scope::Read, Scope::Operate]));
+    let (mut owner, mut owner_rx) = session(&ochre, Scopes::owner());
+    let save = |id, settings| request(id, "settings_update", json!({ "settings": settings }));
+    owner.client_message(save(1, &settings)).await;
+    let ServerMessage::Response { error, .. } = answer(&mut owner_rx).await else {
+        unreachable!()
+    };
+    assert!(error.is_none(), "{error:?}");
+    guest.client_message(save(1, &wanted)).await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+    assert_eq!(ochre.settings().open_in, settings.open_in);
+
+    let available = request(2, "editors_available", json!({}));
+    let mut seen = Vec::new();
+    guest.client_message(available.clone()).await;
+    seen.push((answer(&mut rx).await, false));
+    owner.client_message(available).await;
+    seen.push((answer(&mut owner_rx).await, true));
+    for (message, may_change) in seen {
+        let ServerMessage::Response { result, .. } = message else {
+            unreachable!()
+        };
+        let list: ochre_wire::editors::Available = serde_json::from_value(result.unwrap()).unwrap();
+        assert_eq!(list.may_change, may_change);
+        let missing = |id: &str| list.editors.iter().find(|e| e.id == id).unwrap().missing;
+        assert!(!missing("custom-1") && missing("custom-2"));
+    }
+
+    // An icon is asked for by a program's id, never by a path.
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::only([Scope::Read]),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let path = tool.to_string_lossy().into_owned();
+    for id in ["custom-2", path.as_str()] {
+        let asset = ochre_wire::workspace::AssetRef::ProgramIcon {
+            id: id.to_owned(),
+            revision: String::new(),
+        };
+        let refused = call(&ctx, "asset_get", json!(asset)).await;
+        assert_eq!(refused.unwrap_err().code, ochre_wire::workspace::MISSING);
+    }
+    // Opening in one that is gone says which.
+    let owner = Ctx::new(
+        ochre,
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let open = json!({ "editor": "custom-2", "request": { "target": path } });
+    let error = call(&owner, "editor_open", open).await.unwrap_err();
+    assert!(error.message.contains("Gone") && error.message.contains("gone.exe"));
+}
+
 #[tokio::test]
 async fn git_status_publishing_and_pull_request_links_are_keyed_by_root() {
     let (home, ochre) = engine().await;

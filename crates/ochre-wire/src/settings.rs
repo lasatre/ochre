@@ -179,6 +179,9 @@ pub struct Settings {
     /// T3's `t3code:last-editor`: the editor "Open in" and Ctrl+O use (an id of
     /// `editors::EDITORS`); the first installed one when unset or no longer installed.
     pub last_editor: Option<String>,
+    /// Which programs "Open in" offers, in what order, and the ones added to it.
+    #[serde(skip_serializing_if = "crate::editors::OpenIn::is_default")]
+    pub open_in: crate::editors::OpenIn,
     /// T3's model favorites (`favorites` in its model preferences): `provider|instance|model`,
     /// the instance empty for a built-in provider.
     pub favorite_models: Vec<String>,
@@ -1390,6 +1393,7 @@ impl Default for Settings {
             boring_sidebar_multiline: false,
             boring_sidebar_closed: std::collections::BTreeSet::new(),
             last_editor: None,
+            open_in: crate::editors::OpenIn::default(),
             favorite_models: Vec::new(),
             browser: BrowserSettings::default(),
             tool_calls: ToolCalls::ShowAll,

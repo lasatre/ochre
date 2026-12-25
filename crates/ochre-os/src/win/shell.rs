@@ -2,6 +2,9 @@
 //! item selected, and what the registry says of the class.
 
 use windows::Win32::Foundation::{ERROR_SUCCESS, HINSTANCE};
+use windows::Win32::Storage::FileSystem::{
+    FILE_VER_GET_LOCALISED, GetFileVersionInfoExW, GetFileVersionInfoSizeExW, VerQueryValueW,
+};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     IServiceProvider, IServiceProvider_Impl,
@@ -41,8 +44,61 @@ pub(crate) fn class_value(key: &str, value: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buffer[..end]))
 }
 
+/// The name the program at `path` gives itself: the description in its version information, in the
+/// user's language where it has one.
+pub(crate) fn app_name(path: &str) -> Option<String> {
+    let path = super::wide(path);
+    let flags = FILE_VER_GET_LOCALISED;
+    let mut unused = 0;
+    // SAFETY: `path` is NUL-terminated and outlives the calls; `data` has the size asked for.
+    let data = unsafe {
+        let size = GetFileVersionInfoSizeExW(flags, PCWSTR(path.as_ptr()), &mut unused);
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoExW(
+            flags,
+            PCWSTR(path.as_ptr()),
+            None,
+            size,
+            data.as_mut_ptr().cast(),
+        )
+        .ok()?;
+        data
+    };
+    let value = |key: &str| -> Option<&[u8]> {
+        let key = super::wide(key);
+        let (mut at, mut size) = (std::ptr::null_mut(), 0u32);
+        // SAFETY: `data` is a version block and `key` NUL-terminated; both outlive the call.
+        let found = unsafe {
+            VerQueryValueW(
+                data.as_ptr().cast(),
+                PCWSTR(key.as_ptr()),
+                &mut at,
+                &mut size,
+            )
+        };
+        let start = (at as usize).checked_sub(data.as_ptr() as usize)?;
+        found.as_bool().then(|| data.get(start..))?.map(|rest| {
+            // Texts are counted in 16-bit units, the table in bytes; both end inside the block.
+            &rest[..rest.len().min(size as usize * 2)]
+        })
+    };
+    let table = value(r"\VarFileInfo\Translation")?;
+    let unit = |bytes: &[u8]| u16::from_le_bytes([bytes[0], bytes[1]]);
+    let (language, codepage) = (unit(table.get(..2)?), unit(table.get(2..4)?));
+    let text = value(&format!(
+        r"\StringFileInfo\{language:04x}{codepage:04x}\FileDescription"
+    ))?;
+    let units = text
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes(*b));
+    let name = String::from_utf16_lossy(&units.take_while(|u| *u != 0).collect::<Vec<_>>());
+    Some(name.trim().to_owned()).filter(|name| !name.is_empty())
+}
+
 /// Runs `work` on a thread of its own that has COM as shell extensions expect it, and waits.
-fn on_shell_thread<T: Send + 'static>(
+pub(super) fn on_shell_thread<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     std::thread::Builder::new()

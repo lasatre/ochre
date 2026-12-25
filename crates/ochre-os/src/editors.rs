@@ -522,12 +522,6 @@ fn refresh_cache(wait_when_empty: bool) -> Vec<&'static str> {
     cache.1.clone()
 }
 
-/// The favorite to open with: the last one used if it is installed, else the first installed.
-pub fn preferred(last: Option<&str>, available: &[&'static str]) -> Option<&'static str> {
-    last.and_then(|id| available.iter().copied().find(|a| *a == id))
-        .or_else(|| available.first().copied())
-}
-
 pub use ochre_wire::editors::Position;
 
 /// `path:line[:col]` split into its parts: the shortest path that leaves a numeric suffix.
@@ -643,6 +637,8 @@ pub enum EditorError {
         label: &'static str,
         command: &'static str,
     },
+    #[error("{name} was not found at {path}")]
+    ProgramMissing { name: String, path: String },
     #[error("the file manager is not available here")]
     NoFileManager,
     #[error("{0} does not exist, so it cannot be shown in the file manager")]
@@ -672,6 +668,8 @@ pub struct Launch {
     pub args: Vec<String>,
     /// An argument Explorer parses itself, passed without Rust's quoting.
     pub raw_arg: Option<String>,
+    /// Gets a console window of its own if it is a console program (one the user added).
+    pub console: bool,
 }
 
 /// T3's `resolveEditorLaunch`: the command that opens `request` in editor `id`.
@@ -711,6 +709,7 @@ pub fn plan(id: &str, request: &OpenRequest, env: &Env) -> Result<Plan, EditorEr
             program: resolved.command,
             args,
             raw_arg: None,
+            console: false,
         }));
     }
     if !env.windows {
@@ -759,11 +758,14 @@ pub fn spawn(launch: &Launch) -> Result<(), EditorError> {
     }
     let build = |breakaway: bool| {
         let mut command = std::process::Command::new(&launch.program);
+        if !launch.console {
+            command
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+        }
         command
             .args(&launch.args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
             // An inherited ELECTRON_RUN_AS_NODE makes Electron editors run as Node and exit.
             .env_remove("ELECTRON_RUN_AS_NODE");
         #[cfg(windows)]
@@ -774,11 +776,14 @@ pub fn spawn(launch: &Launch) -> Result<(), EditorError> {
             }
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
             const NEW_PROCESS_GROUP: u32 = 0x0000_0200;
             const BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
             // A shim needs its console hidden, so only plain programs are detached.
             let mut flags = if shim {
                 CREATE_NO_WINDOW
+            } else if launch.console {
+                CREATE_NEW_CONSOLE | NEW_PROCESS_GROUP
             } else {
                 DETACHED_PROCESS | NEW_PROCESS_GROUP
             };
@@ -815,9 +820,18 @@ fn dry_run(what: &impl std::fmt::Debug) -> bool {
     dry
 }
 
-/// Opens `request` in editor `id`.
-pub fn open(id: &str, request: &OpenRequest) -> Result<(), EditorError> {
-    carry_out(plan(id, request, &Env::from_process())?)
+/// Opens `request` in editor `id`, one of the catalog or of the `added` programs.
+pub fn open(
+    id: &str,
+    request: &OpenRequest,
+    added: &[ochre_wire::editors::Program],
+) -> Result<(), EditorError> {
+    carry_out(match added.iter().find(|p| p.id == id) {
+        Some(program) if find(id).is_none() => {
+            Plan::Run(crate::programs::launch(program, request)?)
+        }
+        _ => plan(id, request, &Env::from_process())?,
+    })
 }
 
 /// Shows a file of this computer in its folder. Blocks for the shell's answer: call it off the UI
@@ -830,6 +844,7 @@ pub fn reveal(path: &Path) -> Result<(), EditorError> {
             reveal: true,
             ..OpenRequest::default()
         },
+        &[],
     )
 }
 
@@ -843,6 +858,7 @@ fn carry_out(plan: Plan) -> Result<(), EditorError> {
             program,
             args: Vec::new(),
             raw_arg: Some(raw_arg),
+            console: false,
         }),
         #[cfg(windows)]
         Plan::Files(Step::Verb { verb, path }) => {
@@ -972,6 +988,7 @@ mod tests {
             program: PathBuf::from("code.cmd"),
             args: vec!["x\" & calc".into()],
             raw_arg: None,
+            console: false,
         };
         assert!(matches!(spawn(&launch), Err(EditorError::UnsafeArgument)));
     }
@@ -981,15 +998,6 @@ mod tests {
         assert_eq!(parse_pathext(None), [".COM", ".EXE", ".BAT", ".CMD"]);
         assert_eq!(parse_pathext(Some(".exe; cmd ;;.EXE")), [".EXE", ".CMD"]);
         assert_eq!(parse_pathext(Some(" ; ")), [".COM", ".EXE", ".BAT", ".CMD"]);
-    }
-
-    #[test]
-    fn the_favorite_is_the_last_installed_or_the_first() {
-        let have = ["vscode", "zed", "file-manager"];
-        assert_eq!(preferred(Some("zed"), &have), Some("zed"));
-        assert_eq!(preferred(Some("cursor"), &have), Some("vscode"));
-        assert_eq!(preferred(None, &have), Some("vscode"));
-        assert_eq!(preferred(None, &[]), None);
     }
 
     #[cfg(windows)]

@@ -2938,20 +2938,15 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({ "scripts": saved })
         }
         "editors_list" => {
-            let (available, preferred) = ochre.editors();
+            let (available, settings) = (ochre.editors(), ochre.settings());
+            let preferred = available
+                .preferred(&settings.open_in, settings.last_editor.as_deref())
+                .map(|e| e.id.as_str());
             let editors: Vec<Value> = available
-                .iter()
-                .filter_map(|id| ochre_engine::editors::find(id))
-                .map(|e| {
-                    json!({
-                        "id": e.id,
-                        "label": if e.id == ochre_engine::editors::FILE_MANAGER {
-                            ochre_engine::editors::file_manager_name()
-                        } else {
-                            e.label
-                        },
-                    })
-                })
+                .shown(&settings.open_in)
+                .into_iter()
+                .filter(|e| !e.missing)
+                .map(|e| json!({ "id": e.id, "label": e.label }))
                 .collect();
             json!({ "editors": editors, "preferred": preferred })
         }
