@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-A native Windows desktop app for running coding agents such as Claude Code and Codex, written in
+A native desktop app for Windows and Linux for running coding agents such as Claude Code and Codex, written in
 Rust. It is an unofficial port of the desktop app of [T3 Code](https://github.com/pingdotgg/t3code).
 
 ![A thread in Ochre with the agent's reply on the left and the diff of its changes on the right](docs/images/thread-diff.png)
@@ -17,7 +17,8 @@ Rust. It is an unofficial port of the desktop app of [T3 Code](https://github.co
 
 Early. Expect rough edges.
 
-- **Windows only** (x64).
+- **Windows and Linux** (x64). Linux support is new and has mostly run in test systems, not on
+  people's desktops.
 - **No releases yet.** You build it from source.
 - **Mostly tested against stand-ins.** Much of Ochre has only run against scripted fakes of the
   agents and code hosts, not real accounts. [TESTING-LATER.md](TESTING-LATER.md) lists what is
@@ -32,8 +33,8 @@ agent.
 
 T3 Code's desktop app is built on Electron and Node.js. Ochre follows its behavior and look, but is
 a Rust program that draws its own window with [rune](https://github.com/anomalyco/rune), with no
-Electron and no bundled Node.js. Web pages (the preview browser and HTML replies) use the WebView2
-runtime that Windows provides. Agents you install may have requirements of their own.
+Electron and no bundled Node.js. On Windows, web pages (the preview browser and HTML replies) use
+the WebView2 runtime that Windows provides. Agents you install may have requirements of their own.
 
 ## What it does
 
@@ -73,9 +74,46 @@ You install and sign in to each agent yourself. Ochre runs it on your machine.
 
 ![The usage page with daily token counts per model](docs/images/usage.png)
 
+## Linux
+
+Ochre for Linux is an [AppImage](https://appimage.org/): one file that runs without being
+installed. It needs a 64-bit PC (x86-64), glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36
+or anything later) and X11 or Wayland. Alpine and other musl systems are not supported.
+
+Until there is a release to download, make the file yourself with the steps under
+[Build on Linux](#build-on-linux). Then:
+
+```sh
+chmod +x ochre-*-linux-x86_64.AppImage
+./ochre-*-linux-x86_64.AppImage               # the window
+./ochre-*-linux-x86_64.AppImage thread list   # with arguments: the command line
+```
+
+To have the command line as `ochre`, link that name to the file from a folder on your `PATH`:
+
+```sh
+ln -s "$PWD"/ochre-*-linux-x86_64.AppImage ~/.local/bin/ochre
+```
+
+An AppImage mounts itself with FUSE, which most desktops have. If it says it cannot mount, install
+your distribution's `fuse3` package. Where FUSE is not possible, as in many containers, unpack the
+file once and run what comes out; it takes the same arguments:
+
+```sh
+./ochre-*-linux-x86_64.AppImage --appimage-extract
+./squashfs-root/AppRun
+```
+
+On a server without a screen, `ochre serve` runs Ochre without its window. Local voice input needs
+a processor with AVX2.
+
+To update, replace the file; tools such as [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate)
+can do it from the update information inside. To remove Ochre, delete the file and any link you
+made. Its data stays in `~/.local/share/ochre` until you delete that folder too.
+
 ## Build from source
 
-There is no installer to download. You need:
+On Windows you need:
 
 - Windows 10 or 11, x64
 - [Git](https://git-scm.com/)
@@ -105,11 +143,36 @@ The package includes the browser client, so it also needs the three web tools na
 
 `-Msi` also builds a per-user installer (needs the WiX v5 command-line tool).
 
+### Build on Linux
+
+You need a recent stable [Rust](https://rustup.rs/) and, on Ubuntu 22.04 or Debian 12, these
+packages:
+
+```sh
+sudo apt install --no-install-recommends build-essential cmake libclang-dev pkg-config \
+  libasound2-dev libxkbcommon-dev git curl python3
+cargo build --release -p ochre
+./target/release/ochre          # the window
+./target/release/ochre --help   # the command line
+```
+
+To make the AppImage, with the browser client in it:
+
+```sh
+sudo apt install --no-install-recommends desktop-file-utils appstream zsync
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version <the version in Cargo.lock> --locked
+packaging/appimage.sh           # writes dist/ochre-<version>-linux-x86_64.AppImage
+```
+
+`--no-web` leaves the browser client out, and the last two tools with it. The program needs the
+glibc it was built with or a newer one, so build on the oldest system it should run on.
+
 ## Use it from a browser or phone
 
 Other devices cannot reach Ochre until you turn that on. The browser client is a WebAssembly
-build of the same interface. A packaged zip or MSI carries it in a `web` folder beside
-`ochre.exe`, so there is nothing else to build.
+build of the same interface. A packaged zip, MSI or AppImage carries it, so there is nothing else
+to build.
 
 <p align="center">
   <img src="docs/images/phone.png" width="480" alt="The phone layout: the list of threads beside an open thread">
@@ -122,8 +185,8 @@ build of the same interface. A packaged zip or MSI carries it in a `web` folder 
 2. Create a pairing link in Settings > Sharing & access, or run `ochre pair --tailscale`.
 3. Open the link or scan the QR code on the phone or other computer.
 
-If you run Ochre from your own `cargo build`, build the browser client once from Git Bash and
-start Ochre serving it (needs Python 3.11 or newer, the `wasm32-unknown-unknown` Rust target and
+If you run Ochre from your own `cargo build`, build the browser client once (on Windows from Git
+Bash) and start Ochre serving it (needs Python 3, the `wasm32-unknown-unknown` Rust target and
 `wasm-bindgen-cli`; the script names the version to install):
 
 ```sh
