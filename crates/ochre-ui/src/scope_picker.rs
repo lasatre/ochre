@@ -362,9 +362,10 @@ fn entry_row(
                 .item(PopupItem::new("project-settings", t!("Project settings")))
         };
         r = r.on_secondary_press(
-            move |_: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+            move |state: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
                 let id = id.clone();
-                tx.popup_menu(
+                state.show_menu(
+                    tx,
                     menu.clone(),
                     press,
                     move |state: &mut AppState, picked, _tx| match picked {

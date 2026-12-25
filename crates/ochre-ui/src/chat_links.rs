@@ -212,7 +212,8 @@ impl AppState {
             Some(column) => format!(":{line}:{column}"),
             None => format!(":{line}"),
         });
-        tx.popup_menu(
+        self.show_menu(
+            tx,
             menu,
             press,
             move |state: &mut AppState, picked, tx: &mut Tx| match picked {
@@ -266,7 +267,8 @@ impl AppState {
         menu = menu
             .item(PopupItem::new("external", t!("Open in system browser")))
             .item(PopupItem::new("copy", t!("Copy Link")));
-        tx.popup_menu(
+        self.show_menu(
+            tx,
             menu,
             press,
             move |state: &mut AppState, picked, tx: &mut Tx| match picked {

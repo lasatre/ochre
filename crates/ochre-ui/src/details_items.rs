@@ -182,9 +182,9 @@ fn pick(state: &mut AppState, picked: Option<&str>) {
     }
 }
 
-pub(crate) fn open_menu(state: &AppState, press: rune::PointerPress, tx: &mut Tx) {
+pub(crate) fn open_menu(state: &mut AppState, press: rune::PointerPress, tx: &mut Tx) {
     let menu = menu(&state.settings.appearance);
-    tx.popup_menu(menu, press, |state: &mut AppState, picked, _| {
+    state.show_menu(tx, menu, press, |state: &mut AppState, picked, _| {
         pick(state, picked)
     });
 }
@@ -223,8 +223,9 @@ pub(crate) fn settings_control(state: &AppState, kit: &Kit) -> El {
                 .gap(6.0)
                 .center_y()
                 .select_box(kit)
-                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                    tx.popup_menu(
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.show_menu(
+                        tx,
                         menu.clone(),
                         "appearance-thread-details",
                         |state: &mut AppState, picked, _| pick(state, picked),

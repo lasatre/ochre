@@ -145,8 +145,9 @@ pub(crate) fn effort_row(state: &AppState, kit: &Kit) -> El {
         .gap(6.0)
         .center_y()
         .select_box(kit)
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-            tx.popup_menu(
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+            state.show_menu(
+                tx,
                 rune::PopupMenu::picker(items.clone(), selected),
                 "appearance-effort-display",
                 |state: &mut AppState, picked, _| {
@@ -204,8 +205,9 @@ pub(crate) fn html_preview_width_row(state: &AppState, kit: &Kit) -> El {
         .gap(6.0)
         .center_y()
         .select_box(kit)
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-            tx.popup_menu(
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+            state.show_menu(
+                tx,
                 rune::PopupMenu::picker(items.clone(), selected),
                 "appearance-html-preview-width",
                 |state: &mut AppState, picked, _| {
@@ -666,8 +668,9 @@ fn font_row(state: &AppState, kit: &Kit, f: FontRow, overlays: &mut Vec<El>) -> 
         .gap(6.0)
         .center_y()
         .select_box(kit)
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-            tx.popup_menu(
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+            state.show_menu(
+                tx,
                 rune::PopupMenu::picker(items.clone(), &current),
                 anchor2.clone(),
                 move |state: &mut AppState, picked, _| {

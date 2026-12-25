@@ -672,7 +672,8 @@ pub(crate) fn heading_row(state: &AppState, heading: &Heading, lit: bool, look: 
                 let anchor = key.clone();
                 move |state: &mut AppState, tx: &mut Tx| {
                     let heading = heading.clone();
-                    tx.popup_menu(
+                    state.show_menu(
+                        tx,
                         state.heading_menu(&heading),
                         anchor.clone(),
                         move |state: &mut AppState, picked, tx| {
@@ -712,7 +713,8 @@ pub(crate) fn heading_row(state: &AppState, heading: &Heading, lit: bool, look: 
             let heading = heading.clone();
             move |state: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
                 let heading = heading.clone();
-                tx.popup_menu(
+                state.show_menu(
+                    tx,
                     state.heading_menu(&heading),
                     press,
                     move |state: &mut AppState, picked, tx| {

@@ -181,7 +181,7 @@ impl AppState {
         if self.recent_key(event, tx) {
             return true;
         }
-        if !matches!(event.key, Key::Tab) {
+        if !matches!(event.key, Key::Tab) || self.open_menu().is_some() {
             return false;
         }
         match self.bound_command(event, tx).as_deref() {

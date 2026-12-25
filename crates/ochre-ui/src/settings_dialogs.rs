@@ -47,6 +47,8 @@ impl QuitPress {
 
 #[derive(Default)]
 pub(crate) struct Extra {
+    /// The pop-up or context menu on screen.
+    pub(crate) menu: Option<crate::app_menu::OpenMenu>,
     pub(crate) thread_confirm: Option<ThreadConfirm>,
     pub(crate) quit: QuitPress,
     pub(crate) stop_key: crate::stop_key::StopKey,

@@ -3,6 +3,6 @@
 {"t":0.9,"type":"type","text":"ask2","every":0.01},
 {"t":1.3,"type":"key","name":"Enter"},
 {"t":3.0,"type":"tap","key":"attach-files"},
-{"t":3.2,"type":"menu-pick","id":"files"},
+{"t":3.2,"type":"tap","key":"menu-item-files"},
 {"t":3.5,"type":"file-dialog","paths":["FILES_DIR/notes.txt","FILES_DIR/image.png"]},
 {"t":4.8,"type":"mark","name":"files"}]}

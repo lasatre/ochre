@@ -803,13 +803,14 @@ fn picker(
         .label(help)
         .h(tap(28.0))
         .child(glyph(&icons::CHEVRON_DOWN, 12.0, kit.c.icon_faint))
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
             let mut menu = rune::PopupMenu::new();
             for (id, title, on) in &options {
                 menu = menu.item(rune::PopupItem::new(id.clone(), title.clone()).checked(*on));
             }
             let pick = pick.clone();
-            tx.popup_menu(
+            state.show_menu(
+                tx,
                 menu,
                 key.to_owned(),
                 move |state: &mut AppState, picked: Option<&str>, tx: &mut Tx| {

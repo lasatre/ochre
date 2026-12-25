@@ -172,7 +172,8 @@ impl AppState {
             .item(PopupItem::new("copy-mention", t!("Copy mention")))
             .item(PopupItem::new("add-to-chat", t!("Add to chat")));
         let path = id.to_owned();
-        tx.popup_menu(
+        self.show_menu(
+            tx,
             menu,
             press,
             move |state: &mut AppState, picked, tx: &mut Tx| match picked {
@@ -250,7 +251,8 @@ impl AppState {
     ) {
         if self.files.tree.is_none() {
             self.load_tree();
-            tx.popup_menu(
+            self.show_menu(
+                tx,
                 PopupMenu::new()
                     .item(PopupItem::new("none", jsx!("Loading folder…")).enabled(false)),
                 anchor.as_str(),
@@ -300,7 +302,8 @@ impl AppState {
                     .checked(current.as_deref() == Some(entry.path.as_str())),
             );
         }
-        tx.popup_menu(
+        self.show_menu(
+            tx,
             menu,
             anchor.clone(),
             move |state: &mut AppState, picked, tx: &mut Tx| {

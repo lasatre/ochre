@@ -9,6 +9,7 @@ mod annotation_card;
 mod antigravity_ui;
 mod app;
 mod app_icon;
+mod app_menu;
 mod appearance_ui;
 mod archive_page;
 mod assistant_streaming;
@@ -289,6 +290,7 @@ fn app(
         .on_focus(|state, focused, tx| {
             if !focused {
                 state.recent_cancel();
+                state.dismiss_menu(tx);
             }
             state.window_focus_changed(focused);
             state.notify_focus_changed(focused);

@@ -1032,8 +1032,9 @@ pub(crate) fn scope_sentence(state: &AppState, kit: &Kit) -> El {
         .gap(6.0)
         .center_y()
         .select_box(kit)
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-            tx.popup_menu(
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+            state.show_menu(
+                tx,
                 rune::PopupMenu::picker(items.clone(), &current),
                 "settings-scope-project",
                 |state: &mut AppState, picked, _| {

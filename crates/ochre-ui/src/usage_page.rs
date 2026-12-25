@@ -278,8 +278,9 @@ fn header(state: &AppState, kit: &Kit) -> El {
         .center_y()
         .radius(kit.radius.md)
         .hover(kit.c.hover)
-        .on_press_tx(|_: &mut AppState, tx: &mut Tx| {
-            tx.popup_menu(
+        .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+            state.show_menu(
+                tx,
                 provider_menu_items(),
                 "usage-provider-filter",
                 |state: &mut AppState, picked, _| {

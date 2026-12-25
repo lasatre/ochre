@@ -1,7 +1,7 @@
 {"events":[
 {"t":0.2,"type":"tap","key":"THREAD_KEY"},
 {"t":0.8,"type":"tap","key":"thread-actions"},
-{"t":1.4,"type":"menu-pick","id":"move-workspace"},
+{"t":1.4,"type":"tap","key":"menu-item-move-workspace"},
 {"t":2.4,"type":"mark","name":"dialog"},
 {"t":2.6,"type":"tap","key":"move-to-PROJECT_KEY"},
 {"t":3.0,"type":"mark","name":"picked"},

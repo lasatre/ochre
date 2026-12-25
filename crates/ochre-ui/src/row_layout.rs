@@ -575,8 +575,9 @@ fn chip(state: &AppState, kit: &Kit, line: usize, index: usize, e: &Entry) -> El
             .radius(kit.radius.md)
             .border(1.0, kit.c.border_muted)
             .hover(kit.c.hover)
-            .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                tx.popup_menu(
+            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.show_menu(
+                    tx,
                     rune::PopupMenu::picker(items.clone(), &current),
                     anchor2.clone(),
                     move |state: &mut AppState, picked, _| {

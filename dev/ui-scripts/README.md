@@ -10,8 +10,12 @@ $env:OCHRE_HOME = "$env:TEMP\ochre-ui-check"
 ./target/debug/ochre ui --script dev/ui-scripts/model-picker.json --snap out.png --at mark:end
 ```
 
-Scripts tap elements by `key`, send keys (`{"type": "key", "cmd": true, "name": "k"}`), answer
-native menus (`{"type": "menu-pick", "id": "..."}`) and mark times for `--at mark:<name>`.
+Scripts tap elements by `key`, send keys (`{"type": "key", "cmd": true, "name": "k"}`) and mark
+times for `--at mark:<name>`. The app draws its own menus: tap an item as `menu-item-<id>` and a
+submenu as `menu-sub-<its place in the menu>`. Only the text fields' Cut / Copy / Paste menu is the
+system's (`{"type": "menu-pick", "id": "..."}`).
+`app-menus.json` opens a menu in the chat (`chat`, `submenu`, `open-in`), at the window's bottom edge
+(`bottom`) and in Settings (`settings`); the run has it in the light and the dark theme.
 `find.json` taps `THREAD_KEY`: replace it with `thread-<id>` of a thread with replies.
 `shelves.json` expands the Snoozed and Settled shelves and settles the open thread (seed
 shelves first with `ochre thread shelve`).
@@ -31,8 +35,7 @@ it (`split`: the list with Single and Side by side groups), then asks to close T
 (`confirm`). Delete `<home>/terminal-state.json` first for a clean start; histories in
 `<home>/logs/terminals` replay above new shells.
 `terminal-menu.json` types in a terminal on `THREAD_KEY`, drags across the first lines
-(`selected`; the coordinates fit `--size 1400x800`), right-clicks (`menu`, the tree's
-`popupMenu`) and picks Add to chat (`added`).
+(`selected`; the coordinates fit `--size 1400x800`), right-clicks (`menu`) and picks Add to chat (`added`).
 `actions.json` needs a `t3.json` with scripts in `THREAD_KEY`'s project: it opens the actions
 menu (`menu`), imports the first script (`imported`), runs it (`ran`) and opens its editor
 with a captured shortcut (`editor`). Imports persist in the home, so reseed between runs.

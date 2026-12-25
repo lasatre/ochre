@@ -151,9 +151,10 @@ pub(crate) fn card(
                 .radius(kit.radius.md)
                 .border(1.0, kit.c.border_base)
                 .hover(kit.c.hover)
-                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                     let source = source.clone();
-                    tx.popup_menu(
+                    state.show_menu(
+                        tx,
                         menu.clone(),
                         anchor.as_str(),
                         move |state: &mut AppState, picked, tx: &mut Tx| match picked {

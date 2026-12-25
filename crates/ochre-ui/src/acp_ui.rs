@@ -777,9 +777,10 @@ pub(crate) fn sessions_rows(state: &AppState, kit: &Kit, agent: &AcpAgent) -> Ve
         .radius(kit.radius.md)
         .border(1.0, kit.c.border_muted)
         .hover(kit.c.hover)
-        .on_press_tx(move |_: &mut AppState, tx: &mut rune::Tx| {
+        .on_press_tx(move |state: &mut AppState, tx: &mut rune::Tx| {
             let id = id.clone();
-            tx.popup_menu(
+            state.show_menu(
+                tx,
                 rune::PopupMenu::picker(projects.clone(), &current),
                 anchor2.clone(),
                 move |state: &mut AppState, picked, _| {

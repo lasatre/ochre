@@ -1481,7 +1481,8 @@ impl AppState {
 
     /// Takes in what happened; `true` when the window has to be drawn again.
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        self.take_in(clock, tx) && !self.screen_off.get()
+        let menu = self.dismiss_stale_menu(tx);
+        (self.take_in(clock, tx) || menu) && !self.screen_off.get()
     }
 
     fn take_in(&mut self, clock: f64, tx: &mut Tx) -> bool {
@@ -5991,6 +5992,9 @@ impl AppState {
         self.recent.ctrl = event.mods.ctrl;
         if self.recent_key(event, tx) {
             return true;
+        }
+        if let Some(taken) = self.menu_key(event) {
+            return taken;
         }
         // T3: Esc discards a dictation, and Send while one runs waits for its transcript.
         if self.voice_key(event, tx) {

@@ -291,7 +291,7 @@ pub(crate) fn attach_button(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     let folders = state.platform.capabilities().local_files;
     crate::view::icon_action_tx(&icons::PAPERCLIP, label, kit, {
         let anchor = anchor.clone();
-        move |_, tx| {
+        move |state, tx| {
             let mut menu = PopupMenu::new().item(PopupItem::new(
                 "files",
                 jsx!("Files…", context = "attach menu item, opens a file picker"),
@@ -314,7 +314,7 @@ pub(crate) fn attach_button(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             ));
             let pane = menu_pane.clone();
             let inner = pane.clone();
-            tx.popup_menu(
+            state.show_menu(tx,
                 menu,
                 anchor.clone(),
                 act_pick(&pane, move |state, picked, tx| match picked {

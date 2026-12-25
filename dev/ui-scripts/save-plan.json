@@ -1,1 +1,1 @@
-{"events":[{"t":0.3,"type":"tap","key":"PLAN_KEY"},{"t":3.0,"type":"tap","key":"PLAN_ACTIONS"},{"t":3.8,"type":"menu-pick","id":"save"},{"t":5.0,"type":"mark","name":"dialog"},{"t":5.5,"type":"tap","key":"plan-save-submit"},{"t":9.0,"type":"mark","name":"saved"}]}
+{"events":[{"t":0.3,"type":"tap","key":"PLAN_KEY"},{"t":3.0,"type":"tap","key":"PLAN_ACTIONS"},{"t":3.8,"type":"tap","key":"menu-item-save"},{"t":5.0,"type":"mark","name":"dialog"},{"t":5.5,"type":"tap","key":"plan-save-submit"},{"t":9.0,"type":"mark","name":"saved"}]}

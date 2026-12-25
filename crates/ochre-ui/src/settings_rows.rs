@@ -192,8 +192,8 @@ fn navigation_row(state: &AppState, kit: &Kit) -> El {
         .gap(6.0)
         .center_y()
         .select_box(kit)
-        .on_press_tx(move |_: &mut AppState, tx: &mut rune::Tx| {
-            tx.popup_menu(menu.clone(), key, |state: &mut AppState, picked, _| {
+        .on_press_tx(move |state: &mut AppState, tx: &mut rune::Tx| {
+            state.show_menu(tx, menu.clone(), key, |state: &mut AppState, picked, _| {
                 let Some(id) = picked else { return };
                 let hidden = &mut state.settings.hidden_navigation;
                 let before = hidden.len();

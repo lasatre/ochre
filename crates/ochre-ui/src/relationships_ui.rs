@@ -601,9 +601,10 @@ fn disconnect_menu(id: ThreadId, kit: &Kit) -> El {
         .center()
         .radius(kit.radius.md)
         .hover(kit.c.hover)
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
             let id = id.clone();
-            tx.popup_menu(
+            state.show_menu(
+                tx,
                 PopupMenu::new().item(PopupItem::new(
                     "disconnect",
                     jsx!("Disconnect agent session"),
@@ -796,9 +797,11 @@ fn relation_row(r: &Related, now: Millis, kit: &Kit) -> El {
     .on_middle_press(move |state: &mut AppState, tx: &mut Tx| {
         state.open_side_chat(middle_id.clone(), OpenIntent::Alternate, tx);
     })
-    .on_secondary_press(move |_: &mut AppState, press: PointerPress, tx: &mut Tx| {
-        side_menu(menu_id.clone(), press, tx);
-    })
+    .on_secondary_press(
+        move |state: &mut AppState, press: PointerPress, tx: &mut Tx| {
+            side_menu(state, menu_id.clone(), press, tx);
+        },
+    )
 }
 
 /// T3's `ThreadChipHoverCard`: the title, project, branch and model of the thread a chip in a
@@ -927,11 +930,12 @@ fn stop_button(r: &Related, kit: &Kit) -> El {
 }
 
 /// T3's side thread menu: where to open it, outright.
-fn side_menu(id: ThreadId, press: PointerPress, tx: &mut Tx) {
+fn side_menu(state: &mut AppState, id: ThreadId, press: PointerPress, tx: &mut Tx) {
     let menu = PopupMenu::new()
         .item(PopupItem::new("panel", t!("Open in side panel")))
         .item(PopupItem::new("main", t!("Open in main view")));
-    tx.popup_menu(
+    state.show_menu(
+        tx,
         menu,
         press,
         move |state: &mut AppState, picked, tx: &mut Tx| {

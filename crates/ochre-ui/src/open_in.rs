@@ -12,6 +12,7 @@ use rune::{Color, El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app::{AppState, Incoming};
+use crate::app_menu::Look as _;
 use crate::icons;
 use crate::layout::tap;
 use crate::view::glyph;
@@ -65,9 +66,7 @@ fn drawn(id: &str, label: &str) -> Option<Drawn> {
     })
 }
 
-/// The icon of program `id`, `size` points square. A native menu's item cannot hold a colored
-/// picture (`rune::PopupItem::symbol` is a macOS symbol's name), so the menus have none; one the
-/// app draws itself can call this for each item.
+/// The icon of program `id`, `size` points square.
 pub(crate) fn item_icon(state: &AppState, id: &str, size: f32, kit: &Kit) -> El {
     let info = state.extra.editors.editors.iter().find(|e| e.id == id);
     let own = info.and_then(|e| e.icon.as_ref()).map(|revision| {
@@ -246,7 +245,8 @@ fn editor_menu(
         };
         let mut item = rune::PopupItem::new(program.id.clone(), name)
             .checked(favorite)
-            .enabled(!program.missing);
+            .enabled(!program.missing)
+            .program();
         // T3 shows the open-favorite shortcut beside the favorite.
         if let Some(shortcut) = shortcut.clone().filter(|_| favorite) {
             item = item.key_equivalent(shortcut);
@@ -257,25 +257,23 @@ fn editor_menu(
 }
 
 fn choose_menu(
+    state: &mut AppState,
     key: &'static str,
     available: Vec<EditorInfo>,
     preferred: Option<String>,
     shortcut: Option<rune::Shortcut>,
     tx: &mut Tx,
 ) {
-    tx.popup_menu(
-        editor_menu(&available, preferred.as_deref(), shortcut),
-        key,
-        |state: &mut AppState, picked, _| {
-            if let Some(id) = picked
-                .filter(|id| state.extra.editors.editors.iter().any(|e| e.id == *id))
-                .map(str::to_owned)
-            {
-                state.settings.last_editor = Some(id);
-                state.save_settings();
-            }
-        },
-    );
+    let menu = editor_menu(&available, preferred.as_deref(), shortcut);
+    state.show_menu(tx, menu, key, |state: &mut AppState, picked, _| {
+        if let Some(id) = picked
+            .filter(|id| state.extra.editors.editors.iter().any(|e| e.id == *id))
+            .map(str::to_owned)
+        {
+            state.settings.last_editor = Some(id);
+            state.save_settings();
+        }
+    });
 }
 
 /// T3's primary button: the favorite's icon, or an arrow while there is none.
@@ -409,6 +407,7 @@ pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
             let shortcut = state.favorite_editor_shortcut();
             state.refresh_editors();
             choose_menu(
+                state,
                 "details-open-in-menu",
                 available.clone(),
                 preferred.clone(),
@@ -474,6 +473,7 @@ pub(crate) fn file_picker(state: &AppState, kit: &Kit, absolute: PathBuf) -> El 
             let shortcut = state.favorite_editor_shortcut();
             state.refresh_editors();
             choose_menu(
+                state,
                 "file-open-in-menu",
                 available.clone(),
                 preferred.clone(),

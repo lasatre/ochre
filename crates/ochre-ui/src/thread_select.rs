@@ -12,6 +12,7 @@ use rune::{PopupItem, PopupMenu, Tx, row};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::AppState;
+use crate::app_menu::Look as _;
 use crate::view::now_millis;
 
 #[derive(Default)]
@@ -141,10 +142,9 @@ impl AppState {
                 t!("Mark unread ({count})", count = unread.to_string()),
             ));
         }
-        menu.item(PopupItem::new(
-            "delete",
-            t!("Delete ({count})", count = count.to_string()),
-        ))
+        menu.item(
+            PopupItem::new("delete", t!("Delete ({count})", count = count.to_string())).danger(),
+        )
     }
 
     pub(crate) fn bulk_pick(&mut self, picked: Option<&str>, tx: &mut Tx) {

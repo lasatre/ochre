@@ -188,7 +188,8 @@ pub(crate) fn thread_bar(
             .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                 let menu = crate::view::thread_popup_menu(state, &summary);
                 let id = summary.thread.id.clone();
-                tx.popup_menu(
+                state.show_menu(
+                    tx,
                     menu,
                     "thread-actions",
                     move |state: &mut AppState, picked, tx| {
@@ -634,9 +635,10 @@ pub(crate) fn swipeable(
             kit.c.layer_02,
             kit.c.text_base,
         )
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
             let id = id.clone();
-            tx.popup_menu(
+            state.show_menu(
+                tx,
                 crate::shelf::snooze_menu(crate::view::now_millis()),
                 "swipe-snooze",
                 move |state: &mut AppState, picked, tx| {
