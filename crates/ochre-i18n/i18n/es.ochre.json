@@ -640,6 +640,7 @@
   "f860725dd0501208": "Las imágenes pueden sumar hasta 80 MiB por mensaje o respuesta a una pregunta. Usa imágenes más pequeñas o envía menos a la vez.",
   "f879911bee8e6154": "Vigilando la pull request #{number}",
   "f8d56808ad65b681": "Azure DevOps no tiene la sesión iniciada. Ejecuta az login para activar las funciones de pull request.",
+  "f975fd8f6121ccc6": "Así llaman tus otros dispositivos a este equipo. Cualquiera que tenga su dirección puede leerlo. Déjalo vacío para usar el nombre propio del equipo.",
   "fa84a6ad85fe43e5": "¿Cerrar Ochre?",
   "fb9dfbbca2eaf15a": "Añade comentarios para refinar el plan, o déjalo en blanco para implementarlo",
   "fbe9e2efe87f4bf9": "Iniciar un hilo en la primera ejecución",

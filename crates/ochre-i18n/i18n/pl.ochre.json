@@ -640,6 +640,7 @@
   "f860725dd0501208": "Obrazy mogą mieć łącznie do 80 MiB na wiadomość lub odpowiedź na pytanie. Użyj mniejszych obrazów lub wysyłaj mniej naraz.",
   "f879911bee8e6154": "Obserwowanie pull requesta #{number}",
   "f8d56808ad65b681": "Azure DevOps nie jest zalogowany. Uruchom az login, aby włączyć funkcje pull requestów.",
+  "f975fd8f6121ccc6": "Tak Twoje inne urządzenia nazywają ten komputer. Może to odczytać każdy, kto zna jego adres. Pozostaw puste, aby użyć własnej nazwy komputera.",
   "fa84a6ad85fe43e5": "Zamknąć Ochre?",
   "fb9dfbbca2eaf15a": "Dodaj uwagi, aby dopracować plan, albo zostaw puste, aby go wdrożyć",
   "fbe9e2efe87f4bf9": "Uruchom wątek przy pierwszym uruchomieniu",

@@ -225,6 +225,7 @@ async fn the_hello_is_kept_for_late_askers() {
         host_id: "h".into(),
         home_id: "m".into(),
         features: vec![],
+        about: None,
     };
     host.outgoing.send(hello.clone()).await.unwrap();
     tokio::task::yield_now().await;

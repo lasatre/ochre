@@ -56,6 +56,9 @@ pub enum ServerMessage {
         home_id: String,
         /// Optional abilities, so a newer host and an older client can agree.
         features: Vec<String>,
+        /// The host's computer; older hosts do not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<crate::machine::About>,
     },
     /// The shell as of `seq`, replacing whatever the client held.
     Snapshot {

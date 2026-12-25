@@ -984,8 +984,9 @@ async fn the_hello_is_the_same_on_both_links() {
             protocol,
             home_id,
             features,
+            about,
             ..
-        } => (protocol, home_id, features),
+        } => (protocol, home_id, features, about),
         other => panic!("{other:?}"),
     };
     let hello = client.hello().await.unwrap();

@@ -640,6 +640,7 @@
   "f860725dd0501208": "Les images peuvent totaliser jusqu’à 80 Mio par message ou réponse à une question. Utilisez des images plus petites ou envoyez-en moins à la fois.",
   "f879911bee8e6154": "Surveillance de la pull request #{number}",
   "f8d56808ad65b681": "Azure DevOps n'est pas connecté. Exécutez az login pour activer les fonctions de pull request.",
+  "f975fd8f6121ccc6": "Le nom que vos autres appareils donnent à cet ordinateur. Toute personne ayant son adresse peut le lire. Laissez vide pour utiliser le nom de l’ordinateur.",
   "fa84a6ad85fe43e5": "Fermer Ochre ?",
   "fb9dfbbca2eaf15a": "Ajoutez des commentaires pour affiner le plan, ou laissez vide pour l’implémenter",
   "fbe9e2efe87f4bf9": "Démarrer un fil à la première exécution",

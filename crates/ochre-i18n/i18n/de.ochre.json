@@ -640,6 +640,7 @@
   "f860725dd0501208": "Bilder dürfen zusammen höchstens 80 MiB pro Nachricht oder Fragenantwort betragen. Verwende kleinere Bilder oder sende weniger auf einmal.",
   "f879911bee8e6154": "Pull Request #{number} wird beobachtet",
   "f8d56808ad65b681": "Azure DevOps ist nicht angemeldet. Führe az login aus, um Pull-Request-Funktionen zu aktivieren.",
+  "f975fd8f6121ccc6": "So nennen deine anderen Geräte diesen Computer. Wer seine Adresse hat, kann den Namen lesen. Leer lassen, um den eigenen Namen des Computers zu verwenden.",
   "fa84a6ad85fe43e5": "Ochre schließen?",
   "fb9dfbbca2eaf15a": "Gib Feedback, um den Plan zu verfeinern, oder lass das Feld leer, um ihn umzusetzen",
   "fbe9e2efe87f4bf9": "Beim ersten Lauf einen Thread starten",

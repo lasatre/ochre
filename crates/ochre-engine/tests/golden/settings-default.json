@@ -1,4 +1,5 @@
 {
+  "environment_name": "",
   "default_provider": "claude-code",
   "default_model": null,
   "default_effort": null,
@@ -43,8 +44,8 @@
   "screen_reader_announcements": "status",
   "screen_reader_window_title": false,
   "project_sort_order": "updated_at",
-  "working_on_top": false,
   "working_shelf": true,
+  "working_on_top": false,
   "merge_method": null,
   "last_merge_method": null,
   "remove_agent_credits_on_merge": false,

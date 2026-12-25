@@ -8,6 +8,7 @@ pub(crate) mod icon;
 pub(crate) mod identity;
 pub(crate) mod keys;
 pub(crate) mod links;
+pub(crate) mod machine;
 pub(crate) mod network;
 pub(crate) mod shell;
 pub(crate) mod shortcut_icon;

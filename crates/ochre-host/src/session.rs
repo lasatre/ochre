@@ -96,6 +96,7 @@ impl Session {
                 env!("CARGO_PKG_VERSION")
             )])
             .collect(),
+            about: Some(self.ctx.ochre.about()),
         }
     }
 

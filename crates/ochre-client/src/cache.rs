@@ -311,6 +311,7 @@ mod tests {
             host_id: "owner-1".into(),
             home_id: home.into(),
             features: vec![],
+            about: None,
         }
     }
 

@@ -162,6 +162,7 @@ fn every_message_round_trips() {
             host_id: "h".into(),
             home_id: "o".into(),
             features: vec!["terminal".into()],
+            about: None,
         },
         ServerMessage::Snapshot { seq: 7, shell },
         ServerMessage::Events {

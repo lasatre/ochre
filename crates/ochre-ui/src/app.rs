@@ -427,6 +427,7 @@ pub(crate) struct EndpointInfo {
 pub(crate) struct SettingsEdits {
     pub(crate) worktrees: TextEdit,
     /// T3's `addProjectBaseDirectory`.
+    pub(crate) environment_name: TextEdit,
     pub(crate) add_project_base: TextEdit,
     pub(crate) webhook_url: TextEdit,
     pub(crate) webhook_token: TextEdit,
@@ -1190,6 +1191,7 @@ impl AppState {
             provider_status: BTreeMap::new(),
             welcome: None,
             settings_edits: SettingsEdits {
+                environment_name: seeded_edit(Some(settings.environment_name.as_str())),
                 add_project_base: seeded_edit(Some(settings.add_project_base_directory.as_str())),
                 worktrees: seeded_edit(
                     settings
@@ -5129,6 +5131,8 @@ impl AppState {
         });
         self.settings.worktrees_dir =
             non_empty(self.settings_edits.worktrees.text.trim()).map(std::path::PathBuf::from);
+        self.settings.environment_name =
+            self.settings_edits.environment_name.text.trim().to_owned();
         self.settings.add_project_base_directory =
             self.settings_edits.add_project_base.text.trim().to_owned();
         self.settings.webhook = self.webhook_from_edits();

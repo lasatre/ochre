@@ -566,6 +566,7 @@ mod tests {
             host_id: "h".to_owned(),
             home_id: "home".to_owned(),
             features: Vec::new(),
+            about: None,
         };
         Frame::Text(serde_json::to_string(&hello).expect("hello"))
     }
@@ -728,6 +729,7 @@ mod tests {
             host_id: "h".to_owned(),
             home_id: "home".to_owned(),
             features: vec![format!("{}2.0.0", ochre_wire::VERSION_FEATURE)],
+            about: None,
         };
         let frame = Frame::Text(serde_json::to_string(&newer).expect("hello"));
         peer.host.send(frame).expect("send");

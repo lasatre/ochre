@@ -640,6 +640,7 @@
   "f860725dd0501208": "Bilder kan vara högst 80 MiB totalt per meddelande eller frågesvar. Använd mindre bilder eller skicka färre åt gången.",
   "f879911bee8e6154": "Bevakar pull request #{number}",
   "f8d56808ad65b681": "Azure DevOps är inte inloggat. Kör az login för att aktivera pull request-funktioner.",
+  "f975fd8f6121ccc6": "Vad dina andra enheter kallar den här datorn. Alla som har dess adress kan läsa det. Lämna tomt för att använda datorns eget namn.",
   "fa84a6ad85fe43e5": "Stänga Ochre?",
   "fb9dfbbca2eaf15a": "Lägg till feedback för att förfina planen, eller lämna tomt för att genomföra den",
   "fbe9e2efe87f4bf9": "Starta en tråd vid första körningen",

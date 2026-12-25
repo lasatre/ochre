@@ -145,6 +145,9 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
     } else {
         crate::network_ui::rows(state, kit)
     };
+    let network = std::iter::once(name_row(state, kit))
+        .chain(network)
+        .collect();
 
     let mut rows = vec![
         row()
@@ -219,6 +222,26 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
             "",
             rows,
         ))
+}
+
+/// What other devices call this computer (T3's "Rename environment").
+fn name_row(state: &AppState, kit: &Kit) -> El {
+    let name = TextInput::private(&state.settings_edits.environment_name)
+        .label(t!("Machine name"))
+        .placeholder(t!("Machine name"))
+        .width(Some(240.0))
+        .on_edit(|state: &mut AppState| &mut state.settings_edits.environment_name)
+        .on_change(|state: &mut AppState, _| state.save_settings())
+        .build(kit)
+        .key("access-machine-name");
+    crate::settings_view::settings_row(
+        kit,
+        &t!("Machine name"),
+        Some(&t!(
+            "What your other devices call this computer. Anyone who has its address can read it. Leave empty to use the computer's own name."
+        )),
+        name,
+    )
 }
 
 /// A browser cannot keep a copy out of the clipboard's history or clear it later, so rune refuses

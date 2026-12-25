@@ -395,9 +395,15 @@ async fn pair_script() -> Response {
 
 /// Who a probe sees: only this Ochre's data folder answers with its id, so another app or another
 /// Ochre on a Serve port or a tunnel's name is told apart before any credential goes there.
+///
+/// Anyone with the address reads this, so it holds what a person needs to tell their computers
+/// apart and no more: the rest of [`ochre_wire::machine::About`] comes after pairing.
 async fn environment(State(host): State<Host>) -> Response {
+    let about = host.ochre.about();
     Json(json!({
         "name": "Ochre",
+        "label": about.label,
+        "os": about.os,
         "home_id": host.ochre.reach().home_id(),
         // The browser client's loader reads this before it has a credential: over plain HTTP from
         // another machine it runs only when the owner opted in (`ochre auth insecure on`).

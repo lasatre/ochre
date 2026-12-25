@@ -499,6 +499,7 @@ mod tests {
                 host_id: host_id.into(),
                 home_id: "home".into(),
                 features: vec![request_key::FEATURE.into()],
+                about: None,
             });
         }
 

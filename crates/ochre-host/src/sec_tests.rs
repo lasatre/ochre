@@ -1013,3 +1013,35 @@ async fn sec_a_session_has_no_web_picture_fetched_that_no_reply_shows() {
     let got = ask(&mut owner, "asset_get", asked).await.unwrap();
     assert_eq!(got["name"], "a.svg");
 }
+
+#[tokio::test]
+async fn the_public_address_names_the_computer_and_tells_nothing_else_of_it() {
+    let (_home, ochre) = engine().await;
+    let port = listen_as(network_router(ochre.clone(), None), None).await;
+    let read = || async {
+        let (status, body) = http(port, "GET", "/.well-known/ochre/environment", &[], "").await;
+        assert_eq!(status, 200);
+        let json = &body[body.find('{').unwrap()..];
+        serde_json::from_str::<serde_json::Map<String, Value>>(json).unwrap()
+    };
+    let told = read().await;
+    let mut names: Vec<&str> = told.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["allow_insecure", "home_id", "label", "name", "os"]);
+    assert_eq!(told["os"], std::env::consts::OS);
+    assert_eq!(
+        told["label"].as_str().map(str::to_owned),
+        Some(ochre_os::machine::name().unwrap_or_default())
+    );
+
+    // The name the user gives it is shown as one plain line.
+    let mut settings = ochre.settings();
+    settings.environment_name = " Work\n\u{202e}box ".into();
+    ochre.update_settings(settings).unwrap();
+    assert_eq!(read().await["label"], "Workbox");
+    let ours = ochre.about();
+    assert_eq!(
+        (ours.label.as_str(), ours.kind),
+        ("Workbox", ochre_os::machine::kind())
+    );
+}

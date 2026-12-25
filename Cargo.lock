@@ -4242,6 +4242,7 @@ dependencies = [
  "ochre-client",
  "ochre-core",
  "ochre-engine",
+ "ochre-os",
  "ochre-testdir",
  "ochre-voice",
  "ochre-wire",

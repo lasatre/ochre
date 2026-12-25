@@ -648,6 +648,7 @@ async fn old_host() -> (u16, Arc<AtomicU16>) {
                 host_id: "h".into(),
                 home_id: "x".into(),
                 features: vec![],
+                about: None,
             };
             let _ = socket
                 .send(tokio_tungstenite::tungstenite::Message::text(

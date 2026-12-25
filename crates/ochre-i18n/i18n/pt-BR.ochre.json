@@ -640,6 +640,7 @@
   "f860725dd0501208": "As imagens podem somar até 80 MiB por mensagem ou resposta a pergunta. Use imagens menores ou envie menos de cada vez.",
   "f879911bee8e6154": "Acompanhando o pull request #{number}",
   "f8d56808ad65b681": "O Azure DevOps não está conectado. Execute az login para ativar os recursos de pull request.",
+  "f975fd8f6121ccc6": "Como seus outros dispositivos chamam este computador. Qualquer pessoa que tenha o endereço pode ler. Deixe vazio para usar o próprio nome do computador.",
   "fa84a6ad85fe43e5": "Fechar o Ochre?",
   "fb9dfbbca2eaf15a": "Adicione feedback para refinar o plano, ou deixe em branco para implementá-lo",
   "fbe9e2efe87f4bf9": "Iniciar uma conversa na primeira execução",

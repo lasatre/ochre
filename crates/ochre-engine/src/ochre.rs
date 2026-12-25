@@ -1196,6 +1196,20 @@ impl Ochre {
         saved
     }
 
+    /// How this computer introduces itself to other devices.
+    pub fn about(&self) -> ochre_wire::machine::About {
+        let own = {
+            let settings = self.inner.settings.read();
+            let settings = settings.unwrap_or_else(|e| e.into_inner());
+            ochre_wire::machine::shown_name(&settings.environment_name)
+        };
+        ochre_wire::machine::About {
+            label: own.or_else(ochre_os::machine::name).unwrap_or_default(),
+            os: std::env::consts::OS.to_owned(),
+            kind: ochre_os::machine::kind(),
+        }
+    }
+
     /// Network access, Tailscale and the Cloudflare tunnel (`<home>/network.json`).
     pub fn reach(&self) -> &Arc<crate::reach::Reach> {
         &self.inner.reach

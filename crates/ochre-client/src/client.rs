@@ -271,6 +271,25 @@ impl Client {
         hello.clone()
     }
 
+    /// The computer the host runs on, once it has said hello; older hosts do not say.
+    pub fn about(&self) -> Option<ochre_wire::machine::About> {
+        match self.inner.hello.borrow().as_deref() {
+            Some(ServerMessage::Hello { about, .. }) => about.clone(),
+            _ => None,
+        }
+    }
+
+    /// The host's Ochre version, once it has said hello.
+    pub fn host_version(&self) -> Option<String> {
+        match self.inner.hello.borrow().as_deref() {
+            Some(ServerMessage::Hello { features, .. }) => features
+                .iter()
+                .find_map(|f| f.strip_prefix(ochre_wire::VERSION_FEATURE))
+                .map(str::to_owned),
+            _ => None,
+        }
+    }
+
     /// Where the link stands. In-process links are always connected.
     pub fn connection(&self) -> ConnectionState {
         self.inner.connection.borrow().clone()

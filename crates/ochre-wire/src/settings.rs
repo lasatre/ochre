@@ -35,6 +35,8 @@ pub struct SourceHostSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// T3's `environmentName`: what other devices call this computer (empty: its own name).
+    pub environment_name: String,
     /// Defaults for new threads.
     pub default_provider: ProviderKind,
     pub default_model: Option<String>,
@@ -1337,6 +1339,7 @@ impl Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            environment_name: String::new(),
             default_provider: ProviderKind::ClaudeCode,
             default_model: None,
             default_effort: None,
