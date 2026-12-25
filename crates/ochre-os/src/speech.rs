@@ -1,5 +1,5 @@
 //! Read aloud with the machine's own voices: Windows' speech synthesis, run to audio and word
-//! positions without playing anything. Off Windows there are no voices.
+//! positions without playing anything; on Linux eSpeak NG's, where it is installed.
 
 use ochre_wire::read_aloud::{SpeechWord, SystemVoice};
 
@@ -18,7 +18,11 @@ pub fn voices() -> Vec<SystemVoice> {
     {
         crate::win::speech::voices()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::speech::voices()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Vec::new()
     }
@@ -31,7 +35,11 @@ pub fn speak(text: &str, voice: &str, speed: f32) -> Result<Spoken, String> {
     {
         crate::win::speech::speak(text, voice, speed)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::speech::speak(text, voice, speed)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (text, voice, speed);
         Err("This computer has no system voices.".into())
@@ -114,11 +122,11 @@ mod tests {
         assert!(decode_wav(b"not a wav file").is_err());
     }
 
-    /// Windows renders speech to memory with no sound; a machine with no voice is skipped.
-    #[cfg(windows)]
+    /// Speech is rendered to memory with no sound; a machine with no voice is skipped.
     #[test]
     fn a_system_voice_renders_words_without_playing() {
         if voices().is_empty() {
+            eprintln!("skipped: this machine has no system voices");
             return;
         }
         let text = "Hello there, world.";

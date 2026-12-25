@@ -51,13 +51,33 @@ pub fn virtual_key(name: &str) -> Option<u32> {
     })
 }
 
-/// Whether the key is down now; `None` where the keyboard cannot be read (not Windows).
+/// Whether [`key_down`] can tell: not under Wayland, where only the window in use gets keys.
+pub fn readable() -> bool {
+    #[cfg(windows)]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        !crate::linux::wayland()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        false
+    }
+}
+
+/// Whether the key is down now; `None` where the keyboard cannot be read (see [`readable`]).
 pub fn key_down(vk: u32) -> Option<bool> {
     #[cfg(windows)]
     {
         Some(crate::win::keys::is_down(vk))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::x11::key_down(vk)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = vk;
         None
