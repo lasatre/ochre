@@ -44,7 +44,7 @@ if (-not $NoWeb -and -not $SkipBuild) {
     # Git's own bash: a bare `bash` may be WSL's.
     $git = Get-Command git -ErrorAction SilentlyContinue
     if (-not $git) { Stop-Web "git is not on PATH" }
-    $gitRoot = (& git --exec-path) -replace '/(mingw64|clangarm64|mingw32)/libexec/git-core$', ''
+    $gitRoot = (& git --exec-path) -replace '/[^/]+/libexec/git-core$', ''
     $bash = Join-Path $gitRoot "bin/bash.exe"
     if (-not (Test-Path $bash)) { Stop-Web "Git Bash not found at $bash (install Git for Windows)" }
     # No double quotes: Windows PowerShell drops them on the way to a program.

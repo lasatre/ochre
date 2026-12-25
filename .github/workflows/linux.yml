@@ -16,7 +16,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned: a newer clippy brings new lints, and a release should build as it was tested.
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: clippy, rustfmt
       # What the build links or generates bindings from. The rest (Vulkan, Wayland, X11, WebKitGTK) is
