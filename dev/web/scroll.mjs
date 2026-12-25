@@ -79,6 +79,9 @@ export async function scroll({ playwright, executablePath, args, profile, out, o
         check('no GPU: and not again on the next visit', !(await hint()));
         for (const [from, to] of [[300, 650], [300, 600], [350, 700], [600, 450]]) await flick(from, to);
         await compare('chat');
+        // Up, then down into the end of the chat, where the last step is cut short.
+        for (const [from, to] of [[300, 700], [300, 700], [700, 250], [700, 200], [700, 200], [700, 200]]) await flick(from, to);
+        await compare('chat to its end');
         check('no GPU: the page does not count on a canvas copied onto itself', (await page.evaluate(() => globalThis.selfCopies)) === 0);
     } catch (error) {
         await page.screenshot({ path: join(out, 'scroll-99-failed.png') }).catch(() => {});

@@ -232,3 +232,15 @@ fn a_thread_left_with_unsent_text_is_marked_until_it_opens_or_the_text_goes() {
         );
     }
 }
+
+#[test]
+fn a_draft_row_reads_a_linked_file_as_its_name() {
+    let words = super::draft_words(
+        "Read [notes.md](C:%5Cwork%5Cnotes.md) and [main.rs](./src/main.rs) first",
+    );
+    assert_eq!(words, "Read notes.md and main.rs first");
+    assert_eq!(
+        super::draft_words("a [b] <c> [d](https://x.dev) e"),
+        "a [b] <c> [d](https://x.dev) e"
+    );
+}

@@ -1533,6 +1533,17 @@ impl DraftRow {
     }
 }
 
+/// A draft's text as the message box shows it: a file reads as its name, not as its link.
+fn draft_words(draft: &str) -> String {
+    let words = crate::inline_attachments::words_of(draft);
+    if !words.contains("](") && !words.contains('<') {
+        return words;
+    }
+    let mut edit = rune::TextEdit::default();
+    crate::commands::restore(&mut edit, &words);
+    edit.text.clone()
+}
+
 /// The drafts to list: a project's unsent text, and its groups' ones, in the projects' order,
 /// within the scope.
 fn draft_rows(state: &AppState, scope: &[ProjectId]) -> Vec<SidebarRow> {
@@ -1562,7 +1573,7 @@ fn draft_rows(state: &AppState, scope: &[ProjectId]) -> Vec<SidebarRow> {
                 active: false,
             };
             let key = draft.memory_key();
-            let text = crate::inline_attachments::words_of(&state.memory.draft(&key));
+            let text = draft_words(&state.memory.draft(&key));
             let Some(preview) = text.lines().map(str::trim).find(|l| !l.is_empty()) else {
                 continue;
             };
