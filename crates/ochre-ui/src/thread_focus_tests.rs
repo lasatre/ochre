@@ -195,6 +195,25 @@ fn the_window_coming_back_and_loose_typing_find_the_message_box() {
 }
 
 #[test]
+fn a_soft_keyboard_that_goes_away_takes_the_focus_with_it() {
+    let mut ui = window((390.0, 844.0));
+    ui.update(|state, tx| {
+        state.select_thread("t1".into(), tx);
+        tx.focus("composer", false);
+    });
+    settle(&mut ui);
+    let mut moved = |height: f32| {
+        ui.update(|state, tx| state.keyboard_moved(height, tx));
+        settle(&mut ui);
+        ui.state.main_composer.edit.focused
+    };
+    // Coming up, and changing its height (a row of suggestions), it leaves the field alone.
+    assert!(moved(336.0));
+    assert!(moved(290.0));
+    assert!(!moved(0.0));
+}
+
+#[test]
 fn the_keyboard_in_a_running_terminal_is_remembered() {
     fn only_terminal(state: &AppState, _: &mut rune::Cx<AppState>) -> rune::El {
         let look = crate::theme::look(&state.settings.appearance, true);

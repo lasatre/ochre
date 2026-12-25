@@ -159,6 +159,12 @@ export async function phone({ playwright, executablePath, args, profile, out, or
         });
         await until('the composer to go down', async () => Math.abs((await box(button('Attach'))).y - before.y) < 2, 5000);
         check('phone: and goes back down with it', true);
+        const typing = () => page.evaluate(() => ['TEXTAREA', 'INPUT'].includes(document.activeElement?.tagName));
+        await drag([200, 300], [205, 460]);
+        await sleep(300);
+        check('phone: a scroll after the keyboard was put away does not bring it back', !(await typing()));
+        await field();
+        check('phone: a tap on the message box does', await typing());
 
         // -- an approval --------------------------------------------------------------------------
         await open(threads.supervised);

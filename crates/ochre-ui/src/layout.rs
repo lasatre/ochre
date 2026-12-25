@@ -362,6 +362,17 @@ impl AppState {
         self.phone.layout.set(layout);
     }
 
+    /// The soft keyboard came, went or changed its height. A field left behind by a keyboard the
+    /// person put away is not being typed in: with the focus still there, the next touch
+    /// anywhere, even a scroll, would bring the keyboard back.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn keyboard_moved(&mut self, height: f32, tx: &mut Tx) {
+        let was = std::mem::replace(&mut self.phone.keyboard, height);
+        if was > 0.0 && height == 0.0 {
+            tx.blur();
+        }
+    }
+
     pub(crate) fn compact(&self) -> bool {
         self.phone.layout.get().compact
     }
