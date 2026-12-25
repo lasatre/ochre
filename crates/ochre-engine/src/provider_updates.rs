@@ -17,8 +17,12 @@
 //! and mise asks `mise latest <tool>`, which honours its own release-age settings.
 //!
 //! Not ported: T3's ownership probes (`mise ls`, `npm prefix -g`, `bun outdated`, `pnpm outdated`
-//! for the release-age rules), Volta, Homebrew, WinGet, Chocolatey, Antigravity, and Pi (T3 has
-//! no update check for it).
+//! for the release-age rules), Vite+, WinGet, Chocolatey, Antigravity, and Pi (T3 has no update
+//! check for it).
+//!
+//! On Linux a launcher is usually a link, so [`detect`] also looks at what it points to: the
+//! folder of a native install, Homebrew, Volta, or a package the system installed. Ochre never
+//! asks for administrator rights: an install that needs them is shown with the command to run.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -48,6 +52,12 @@ pub enum Install {
     Pnpm,
     Yarn,
     Mise,
+    Homebrew,
+    Volta,
+    /// An npm global in a folder only the administrator may write.
+    NpmAsRoot,
+    /// The system's package manager, Nix or a wrapper: updated by hand.
+    Manual,
 }
 
 /// The launcher's path as T3 normalizes it: forward slashes, lower case.
@@ -92,6 +102,9 @@ fn mise_tool(npm_package: &str) -> &'static str {
     }
 }
 
+/// A lookup that asks Homebrew: `brew:<launcher>`.
+const BREW_LOOKUP: &str = "brew:";
+
 /// A lookup that asks mise instead of a web address: `mise:<tool>`.
 const MISE_LOOKUP: &str = "mise:";
 
@@ -106,6 +119,124 @@ pub fn install_of(binary: &Path) -> Install {
     } else {
         package_install_of(binary)
     }
+}
+
+/// How the launcher `binary` was installed, by `rules` on its path and, on Linux, on the file it
+/// links to.
+pub fn detect(binary: &Path, rules: fn(&Path) -> Install) -> Install {
+    let first = rules(binary);
+    if first != Install::Npm || !cfg!(target_os = "linux") {
+        return first;
+    }
+    let Ok(real) = std::fs::canonicalize(binary) else {
+        return first;
+    };
+    let behind = rules(&real);
+    if behind != Install::Npm {
+        return behind;
+    }
+    if real.file_name().is_some_and(|n| n == "volta-shim") {
+        return Install::Volta;
+    }
+    // A global of Homebrew's Node.js lies in Node's folder and still belongs to npm.
+    if keg_of(&real).is_some_and(|keg| keg.name.split('@').next() != Some("node")) {
+        return Install::Homebrew;
+    }
+    let Some(modules) = real
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|n| n == "node_modules"))
+    else {
+        return Install::Manual;
+    };
+    if real.starts_with("/nix/store") {
+        Install::Manual
+    } else if writable(modules) {
+        Install::Npm
+    } else {
+        Install::NpmAsRoot
+    }
+}
+
+fn writable(dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        rustix::fs::access(dir, rustix::fs::Access::WRITE_OK).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        true
+    }
+}
+
+/// The Homebrew package a file belongs to: `<prefix>/Cellar/<name>/<version>/...`.
+struct Keg {
+    prefix: String,
+    cask: bool,
+    name: String,
+}
+
+fn keg_of(real: &Path) -> Option<Keg> {
+    let path = real.to_str()?;
+    let (at, folder) = ["/Cellar/", "/Caskroom/"]
+        .iter()
+        .find_map(|folder| Some((path.find(folder)?, *folder)))?;
+    let mut rest = path[at + folder.len()..].split('/');
+    let name = rest.next().filter(|n| !n.is_empty())?;
+    rest.next()?;
+    Some(Keg {
+        prefix: path[..at].to_owned(),
+        cask: folder == "/Caskroom/",
+        name: name.to_owned(),
+    })
+}
+
+/// `brew` for the keg behind `binary`: the program of its own prefix, and its arguments after
+/// `command`.
+fn brew(binary: &Path, command: &[&str]) -> Option<(String, Vec<String>)> {
+    let keg = keg_of(&std::fs::canonicalize(binary).ok()?)?;
+    let mut args: Vec<String> = command.iter().map(|a| (*a).to_owned()).collect();
+    if keg.cask {
+        args.push("--cask".into());
+    }
+    args.push(keg.name);
+    Some((format!("{}/bin/brew", keg.prefix), args))
+}
+
+/// Where the latest version is read for `binary`; Homebrew is asked about its own package.
+pub fn lookup_for(install: Install, binary: &Path, url: String) -> String {
+    match install {
+        Install::Homebrew => format!("{BREW_LOOKUP}{}", binary.display()),
+        _ => url,
+    }
+}
+
+/// The version `brew info --json=v2` offers for the package it was asked about.
+fn parse_brew(json: &str) -> Option<String> {
+    let info: serde_json::Value = serde_json::from_str(json).ok()?;
+    let version = info["formulae"][0]["versions"]["stable"]
+        .as_str()
+        .or_else(|| info["casks"][0]["version"].as_str())?;
+    // A cask may add its build after a comma, a formula its revision after `_`.
+    let version = version.split([',', '_']).next()?;
+    triple(version).map(|_| version.to_owned())
+}
+
+/// `brew info`: what `brew upgrade` would install. It reads what Homebrew last downloaded.
+fn brew_latest(binary: &Path) -> Result<String, String> {
+    let (program, args) =
+        brew(binary, &["info", "--json=v2"]).ok_or("the Homebrew package was not found")?;
+    let out = std::process::Command::new(program)
+        .args(args)
+        .env("HOMEBREW_NO_AUTO_UPDATE", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    parse_brew(&String::from_utf8_lossy(&out.stdout))
+        .ok_or_else(|| "Homebrew named no version".to_owned())
 }
 
 /// T3's `codexStandaloneHome`: the folder a standalone Codex lives under, which `codex update`
@@ -174,7 +305,7 @@ pub fn latest_url(install: Install, channel: &str) -> String {
 pub fn parse_latest(install: Install, body: &str) -> Option<String> {
     let version = match install {
         // `mise latest` prints the version alone.
-        Install::Native | Install::Mise => body.trim().to_owned(),
+        Install::Native | Install::Mise | Install::Homebrew => body.trim().to_owned(),
         _ => serde_json::from_str::<serde_json::Value>(body)
             .ok()?
             .get("version")?
@@ -244,6 +375,13 @@ pub fn update_command_for(
             [args(&["global", "add"]), vec![package]].concat(),
         ),
         Install::Mise => ("mise".into(), args(&["upgrade", mise_tool(npm_package)])),
+        Install::Volta => ("volta".into(), vec!["install".into(), package]),
+        Install::Homebrew => brew(binary, &["upgrade"]).unwrap_or_default(),
+        Install::NpmAsRoot => (
+            "sudo".into(),
+            [args(&["npm", "install", "-g"]), vec![package]].concat(),
+        ),
+        Install::Manual => Default::default(),
     }
 }
 
@@ -310,6 +448,9 @@ impl LatestCache {
 pub fn fetch(url: &str) -> Result<String, String> {
     if let Some(tool) = url.strip_prefix(MISE_LOOKUP) {
         return mise_latest(tool);
+    }
+    if let Some(binary) = url.strip_prefix(BREW_LOOKUP) {
+        return brew_latest(Path::new(binary));
     }
     let agent: ureq::Agent = crate::outside::agent()
         .timeout_global(Some(LOOKUP_TIMEOUT))
@@ -556,5 +697,87 @@ mod tests {
         assert_eq!(cache.get("m", CACHE_MISS_TTL_MS), None);
         cache.clear();
         assert_eq!(cache.get("u", 1), None);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    /// A launcher `bin/tool` that links to `target`, a file made under the folder.
+    fn launcher(dir: &Path, target: &str) -> std::path::PathBuf {
+        let file = dir.join(target);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+        std::fs::write(&file, "x").expect("program");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let link = bin.join("tool");
+        let _ = std::fs::remove_file(&link);
+        symlink(&file, &link).expect("link");
+        link
+    }
+
+    #[test]
+    fn a_launcher_is_judged_by_what_it_links_to() {
+        let dir = tempfile::tempdir().expect("dir");
+        for (target, install) in [
+            (".local/share/claude/versions/2.1.340", Install::Native),
+            (
+                "lib/node_modules/@anthropic-ai/claude-code/cli.js",
+                Install::Npm,
+            ),
+            ("Caskroom/claude-code/2.1.340/claude", Install::Homebrew),
+            (
+                "Cellar/node/24.1.0/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+                Install::Npm,
+            ),
+            (".volta/bin/volta-shim", Install::Volta),
+            ("lib/claude/claude", Install::Manual),
+        ] {
+            let link = launcher(dir.path(), target);
+            assert_eq!(detect(&link, install_of), install, "{target}");
+        }
+        let codex = launcher(dir.path(), ".codex/packages/standalone/releases/1/codex");
+        assert_eq!(detect(&codex, codex_install_of), Install::Native);
+    }
+
+    #[test]
+    fn a_global_only_root_may_write_names_the_command_and_is_not_run() {
+        let dir = tempfile::tempdir().expect("dir");
+        let link = launcher(dir.path(), "lib/node_modules/@openai/codex/codex.js");
+        let modules = dir.path().join("lib/node_modules");
+        let set = |mode| {
+            std::fs::set_permissions(&modules, std::fs::Permissions::from_mode(mode)).expect("mode")
+        };
+        set(0o555);
+        let install = detect(&link, codex_install_of);
+        // Root may write everywhere.
+        let root = writable(&modules);
+        set(0o755);
+        if root {
+            return;
+        }
+        assert_eq!(install, Install::NpmAsRoot);
+        let (program, args) = update_command_for(CODEX_NPM_PACKAGE, install, &link);
+        assert_eq!(
+            command_line(&program, &args),
+            "sudo npm install -g @openai/codex@latest"
+        );
+    }
+
+    #[test]
+    fn homebrew_upgrades_its_own_package() {
+        let dir = tempfile::tempdir().expect("dir");
+        let prefix = std::fs::canonicalize(dir.path()).expect("real");
+        let link = launcher(dir.path(), "Caskroom/claude-code/2.1.340/claude");
+        let (program, args) = update_command(Install::Homebrew, &link);
+        assert_eq!(program, prefix.join("bin/brew").display().to_string());
+        assert_eq!(args, ["upgrade", "--cask", "claude-code"]);
+        let formula = r#"{"formulae":[{"versions":{"stable":"0.99.1"}}],"casks":[]}"#;
+        assert_eq!(parse_brew(formula).as_deref(), Some("0.99.1"));
+        let cask = r#"{"formulae":[],"casks":[{"version":"2.1.341,ab12"}]}"#;
+        assert_eq!(parse_brew(cask).as_deref(), Some("2.1.341"));
+        assert_eq!(parse_brew("{}"), None);
     }
 }

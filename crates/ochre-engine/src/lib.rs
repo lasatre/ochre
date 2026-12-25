@@ -117,5 +117,6 @@ pub use ochre_git as git;
 pub use ochre_os::clean_env;
 pub use ochre_os::compat_layer;
 pub use ochre_os::editors;
+pub use ochre_os::shell_env;
 pub use ochre_os::snapshot;
 pub use ochre_terminal as terminal;

@@ -30,6 +30,10 @@ pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
         }
         bail!("another Ochre already owns {}", config.home.display());
     }
+    let (shell_changed, shell_changes) = tokio::sync::watch::channel(());
+    ochre_engine::shell_env::start(&config.home, move || {
+        let _ = shell_changed.send(());
+    });
     // Bound before the engine opens, so a turn it resumes at once gets Ochre's server too.
     let listener = ochre_mcp::bind(port).await?;
     config.mcp_port = listener.local_addr()?.port();
@@ -37,6 +41,7 @@ pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
     let manifest = ochre_engine::model_manifest::Source::from_env(config.claude_binary.as_deref());
     let ochre = Ochre::open(config).await?;
     ochre.watch_network(ochre_engine::provider::network_watch::read);
+    ochre.watch_shell_env(shell_changes);
     ochre.use_model_manifest(manifest);
     ochre.start_keep_awake();
     // The host routes ride on MCP's loopback port and are also served on their own listeners

@@ -36,6 +36,12 @@ Decision: Ochre stores state in `<data_dir>/ochre` (`%APPDATA%\ochre` on Windows
 `~/.local/share/ochre`, `~/Library/Application Support/ochre`), overridable with `OCHRE_HOME`.
 A later, optional one-time import reads `~/.t3/userdata/statev2.sqlite` read-only.
 
+On Linux the folder is `$XDG_DATA_HOME/ochre`, by default `~/.local/share/ochre`, and it is chosen once, when Ochre starts.
+Programs get the environment of the login shell (`ochre-os/src/shell_env.rs`), read in the background after the start, and a
+profile may set another `XDG_DATA_HOME` there: Ochre's own data must not move with it. The shell's answer is kept in
+`shell-environment.json` in the data folder for the next start (PATH and tool folders, no sockets or displays).
+`OCHRE_SHELL_ENV=0` leaves the environment as it was inherited.
+
 ## ADR-005: Faithful logic, native UI
 Status: accepted (2026-11-28)
 Decision: Pure logic (decider, projections, parsers, path/markdown helpers) is ported faithfully and
