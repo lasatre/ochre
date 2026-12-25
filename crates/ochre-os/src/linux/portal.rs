@@ -18,9 +18,8 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{MatchRule, Message};
 
 use super::bus::{self, Service};
+use crate::APP_ID;
 
-/// The name of Ochre's desktop entry, which a portal shows to the person.
-const APP_ID: &str = "codes.ochre.desktop";
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const SCREENSHOT: Service = portal("org.freedesktop.portal.Screenshot");

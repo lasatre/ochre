@@ -405,7 +405,7 @@ pub fn file_icon(exe_path: &str) -> Option<Image> {
 pub fn window_icon(window: &WindowInfo) -> Option<Image> {
     #[cfg(target_os = "linux")]
     {
-        linux::x11::icon(window.id)
+        linux::x11::icon(window.id).or_else(|| file_icon(&window.exe_path))
     }
     #[cfg(not(target_os = "linux"))]
     {
