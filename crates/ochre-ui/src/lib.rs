@@ -426,6 +426,7 @@ pub fn run(
     platform: std::sync::Arc<dyn Platform>,
     args: Vec<String>,
 ) -> anyhow::Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
     rune::set_app_id(ochre_os::APP_ID);
     // Without them a window shows Windows' default icon, and the taskbar does not know it for
     // the shortcut's app: rune takes neither from the executable by itself.
