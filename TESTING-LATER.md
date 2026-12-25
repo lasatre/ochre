@@ -1053,3 +1053,15 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - A `git push` over SSH with a key in the desktop's agent, Ochre started from the menu: no password question.
 - `tailscale serve` as a user who is not the operator: the Network page names the `sudo tailscale set --operator` command.
 - Sign-in terminals of the real CLIs (`claude auth login`, `codex login`): the browser opens and the sign-in completes.
+
+### The browser (checked on Xvfb with Chrome for Testing 159, the headless shell and the whole Chrome)
+- With the distribution's own Chromium, Chrome, Edge, Brave and Vivaldi: a page loads, scrolls and types. A snap is passed over
+  (it cannot use a profile in a hidden folder); with only a snap installed expect the Download button.
+- Ubuntu 23.10 or later, where AppArmor limits user namespaces: the downloaded browser says in the tab that it may not use its
+  sandbox, and a Chrome from a `.deb` works.
+- A real graphics card: a video and an animated page stay smooth, and a still page costs no CPU.
+- 125 %, 150 % and 200 %, and moving the window to a screen with another scale: text in the page is sharp at once.
+- Sound of a page, and muting its tab.
+- IBus and Fcitx5 in a page's text field: the text being composed shows in the field; the candidates open where it was clicked.
+- GNOME, KDE and Sway on Wayland: scrolling with a touchpad, the separate preview window, copy and paste with other programs.
+- Dragging a file from the file manager onto a page does nothing (not built); its file button works.

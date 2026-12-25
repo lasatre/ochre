@@ -227,7 +227,17 @@ fn run(
         libc::fcntl(reader.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20);
         libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20);
     }
-    let mut child = command(program, dir, args, &from_us, &to_us).spawn()?;
+    let mut tries = 0;
+    let mut child = loop {
+        match command(program, dir, args, &from_us, &to_us).spawn() {
+            // Just written, and a program started meanwhile still holds the open file.
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 40 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => break other?,
+        }
+    };
     drop((from_us, to_us));
     let id = child.id() as libc::pid_t;
     *locked(pid) = Some(id);

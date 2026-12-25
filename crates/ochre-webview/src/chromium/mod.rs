@@ -78,7 +78,7 @@ impl Shared {
             return Err("No Chromium browser was found.".to_owned());
         };
         *self.problem.borrow_mut() = None;
-        let browser = Browser::start(program, key.dir.clone(), key.proxy, self.wake.clone());
+        let browser = Browser::start(program, key.dir.clone(), key.proxy, self.wake.clone())?;
         browsers.insert(key, Rc::downgrade(&browser));
         Ok(browser)
     }

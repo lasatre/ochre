@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 use serde_json::{Value, json};
@@ -50,6 +50,8 @@ fn switches(shell: bool, proxy: Option<u16>) -> Vec<String> {
         "--disable-component-update",
         "--disable-default-apps",
         "--disable-extensions",
+        // A page that comes back from it tells of no new document.
+        "--disable-features=BackForwardCache",
         "--disable-sync",
         "--disable-breakpad",
         "--disable-search-engine-choice-screen",
@@ -74,9 +76,35 @@ fn switches(shell: bool, proxy: Option<u16>) -> Vec<String> {
     args
 }
 
+/// Keeps WebRTC off UDP in a whole Chrome, which reads this from the profile and passes over the
+/// switch that tells the headless shell.
+fn no_udp(profile: &Path) -> std::io::Result<()> {
+    let file = profile.join("Default/Preferences");
+    let kept = std::fs::read(&file).ok();
+    let mut all: Value = kept
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if !all["webrtc"].is_object() {
+        all["webrtc"] = json!({});
+    }
+    all["webrtc"]["ip_handling_policy"] = json!("disable_non_proxied_udp");
+    std::fs::create_dir_all(profile.join("Default"))?;
+    std::fs::write(file, all.to_string())
+}
+
 impl Browser {
-    pub fn start(program: PathBuf, dir: PathBuf, proxy: Option<u16>, wake: Wake) -> Rc<Self> {
+    pub fn start(
+        program: PathBuf,
+        dir: PathBuf,
+        proxy: Option<u16>,
+        wake: Wake,
+    ) -> Result<Rc<Self>, String> {
         let shell = find::is_shell(&program);
+        if proxy.is_some() && !shell {
+            // Without it the page could reach the network past the proxy.
+            no_udp(&dir).map_err(|e| e.to_string())?;
+        }
         let browser = Rc::new(Self {
             process: Process::start(program, dir, switches(shell, proxy), wake),
             waiting: RefCell::default(),
@@ -102,7 +130,7 @@ impl Browser {
         );
         // Crashes are told of targets.
         browser.tell("Target.setDiscoverTargets", json!({"discover": true}), None);
-        browser
+        Ok(browser)
     }
 
     pub fn call(&self, method: &str, params: Value, session: Option<&str>, reply: CdpReply) {
@@ -264,6 +292,20 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_keeps_its_preferences_and_loses_udp() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("Default/Preferences");
+        no_udp(dir.path()).expect("a new profile");
+        std::fs::write(&file, r#"{"a":1,"webrtc":{"b":2}}"#).expect("write");
+        no_udp(dir.path()).expect("an old one");
+        let all: Value =
+            serde_json::from_slice(&std::fs::read(&file).expect("read")).expect("json");
+        let wanted =
+            json!({"a": 1, "webrtc": {"b": 2, "ip_handling_policy": "disable_non_proxied_udp"}});
+        assert_eq!(all, wanted);
+    }
 
     #[test]
     fn a_sandboxed_view_reaches_the_network_only_through_the_proxy() {

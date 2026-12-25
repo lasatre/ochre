@@ -4,7 +4,7 @@
 //! JPEGs, which cost the browser and us a fraction of that; the last one is replaced by a PNG
 //! as soon as the page rests. A page that does not change sends nothing.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,6 +24,9 @@ const REST: Duration = Duration::from_millis(180);
 enum Job {
     Show(String, FrameSink),
     Hide(String),
+    /// A picture of the page is about to be taken; answered once the page draws for it.
+    Capture(String, Sender<()>),
+    Captured(String),
     Frame {
         session: String,
         ack: Value,
@@ -32,70 +35,45 @@ enum Job {
     End,
 }
 
-/// What a session's pictures are for now.
-#[derive(Default)]
-struct Use {
-    shown: bool,
-    captures: usize,
-}
-
 #[derive(Clone)]
 pub struct Frames {
     jobs: Sender<Job>,
-    link: Arc<Link>,
     /// The sessions whose pictures are ours; a recording has a session of its own.
-    ours: Arc<Mutex<HashMap<String, Use>>>,
+    ours: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Frames {
     pub fn new(link: Arc<Link>) -> Self {
         let (jobs, queue) = channel();
-        let to = link.clone();
-        std::thread::spawn(move || decode(&to, &queue));
+        std::thread::spawn(move || decode(&link, &queue));
         Self {
             jobs,
-            link,
             ours: Arc::default(),
         }
     }
 
     /// Starts showing a page's pictures in `sink`.
     pub fn show(&self, session: &str, sink: FrameSink) {
-        let mut ours = locked(&self.ours);
-        ours.entry(session.to_owned()).or_default().shown = true;
+        locked(&self.ours).insert(session.to_owned());
         let _ = self.jobs.send(Job::Show(session.to_owned(), sink));
     }
 
     pub fn hide(&self, session: &str) {
-        let mut ours = locked(&self.ours);
-        if let Some(page) = ours.get_mut(session).filter(|p| p.shown) {
-            page.shown = false;
-            let _ = self.jobs.send(Job::Hide(session.to_owned()));
-        }
+        let _ = self.jobs.send(Job::Hide(session.to_owned()));
     }
 
     /// Keeps the page drawing until [`Frames::captured`]: `Page.captureScreenshot` waits for a
-    /// picture, and a page nobody watches on a screen of its own never draws one. Call it before
-    /// the screenshot is asked for.
+    /// picture, and a page nobody watches on a screen of its own never draws one. Returns once
+    /// the browser was told, which takes one decoded picture at most.
     pub fn capture(&self, session: &str) {
-        let mut ours = locked(&self.ours);
-        let page = ours.entry(session.to_owned()).or_default();
-        if !page.shown && page.captures == 0 {
-            cast(&self.link, session, "jpeg");
-        }
-        page.captures += 1;
+        locked(&self.ours).insert(session.to_owned());
+        let (told, answer) = channel();
+        let _ = self.jobs.send(Job::Capture(session.to_owned(), told));
+        let _ = answer.recv_timeout(Duration::from_secs(1));
     }
 
     pub fn captured(&self, session: &str) {
-        let mut ours = locked(&self.ours);
-        let Some(page) = ours.get_mut(session) else {
-            return;
-        };
-        page.captures = page.captures.saturating_sub(1);
-        if !page.shown && page.captures == 0 {
-            self.link
-                .send("Page.stopScreencast", &json!({}), Some(session));
-        }
+        let _ = self.jobs.send(Job::Captured(session.to_owned()));
     }
 
     /// Takes a message that is one of our pictures; gives back any other.
@@ -104,7 +82,7 @@ impl Frames {
             return Some(message);
         }
         let session = message["sessionId"].as_str().unwrap_or_default().to_owned();
-        if !locked(&self.ours).contains_key(&session) {
+        if !locked(&self.ours).contains(&session) {
             return Some(message);
         }
         let ack = message["params"]["sessionId"].take();
@@ -144,6 +122,7 @@ fn cast(link: &Link, session: &str, format: &str) {
 
 fn decode(link: &Link, queue: &Receiver<Job>) {
     let mut shown: HashMap<String, Shown> = HashMap::new();
+    let mut captures: HashMap<String, usize> = HashMap::new();
     let mut next = None;
     loop {
         let job = match next.take() {
@@ -169,8 +148,27 @@ fn decode(link: &Link, queue: &Receiver<Job>) {
                 );
             }
             Ok(Job::Hide(session)) => {
-                if shown.remove(&session).is_some() {
+                if shown.remove(&session).is_some() && !captures.contains_key(&session) {
                     link.send("Page.stopScreencast", &json!({}), Some(&session));
+                }
+            }
+            Ok(Job::Capture(session, told)) => {
+                if !shown.contains_key(&session) && !captures.contains_key(&session) {
+                    cast(link, &session, "jpeg");
+                }
+                *captures.entry(session).or_default() += 1;
+                let _ = told.send(());
+            }
+            Ok(Job::Captured(session)) => {
+                let Some(count) = captures.get_mut(&session) else {
+                    continue;
+                };
+                *count -= 1;
+                if *count == 0 {
+                    captures.remove(&session);
+                    if !shown.contains_key(&session) {
+                        link.send("Page.stopScreencast", &json!({}), Some(&session));
+                    }
                 }
             }
             Ok(Job::Frame { session, ack, data }) => {

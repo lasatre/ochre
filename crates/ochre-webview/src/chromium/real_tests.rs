@@ -269,12 +269,15 @@ impl Bench {
         self.view.set_visible(true);
     }
 
+    /// A whole Chrome rounds its window up, by less than a point at each edge.
     fn sized(&self, width: u32, height: u32) -> Picture {
         self.until(&format!("a {width}x{height} picture"), |b| {
             let picture = locked(&b.picture);
             picture
                 .as_ref()
-                .filter(|(w, h, _)| (*w, *h) == (width, height))
+                .filter(|(w, h, _)| {
+                    (width..=width + 2).contains(w) && (height..=height + 2).contains(h)
+                })
                 .cloned()
         })
     }
@@ -442,7 +445,7 @@ fn pictures_are_as_sharp_as_the_display_and_a_still_page_sends_none() {
         (2.0, 802, 600),
     ] {
         b.show(401.0, 300.0, scale);
-        let (_, _, rgba) = b.sized(w, h);
+        let (across, _, rgba) = b.sized(w, h);
         assert_eq!(
             b.ask("devicePixelRatio").as_f64(),
             Some(scale.into()),
@@ -451,9 +454,10 @@ fn pictures_are_as_sharp_as_the_display_and_a_still_page_sends_none() {
         // The window is whole device pixels; what is over is cut off when it is drawn.
         let wide = b.ask("innerWidth").as_u64().expect("a width");
         assert!((401..=402).contains(&wide), "{wide} at {scale}");
-        assert_eq!(b.ask("innerHeight"), 300);
-        let blue = &rgba[rgba.len() - 4..];
-        assert_eq!(blue, [0, 0, 255, 255], "at {scale}");
+        let high = b.ask("innerHeight").as_u64().expect("a height");
+        assert!((300..=302).contains(&high), "{high} at {scale}");
+        let last = (((h - 1) * across + w - 1) * 4) as usize;
+        assert_eq!(rgba[last..last + 4], [0, 0, 255, 255], "at {scale}");
     }
     b.view.set_zoom(2.0);
     b.becomes("[innerWidth, devicePixelRatio]", json!([201, 4]));
@@ -890,12 +894,14 @@ fn a_private_page_keeps_its_cookies_to_itself_and_one_browser_runs_them_all() {
             .factory
             .create(spec, Rc::new(move |event| events.borrow_mut().push(event)))
             .expect("a view");
-        b.view = view;
-        b.loaded();
+        // The first page stays open: a session cookie ends with the last window.
+        std::mem::replace(&mut b.view, view)
     };
-    another(&mut b, true);
+    let _first = another(&mut b, true);
+    b.loaded();
     assert_eq!(cookie(&b), "");
     another(&mut b, false);
+    b.loaded();
     assert_eq!(cookie(&b), "a=1");
     assert_eq!(b.factory.0.browsers.borrow().len(), 1);
 }
