@@ -4140,6 +4140,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "ochre-core",
+ "ochre-os",
  "ochre-wire",
  "rustls",
  "serde",

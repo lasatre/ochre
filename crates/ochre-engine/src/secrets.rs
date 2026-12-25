@@ -75,27 +75,8 @@ impl SecretStore {
     }
 }
 
-/// Writes a file that only this user may read: on Unix it is made so, never open for a moment
-/// first. On Windows the user's own folders are private already.
-pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    // One that was there keeps the mode it had.
-    owner_only(path, 0o600);
-    io::Write::write_all(&mut file, bytes)
-}
-
-#[cfg(unix)]
-pub(crate) fn owner_only(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt as _;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
-}
-
-#[cfg(not(unix))]
-pub(crate) fn owner_only(_: &Path, _: u32) {}
+pub(crate) use ochre_os::private::owner_only;
+pub use ochre_os::private::write as write_private;
 
 /// Who owns a server's secrets: the settings, or one project's own entry.
 pub fn owner(project_id: Option<&str>) -> String {

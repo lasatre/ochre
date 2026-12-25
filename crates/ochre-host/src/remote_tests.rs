@@ -12,21 +12,21 @@ use tokio::net::{TcpListener, TcpStream};
 
 /// What a server was sent, all connections together.
 #[derive(Clone, Default)]
-struct Heard(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Heard(Arc<Mutex<Vec<u8>>>);
 
 impl Heard {
     fn add(&self, bytes: &[u8]) {
         self.0.lock().unwrap().extend_from_slice(bytes);
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
     }
 }
 
 /// TLS in front of the host on `target`, with a certificate for 127.0.0.1 that only its own
 /// authority vouches for.
-async fn tls_front(target: u16) -> (u16, Arc<[u8]>, Heard) {
+pub(crate) async fn tls_front(target: u16) -> (u16, Arc<[u8]>, Heard) {
     let made = rcgen::generate_simple_self_signed(["127.0.0.1".to_owned()]).unwrap();
     let der = made.cert.der().clone();
     let key =
@@ -76,8 +76,24 @@ async fn pass(client: impl AsyncRead + AsyncWrite, host: TcpStream, log: Heard) 
     }
 }
 
+/// Whether an HTTP request is there with all of its body; what is no request counts as whole.
+fn is_whole(request: &str) -> bool {
+    if !request.is_empty() && !request.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return true;
+    }
+    let Some((head, body)) = request.split_once("\r\n\r\n") else {
+        return false;
+    };
+    let head = head.to_ascii_lowercase();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .map_or(0, |n| n.trim().parse().unwrap());
+    body.len() >= length
+}
+
 /// A plain server that answers each request with what `answer` says for its first line.
-async fn plain(answer: impl Fn(&str) -> String + Send + Sync + 'static) -> (u16, Heard) {
+pub(crate) async fn plain(answer: impl Fn(&str) -> String + Send + Sync + 'static) -> (u16, Heard) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let heard = Heard::default();
@@ -88,9 +104,16 @@ async fn plain(answer: impl Fn(&str) -> String + Send + Sync + 'static) -> (u16,
             let (answer, log) = (answer.clone(), log.clone());
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 16 * 1024];
-                let n = client.read(&mut buffer).await.unwrap_or(0);
-                log.add(&buffer[..n]);
-                let text = String::from_utf8_lossy(&buffer[..n]).into_owned();
+                let mut text = String::new();
+                // Closing on a request that was not read to its end resets the connection.
+                while !is_whole(&text) {
+                    let n = client.read(&mut buffer).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    log.add(&buffer[..n]);
+                    text.push_str(&String::from_utf8_lossy(&buffer[..n]));
+                }
                 let said = answer(text.lines().next().unwrap_or_default());
                 let _ = client.write_all(said.as_bytes()).await;
             });

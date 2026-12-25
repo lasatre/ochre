@@ -47,8 +47,13 @@ impl Address {
         format!("{scheme}://{}:{}{path}", self.host, self.port)
     }
 
+    /// Whether others can read what is sent there.
+    pub(crate) fn is_exposed(&self) -> bool {
+        !self.secure && !self.is_loopback()
+    }
+
     /// Whether what is sent there stays on this computer.
-    fn is_loopback(&self) -> bool {
+    pub(crate) fn is_loopback(&self) -> bool {
         let host = self.host.trim_start_matches('[').trim_end_matches(']');
         host.parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback())
@@ -92,10 +97,52 @@ impl std::fmt::Debug for Remote {
 
 /// What a machine says about itself to anyone who asks.
 #[derive(serde::Deserialize)]
-struct Environment {
-    home_id: String,
+pub(crate) struct Environment {
+    pub(crate) home_id: String,
     #[serde(default)]
-    allow_insecure: bool,
+    pub(crate) allow_insecure: bool,
+    /// Older hosts say neither.
+    #[serde(default)]
+    pub(crate) label: String,
+    #[serde(default)]
+    pub(crate) os: String,
+}
+
+/// Why nobody introduced themselves.
+#[derive(Debug)]
+pub(crate) enum Silence {
+    NoAnswer(String),
+    NotOchre(String),
+}
+
+impl std::fmt::Display for Silence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::NoAnswer(why) | Self::NotOchre(why)) = self;
+        f.write_str(why)
+    }
+}
+
+/// The most a short answer may hold.
+pub(crate) const SMALL: u64 = 64 * 1024;
+
+/// Asks who is at `address`; it is sent nothing but the question.
+pub(crate) fn environment(agent: &ureq::Agent, address: &Address) -> Result<Environment, Silence> {
+    let no_answer = |e: ureq::Error| Silence::NoAnswer(e.to_string());
+    let mut response = agent
+        .get(address.http("/.well-known/ochre/environment"))
+        .call()
+        .map_err(no_answer)?;
+    if response.status() != 200 {
+        let why = format!("no Ochre answered ({})", response.status());
+        return Err(Silence::NotOchre(why));
+    }
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(SMALL)
+        .read_to_string()
+        .map_err(no_answer)?;
+    serde_json::from_str(&body).map_err(|_| Silence::NotOchre("no Ochre answered".to_owned()))
 }
 
 const NOT_ENCRYPTED: &str = "the connection to this machine would not be encrypted";
@@ -103,33 +150,18 @@ const NOT_ENCRYPTED: &str = "the connection to this machine would not be encrypt
 impl Remote {
     /// Asks who is there, and says why it must not get the token.
     pub(crate) fn check(&self, agent: &ureq::Agent) -> Result<(), String> {
-        let exposed = !self.address.secure && !self.address.is_loopback();
-        if exposed && !self.accept_http {
+        if self.address.is_exposed() && !self.accept_http {
             return Err(NOT_ENCRYPTED.to_owned());
         }
-        let mut response = agent
-            .get(self.address.http("/.well-known/ochre/environment"))
-            .call()
-            .map_err(|e| e.to_string())?;
-        if response.status() != 200 {
-            return Err(format!("no Ochre answered ({})", response.status()));
-        }
-        let body = response
-            .body_mut()
-            .with_config()
-            .limit(64 * 1024)
-            .read_to_string()
-            .map_err(|e| e.to_string())?;
-        let environment =
-            serde_json::from_str(&body).map_err(|_| "no Ochre answered".to_owned())?;
-        self.admit(&environment, exposed)
+        let environment = environment(agent, &self.address).map_err(|e| e.to_string())?;
+        self.admit(&environment)
     }
 
-    fn admit(&self, environment: &Environment, exposed: bool) -> Result<(), String> {
+    fn admit(&self, environment: &Environment) -> Result<(), String> {
         if environment.home_id != self.home_id {
             return Err("another Ochre answered at this address".to_owned());
         }
-        if exposed && !environment.allow_insecure {
+        if self.address.is_exposed() && !environment.allow_insecure {
             return Err(NOT_ENCRYPTED.to_owned());
         }
         Ok(())
@@ -216,11 +248,13 @@ mod tests {
         let says = |home: &str, allow_insecure| Environment {
             home_id: home.into(),
             allow_insecure,
+            label: String::new(),
+            os: String::new(),
         };
         let r = remote("http://192.0.2.1:4317", true);
-        assert!(r.admit(&says("h", true), true).is_ok());
-        assert!(r.admit(&says("h", false), true).is_err());
-        assert!(r.admit(&says("other", true), true).is_err());
+        assert!(r.admit(&says("h", true)).is_ok());
+        assert!(r.admit(&says("h", false)).is_err());
+        assert!(r.admit(&says("other", true)).is_err());
         assert!(!format!("{r:?}").contains("secret"));
 
         // Not accepted here: nothing is even asked (the address belongs to nobody).

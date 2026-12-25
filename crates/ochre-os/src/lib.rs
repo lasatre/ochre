@@ -15,6 +15,7 @@ pub mod host_power;
 pub mod keys;
 pub mod machine;
 pub mod network;
+pub mod private;
 pub mod programs;
 pub mod shell_env;
 pub mod snapshot;

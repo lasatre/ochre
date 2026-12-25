@@ -36,7 +36,7 @@ impl Endpoint {
     }
 }
 
-type Source = Arc<dyn Fn() -> Option<Target> + Send + Sync>;
+type Source = Arc<dyn Fn() -> Result<Target, Failure> + Send + Sync>;
 
 /// The host of the next attempt.
 struct Target {
@@ -112,18 +112,25 @@ pub fn connect_or_own(
     options: Options,
     takeover: Option<Takeover>,
 ) -> Client {
-    let source: Source = Arc::new(move || endpoint().map(Target::from));
+    let source: Source = Arc::new(move || {
+        let none = || Failure::Transient("no Ochre is running here".to_owned());
+        endpoint().map(Target::from).ok_or_else(none)
+    });
     connect_to(source, runtime, options, takeover)
 }
 
 /// A client on a paired machine; `remote` is asked at every attempt, so a machine that was paired
-/// again or got another address is found.
+/// again or got another address is found. `None` is a machine without a usable token: the client
+/// waits in [`ConnectionState::Refused`] until it is told to try again.
 pub fn connect_remote(
     remote: impl Fn() -> Option<Remote> + Send + Sync + 'static,
     runtime: &tokio::runtime::Handle,
     options: Options,
 ) -> Client {
-    let source: Source = Arc::new(move || remote().map(Target::from));
+    let source: Source = Arc::new(move || {
+        let none = || Failure::Refused("this machine has to be paired again".to_owned());
+        remote().map(Target::from).ok_or_else(none)
+    });
     connect_to(source, runtime, options, None)
 }
 
@@ -140,7 +147,12 @@ fn connect_to(
         .inner
         .upload
         .set(Arc::new(move |name, bytes, capture| {
-            upload(files().ok_or(ClientError::Closed)?, name, bytes, capture)
+            upload(
+                files().map_err(|_| ClientError::Closed)?,
+                name,
+                bytes,
+                capture,
+            )
         }));
     let transport = Native {
         source,
@@ -240,9 +252,7 @@ impl Transport for Native {
 
     /// `POST /api/ws-ticket` with the token, off the runtime's threads.
     async fn ticket(&self) -> Result<Self::Ticket, Failure> {
-        let Some(target) = (self.source)() else {
-            return Err(Failure::Transient("no Ochre is running here".to_owned()));
-        };
+        let target = (self.source)()?;
         let limit = self.open_timeout;
         tokio::task::spawn_blocking(move || mint(target, limit))
             .await
