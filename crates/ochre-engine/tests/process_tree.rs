@@ -24,6 +24,10 @@ wait
 
 /// Not a test: the owner that [`a_killed_owner_takes_everything_with_it`] starts and kills.
 #[test]
+#[expect(
+    clippy::zombie_processes,
+    reason = "it is killed with its children running"
+)]
 fn owner() {
     if std::env::var_os(ROLE).is_none() {
         return;

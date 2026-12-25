@@ -466,7 +466,8 @@ impl Sampler {
             self.files.memory_available_share(),
         );
         #[cfg(not(target_os = "linux"))]
-        let (memory_psi, cpu_psi, io_psi, memory_available_share) = ("", "", "", None);
+        let (memory_psi, cpu_psi, io_psi, memory_available_share) =
+            (String::new(), String::new(), String::new(), None);
         let cpu_some = psi_average(&cpu_psi, "some", "avg60");
         let sample = PressureSample {
             memory_some: psi_average(&memory_psi, "some", "avg10"),

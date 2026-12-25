@@ -371,19 +371,16 @@ pub fn write_file(
         target.extension().and_then(|e| e.to_str()).unwrap_or("")
     ));
     // The check comes after the new text is written out: only a rename follows it.
-    let saved = std::fs::write(&tmp, contents)
-        .map(|()| {
-            // A script stays one that runs, and a private file private.
-            #[cfg(unix)]
-            if let Ok(meta) = std::fs::metadata(&target) {
-                let _ = std::fs::set_permissions(&tmp, meta.permissions());
-            }
-        })
-        .map_err(|_| ReadError::Failed)
-        .and_then(|()| match replaces {
-            Some(texts) if !holds_one_of(&target, contents, texts)? => Err(changed()),
-            _ => std::fs::rename(&tmp, &target).map_err(|_| ReadError::Failed),
-        });
+    let written = std::fs::write(&tmp, contents).map_err(|_| ReadError::Failed);
+    // A script stays one that runs, and a private file private.
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(&target) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
+    let saved = written.and_then(|()| match replaces {
+        Some(texts) if !holds_one_of(&target, contents, texts)? => Err(changed()),
+        _ => std::fs::rename(&tmp, &target).map_err(|_| ReadError::Failed),
+    });
     if saved.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
