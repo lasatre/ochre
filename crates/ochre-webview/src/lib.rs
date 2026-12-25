@@ -14,10 +14,19 @@ pub mod wry_view;
 
 use std::rc::Rc;
 
-use raw_window_handle::WindowHandle;
+pub use raw_window_handle::WindowHandle;
 
 /// Lends a window's native handle to the closure it is given.
 pub type ParentWindow = Rc<dyn Fn(&mut dyn for<'a> FnMut(WindowHandle<'a>))>;
+
+/// The `HWND` in a window's native handle.
+#[cfg(windows)]
+pub fn window_id(handle: WindowHandle<'_>) -> Option<isize> {
+    match handle.as_raw() {
+        raw_window_handle::RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+        _ => None,
+    }
+}
 
 /// Where a view sits in its parent window, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -88,6 +88,25 @@ pub fn set_app_identity(app_id: &str) -> Result<(), String> {
     }
 }
 
+/// A window's icons, changed while it is open. The window gets its own back when this is dropped.
+/// Use it on the window's thread.
+#[cfg(windows)]
+pub struct WindowIcon(win::window_icon::Icons);
+
+#[cfg(windows)]
+impl WindowIcon {
+    /// For the window with this handle (`HWND`).
+    pub fn new(window: isize) -> Self {
+        Self(win::window_icon::Icons::new(window))
+    }
+
+    /// Shows `small` in the title bar and `big` on the taskbar and in Alt+Tab, at most 256
+    /// pixels a side. On an error the window keeps what it shows.
+    pub fn show(&mut self, small: &Image, big: &Image) -> Result<(), String> {
+        self.0.show(small, big)
+    }
+}
+
 /// A desktop notification with the tag and group Windows replaces by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toast {
