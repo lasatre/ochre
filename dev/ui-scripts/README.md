@@ -55,6 +55,8 @@ every answer to `<file>.out.json`. An argument written `aria-ref=@text` becomes 
 `task-rows.json`, `subagent-rows.json` and `family-approval.json` run against a ninth home (a thread that delegated a task, one that ran a provider subagent, a supervised thread the script asks to delegate a write): the parent rows, the opened child with its parent link, the details relations and the child approval shown in the parent (`TASK_ITEM` and `SUB_ITEM` are found in a first run). `thread-menu.json` (the header menu, the Tools dialog and a skill switch) and `diff-turns.json` (the sidebar line, the panel and the Latest turn source) run against the seventh home.
 `clear-compact.json` picks `/clear`, sends a message, then sends `/compact` (open a thread first).
 `schedules.json` and `workflows.json` run in `run-all.sh` against a second home (`seed/`: Workflows on, `greet.ts`, a run that asks a question, three scheduled tasks with fixed ids); the harness takes one tree per mark (`name@mark`).
+`page-popup.json` opens Settings and Usage over `THREAD_KEY` (`settings`, `usage`), closing them with Escape and a press on the
+backdrop, goes to Issues and Back (`issues`), then has Usage over the Pull requests page (`over-page`).
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
 `run-all.sh` empties `OCHRE_RUN_DIR` of what it seeds before it starts, so a folder can be used again; it stops with a list of PIDs when a process of an earlier run still holds something there.
 `add-project.json` adds the first project of an empty home through the folder picker (`typed`, `tabbed`: Tab completes the folder, `end`). `palette-views.json` goes from the project filter to Add project and back to a new thread.

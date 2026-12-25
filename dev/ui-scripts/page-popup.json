@@ -1,0 +1,17 @@
+{"events": [
+  {"t": 0.3, "type": "tap", "key": "THREAD_KEY"},
+  {"t": 1.5, "type": "tap", "key": "open-settings"},
+  {"t": 2.0, "type": "mark", "name": "settings"},
+  {"t": 2.2, "type": "key", "name": "Escape"},
+  {"t": 2.8, "type": "tap", "key": "open-usage"},
+  {"t": 3.6, "type": "mark", "name": "usage"},
+  {"t": 3.8, "type": "tap", "x": 12, "y": 400},
+  {"t": 4.4, "type": "tap", "key": "open-issues"},
+  {"t": 5.4, "type": "mark", "name": "issues"},
+  {"t": 5.6, "type": "tap", "key": "sidebar-back"},
+  {"t": 6.2, "type": "tap", "key": "open-pull-requests"},
+  {"t": 7.0, "type": "key", "cmd": true, "name": "u"},
+  {"t": 7.6, "type": "tap", "key": "page-popup-close"},
+  {"t": 8.2, "type": "key", "cmd": true, "name": "u"},
+  {"t": 9.0, "type": "mark", "name": "over-page"}
+]}
