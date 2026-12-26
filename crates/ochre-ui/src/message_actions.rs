@@ -416,12 +416,21 @@ fn user_markdown(body: &str, refs: &[crate::view::InlineRef]) -> (String, Vec<(u
 
 impl AppState {
     /// Opens a message's file: beside the host with the system's program, in a page as a
-    /// download from the host, and from any other machine in the host's own editor.
+    /// download from the host, from a paired machine saved where the person says, and from any
+    /// other in the host's own editor.
     pub(crate) fn open_attachment(&mut self, file: &str, tx: &mut Tx) {
         if self.platform.host_is_local() {
             let path = self.platform.attachments_dir().join(file);
             let url = crate::chat_links::file_url(&path);
-            let _ = tx.open_url(&url);
+            self.open_host_url(&url, tx);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.platform.paired() {
+            let asset = ochre_wire::workspace::AssetRef::Attachment {
+                file: file.to_owned(),
+            };
+            self.save_from_host(asset, file, tx);
             return;
         }
         #[cfg(target_arch = "wasm32")]

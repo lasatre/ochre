@@ -402,7 +402,7 @@ impl AppState {
     pub(crate) fn voice_available(&self, target: &Target) -> bool {
         let chosen = *self.voice_destination() != Destination::Off;
         let offers = matches!(target, Target::Composer(_)) || chosen;
-        offers && !self.voice.busy_elsewhere(target)
+        self.platform.capabilities().dictation && offers && !self.voice.busy_elsewhere(target)
     }
 
     // ---- start, stop, cancel ----
@@ -521,6 +521,9 @@ impl AppState {
 
     /// Starts a dictation into `target` (T3's `start`).
     pub(crate) fn voice_start(&mut self, target: Target, tx: &mut Tx) {
+        if !self.platform.capabilities().dictation {
+            return;
+        }
         if self.voice.active() || !self.voice.state.can_start() && self.voice.running.is_some() {
             return;
         }

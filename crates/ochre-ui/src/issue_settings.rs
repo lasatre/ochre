@@ -462,8 +462,8 @@ fn credential_row(state: &AppState, c: &Connection, key: &str, kit: &Kit) -> El 
                 .focusable(true)
                 .gap(4.0)
                 .center_y()
-                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                    let _ = tx.open_url(&url);
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.open_host_url(&url, tx);
                 })
                 .child(
                     text(t!("Create one"))

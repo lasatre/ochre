@@ -209,8 +209,8 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
             Button::new(t!("Create an API token"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Ghost)
-                .on_press_tx(|_: &mut AppState, tx: &mut rune::Tx| {
-                    let _ = tx.open_url(BITBUCKET_TOKEN_URL);
+                .on_press_tx(|state: &mut AppState, tx: &mut rune::Tx| {
+                    state.open_host_url(BITBUCKET_TOKEN_URL, tx);
                 })
                 .build(kit)
                 .key("source-bitbucket-create"),

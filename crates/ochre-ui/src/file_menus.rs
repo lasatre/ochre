@@ -200,6 +200,48 @@ impl AppState {
         );
     }
 
+    /// Saves a file of a host elsewhere where the person says.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn save_from_host(
+        &mut self,
+        asset: ochre_wire::workspace::AssetRef,
+        path: &str,
+        tx: &mut Tx,
+    ) {
+        let options = rune::FileDialogOptions {
+            title: t!("Save file"),
+            file_name: Some(crate::dialogs::plain_name(path)),
+            ..Default::default()
+        };
+        let client = self.client.clone();
+        crate::dialogs::save_file(tx, options, move |state, picked| {
+            let Some(target) = crate::dialogs::told(state, picked) else {
+                return;
+            };
+            let platform = state.platform.clone();
+            state.ask_then(
+                async move {
+                    use base64::Engine as _;
+                    let shown = target.display().to_string();
+                    let failed = |e: &dyn std::fmt::Display| could_not_save(&shown, e);
+                    let got = client
+                        .call::<ochre_wire::method::AssetGet>(asset)
+                        .await
+                        .map_err(|e| failed(&e.message()))?;
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(got.data)
+                        .map_err(|e| failed(&e))?;
+                    platform.write(&target, &bytes).map_err(|e| failed(&e))
+                },
+                |state, saved: Result<(), String>| {
+                    if let Err(error) = saved {
+                        state.error = Some(error);
+                    }
+                },
+            );
+        });
+    }
+
     /// T3's "Save file": a copy of the file wherever the person says.
     pub(crate) fn download_file(&mut self, path: &str, tx: &mut Tx) {
         let Some(root) = self.workspace_root() else {
@@ -229,6 +271,10 @@ impl AppState {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if !self.host_fs.is_local() {
+                self.save_from_host(self.file_asset(path), path, tx);
+                return;
+            }
             let source = root.join(path);
             crate::dialogs::save_file(tx, options, move |state, picked| {
                 if let Some(target) = crate::dialogs::told(state, picked)

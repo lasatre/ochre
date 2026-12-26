@@ -73,7 +73,10 @@ mod goal_ui;
 mod groups_ui;
 mod held_keys;
 mod host_fs;
+mod host_links;
 mod host_runner;
+#[cfg(test)]
+mod hostile_host_tests;
 mod html_capture;
 mod html_dialog;
 mod html_row;
@@ -258,9 +261,9 @@ pub use notify_ui::{Activation, SystemToast};
 #[cfg(target_arch = "wasm32")]
 pub use page::{forget_page_key, page_key_header};
 pub use page_platform::{Browser, MemoryFiles};
-#[cfg(not(target_arch = "wasm32"))]
-pub use platform::WindowRequest;
 pub use platform::{Capabilities, Cue, Platform, StubPlatform, VoiceFake};
+#[cfg(not(target_arch = "wasm32"))]
+pub use platform::{MachinePlatform, WindowRequest};
 
 /// The AppUserModelID of the installer's Start menu shortcut.
 #[cfg(windows)]

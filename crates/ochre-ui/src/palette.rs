@@ -1667,7 +1667,7 @@ pub(crate) mod tests {
     use ochre_core::{PermissionMode, Project, ProjectId, ProviderKind, ThreadActivity, ThreadId};
     use ochre_engine::{Config, Ochre, ThreadSummary};
 
-    fn summary(id: &str, title: &str, project: &ProjectId, at: i64) -> ThreadSummary {
+    pub(crate) fn summary(id: &str, title: &str, project: &ProjectId, at: i64) -> ThreadSummary {
         ThreadSummary {
             thread: ochre_core::Thread {
                 id: ThreadId::from(id),
@@ -1726,7 +1726,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn project(id: &str, name: &str) -> Project {
+    pub(crate) fn project(id: &str, name: &str) -> Project {
         Project {
             id: ProjectId::from(id),
             name: name.into(),

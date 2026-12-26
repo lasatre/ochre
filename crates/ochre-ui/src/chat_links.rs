@@ -214,10 +214,12 @@ impl AppState {
         if browser_previewable(&target.path) && self.browser_thread().is_some() {
             menu = menu.item(PopupItem::new("browser", t!("Open in integrated browser")));
         }
-        menu = menu.item(PopupItem::new(
-            "reveal",
-            crate::browser_capture::reveal_label(),
-        ));
+        if !self.platform.paired() {
+            menu = menu.item(PopupItem::new(
+                "reveal",
+                crate::browser_capture::reveal_label(),
+            ));
+        }
         if relative.is_some() {
             menu = menu.item(PopupItem::new("copy-relative", t!("Copy relative path")));
         }

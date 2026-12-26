@@ -2151,7 +2151,7 @@ fn actions_menu(
                 let url = url.clone();
                 move |state: &mut AppState, tx: &mut Tx| {
                     state.pr.menu = Dropdown::None;
-                    let _ = tx.open_url(&url);
+                    state.open_host_url(&url, tx);
                 }
             }),
     );

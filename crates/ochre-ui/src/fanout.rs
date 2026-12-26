@@ -221,6 +221,8 @@ pub(crate) enum ToastAction {
     RestorePrompt {
         run: u64,
     },
+    /// A page the host asks to open.
+    OpenLink(String),
     /// A broken `settings.json` that was set aside: show where it went.
     RevealSettings(std::path::PathBuf),
     /// A saved screenshot or recording (T3's toast after the camera button): show it, copy
@@ -749,6 +751,10 @@ impl AppState {
                 });
             }
             ToastAction::RestorePrompt { run } => self.restore_prompt(*run, toast),
+            ToastAction::OpenLink(url) => {
+                self.open_host_url(url, tx);
+                self.toasts.retain(|t| t.id != toast);
+            }
             ToastAction::RevealSettings(path) => self.reveal_here(path, tx),
             ToastAction::Reveal(_) | ToastAction::CopyPath(..) | ToastAction::CopyImage(_) => {
                 self.run_capture_action(action, toast, tx)

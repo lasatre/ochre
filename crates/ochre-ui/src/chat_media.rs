@@ -707,7 +707,7 @@ impl AppState {
     pub(crate) fn open_media_file(&mut self, media: &Media, tx: &mut Tx) {
         if let Some(path) = self.local_path(&media.asset) {
             let url = crate::chat_links::file_url(&path);
-            if tx.open_url(&url).is_err() {
+            if self.try_host_url(&url, tx).is_err() {
                 self.say(t!("Could not open file"));
             }
         } else if let AssetRef::Remote { url, .. } = &media.asset {

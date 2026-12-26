@@ -48,6 +48,11 @@ pub(crate) fn driver_name(kind: ProviderKind) -> &'static str {
 impl AppState {
     /// Opens the links waiting for the window, and the ones that arrive while it is open.
     pub(crate) fn drain_prompt_links(&mut self, _tx: &mut Tx) {
+        // Another machine's links are for the person at its own window, and taking them would
+        // keep them from it.
+        if self.platform.paired() {
+            return;
+        }
         let client = self.client.clone();
         self.spawn_message(async move {
             Incoming::PromptLinks(client.take_prompt_links().await.unwrap_or_default())

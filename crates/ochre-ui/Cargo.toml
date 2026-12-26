@@ -41,6 +41,8 @@ rune = { workspace = true }
 tokio = { workspace = true }
 ochre-os = { path = "../ochre-os" }
 ochre-voice = { path = "../ochre-voice" }
+# Reads the links of another machine as a browser does (ureq builds it already).
+url = "2"
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
 
 # The window's frame and icon on X11; rune builds both crates already.

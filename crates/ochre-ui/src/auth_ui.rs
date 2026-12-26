@@ -302,7 +302,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                                 Button::new(jsx!("Open browser"))
                                     .control_size(ControlSize::Small)
                                     .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-                                        if tx.open_url(&open_url).is_err() {
+                                        if state.try_host_url(&open_url, tx).is_err() {
                                             state.toast(
                                                 t!("Could not open the sign-in page. Copy the link and open it in your browser."),
                                                 None,
@@ -356,7 +356,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                                 Button::new(jsx!("Open browser"))
                                     .control_size(ControlSize::Small)
                                     .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-                                        if tx.open_url(&open_url).is_err() {
+                                        if state.try_host_url(&open_url, tx).is_err() {
                                             state.toast(
                                                 t!("Could not open the sign-in page. Copy the link and open it in your browser."),
                                                 None,

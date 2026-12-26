@@ -108,28 +108,42 @@ struct Inner {
 #[derive(Clone)]
 pub(crate) struct HostFs(Arc<Inner>);
 
-/// `text`, a path as the host wrote it. A page reads `\` as a separator too: it has no idea of
-/// drives, and a Windows host takes `/` as well.
+/// `text`, a path as the host wrote it. Where `\` is no separator, a Windows host's is read with
+/// `/`, which it takes as well; a page cannot tell whose it is and reads every one so.
 pub(crate) fn host_path(text: &str) -> PathBuf {
-    if cfg!(target_arch = "wasm32") {
+    if cfg!(target_arch = "wasm32") || (!cfg!(windows) && on_a_drive(text)) {
         PathBuf::from(text.replace('\\', "/"))
     } else {
         PathBuf::from(text)
     }
 }
 
-/// Whether `path` is absolute on the host.
-pub(crate) fn is_absolute(path: &Path) -> bool {
-    path.is_absolute()
-        || (cfg!(target_arch = "wasm32") && absolute_text(path.to_string_lossy().as_ref()))
+/// Whether `path` is absolute on the host that `beside` is a folder of. One that this system would
+/// not call absolute is of a host with another system.
+pub(crate) fn is_absolute(path: &Path, beside: &Path) -> bool {
+    path.is_absolute() || (!beside.is_absolute() && absolute_text(&path.to_string_lossy()))
+}
+
+fn on_a_drive(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+        && matches!(bytes.get(2), Some(b'/' | b'\\'))
 }
 
 fn absolute_text(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let drive = bytes.first().is_some_and(u8::is_ascii_alphabetic)
-        && bytes.get(1) == Some(&b':')
-        && matches!(bytes.get(2), Some(b'/' | b'\\'));
-    drive || text.starts_with(['/', '\\'])
+    on_a_drive(text) || text.starts_with(['/', '\\'])
+}
+
+/// `path` for a host elsewhere: joining on Windows puts a `\` in it, which only a Windows host
+/// reads as a separator, and that one takes `/` too.
+fn sent(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
 }
 
 impl HostFs {
@@ -160,6 +174,11 @@ impl HostFs {
 
     pub(crate) fn is_local(&self) -> bool {
         self.0.host.is_none()
+    }
+
+    /// Whether `path` is absolute on the host.
+    pub(crate) fn is_absolute(&self, path: &Path) -> bool {
+        path.is_absolute() || (!self.is_local() && absolute_text(&path.to_string_lossy()))
     }
 
     fn seen(&self) -> MutexGuard<'_, Seen> {
@@ -196,10 +215,10 @@ impl HostFs {
         };
         if !client.connection().is_connected() {
             let seen = self.seen();
-            let known = seen.paths.0.get(path.to_string_lossy().as_ref());
+            let known = seen.paths.0.get(&sent(path));
             return known.and_then(|k| k.value).unwrap_or_default();
         }
-        let key = path.to_string_lossy().into_owned();
+        let key = sent(path);
         let mut seen = self.seen();
         let (value, ask) = seen.paths.look(&key);
         if ask {
@@ -286,7 +305,7 @@ impl HostFs {
         let Some(client) = &self.0.host else {
             return Some(crate::folders::list(&*self.0.platform, dir).map_err(|e| e.to_string()));
         };
-        let key = dir.to_string_lossy().into_owned();
+        let key = sent(dir);
         let (value, ask) = self.seen().folders.look(&key);
         if ask {
             let (this, client) = (self.clone(), client.clone());

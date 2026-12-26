@@ -103,6 +103,10 @@ pub(crate) fn item_icon(state: &AppState, id: &str, size: f32, kit: &Kit) -> El 
 impl AppState {
     /// Asks the host which editors it has; the lists and menus show the last answer.
     pub(crate) fn refresh_editors(&self) {
+        // Another machine's programs open on its own screen.
+        if self.platform.paired() {
+            return;
+        }
         self.call_then::<ochre_wire::method::EditorsAvailable>(
             Default::default(),
             |state, answer| {
@@ -139,6 +143,9 @@ impl AppState {
         is_file: bool,
         position: Position,
     ) {
+        if self.platform.paired() {
+            return;
+        }
         let Some(editor) = editor
             .map(str::to_owned)
             .or_else(|| self.editor_choices().1)
@@ -431,6 +438,9 @@ pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
 pub(crate) fn file_picker(state: &AppState, kit: &Kit, absolute: PathBuf) -> El {
     /// What the path and the header's other buttons keep.
     const REST: f32 = 300.0;
+    if state.platform.paired() {
+        return el();
+    }
     let panel = if state.compact() {
         state.window_width()
     } else {

@@ -2842,8 +2842,8 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     .child(
                         Button::new(t!("Open on {provider}", provider = p.kind.label()))
                             .variant(ButtonVariant::Outline)
-                            .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                                let _ = tx.open_url(&url);
+                            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                                state.open_host_url(&url, tx);
                             })
                             .build(kit),
                     )

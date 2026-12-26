@@ -415,21 +415,24 @@ fn trace_section(state: &AppState, kit: &Kit, now: i64) -> El {
         .gap(6.0)
         .center_y()
         .child(checked)
-        .child(header_icon(
-            kit,
-            "diagnostics-open-logs",
-            &icons::FOLDER_OPEN,
-            &t!("Open logs folder"),
-            false,
-            |state, tx| {
-                // The host's logs folder (`<home>/logs`), read from the slices it sent.
-                let dir = std::path::PathBuf::from(state.client.host_info().home).join("logs");
-                state.diagnostics.open_error = tx
-                    .open_path(dir)
-                    .err()
-                    .map(|_| t!("Unable to open logs folder."));
-            },
-        ))
+        // Beside the host only: elsewhere the path names another computer's folder, or this one's.
+        .children(state.platform.host_is_local().then(|| {
+            header_icon(
+                kit,
+                "diagnostics-open-logs",
+                &icons::FOLDER_OPEN,
+                &t!("Open logs folder"),
+                false,
+                |state, tx| {
+                    // The host's logs folder (`<home>/logs`), read from the slices it sent.
+                    let dir = std::path::PathBuf::from(state.client.host_info().home).join("logs");
+                    state.diagnostics.open_error = tx
+                        .open_path(dir)
+                        .err()
+                        .map(|_| t!("Unable to open logs folder."));
+                },
+            )
+        }))
         .child(header_icon(
             kit,
             "diagnostics-refresh-traces",

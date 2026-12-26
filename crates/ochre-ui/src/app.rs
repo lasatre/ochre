@@ -990,6 +990,25 @@ pub(crate) fn incoming(update: ochre_client::ClientUpdate) -> Option<Incoming> {
     })
 }
 
+/// The themes every window of this program draws with: this computer's own, never those of a
+/// machine it is paired with.
+fn share_themes(platform: &dyn crate::platform::Platform, client: &ochre_client::Client) {
+    if !platform.paired() {
+        crate::theme::set_custom(&client.custom_themes());
+    }
+}
+
+/// Likewise the settings that hold for the whole program.
+fn share_settings(platform: &dyn crate::platform::Platform, settings: &Settings) {
+    if platform.paired() {
+        return;
+    }
+    crate::theme::set_diff_scheme(settings.diffs.color_scheme);
+    crate::diff_sources::set_files_collapsed(settings.diffs.files_collapsed);
+    crate::shelf::set_working_shelf(settings.working_shelf);
+    crate::shelf::set_snooze_presets(&settings.snooze_presets);
+}
+
 impl AppState {
     pub(crate) fn new(
         client: ochre_client::Client,
@@ -1024,12 +1043,9 @@ impl AppState {
         };
         let settings = client.settings();
         let custom_search_url = settings.browser.custom_search_url.clone();
-        crate::theme::set_custom(&client.custom_themes());
         let acp_edits = crate::acp_ui::agent_edits(&settings.acp_agents);
-        crate::theme::set_diff_scheme(settings.diffs.color_scheme);
-        crate::diff_sources::set_files_collapsed(settings.diffs.files_collapsed);
-        crate::shelf::set_working_shelf(settings.working_shelf);
-        crate::shelf::set_snooze_presets(&settings.snooze_presets);
+        share_themes(&*platform, &client);
+        share_settings(&*platform, &settings);
         let (draft_provider, draft_model, draft_effort) = client.new_thread_model(None);
         let permission_mode = if ochre_wire::providers::capabilities(draft_provider)
             .permission_modes
@@ -1498,7 +1514,9 @@ impl AppState {
         self.clock = clock;
         let browser = self.browser_pump();
         // The interface and code fonts follow Typography (T3's `--font-sans` / `--font-mono`).
-        ochre_i18n::ensure_language(&self.settings.language);
+        if !self.platform.paired() {
+            ochre_i18n::ensure_language(&self.settings.language);
+        }
         let families = crate::theme::families(
             &self.settings.appearance.typography,
             &ochre_i18n::active_locale(),
@@ -1795,7 +1813,7 @@ impl AppState {
                         if self.settings_writes == 0 {
                             self.settings = self.client.settings();
                         }
-                        crate::theme::set_custom(&self.client.custom_themes());
+                        share_themes(&*self.platform, &self.client);
                         // What the break cut off is read again.
                         self.sync_refs(true);
                         self.diffs
@@ -1895,7 +1913,7 @@ impl AppState {
                 Incoming::Update(Update::UsageLimits | Update::Reach) => changed = true,
                 Incoming::Update(Update::Themes | Update::Settings) => {
                     self.reread_settings(|state| {
-                        crate::theme::set_custom(&state.client.custom_themes());
+                        share_themes(&*state.platform, &state.client);
                     });
                     changed = true;
                 }
@@ -3831,6 +3849,8 @@ impl AppState {
     /// Saves files from disk as attachments (picker, drop, pasted files).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn attach_paths(&mut self, paths: Vec<PathBuf>) {
+        self.platform.user_chose(&paths);
+        let paths = self.without_folders_from_here(paths);
         let target = self.question_target();
         // T3 adds a dropped or pasted folder as an `@folder` reference instead of a file.
         let paths = if target.is_none() && paths.iter().any(|p| self.platform.is_dir(p)) {
@@ -3895,6 +3915,26 @@ impl AppState {
                 })
                 .collect()
         });
+    }
+
+    /// A folder of this computer means nothing to a host elsewhere, and its path is not that
+    /// host's to know.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn without_folders_from_here(&mut self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+        if self.platform.host_is_local() {
+            return paths;
+        }
+        let (folders, files): (Vec<_>, Vec<_>) =
+            paths.into_iter().partition(|p| self.platform.is_dir(p));
+        if !folders.is_empty() {
+            self.toast(
+                t!("Folders of this computer cannot be used on another machine"),
+                None,
+                false,
+                ochre_wire::source_control::Cta::None,
+            );
+        }
+        files
     }
 
     /// Saves in-memory bytes (a pasted image, a large paste) as an attachment.
@@ -5164,10 +5204,7 @@ impl AppState {
             }
         }
         self.write_settings(then);
-        crate::theme::set_diff_scheme(self.settings.diffs.color_scheme);
-        crate::diff_sources::set_files_collapsed(self.settings.diffs.files_collapsed);
-        crate::shelf::set_working_shelf(self.settings.working_shelf);
-        crate::shelf::set_snooze_presets(&self.settings.snooze_presets);
+        share_settings(&*self.platform, &self.settings);
         self.sync_snap_shot_hook();
         self.notify_settings_changed();
     }

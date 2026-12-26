@@ -101,14 +101,7 @@ impl AppState {
             self.open_in_browser_tab(url.trim(), tx);
             return;
         }
-        if let Err(error) = tx.open_url(url) {
-            self.toast(
-                t!("Unable to open link"),
-                Some(error.to_string()),
-                true,
-                ochre_wire::source_control::Cta::None,
-            );
-        }
+        self.open_host_url(url, tx);
     }
 
     /// The text of one row of a pane's screen, a character for each column.
@@ -235,6 +228,10 @@ impl AppState {
             self.open_file(&rel, target.line);
             return;
         }
+        if self.platform.paired() {
+            self.open_file(&target.path.to_string_lossy(), target.line);
+            return;
+        }
         if !self.host_fs.is_local() {
             // The file is on another machine: the host opens it in the editor there.
             let is_file = self.host_fs.is_file(&target.path);
@@ -242,10 +239,10 @@ impl AppState {
             return;
         }
         let url = crate::chat_links::file_url(&target.path);
-        if let Err(error) = tx.open_url(&url) {
+        if let Err(error) = self.try_host_url(&url, tx) {
             self.toast(
                 t!("Unable to open path"),
-                Some(error.to_string()),
+                Some(error),
                 true,
                 ochre_wire::source_control::Cta::None,
             );

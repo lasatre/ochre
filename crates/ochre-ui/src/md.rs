@@ -282,6 +282,23 @@ fn inside_code_fence(markdown: &str) -> bool {
     open.is_some()
 }
 
+/// The links of a text a forge holds: web addresses, opened as a chat's are.
+pub(crate) fn with_web_links(markdown: Markdown) -> Markdown {
+    markdown
+        .link_menu(false)
+        .on_link_secondary(|state: &mut AppState, url: &str, press, tx: &mut Tx| {
+            if is_web(url) {
+                state.web_link_menu(url.to_owned(), press, tx);
+            }
+        })
+        .on_link_tx(|state: &mut AppState, url: &str, tx: &mut Tx| {
+            let mods = tx.mods();
+            if is_web(url) {
+                state.open_link(url, mods.cmd || mods.ctrl, tx);
+            }
+        })
+}
+
 /// T3's controls on a diagram: "Show code" / "Show diagram" and "Expand diagram". `scope`
 /// names the document (a message), so each diagram's toggle is its own.
 pub(crate) fn with_diagrams(

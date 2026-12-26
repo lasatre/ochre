@@ -57,13 +57,41 @@ pub(crate) fn open_folder(
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn save_file(
     tx: &mut Tx,
-    options: FileDialogOptions,
+    mut options: FileDialogOptions,
     answer: impl FnOnce(&mut AppState, Picked<PathBuf>) + Send + 'static,
 ) {
+    options.file_name = options.file_name.map(|name| plain_name(&name));
     let again = options.clone();
     tx.save_file(options, move |state: &mut AppState, picked, _| {
         answer_or_ask(state, Ask::Save, again, one(picked), first(answer));
     });
+}
+
+/// The file name a save dialog proposes for `name`, which a host may have made up: no folder, and
+/// nothing that makes it read as another kind of file than it is.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn plain_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let unfit = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+            || cfg!(windows) && matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')
+    };
+    let name: String = last.chars().filter(|c| !unfit(*c)).collect();
+    let name = name.trim().trim_end_matches(['.', ' ']);
+    if name.is_empty() { "file" } else { name }.to_owned()
+}
+
+/// Hands over the pick; what the person picked, a window of another machine may use.
+fn give(
+    state: &mut AppState,
+    picked: Picked<Vec<PathBuf>>,
+    answer: impl FnOnce(&mut AppState, Picked<Vec<PathBuf>>),
+) {
+    if let Ok(Some(paths)) = &picked {
+        state.platform.user_chose(paths);
+    }
+    answer(state, picked);
 }
 
 /// The pick itself, for a caller without a place for the error: Linux shows it as a notice.
@@ -109,7 +137,7 @@ fn answer_or_ask(
     picked: Picked<Vec<PathBuf>>,
     answer: impl FnOnce(&mut AppState, Picked<Vec<PathBuf>>) + Send + 'static,
 ) {
-    answer(state, picked);
+    give(state, picked, answer);
 }
 
 #[cfg(target_os = "linux")]
@@ -121,9 +149,14 @@ fn answer_or_ask(
     answer: impl FnOnce(&mut AppState, Picked<Vec<PathBuf>>) + Send + 'static,
 ) {
     let Err(error) = picked else {
-        answer(state, picked);
+        give(state, picked, answer);
         return;
     };
+    // No dialog comes up on the computer the tests run on.
+    if cfg!(test) {
+        give(state, Err(error), answer);
+        return;
+    }
     let (sender, wake) = (state.sender.clone(), state.wake.clone());
     state.platform.spawn_blocking(Box::new(move || {
         let picked = programs::ask(ask, &options).unwrap_or_else(|| {
@@ -132,7 +165,7 @@ fn answer_or_ask(
             ))
         });
         let apply: Box<dyn FnOnce(&mut AppState) + Send> =
-            Box::new(move |state| answer(state, picked));
+            Box::new(move |state| give(state, picked, answer));
         if sender.send(crate::app::Incoming::Settings(apply)).is_ok() {
             wake();
         }

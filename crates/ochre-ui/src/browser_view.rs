@@ -211,11 +211,11 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
         kit,
         move |state, tx| {
             if let Some(url) = &open_url
-                && let Err(error) = tx.open_url(url)
+                && let Err(error) = state.try_host_url(url, tx)
             {
                 state.toast(
                     t!("Unable to open in browser"),
-                    Some(error.to_string()),
+                    Some(error),
                     true,
                     ochre_wire::source_control::Cta::None,
                 );
@@ -783,8 +783,8 @@ fn file_not_shown(url: &str, download: &Download, kit: &Kit) -> El {
             Button::new(jsx!("Open in browser"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Outline)
-                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                    let _ = tx.open_url(&open_url);
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.open_host_url(&open_url, tx);
                 })
                 .build(kit)
                 .key("browser-open-file"),
@@ -792,8 +792,8 @@ fn file_not_shown(url: &str, download: &Download, kit: &Kit) -> El {
         .child(
             Button::new(t!("Download", context = "verb"))
                 .control_size(ControlSize::Small)
-                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                    let _ = tx.open_url(saved_in.as_deref().unwrap_or(&download_url));
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.open_host_url(saved_in.as_deref().unwrap_or(&download_url), tx);
                 })
                 .build(kit)
                 .key("browser-download"),

@@ -143,15 +143,21 @@ impl AppState {
 
     /// Opens a server in the Browser tab; Ctrl-click and middle click open the system browser,
     /// as T3's do.
-    fn open_server(&mut self, server: &DiscoveredLocalServer, external: bool, tx: &mut Tx) {
-        if !external {
+    pub(crate) fn open_server(
+        &mut self,
+        server: &DiscoveredLocalServer,
+        external: bool,
+        tx: &mut Tx,
+    ) {
+        // Without web views nothing here reaches the machine's own ports.
+        if !external && self.browser_thread().is_some() {
             self.open_in_browser_tab(&server.url, tx);
             return;
         }
-        if let Err(error) = tx.open_url(&server.url) {
+        if let Err(error) = self.try_host_url(&server.url, tx) {
             self.toast(
                 t!("Unable to open in browser"),
-                Some(error.to_string()),
+                Some(error),
                 true,
                 ochre_wire::source_control::Cta::None,
             );

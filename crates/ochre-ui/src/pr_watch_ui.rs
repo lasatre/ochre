@@ -410,7 +410,7 @@ impl AppState {
                 );
             }
             Some("open") => {
-                let _ = tx.open_url(&target.url);
+                self.open_host_url(&target.url, tx);
             }
             Some("watch") => self.set_pr_watching(target.clone(), true),
             Some("unwatch") => self.set_pr_watching(target.clone(), false),

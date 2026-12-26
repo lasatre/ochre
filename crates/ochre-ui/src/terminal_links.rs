@@ -308,7 +308,7 @@ pub fn resolve_path_target(text: &str, cwd: &Path, home: Option<&Path>) -> PathT
         (Some(rest), Some(home)) => home.join(rest),
         _ => crate::host_fs::host_path(&name),
     };
-    let path = if crate::host_fs::is_absolute(&expanded) {
+    let path = if crate::host_fs::is_absolute(&expanded, cwd) {
         expanded
     } else {
         cwd.join(expanded)

@@ -1523,8 +1523,8 @@ fn limits_view(state: &AppState, kit: &Kit) -> El {
                     Button::new(t!("Manage usage"))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Ghost)
-                        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                            let _ = tx.open_url(&open);
+                        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                            state.open_host_url(&open, tx);
                         })
                         .build(kit),
                 ),
@@ -2295,8 +2295,8 @@ pub(crate) fn composer_limits(state: &AppState, kit: &Kit) -> Option<El> {
             Button::new(t!("Manage usage"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Ghost)
-                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                    let _ = tx.open_url(&open);
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.open_host_url(&open, tx);
                 })
                 .build(kit),
         );

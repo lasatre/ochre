@@ -346,10 +346,10 @@ impl Painted {
         let (corner, [x, y]) = (self.place.get().0, self.pressed.get());
         let on = self.clone();
         let at = PopupAnchor::Point(corner[0] + x, corner[1] + y);
-        state.show_menu(tx, menu, at, move |_, picked, tx| {
+        state.show_menu(tx, menu, at, move |state: &mut AppState, picked, tx| {
             match (picked, target.link) {
                 (Some("open"), Some(link)) => {
-                    let _ = tx.open_url(&link);
+                    state.open_host_url(&link, tx);
                 }
                 (Some("copy-link"), Some(link)) => tx.copy(link),
                 (Some("cut"), _) => on.chord('x'),

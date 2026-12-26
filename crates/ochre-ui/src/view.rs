@@ -62,10 +62,12 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
         ochre_client::trace::mark("first-view");
         ochre_client::trace::report("first-view");
     });
-    ochre_i18n::ensure_language(&state.settings.language);
-    ochre_i18n::format::set_time_format(ochre_i18n::format::TimeFormat::parse(
-        &state.settings.timestamp_format,
-    ));
+    if !state.platform.paired() {
+        ochre_i18n::ensure_language(&state.settings.language);
+        ochre_i18n::format::set_time_format(ochre_i18n::format::TimeFormat::parse(
+            &state.settings.timestamp_format,
+        ));
+    }
     state.system_dark.set(cx.system_dark());
     // X11 brings the desktop's text scale in the DPI already.
     #[cfg(target_os = "linux")]
@@ -80,7 +82,10 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
     state.measure(cx);
     let compact = state.compact();
     crate::theme_editor::sync_preview(state);
-    state.sync_app_icon();
+    // The window's icon and the shortcut's are this computer's.
+    if !state.platform.paired() {
+        state.sync_app_icon();
+    }
     let mut look = theme::look(&state.settings.appearance, cx.system_dark());
     if state.touch() {
         theme::for_touch(&mut look.kit, &state.settings.appearance);

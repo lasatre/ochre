@@ -118,8 +118,8 @@ pub(crate) fn render(item: &Item, state: &AppState, kit: &Kit) -> El {
                         Button::new(t!("Open {host}", host = host.as_str()))
                             .variant(ButtonVariant::Outline)
                             .control_size(ControlSize::Small)
-                            .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                                let _ = tx.open_url(&open);
+                            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                                state.open_host_url(&open, tx);
                             })
                             .build(kit)
                             .key("secret-open"),

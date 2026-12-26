@@ -15,6 +15,22 @@ use ochre_wire::snapshot::{Captured, DesktopShortcut, Skipped, Sound, Support};
 
 use crate::notify_ui::{Activation, SystemToast};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod machine;
+#[cfg(not(target_arch = "wasm32"))]
+pub use machine::MachinePlatform;
+#[cfg(test)]
+pub(crate) mod recorder;
+
+/// Why a link of the host's is not opened here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkRefused {
+    /// It is no `http` or `https` address.
+    NotWeb,
+    /// It names the computer it is opened on, which is not the one that wrote it.
+    ThisComputer,
+}
+
 /// A sound the app plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cue {
@@ -257,6 +273,21 @@ pub trait Platform: MaybeSend + MaybeSync {
 
     /// Whether the host's files are on this machine, so a path it names can be opened directly.
     fn host_is_local(&self) -> bool;
+
+    /// Whether the host is another computer paired with this one (a [`MachinePlatform`]). What it
+    /// says is drawn and never acted on here: its settings, keys and links are its own.
+    fn paired(&self) -> bool {
+        false
+    }
+
+    /// The address to open for a link the host sent, once it was clicked.
+    fn host_link(&self, url: &str) -> Result<String, LinkRefused> {
+        Ok(url.to_owned())
+    }
+
+    /// The person picked, dropped or pasted these here, which lets a window of another machine
+    /// read and write them.
+    fn user_chose(&self, _paths: &[PathBuf]) {}
 
     /// This machine's power, idle and lock state for the background policy. Blocks for the
     /// query (about half a second): call it off the UI thread.

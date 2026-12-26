@@ -428,7 +428,8 @@ fn page_may_run(command: &str) -> bool {
 
 impl AppState {
     pub(crate) fn browser_thread(&self) -> Option<ThreadId> {
-        self.selected.clone()
+        let has_views = self.platform.capabilities().web_views;
+        self.selected.clone().filter(|_| has_views)
     }
 
     fn project_id(&self) -> Option<ochre_core::ProjectId> {

@@ -215,7 +215,7 @@ pub(crate) fn markdown(source: &str, emoji: bool, kit: &Kit) -> El {
         source.into()
     };
     let source = shown.as_ref();
-    Markdown::new(source)
+    crate::md::with_web_links(Markdown::new(source))
         .style(crate::md::style(kit))
         .highlights(crate::broadcast::marks(source, Vec::new()))
         .selectable(true)
@@ -286,8 +286,8 @@ fn checks_section(view: &DetailView, detail: &Detail, key: &str, kit: &Kit) -> E
                     .color(kit.c.text_muted),
             );
         if let Some(url) = url {
-            line = line.on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                let _ = tx.open_url(&url);
+            line = line.on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.open_host_url(&url, tx);
             });
         }
         body = body.child(line);
@@ -923,7 +923,7 @@ pub(crate) fn summary(
         } else {
             (description.as_str().into(), Vec::new())
         };
-        let md = Markdown::new(shown.as_ref())
+        let md = crate::md::with_web_links(Markdown::new(shown.as_ref()))
             .style(crate::md::style(kit))
             .highlights(crate::broadcast::marks(&shown, Vec::new()))
             .selectable(true)

@@ -2,11 +2,12 @@
 //! its `McpSignInAction`). The agent takes the browser's answer itself, on the host's computer.
 
 use ochre_core::{Item, McpSignInStatus};
-use ochre_i18n::t;
+use ochre_i18n::{jsx, t};
 use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
+use crate::fanout::ToastAction;
 use crate::icons;
 use crate::view::glyph;
 
@@ -63,12 +64,23 @@ pub(crate) fn notice_row(item: &Item, server: &str, status: &McpSignInStatus, ki
 
 impl AppState {
     fn sign_in_to_mcp(&mut self, thread: ochre_core::ThreadId, server: String) {
-        let client = self.client.clone();
+        let (client, name) = (self.client.clone(), server.clone());
         self.ask_with_tx(
             async move { client.mcp_sign_in(&thread, &server).await },
-            |state, tx, page| {
+            move |state, tx, page| {
                 let problem = match page {
-                    Ok(Some(url)) => tx.open_url(&url).err().map(|e| e.to_string()),
+                    // The machine answers when it likes: the click that opens a page of its
+                    // choosing is one that shows the address.
+                    Ok(Some(url)) if state.platform.paired() => {
+                        state.toast_with(
+                            format!("MCP server {name} needs a sign-in"),
+                            Some(url.clone()),
+                            false,
+                            vec![(jsx!("Open browser"), ToastAction::OpenLink(url))],
+                        );
+                        None
+                    }
+                    Ok(Some(url)) => state.try_host_url(&url, tx).err(),
                     // The row follows when the agent says it is connected.
                     Ok(None) => None,
                     Err(e) => Some(e.to_string()),

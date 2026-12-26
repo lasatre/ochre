@@ -950,8 +950,8 @@ pub(crate) fn detail_body(
                 kit,
                 |_| {},
             )
-            .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                let _ = tx.open_url(&url);
+            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.open_host_url(&url, tx);
             }),
         )
         .child(crate::pr_page::icon_button(

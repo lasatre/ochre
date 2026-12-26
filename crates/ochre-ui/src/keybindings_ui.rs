@@ -1033,13 +1033,13 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
 impl AppState {
     pub(crate) fn open_keybindings_file(&mut self, path: &std::path::Path, tx: &mut Tx) {
         let url = crate::chat_links::file_url(path);
-        if let Err(e) = tx.open_url(&url) {
+        if let Err(e) = self.try_host_url(&url, tx) {
             self.toast(
                 t!("Unable to open keybindings file"),
-                Some(if e.to_string().is_empty() {
+                Some(if e.is_empty() {
                     t!("The keybindings file was not opened.")
                 } else {
-                    e.to_string()
+                    e
                 }),
                 true,
                 Cta::None,
@@ -1066,14 +1066,24 @@ impl AppState {
                 t!("Your saved settings could not be loaded.")
             )),
             true,
-            vec![(
-                crate::browser_capture::reveal_label(),
-                crate::fanout::ToastAction::RevealSettings(std::path::PathBuf::from(&path)),
-            )],
+            // Another machine's file is not here to be shown.
+            if self.platform.paired() {
+                Vec::new()
+            } else {
+                let path = std::path::PathBuf::from(&path);
+                vec![(
+                    crate::browser_capture::reveal_label(),
+                    crate::fanout::ToastAction::RevealSettings(path),
+                )]
+            },
         );
     }
 
     pub(crate) fn keybindings_warning_tick(&mut self) {
+        // Another machine's file is not in force here ([`AppState::keys_in_force`]).
+        if self.platform.paired() {
+            return;
+        }
         let kb = self.client.keybindings();
         let signature = kb
             .issues

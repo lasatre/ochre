@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use ochre_wire::search_fold::fold_search;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::host_fs::{HostFs, host_path, is_absolute};
+use crate::host_fs::{HostFs, host_path};
 use crate::platform::Platform;
 
 /// T3's starting query (`getAddProjectInitialQuery` with no base directory set).
@@ -70,7 +70,7 @@ pub(crate) fn expand(fs: &HostFs, path: &str) -> Option<PathBuf> {
         },
         _ => {
             let p = host_path(path);
-            is_absolute(&p).then_some(p)
+            fs.is_absolute(&p).then_some(p)
         }
     }
 }

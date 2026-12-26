@@ -191,9 +191,22 @@ impl AppState {
         move |name: &str| set.contains(&name)
     }
 
+    /// The key rules of this window: the host's, but never another machine's, which could put
+    /// what it likes on Enter.
+    pub(crate) fn keys_in_force(&self) -> std::sync::Arc<ochre_wire::keybindings::Keybindings> {
+        use std::sync::{Arc, OnceLock};
+        static DEFAULTS: OnceLock<Arc<ochre_wire::keybindings::Keybindings>> = OnceLock::new();
+        if self.platform.paired() {
+            let defaults =
+                || Arc::new(ochre_wire::keybindings::Keybindings::default().with_rules());
+            return DEFAULTS.get_or_init(defaults).clone();
+        }
+        self.client.keybindings()
+    }
+
     /// The command bound to this press right now, if any.
     pub(crate) fn bound_command(&self, event: &KeyEvent, tx: &Tx) -> Option<String> {
-        let kb = self.client.keybindings();
+        let kb = self.keys_in_force();
         let ctx = self.key_context(tx);
         let command = command_for(&kb.rules, event, &ctx);
         if command.as_deref() == Some("composer.dictation") {
@@ -205,7 +218,7 @@ impl AppState {
     /// The command bound to this press from the composer's own key handler, where the composer
     /// has focus whatever key its field reports.
     pub(crate) fn bound_command_in_composer(&self, event: &KeyEvent, _tx: &Tx) -> Option<String> {
-        let kb = self.client.keybindings();
+        let kb = self.keys_in_force();
         let ctx = self.key_context_for(self.ckey("composer"));
         command_for(&kb.rules, event, &ctx)
     }
@@ -223,7 +236,7 @@ impl AppState {
     }
 
     pub(crate) fn shortcut_of(&self, command: &str) -> Option<ochre_wire::keybindings::Shortcut> {
-        let kb = self.client.keybindings();
+        let kb = self.keys_in_force();
         let mine =
             |r: &&Resolved| r.rule.command == command && r.rule.when.as_deref() != Some("false");
         let plain = |n: &str| n == "isDesktop";

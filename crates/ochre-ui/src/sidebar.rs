@@ -3062,6 +3062,7 @@ impl AppState {
         open: impl FnOnce(&mut AppState, &mut Tx),
     ) {
         self.sidebar_drop = false;
+        self.platform.user_chose(paths);
         let (folders, files): (Vec<_>, Vec<_>) =
             paths.iter().cloned().partition(|p| self.platform.is_dir(p));
         if !folders.is_empty() {
@@ -3074,6 +3075,9 @@ impl AppState {
     }
 
     pub(crate) fn drop_on_sidebar(&mut self, paths: &[std::path::PathBuf]) {
+        self.platform.user_chose(paths);
+        #[cfg(not(target_arch = "wasm32"))]
+        let paths = &self.without_folders_from_here(paths.to_vec());
         let (folders, files): (Vec<_>, Vec<_>) =
             paths.iter().partition(|p| self.platform.is_dir(p));
         for folder in folders {
