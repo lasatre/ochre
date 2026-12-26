@@ -28,6 +28,19 @@ pub(crate) struct Op {
 pub(crate) struct Queue {
     ops: VecDeque<Op>,
     running: bool,
+    /// Changes made to the copy whose message is not in `ops` yet.
+    changing: usize,
+    /// Moves with every message, so a view read before the last one is told apart.
+    sent: u64,
+}
+
+/// Held from a change to the copy until its message is queued.
+struct Changing<'a>(&'a Mirror);
+
+impl Drop for Changing<'_> {
+    fn drop(&mut self) {
+        self.0.lock_queue().changing -= 1;
+    }
 }
 
 #[derive(Default)]
@@ -51,14 +64,26 @@ impl Mirror {
         if host { &self.host_queue } else { &self.queue }
     }
 
-    fn idle(&self) -> bool {
-        let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        queue.ops.is_empty() && !queue.running
+    fn lock_queue(&self) -> std::sync::MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn change(&self) -> Changing<'_> {
+        self.lock_queue().changing += 1;
+        Changing(self)
     }
 
     /// Takes in the host's view unless a change of ours is still on its way.
     pub(crate) fn accept(&self, view: TabsView) {
-        if self.idle() {
+        self.accept_read_at(view, None);
+    }
+
+    /// [`Self::accept`] of a view asked for when `sent` messages had gone out: an answer from
+    /// before our last change would take it back until the next one lands.
+    fn accept_read_at(&self, view: TabsView, sent: Option<u64>) {
+        let queue = self.lock_queue();
+        let idle = queue.ops.is_empty() && !queue.running && queue.changing == 0;
+        if idle && sent.is_none_or(|sent| sent == queue.sent) {
             self.apply(view);
         }
     }
@@ -167,6 +192,7 @@ impl Client {
 
     /// Records where a tab is now; says whether that changed it.
     pub fn preview_report(&self, thread: &ThreadId, tab: &str, report: TabReport) -> bool {
+        let _changing = self.inner.preview.change();
         let changed = self
             .inner
             .preview
@@ -186,6 +212,7 @@ impl Client {
 
     /// Changes a tab's zoom, appearance or size.
     pub fn preview_adjust(&self, thread: &ThreadId, tab: &str, patch: PreviewPatch) -> bool {
+        let _changing = self.inner.preview.change();
         let changed = self
             .inner
             .preview
@@ -204,6 +231,7 @@ impl Client {
     }
 
     pub fn preview_set_favicon(&self, thread: &ThreadId, tab: &str, favicon: &str) {
+        let _changing = self.inner.preview.change();
         self.inner
             .preview
             .registry
@@ -221,6 +249,7 @@ impl Client {
 
     /// Closes one tab, or every tab of the thread; returns the ids closed.
     pub fn preview_close(&self, thread: &ThreadId, tab: Option<&str>) -> Vec<String> {
+        let _changing = self.inner.preview.change();
         let closed = self.inner.preview.registry.close(thread, tab);
         self.enqueue(
             "preview_close",
@@ -450,6 +479,7 @@ impl Client {
                     key,
                 }),
             }
+            queue.sent += 1;
             !std::mem::replace(&mut queue.running, true)
         };
         if start {
@@ -461,7 +491,7 @@ impl Client {
     }
 
     async fn drain(&self, host: bool) {
-        loop {
+        let sent = loop {
             let op = {
                 let mut queue = self
                     .inner
@@ -473,12 +503,12 @@ impl Client {
                     Some(op) => op,
                     None => {
                         queue.running = false;
-                        break;
+                        break queue.sent;
                     }
                 }
             };
             let _ = self.call_raw(op.method, op.params).await;
-        }
+        };
         if host {
             return;
         }
@@ -487,7 +517,51 @@ impl Client {
             .call::<method::PreviewTabsRead>(Default::default())
             .await
         {
-            self.inner.preview.accept(view);
+            self.inner.preview.accept_read_at(view, Some(sent));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_tab(url: &str) -> TabsView {
+        let registry = PreviewRegistry::default();
+        let mut tab = registry.open_with(
+            &ThreadId::from("t"),
+            None,
+            1.0,
+            "system",
+            ochre_wire::preview::Viewport::Fill,
+            "default",
+        );
+        tab.nav = ochre_wire::preview::NavStatus::Loading {
+            url: url.to_owned(),
+            title: String::new(),
+        };
+        registry.insert(tab);
+        TabsView {
+            tabs: registry.all(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_view_from_before_our_last_change_does_not_take_it_back() {
+        let mirror = Mirror::default();
+        mirror.apply(with_tab("https://new.example/"));
+        let shown = || mirror.registry.all()[0].nav.url().map(str::to_owned);
+        // The change is in the copy, its message is not queued yet.
+        let changing = mirror.change();
+        mirror.accept(with_tab("https://old.example/"));
+        assert_eq!(shown().as_deref(), Some("https://new.example/"));
+        drop(changing);
+        // The view was asked for before the last message, which has landed since.
+        mirror.lock_queue().sent = 2;
+        mirror.accept_read_at(with_tab("https://old.example/"), Some(1));
+        assert_eq!(shown().as_deref(), Some("https://new.example/"));
+        mirror.accept_read_at(with_tab("https://now.example/"), Some(2));
+        assert_eq!(shown().as_deref(), Some("https://now.example/"));
     }
 }
