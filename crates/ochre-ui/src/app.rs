@@ -404,7 +404,7 @@ pub(crate) enum Incoming {
     TerminalWriteFailed(String),
     RefsLoaded {
         scope: crate::branches::RefScope,
-        result: Result<Vec<ochre_wire::git::GitRef>, String>,
+        result: Result<ochre_wire::git::Refs, String>,
     },
     BranchSwitched {
         result: Result<ochre_wire::git::RefSelection, String>,
@@ -4351,7 +4351,10 @@ impl AppState {
                 branch: None,
                 start_from_origin: self.draft_start_from_origin,
                 path: None,
-                repositories: self.repos.launch_repositories(&project_id),
+                repositories: self
+                    .repos
+                    .launch_repositories(&project_id)
+                    .filter(|_| !self.only_repository()),
                 requested_by: None,
             })
         } else {

@@ -681,6 +681,9 @@ enum GitCmd {
         /// Without --thread: list from this existing worktree of the project.
         #[arg(long)]
         worktree_path: Option<String>,
+        /// Which repository, by path or name, when the folder holds several.
+        #[arg(long)]
+        repository: Option<String>,
     },
     /// Pick a branch as the branch picker does (may move a thread to the worktree that has it);
     /// `--create` makes it first.
@@ -692,6 +695,9 @@ enum GitCmd {
         thread: Option<String>,
         #[arg(long)]
         create: bool,
+        /// Which repository, by path or name, when the folder holds several.
+        #[arg(long)]
+        repository: Option<String>,
     },
     /// Source control status of a thread's folder (or a project's), with its pull request.
     Status {
@@ -699,6 +705,9 @@ enum GitCmd {
         thread: Option<String>,
         #[arg(long)]
         project: Option<String>,
+        /// Which repository, by path or name, when the folder holds several.
+        #[arg(long)]
+        repository: Option<String>,
     },
     /// Commit, push, open a pull request, or several in a row: `commit`, `push`, `create-pr`,
     /// `commit-push` or `commit-push-pr`. Without --message the message is generated.
@@ -716,6 +725,9 @@ enum GitCmd {
         /// Create and check out a branch named from the change first.
         #[arg(long)]
         feature_branch: bool,
+        /// Which repository, by path or name, when the folder holds several.
+        #[arg(long)]
+        repository: Option<String>,
     },
     /// Fast-forward the branch from its upstream.
     Pull {
@@ -723,6 +735,9 @@ enum GitCmd {
         thread: Option<String>,
         #[arg(long)]
         project: Option<String>,
+        /// Which repository, by path or name, when the folder holds several.
+        #[arg(long)]
+        repository: Option<String>,
     },
     /// Make a project's folder a git repository.
     Init { project: String },
@@ -736,6 +751,9 @@ enum GitCmd {
         remote: String,
         #[arg(long)]
         https: bool,
+        /// Which repository, by path or name, when the folder holds several.
+        #[arg(long)]
+        folder: Option<String>,
     },
 }
 
@@ -2596,10 +2614,11 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             project,
             thread,
             worktree_path,
+            repository,
         }) => (
             call(
                 "git_refs",
-                json!({ "project_id": project, "thread_id": thread, "worktree_path": worktree_path }),
+                json!({ "project_id": project, "thread_id": thread, "worktree_path": worktree_path, "repository": repository }),
             )
             .await?,
             None,
@@ -2609,16 +2628,17 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             name,
             thread,
             create,
+            repository,
         }) => (
             call(
                 "git_switch_ref",
-                json!({ "project_id": project, "thread_id": thread, "ref": name, "create": create }),
+                json!({ "project_id": project, "thread_id": thread, "ref": name, "create": create, "repository": repository }),
             )
             .await?,
             None,
         ),
-        Cmd::Git(GitCmd::Status { thread, project }) => (
-            call("git_status", json!({ "thread_id": thread, "project_id": project })).await?,
+        Cmd::Git(GitCmd::Status { thread, project, repository }) => (
+            call("git_status", json!({ "thread_id": thread, "project_id": project, "repository": repository })).await?,
             None,
         ),
         Cmd::Git(GitCmd::Action {
@@ -2628,6 +2648,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             message,
             files,
             feature_branch,
+            repository,
         }) => (
             call(
                 "git_run_action",
@@ -2638,13 +2659,14 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                     "commit_message": message,
                     "files": (!files.is_empty()).then_some(files),
                     "feature_branch": feature_branch,
+                    "repository": repository,
                 }),
             )
             .await?,
             None,
         ),
-        Cmd::Git(GitCmd::Pull { thread, project }) => (
-            call("git_pull", json!({ "thread_id": thread, "project_id": project })).await?,
+        Cmd::Git(GitCmd::Pull { thread, project, repository }) => (
+            call("git_pull", json!({ "thread_id": thread, "project_id": project, "repository": repository })).await?,
             None,
         ),
         Cmd::Git(GitCmd::Init { project }) => (
@@ -2657,6 +2679,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             public,
             remote,
             https,
+            folder,
         }) => (
             call(
                 "git_publish",
@@ -2665,6 +2688,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                     "repository": repository,
                     "visibility": if public { "public" } else { "private" },
                     "remote": remote,
+                    "folder": folder,
                     "protocol": if https { "https" } else { "ssh" },
                 }),
             )

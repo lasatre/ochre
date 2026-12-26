@@ -92,7 +92,7 @@ pub(crate) fn resolve(choices: Option<&[Choice]>, chosen: Option<&[String]>) -> 
     }
 }
 
-fn relative_label(root: &str, path: &str) -> Option<String> {
+pub(crate) fn relative_label(root: &str, path: &str) -> Option<String> {
     let rel = ochre_wire::task_folders::relative(Path::new(root), Path::new(path));
     let rel = rel.to_string_lossy().replace('\\', "/");
     (!rel.is_empty()).then_some(rel)
@@ -184,6 +184,8 @@ pub(crate) struct RepoUi {
     pub(crate) thread: Option<ThreadData>,
     pub(crate) thread_loading: bool,
     pub(crate) expanded: Option<String>,
+    /// The repository picked for the branch controls, and the project and thread it is for.
+    pub(crate) branch_pick: Option<(ProjectId, Option<ThreadId>, String)>,
     pub(crate) show_all: bool,
     pub(crate) add_menu: bool,
     pub(crate) other: Vec<ProjectFolder>,
@@ -231,8 +233,12 @@ pub(crate) enum Loaded {
 
 impl AppState {
     /// Whether the open draft's project has repositories to choose from (a plain folder that
-    /// holds repositories is not asked to become one itself).
+    /// holds repositories is not asked to become one itself). One that stands for the only
+    /// repository inside it has no choice to offer.
     pub(crate) fn spans_repositories(&self) -> bool {
+        if self.only_repository() {
+            return false;
+        }
         match (&self.draft_project, &self.repos.choices) {
             (Some(p), Some((cp, choices))) => p == cp && !choices.is_empty(),
             _ => false,
@@ -241,6 +247,9 @@ impl AppState {
 
     /// The repositories of the open thread's project besides its folder, when it spans several.
     pub(crate) fn thread_spans_repositories(&self) -> bool {
+        if self.only_repository() && !self.refs.as_ref().is_some_and(|r| r.place.more) {
+            return false;
+        }
         self.repos
             .thread
             .as_ref()
@@ -784,6 +793,8 @@ impl AppState {
         } else {
             Some(path.to_owned())
         };
+        self.repos.branch_pick = None;
+        self.sync_refs(false);
         self.refresh_git(true);
     }
 
@@ -826,6 +837,8 @@ impl AppState {
         }
         self.repos.add_menu = false;
         self.repos.expanded = Some(path);
+        self.repos.branch_pick = None;
+        self.sync_refs(false);
         self.refresh_git(true);
     }
 
@@ -837,6 +850,7 @@ impl AppState {
         }
         if self.repos.expanded.as_deref() == Some(path) {
             self.repos.expanded = None;
+            self.sync_refs(false);
         }
     }
 
@@ -1201,7 +1215,8 @@ struct Section {
 }
 
 fn sections(state: &AppState) -> Vec<Section> {
-    let Some(thread) = state.thread.as_ref() else {
+    // The folder's own rows show the repository it stands for.
+    let Some(thread) = state.thread.as_ref().filter(|_| !state.only_repository()) else {
         return Vec::new();
     };
     let Some(data) = state
@@ -1466,7 +1481,7 @@ pub(crate) fn details_sections(state: &AppState, kit: &Kit) -> Option<El> {
         .and_then(|t| t.summary.thread.worktree.as_ref())
         .is_some_and(|w| w.task_folder.is_some());
     let mut out = col().key("repository-sections").w_full();
-    if all.is_empty() {
+    if all.is_empty() && !state.only_repository() {
         out = out.child(
             text(if task_folder {
                 t!("This thread has no repository worktrees yet.")

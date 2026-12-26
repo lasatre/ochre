@@ -500,6 +500,24 @@ impl AppState {
     }
 
     /// The scope the panel shows now; `None` while "Latest turn" has no finished turn.
+    /// Where a file of the panel's diff is, for opening it. A diff of one repository names its
+    /// files from there, which can be inside the thread's folder or outside it.
+    pub(crate) fn diff_file_place(&self, path: &str) -> String {
+        let repository = self.panel_scope().and_then(|scope| scope.repository);
+        let (Some(repository), Some(root)) = (repository, self.workspace_root()) else {
+            return path.to_owned();
+        };
+        if ochre_core::same_path(&repository, &root.to_string_lossy()) {
+            return path.to_owned();
+        }
+        let full = format!("{}/{path}", repository.replace('\\', "/"));
+        let root = format!("{}/", root.to_string_lossy().replace('\\', "/"));
+        match full.get(..root.len()) {
+            Some(start) if ochre_core::same_path(start, &root) => full[root.len()..].to_owned(),
+            _ => full,
+        }
+    }
+
     pub(crate) fn panel_scope(&self) -> Option<DiffScope> {
         let panel = self.diff_panel.as_ref()?;
         let ignore_whitespace = self.diff_ignore_whitespace();

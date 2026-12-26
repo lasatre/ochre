@@ -76,6 +76,15 @@ impl Ochre {
         });
         for (thread, activity, cwd) in candidates {
             let settings = self.settings_for(&thread.project_id);
+            let id = thread.id.clone();
+            let ochre = self.clone();
+            // The only repository of a plain folder stands for it.
+            let cwd = tokio::task::spawn_blocking(move || ochre.git_folder(Some(&id), None))
+                .await
+                .ok()
+                .flatten()
+                .map(|p| p.to_string_lossy().into_owned())
+                .or(cwd);
             let pr = match (&thread.worktree, cwd) {
                 // A thread's pull request is its own worktree branch's.
                 (Some(w), Some(cwd)) if !w.branch.is_empty() => {

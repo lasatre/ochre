@@ -1,9 +1,13 @@
 //! The repositories a project spans (T3's `workspace/WorkspaceFolders.ts`): the ones found inside
-//! its folder, one level down and one more inside folders that are not repositories, less those
-//! `t3.json` ignores, then the folders someone added on this machine.
+//! its folder, less those `t3.json` ignores, then the folders someone added on this machine.
+//! T3 looks one level down and one more inside folders that are not repositories; a project
+//! folder that is no repository itself is searched deeper here, within [`SCAN_DEPTH`] and
+//! [`SCAN_FOLDERS_MAX`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use ochre_core::{PROJECT_TRACKED_FOLDERS_MAX, TrackedFolder};
 use serde::{Deserialize, Serialize};
@@ -13,7 +17,7 @@ pub use ochre_wire::workspace_folders::{FolderState, ProjectFolder};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ScanSource {
-    /// One level under the scanned folder, or two inside a folder that is not a repository.
+    /// Found under the scanned folder.
     Child,
     /// Listed in the folder's `.code-workspace` file.
     CodeWorkspace,
@@ -39,6 +43,27 @@ pub struct Scan {
 /// What `TrackedFolder::name` allows (T3's `FOLDER_NAME_MAX`).
 const FOLDER_NAME_MAX: usize = 128;
 const CODE_WORKSPACE_EXTENSION: &str = ".code-workspace";
+
+/// How far down T3 looks.
+const T3_DEPTH: usize = 2;
+/// How far down a repository is found in a project folder that is no repository.
+const SCAN_DEPTH: usize = 5;
+/// The most folders one scan reads. The nearest are read first, so a huge tree loses its deepest.
+const SCAN_FOLDERS_MAX: usize = 2000;
+/// Folders of dependencies and build output, which T3 looks into once and a deeper search never.
+const HEAVY_FOLDERS: [&str; 11] = [
+    "target",
+    "vendor",
+    "venv",
+    "dist",
+    "build",
+    "out",
+    "obj",
+    "__pycache__",
+    "bower_components",
+    "Pods",
+    "Library",
+];
 
 fn bounded_name(name: &str) -> String {
     name.trim()
@@ -150,17 +175,66 @@ pub fn classify(folder: &Path) -> FolderState {
     }
 }
 
-fn child_folders(folder: &Path) -> Vec<PathBuf> {
-    let Ok(read) = std::fs::read_dir(folder) else {
-        return Vec::new();
+/// Whether `folder` is a repository or lies in one, by looking for `.git` on the way up.
+pub fn in_repository(folder: &Path) -> bool {
+    folder.ancestors().any(is_repository)
+}
+
+/// The repositories under `root` that have a history of their own (a worktree of another
+/// repository is that repository's), nearest folders read first, in path order. Nothing is
+/// looked for inside a repository, a link, or one of the `ignored` folders.
+fn child_repositories(root: &Path, ignored: &[PathBuf]) -> Vec<PathBuf> {
+    // A repository's own tree is its content, often large, so there T3's two levels do.
+    let depth_max = if is_repository(root) {
+        T3_DEPTH
+    } else {
+        SCAN_DEPTH
     };
-    let mut names: Vec<String> = read
-        .filter_map(Result::ok)
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !n.starts_with('.') && n != "node_modules")
-        .collect();
-    names.sort();
-    names.into_iter().map(|n| folder.join(n)).collect()
+    let mut found = Vec::new();
+    let mut queue = VecDeque::from([(root.to_path_buf(), 1)]);
+    let mut read = 0;
+    while let Some((folder, depth)) = queue.pop_front() {
+        if read == SCAN_FOLDERS_MAX {
+            tracing::debug!(root = %root.display(), "stopped looking for repositories at the folder limit");
+            break;
+        }
+        read += 1;
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_file() || name.starts_with('.') || name == "node_modules" {
+                continue;
+            }
+            let path = folder.join(&*name);
+            if ignored.iter().any(|i| is_within(&path, i)) {
+                continue;
+            }
+            if owns_history(&path) {
+                found.push(path);
+            } else if kind.is_dir()
+                && depth < depth_max
+                && (depth < T3_DEPTH || !in_heavy(&path, root))
+                && !is_repository(&path)
+            {
+                queue.push_back((path, depth + 1));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn in_heavy(folder: &Path, root: &Path) -> bool {
+    folder.strip_prefix(root).is_ok_and(|rest| {
+        rest.iter()
+            .any(|part| HEAVY_FOLDERS.contains(&&*part.to_string_lossy()))
+    })
 }
 
 /// Submodule paths a `.gitmodules` file declares, relative to its folder with `/` separators
@@ -335,6 +409,10 @@ fn read_code_workspace_folders(root: &Path, file_name: &str) -> Option<Vec<(Path
 /// Finds the repositories under `root` and the folders its `.code-workspace` file lists
 /// (T3's `WorkspaceFolders.scan`), at most `limit` of them.
 pub fn scan(root: &str, limit: usize) -> Result<Scan, String> {
+    scan_without(root, limit, &[])
+}
+
+fn scan_without(root: &str, limit: usize, ignored: &[PathBuf]) -> Result<Scan, String> {
     let root = lexical(Path::new(root.trim()));
     let mut names: Vec<String> = std::fs::read_dir(&root)
         .map_err(|_| format!("Could not read {}.", root.display()))?
@@ -349,31 +427,13 @@ pub fn scan(root: &str, limit: usize) -> Result<Scan, String> {
     let listed = code_workspace_file
         .as_deref()
         .and_then(|f| read_code_workspace_folders(&root, f));
-    // A worktree of another repository is that repository's, so only folders with their own
-    // history are offered. A plain child is looked into once: wrappers keep repositories under
-    // folders such as `src` or `packages`.
-    let mut children: Vec<(PathBuf, String)> = Vec::new();
-    for name in names
-        .iter()
-        .filter(|n| !n.starts_with('.') && *n != "node_modules")
-    {
-        let folder = root.join(name);
-        if owns_history(&folder) {
-            children.push((folder, bounded_name(name)));
-        } else if is_repository(&folder) {
-            continue;
-        } else {
-            for nested in child_folders(&folder) {
-                if owns_history(&nested) {
-                    let name = nested
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    children.push((nested, bounded_name(&name)));
-                }
-            }
-        }
-    }
+    let children = child_repositories(&root, ignored).into_iter().map(|path| {
+        let name = path
+            .file_name()
+            .map(|n| bounded_name(&n.to_string_lossy()))
+            .unwrap_or_default();
+        (path, name)
+    });
     let submodules: HashSet<String> = parse_gitmodules_paths(
         &std::fs::read_to_string(root.join(".gitmodules")).unwrap_or_default(),
     )
@@ -386,7 +446,7 @@ pub fn scan(root: &str, limit: usize) -> Result<Scan, String> {
         .unwrap_or_default()
         .into_iter()
         .map(|(p, n)| (p, n, ScanSource::CodeWorkspace))
-        .chain(children.into_iter().map(|(p, n)| (p, n, ScanSource::Child)));
+        .chain(children.map(|(p, n)| (p, n, ScanSource::Child)));
     for (path, name, source) in candidates {
         let real = real_path(&path);
         // The scanned folder and its parents are never tracked, however a symlink names them.
@@ -443,7 +503,7 @@ pub fn discover(workspace_root: &str) -> Vec<TrackedFolder> {
     if ignored.iter().any(|entry| is_within(&root, entry)) {
         return Vec::new();
     }
-    let Ok(scan) = scan(workspace_root, usize::MAX) else {
+    let Ok(scan) = scan_without(workspace_root, usize::MAX, &ignored) else {
         return Vec::new();
     };
     let real_root = real_path(&root);
@@ -468,6 +528,35 @@ pub fn discover(workspace_root: &str) -> Vec<TrackedFolder> {
             name: f.name,
         })
         .collect()
+}
+
+struct Found {
+    at: Instant,
+    took: Duration,
+    folders: Vec<TrackedFolder>,
+}
+
+fn found() -> std::sync::MutexGuard<'static, HashMap<String, Found>> {
+    static FOUND: OnceLock<Mutex<HashMap<String, Found>>> = OnceLock::new();
+    FOUND
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// [`discover`], keeping its answer for [`recent_project_folders`].
+fn discover_now(root: &str) -> Vec<TrackedFolder> {
+    let at = Instant::now();
+    let folders = discover(root);
+    let kept = Found {
+        at,
+        took: at.elapsed(),
+        folders: folders.clone(),
+    };
+    let mut all = found();
+    all.retain(|_, f| f.at.elapsed() < Duration::from_secs(600));
+    all.insert(norm(Path::new(root)), kept);
+    folders
 }
 
 /// The found repositories, then the folders someone added. Someone chose the added ones, so the
@@ -497,7 +586,18 @@ pub fn merge(
 /// Every folder a project works in besides its own: the repositories found inside it now, then
 /// the folders someone added. Read from disk each time, so a clone or a removal shows at once.
 pub fn project_folders(root: &str, added: &[TrackedFolder]) -> Vec<(TrackedFolder, bool)> {
-    merge(discover(root), added)
+    merge(discover_now(root), added)
+}
+
+/// [`project_folders`] for what asks every few seconds (status, branches, a thread's details): an
+/// answer stands for three seconds, or longer where the search is slow, so looking never takes
+/// more than a twentieth of the time.
+pub fn recent_project_folders(root: &str, added: &[TrackedFolder]) -> Vec<(TrackedFolder, bool)> {
+    let known = found()
+        .get(&norm(Path::new(root)))
+        .filter(|f| f.at.elapsed() < Duration::from_secs(3).max(f.took * 20))
+        .map(|f| f.folders.clone());
+    merge(known.unwrap_or_else(|| discover_now(root)), added)
 }
 
 /// [`project_folders`], with each folder's state on disk (T3's `workspace.listFolders`).
@@ -568,18 +668,101 @@ mod tests {
     }
 
     #[test]
-    fn repositories_are_found_one_level_down_and_one_more_inside_plain_folders() {
+    fn repositories_are_found_inside_plain_folders_and_not_in_skipped_ones() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("shop");
         repo(&root.join("api"));
         repo(&root.join("web"));
         repo(&root.join("packages").join("ui"));
-        // Two levels inside a plain folder is too deep; node_modules and dot folders are skipped.
-        repo(&root.join("packages").join("deep").join("x"));
+        // node_modules and dot folders are skipped.
         repo(&root.join("node_modules").join("dep"));
         repo(&root.join(".hidden").join("r"));
         let found = discover(&clean(&root));
         assert_eq!(names(&found), ["api", "ui", "web"]);
+    }
+
+    #[test]
+    fn a_plain_project_folder_is_searched_deeper_within_bounds() {
+        let dir = ochre_testdir::tempdir().unwrap();
+        let root = dir.path().join("work");
+        repo(&root.join("a/b/three"));
+        repo(&root.join("a/b/c/d/five"));
+        repo(&root.join("a/b/c/d/e/six"));
+        // T3 looks into any folder once; a deeper search leaves these alone.
+        repo(&root.join("vendor/big"));
+        repo(&root.join("vendor/x/deep"));
+        repo(&root.join("a/target/built"));
+        repo(&root.join("a/node_modules/dep"));
+        repo(&root.join("a/.cache/dep"));
+        // A repository inside one that was found is that one's business.
+        repo(&root.join("a/b/three/inner"));
+        assert_eq!(
+            names(&discover(root.to_str().unwrap())),
+            ["five", "three", "big"]
+        );
+        std::fs::write(
+            root.join("t3.json"),
+            r#"{"ignoreRepositories":["a/b/c","vendor/big"]}"#,
+        )
+        .unwrap();
+        assert_eq!(names(&discover(root.to_str().unwrap())), ["three"]);
+    }
+
+    #[test]
+    fn a_project_folder_that_is_a_repository_is_searched_as_far_as_t3_does() {
+        let dir = ochre_testdir::tempdir().unwrap();
+        let root = dir.path().join("work");
+        repo(&root);
+        repo(&root.join("a/two"));
+        repo(&root.join("a/b/three"));
+        assert_eq!(names(&discover(root.to_str().unwrap())), ["two"]);
+    }
+
+    #[test]
+    fn a_link_back_up_does_not_send_the_search_in_circles() {
+        let dir = ochre_testdir::tempdir().unwrap();
+        let root = dir.path().join("work");
+        repo(&root.join("a/api"));
+        let (link, up) = (root.join("a/again"), root.join("a"));
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                // It takes a slash for a switch.
+                .args([&link, &up].map(|p| p.to_string_lossy().replace('/', "\\")))
+                .output()
+                .unwrap();
+            assert!(made.status.success());
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&up, &link).unwrap();
+        assert_eq!(child_repositories(&root, &[]), [root.join("a/api")]);
+    }
+
+    #[test]
+    fn the_search_stops_at_its_folder_limit_and_reads_the_nearest_first() {
+        let dir = ochre_testdir::tempdir().unwrap();
+        let root = dir.path().join("work");
+        for n in 0..SCAN_FOLDERS_MAX + 5 {
+            std::fs::create_dir_all(root.join(format!("many/{n}"))).unwrap();
+        }
+        repo(&root.join("z/near"));
+        repo(&root.join("many/9999/deep/far"));
+        assert_eq!(names(&discover(root.to_str().unwrap())), ["near"]);
+    }
+
+    #[test]
+    fn a_recent_answer_stands_and_a_new_look_replaces_it() {
+        let dir = ochre_testdir::tempdir().unwrap();
+        let root = dir.path().join("work");
+        repo(&root.join("api"));
+        let root_text = root.to_str().unwrap();
+        let count = |found: Vec<(TrackedFolder, bool)>| found.len();
+        assert_eq!(count(recent_project_folders(root_text, &[])), 1);
+        repo(&root.join("web"));
+        assert_eq!(count(recent_project_folders(root_text, &[])), 1);
+        assert_eq!(count(project_folders(root_text, &[])), 2);
+        assert_eq!(count(recent_project_folders(root_text, &[])), 2);
     }
 
     #[test]

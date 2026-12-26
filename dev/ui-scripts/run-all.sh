@@ -179,6 +179,14 @@ settle_home "$home4"
 # The layout comes after the thread: an unapproved layout refuses a worktree thread.
 printf '{"scripts":[{"name":"test","command":"echo ran-test"}],"worktreeLayout":{"create":"echo laid-out","remove":"echo taken-down"}}' > "$run/shop/t3.json"
 
+# A home for a plain project folder whose only repository is three folders down, with one thread.
+home15="$run/home15"; mkdir -p "$home15" "$run/desk/code/apps/api"
+(cd "$run/desk/code/apps/api" && git init -q -b main . && printf 'fn main() {}\n' > main.rs && git add . && git -c user.name=t -c user.email=t@t commit -qm init && git branch side)
+printf 'readme\n' > "$run/desk/README.md"
+project15="$(OCHRE_HOME="$(winpath "$home15")" env "${iso[@]}" "$exe" project create "$(winpath "$run/desk")" 2>/dev/null | field project_id)"
+thread15="$(OCHRE_HOME="$(winpath "$home15")" env "${iso[@]}" "$exe" thread launch --project "$project15" --wait "hello" 2>/dev/null | field thread_id)"
+settle_home "$home15"
+
 # A fifth home for the pull request page: a project whose origin is github.com/o/r, three pull
 # requests served by the fake gh (its state file is copied fresh before every run) and a saved
 # review guide for #1.
@@ -443,7 +451,7 @@ for script in "$here"/*.json; do
   # These need a home or a stand-in of their own, below.
   case "$name" in add-project|start-screen|start-import|start-sessions|forge-azure|forge-forgejo|network-access|palette-views|theme-search) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in app-menus|terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|broadcast|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|reply-media|viewed-images|file-links|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches|close-work|close-ended|big-thread|work-log|background-work|scroll-up) continue ;; esac
+  case "$name" in app-menus|terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|branch-repositories|nested-repository|actions|broadcast|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|reply-media|viewed-images|file-links|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches|close-work|close-ended|big-thread|work-log|background-work|scroll-up) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -486,6 +494,22 @@ for name in repositories-details repositories-draft repositories-settings action
     # Each mark starts from the seeded state: imports and picks persist in the home.
     fresh_copy "$home4" "$run/home4x"
     run_script "$here/$name.json" "$run/home4x" "$project4" "$thread5" "$mark"
+  done
+done
+# The branch controls of a folder with several repositories, and of one with a single repository
+# deep inside. They switch branches, so the folders go back to `main` before each mark.
+for name in branch-repositories nested-repository; do
+  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    for r in shop/api shop/web desk/code/apps/api; do
+      git -C "$run/$r" switch -q main; git -C "$run/$r" branch -q -D new-idea 2>/dev/null
+    done
+    if [ "$name" = branch-repositories ]; then
+      fresh_copy "$home4" "$run/home4x"
+      run_script "$here/$name.json" "$run/home4x" "$project4" "$thread5" "$mark"
+    else
+      fresh_copy "$home15" "$run/home15x"
+      run_script "$here/$name.json" "$run/home15x" "$project15" "$thread15" "$mark"
+    fi
   done
 done
 # Terminals, each mark on a fresh copy of the main home (a run leaves layouts and histories in it).

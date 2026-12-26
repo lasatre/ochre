@@ -45,25 +45,20 @@ fn blocking_error(e: tokio::task::JoinError) -> String {
 impl Ochre {
     /// The projects whose repository is on GitHub, in project order.
     pub fn pr_page_projects(&self) -> Vec<PageProject> {
-        let projects: Vec<(ProjectId, String, String, bool)> = self.read(|s| {
+        let projects: Vec<(ProjectId, String, bool)> = self.read(|s| {
             s.projects
                 .values()
-                .map(|p| {
-                    (
-                        p.id.clone(),
-                        p.name.clone(),
-                        p.root.clone(),
-                        p.archived_at.is_some(),
-                    )
-                })
+                .map(|p| (p.id.clone(), p.name.clone(), p.archived_at.is_some()))
                 .collect()
         });
         let mut out = vec![];
-        for (id, name, root, archived) in projects {
+        for (id, name, archived) in projects {
             if archived {
                 continue;
             }
-            let root = PathBuf::from(root);
+            let Some(root) = self.git_folder(None, Some(&id)) else {
+                continue;
+            };
             if let Some(target) = self.forge_env(&root).target(&root) {
                 let (host, repository, kind) = (target.host, target.repo, target.kind);
                 out.push(PageProject {
@@ -88,7 +83,7 @@ impl Ochre {
     /// The host must be one a project is on (or a public one): the CLIs sign what they send, and
     /// some take a token from the environment for whatever host they are told.
     pub(crate) fn page_root(&self, r: &PageRef) -> Result<PathBuf, String> {
-        if let Some(root) = self.workspace_root(None, Some(&r.project_id)) {
+        if let Some(root) = self.git_folder(None, Some(&r.project_id)) {
             // Hosts found once: finding one runs git in the projects.
             static KNOWN: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
             let is = |host: &str| r.host.eq_ignore_ascii_case(host);

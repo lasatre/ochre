@@ -50,11 +50,27 @@ pub struct RefsParams {
     pub thread_id: Option<ThreadId>,
     #[serde(default)]
     pub draft_worktree: Option<String>,
+    /// One of the repositories there, by the folder an earlier answer lists. Without it: the
+    /// folder's own, else the only one, else (for a list) the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refs {
     pub refs: Vec<GitRef>,
+    /// The checkout they were read in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// Every repository there that can be named instead, the folder's own first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<crate::multi_repo::ThreadFolder>,
+    /// The folder is no repository itself.
+    #[serde(default)]
+    pub plain_folder: bool,
+    /// The project holds repositories the thread's worktree has none of.
+    #[serde(default)]
+    pub more: bool,
 }
 
 /// `git_ref_switch`: checks `name` out (or creates it) the way the branch picker does.

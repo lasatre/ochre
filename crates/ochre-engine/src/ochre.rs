@@ -210,22 +210,10 @@ struct LaunchSpec {
     env_remove: Vec<String>,
 }
 
-/// Where branch actions run for a thread or draft.
-struct RefScope {
-    root: std::path::PathBuf,
-    worktree: Option<std::path::PathBuf>,
-}
-
-impl RefScope {
-    fn cwd(&self) -> &std::path::Path {
-        self.worktree.as_deref().unwrap_or(&self.root)
-    }
-}
-
 /// The git half of [`Ochre::switch_ref`]; also the project's local default branch, a base for
 /// a thread moving into a worktree.
 fn pick_ref(
-    scope: &RefScope,
+    scope: &multi_repo::RefScope,
     name: &str,
     create: bool,
     assert_idle: &dyn Fn(&std::path::Path) -> Result<(), String>,
@@ -268,7 +256,23 @@ fn pick_ref(
             picked.worktree_path = None;
         }
     }
-    let target = ochre_git::selection_target(&scope.root, scope.worktree.as_deref(), &picked);
+    let target = if scope.one_of_several {
+        // The thread's other repositories stay where they are, so this one does too.
+        if let Some(path) = picked.worktree_path.as_deref()
+            && !ochre_git::same_folder(std::path::Path::new(path), scope.cwd())
+        {
+            return Err(format!(
+                "{name} is checked out in {path}. Pick another branch, or work on it there."
+            ));
+        }
+        ochre_git::SelectionTarget {
+            checkout_cwd: scope.cwd().to_path_buf(),
+            next_worktree: scope.worktree.clone(),
+            reuse: false,
+        }
+    } else {
+        ochre_git::selection_target(&scope.root, scope.worktree.as_deref(), &picked)
+    };
     let branch = if target.reuse {
         picked.name.clone()
     } else {
@@ -1737,12 +1741,13 @@ impl Ochre {
                         tracing::warn!(%reason, %path, "kept the worktree");
                         return;
                     }
-                    let r = ochre_git::remove_worktree(
-                        std::path::Path::new(&repo),
-                        std::path::Path::new(&path),
-                        true,
-                        false,
-                    );
+                    // The project folder can hold the repository rather than be it.
+                    let repo = ochre
+                        .project_of_folder(std::path::Path::new(&repo))
+                        .and_then(|p| ochre.git_folder(None, Some(&p)))
+                        .unwrap_or_else(|| repo.into());
+                    let r =
+                        ochre_git::remove_worktree(&repo, std::path::Path::new(&path), true, false);
                     if let Err(e) = r {
                         tracing::warn!(error = %e, %path, "kept the worktree");
                     }
@@ -2895,46 +2900,6 @@ impl Ochre {
         }
     }
 
-    /// Where branch actions run: the thread's folder, else the draft's existing worktree (a
-    /// linked worktree of the project, checked), else the project folder.
-    fn ref_scope(
-        &self,
-        project_id: &ProjectId,
-        thread_id: Option<&ThreadId>,
-        draft_worktree: Option<&str>,
-    ) -> Result<RefScope, OchreError> {
-        let (root, thread_worktree) = self
-            .read(|s| {
-                let root = s.projects.get(project_id)?.root.clone();
-                let worktree = match thread_id {
-                    Some(t) => s.threads.get(t)?.worktree.as_ref().map(|w| w.path.clone()),
-                    None => None,
-                };
-                Some((root, worktree))
-            })
-            .ok_or_else(|| CommandError::NotFound("project or thread".into()))?;
-        let worktree = match (thread_id, draft_worktree) {
-            (Some(_), _) => thread_worktree,
-            (None, Some(path)) => {
-                let repo = std::path::PathBuf::from(&root);
-                let linked = ochre_git::is_linked_worktree_of(&repo, std::path::Path::new(path))
-                    .unwrap_or(false);
-                if !linked {
-                    return Err(CommandError::Invalid(format!(
-                        "{path} is not a worktree of this project"
-                    ))
-                    .into());
-                }
-                Some(path.to_owned())
-            }
-            (None, None) => None,
-        };
-        Ok(RefScope {
-            root: root.into(),
-            worktree: worktree.map(Into::into),
-        })
-    }
-
     /// T3's branch picker list (`vcs.listRefs`): the refs of the thread's folder, a draft's
     /// existing worktree, or the project folder. An error when that is not a git repository.
     pub async fn refs(
@@ -2943,14 +2908,35 @@ impl Ochre {
         thread_id: Option<&ThreadId>,
         draft_worktree: Option<&str>,
     ) -> Result<Vec<ochre_git::GitRef>, OchreError> {
-        let (project_id, thread_id, draft) = (
+        self.refs_in(project_id, thread_id, draft_worktree, None)
+            .await
+            .map(|found| found.refs)
+    }
+
+    /// [`Self::refs`] of one of the repositories there, with the list of them. With none named
+    /// it is the folder's own, else the first.
+    pub async fn refs_in(
+        &self,
+        project_id: &ProjectId,
+        thread_id: Option<&ThreadId>,
+        draft_worktree: Option<&str>,
+        repository: Option<&str>,
+    ) -> Result<ochre_wire::git::Refs, OchreError> {
+        let (project_id, thread_id, draft, repository) = (
             project_id.clone(),
             thread_id.cloned(),
             draft_worktree.map(str::to_owned),
+            repository.map(str::to_owned),
         );
         let ochre = self.clone();
         tokio::task::spawn_blocking(move || {
-            let scope = ochre.ref_scope(&project_id, thread_id.as_ref(), draft.as_deref())?;
+            let scope = ochre.ref_scope(
+                &project_id,
+                thread_id.as_ref(),
+                draft.as_deref(),
+                repository.as_deref(),
+                true,
+            )?;
             let cwd = scope.cwd().to_path_buf();
             if !ochre_git::is_repo(&cwd) {
                 let why = match ochre_git::no_work_tree(&cwd) {
@@ -2959,7 +2945,26 @@ impl Ochre {
                 };
                 return Err(CommandError::Invalid(why).into());
             }
-            ochre_git::list_refs(&cwd).map_err(|e| CommandError::Invalid(e.to_string()).into())
+            let refs =
+                ochre_git::list_refs(&cwd).map_err(|e| CommandError::Invalid(e.to_string()))?;
+            let folder = match &scope.home {
+                Some(home) => home.clone(),
+                None => ochre
+                    .workspace_root(None, Some(&project_id))
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            };
+            Ok(ochre_wire::git::Refs {
+                refs,
+                repository: Some(cwd.to_string_lossy().into_owned()),
+                plain_folder: !scope
+                    .repositories
+                    .iter()
+                    .any(|r| ochre_core::same_path(&r.path, &folder)),
+                more: scope.more,
+                repositories: scope.repositories,
+            })
         })
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?
@@ -2978,6 +2983,22 @@ impl Ochre {
         name: &str,
         create: bool,
     ) -> Result<RefSelection, OchreError> {
+        self.switch_ref_in(project_id, thread_id, draft_worktree, None, name, create)
+            .await
+    }
+
+    /// [`Self::switch_ref`] in one of the repositories there; it must be named when the folder
+    /// is none itself and holds several. Beside others a repository switches in place: a branch
+    /// checked out elsewhere is refused rather than moving the thread.
+    pub async fn switch_ref_in(
+        &self,
+        project_id: &ProjectId,
+        thread_id: Option<&ThreadId>,
+        draft_worktree: Option<&str>,
+        repository: Option<&str>,
+        name: &str,
+        create: bool,
+    ) -> Result<RefSelection, OchreError> {
         if let Some(t) = thread_id
             && self.read(|s| s.open_turn(t).is_some())
         {
@@ -2985,19 +3006,38 @@ impl Ochre {
                 CommandError::Conflict("Stop the current turn to switch branches.".into()).into(),
             );
         }
-        let (ochre, project, thread, draft, name) = (
+        let (ochre, project, thread, draft, repository, name) = (
             self.clone(),
             project_id.clone(),
             thread_id.cloned(),
             draft_worktree.map(str::to_owned),
+            repository.map(str::to_owned),
             name.to_owned(),
         );
-        let (selection, base) = tokio::task::spawn_blocking(move || {
-            let scope = ochre.ref_scope(&project, thread.as_ref(), draft.as_deref())?;
-            pick_ref(&scope, &name, create, &|cwd| {
+        let (selection, base, one_of_several) = tokio::task::spawn_blocking(move || {
+            let scope = ochre.ref_scope(
+                &project,
+                thread.as_ref(),
+                draft.as_deref(),
+                repository.as_deref(),
+                false,
+            )?;
+            let (mut selection, base) = pick_ref(&scope, &name, create, &|cwd| {
                 ochre.assert_checkout_idle(cwd)
             })
-            .map_err(|e| OchreError::from(CommandError::Invalid(e)))
+            .map_err(|e| OchreError::from(CommandError::Invalid(e)))?;
+            // Git answers with a checkout; the thread works in the folder around it.
+            selection.worktree_path = selection.worktree_path.map(|path| {
+                let stays = scope
+                    .worktree
+                    .as_deref()
+                    .is_some_and(|w| ochre_git::same_folder(w, std::path::Path::new(&path)));
+                match &scope.home {
+                    Some(home) if stays => home.clone(),
+                    _ => ochre.task_folder_at(&path).map_or(path, |w| w.path),
+                }
+            });
+            Ok::<_, OchreError>((selection, base, scope.one_of_several))
         })
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))??;
@@ -3006,22 +3046,25 @@ impl Ochre {
             let moved =
                 current.as_ref().map(|w| w.path.as_str()) != selection.worktree_path.as_deref();
             if moved {
-                let worktree = selection.worktree_path.clone().map(|path| WorktreeRef {
-                    path,
-                    branch: selection.branch.clone(),
-                    base_ref: current
-                        .as_ref()
-                        .map(|w| w.base_ref.clone())
-                        .or(base)
-                        .unwrap_or_default(),
-                    task_folder: Default::default(),
+                let worktree = selection.worktree_path.clone().map(|path| {
+                    let task_folder = self.task_folder_at(&path).and_then(|w| w.task_folder);
+                    WorktreeRef {
+                        path,
+                        branch: selection.branch.clone(),
+                        base_ref: current
+                            .as_ref()
+                            .map(|w| w.base_ref.clone())
+                            .or(base)
+                            .unwrap_or_default(),
+                        task_folder,
+                    }
                 });
                 self.dispatch(Command::SetThreadWorktree {
                     thread_id: t.clone(),
                     worktree,
                 })
                 .await?;
-            } else if current.is_some() {
+            } else if current.is_some() && !one_of_several {
                 self.dispatch(Command::SetWorktreeBranch {
                     thread_id: t.clone(),
                     branch: selection.branch.clone(),
@@ -3116,20 +3159,17 @@ impl Ochre {
         if let Some(path) = &w.path {
             // A task folder's project folder is no worktree of the project; the thread that owns
             // it hands its record on.
-            let owned = self.read(|s| {
-                s.threads
-                    .values()
-                    .filter_map(|t| t.worktree.as_ref())
-                    .find(|x| x.task_folder.is_some() && ochre_core::same_path(&x.path, path))
-                    .cloned()
-            });
-            if let Some(owned) = owned {
+            if let Some(owned) = self.task_folder_at(path) {
                 return Ok(owned);
             }
         }
         if let Some(path) = w.path {
+            let (ochre, project) = (self.clone(), project_id.clone());
             return tokio::task::spawn_blocking(move || {
-                let repo = std::path::Path::new(&repo);
+                let repo = ochre
+                    .git_folder(None, Some(&project))
+                    .unwrap_or_else(|| repo.into());
+                let repo = repo.as_path();
                 let at = std::path::Path::new(&path);
                 if !ochre_git::is_linked_worktree_of(repo, at).unwrap_or(false) {
                     return Err(CommandError::Invalid(format!(
@@ -5193,6 +5233,12 @@ impl Ochre {
             .into_iter()
             .filter(|f| f.is_git_repository && !ochre_core::same_path(&f.path, &cwd))
         {
+            // A repository inside the folder keeps its place in it, so a file's name leads there.
+            let folder = std::path::Path::new(&repository.path)
+                .strip_prefix(&cwd)
+                .map_or(repository.name.clone(), |rest| {
+                    rest.to_string_lossy().replace('\\', "/")
+                });
             let more = self
                 .diff_in(
                     thread_id,
@@ -5202,7 +5248,7 @@ impl Ochre {
                 )
                 .await?;
             files.extend(more.into_iter().map(|mut f| {
-                f.path = format!("{}/{}", repository.name, f.path);
+                f.path = format!("{folder}/{}", f.path);
                 f
             }));
         }
@@ -5248,11 +5294,8 @@ impl Ochre {
         if ochre_core::same_path(repository, &cwd) {
             return Ok(None);
         }
-        self.thread_folders(thread_id)
-            .folders
-            .into_iter()
-            .find(|f| ochre_core::same_path(&f.path, repository))
-            .map(|f| Some(f.path))
+        multi_repo::named_in(&self.thread_folders(thread_id).folders, repository)
+            .map(|f| Some(f.path.clone()))
             .ok_or_else(|| {
                 CommandError::Invalid(format!(
                     "\"{repository}\" is not one of this thread's repositories."
@@ -5333,7 +5376,9 @@ impl Ochre {
                 .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
             Ok::<_, CommandError>(s.thread_cwd(thread_id).unwrap_or_default())
         })?;
-        let cwd = std::path::PathBuf::from(cwd);
+        let cwd = self
+            .git_folder(Some(thread_id), None)
+            .unwrap_or_else(|| cwd.into());
         if !ochre_git::is_repo(&cwd) {
             let why = match ochre_git::no_work_tree(&cwd) {
                 ochre_git::CheckpointError::NotARepository(_) => {
@@ -7076,7 +7121,10 @@ impl Ochre {
         &self,
         project: &ProjectId,
     ) -> Option<crate::prompt_link::Repository> {
-        let root = self.read(|s| s.projects.get(project).map(|p| p.root.clone()))?;
+        let root = self
+            .git_folder(None, Some(project))?
+            .to_string_lossy()
+            .into_owned();
         if let Some(known) = self
             .inner
             .project_repositories
@@ -7117,7 +7165,8 @@ impl Ochre {
         })
     }
 
-    /// The project a folder belongs to: its root, or a thread's worktree of it.
+    /// The project a folder belongs to: its root, a thread's worktree of it, or a repository
+    /// inside either.
     pub fn project_of_folder(&self, cwd: &std::path::Path) -> Option<ProjectId> {
         let same = |p: &str| ochre_git::same_folder(std::path::Path::new(p), cwd);
         self.read(|s| {
@@ -7130,6 +7179,23 @@ impl Ochre {
                         .values()
                         .find(|t| t.worktree.as_ref().is_some_and(|w| same(&w.path)))
                         .map(|t| t.project_id.clone())
+                })
+                .or_else(|| {
+                    let around =
+                        |p: &str| crate::workspace_folders::is_within(cwd, std::path::Path::new(p));
+                    let projects = s
+                        .projects
+                        .values()
+                        .filter(|p| around(&p.root))
+                        .map(|p| (p.root.len(), &p.id));
+                    let worktrees = s.threads.values().filter_map(|t| {
+                        let w = t.worktree.as_ref().filter(|w| around(&w.path))?;
+                        Some((w.path.len(), &t.project_id))
+                    });
+                    projects
+                        .chain(worktrees)
+                        .max_by_key(|(depth, _)| *depth)
+                        .map(|(_, id)| id.clone())
                 })
         })
     }

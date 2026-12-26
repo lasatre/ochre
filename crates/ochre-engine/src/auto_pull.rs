@@ -12,11 +12,17 @@ impl Ochre {
     /// Whether any project working in `cwd` (its folder, or the folder of one of its threads)
     /// has auto pull on.
     fn auto_pull_enabled(&self, cwd: &Path) -> bool {
+        // The only repository of a plain project folder stands for it.
+        let around = self.project_of_folder(cwd).filter(|p| {
+            self.git_folder(None, Some(p))
+                .is_some_and(|repo| ochre_git::same_folder(&repo, cwd))
+        });
         let projects: Vec<_> = self.read(|s| {
             s.projects
                 .values()
                 .filter(|p| {
-                    Path::new(&p.root) == cwd
+                    Some(&p.id) == around.as_ref()
+                        || Path::new(&p.root) == cwd
                         || s.threads.values().any(|t| {
                             t.project_id == p.id
                                 && s.thread_cwd(&t.id).as_deref().map(Path::new) == Some(cwd)
