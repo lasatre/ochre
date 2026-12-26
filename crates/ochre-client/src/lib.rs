@@ -7,6 +7,8 @@ pub mod cache;
 mod client;
 mod host;
 mod host_files;
+#[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
+mod kept;
 mod link;
 #[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
 pub mod machines;

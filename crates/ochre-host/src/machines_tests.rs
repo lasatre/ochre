@@ -157,6 +157,61 @@ async fn the_token_is_in_no_file_and_no_message_in_the_clear() {
 }
 
 #[tokio::test]
+async fn what_is_kept_for_when_it_is_away_is_sealed_and_goes_with_the_pairing() {
+    let bench = bench().await;
+    let root = ochre_testdir::tempdir().unwrap();
+    let root = root.path().to_str().unwrap();
+    bench.ochre.create_project("orchard", root).await.unwrap();
+    let machine = bench.pair(bench.invite(), bench.terms()).await.unwrap();
+    let handle = tokio::runtime::Handle::current();
+    let client = bench.machines.connect(&machine.key, &handle, quick());
+    bench.machines.follow(&machine, &client, None, "1", &handle);
+    let written = async {
+        while bench.machines.kept(&machine, "1").is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    };
+    with_limit("the copy", written).await;
+    let folder = bench.machines.folder(&machine.key).join("offline");
+    for file in files(&folder) {
+        let bytes = std::fs::read(&file).unwrap();
+        let clear = String::from_utf8_lossy(&bytes).contains("orchard");
+        assert!(!cfg!(windows) || !clear, "{}", file.display());
+    }
+    assert!(
+        bench.machines.kept(&machine, "2").is_none(),
+        "another version's"
+    );
+
+    // A window that starts while the machine is away shows it.
+    let kept = bench.machines.kept(&machine, "1").unwrap();
+    let away = bench.machines.connect(&machine.key, &handle, quick());
+    away.restore(kept);
+    let names = |c: &ochre_client::Client| -> Vec<String> {
+        c.list_projects().into_iter().map(|p| p.name).collect()
+    };
+    assert!(names(&away).contains(&"orchard".to_owned()));
+    drop(away);
+
+    let access = bench.ochre.access();
+    let now = crate::methods::now_ms();
+    for session in access.list(now).sessions {
+        access.revoke_session(now, &session.id).unwrap();
+    }
+    client.reconnect();
+    state_is(&client, "refused", |s| {
+        matches!(s, ConnectionState::Refused(_))
+    })
+    .await;
+    let gone = async {
+        while folder.exists() || !names(&client).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    with_limit("nothing kept", gone).await;
+}
+
+#[tokio::test]
 async fn an_edited_list_or_token_leads_the_token_nowhere() {
     let bench = bench().await;
     let machine = bench.pair(bench.invite(), bench.terms()).await.unwrap();

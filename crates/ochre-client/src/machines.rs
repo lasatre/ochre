@@ -295,7 +295,7 @@ impl Machines {
         self.read().map(|list| list.machines)
     }
 
-    fn lock(&self) -> MutexGuard<'_, ()> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, ()> {
         self.0.changing.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -504,7 +504,7 @@ fn gone(removed: io::Result<()>) -> io::Result<()> {
 }
 
 /// Writes beside the file and renames over it, so a crash never leaves half of it.
-fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn replace(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let part = file.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
     let done = ochre_os::private::write(&part, bytes).and_then(|()| std::fs::rename(&part, file));
     if done.is_err() {
