@@ -268,7 +268,7 @@ impl Transport for Native {
             None
         };
         let (stream, _) =
-            tokio_tungstenite::connect_async_tls_with_config(url, None, false, connector)
+            tokio_tungstenite::connect_async_tls_with_config(url, Some(limits()), false, connector)
                 .await
                 .map_err(|e| match e {
                     tungstenite::Error::Http(response) if response.status().as_u16() == 401 => {
@@ -305,6 +305,16 @@ fn mint(target: Target, limit: Duration) -> Result<(Target, String), Failure> {
         Some(ticket) => Ok((target, ticket)),
         None => Err(Failure::Transient("the host sent no ticket".to_owned())),
     }
+}
+
+/// The largest message taken from a host: a file of the largest size `asset_get` sends, as base64
+/// in one frame, with room for what is around it.
+const MESSAGE_MAX: usize = 48 * 1024 * 1024;
+
+fn limits() -> tungstenite::protocol::WebSocketConfig {
+    tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MESSAGE_MAX))
+        .max_frame_size(Some(MESSAGE_MAX))
 }
 
 struct Tungstenite(Stream);

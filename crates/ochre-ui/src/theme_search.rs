@@ -243,7 +243,7 @@ fn fetch_icon(client: ochre_client::Client, url: String, pixels: Pixels) {
             .ok()
             .and_then(|icon| icon.bytes);
         if let Some(bytes) = icon
-            && let Ok(image) = image::load_from_memory(&bytes)
+            && let Ok(image) = crate::media_cache::load_picture(&bytes)
         {
             let rgba = image.thumbnail(96, 96).to_rgba8();
             pixels.set(rgba.width(), rgba.height(), rgba.into_raw());

@@ -170,6 +170,24 @@ async fn a_paired_machine_is_used_over_tls() {
 }
 
 #[tokio::test]
+async fn a_large_file_of_a_paired_machine_arrives() {
+    let (_home, ochre) = engine().await;
+    let (port, authority, _) = tls_front(serve(&ochre).await).await;
+    let client = connect(remote(true, port, ochre.reach().home_id(), Some(authority)));
+    with_limit("first sync", client.synced()).await;
+    let bytes = vec![7u8; 20 * 1024 * 1024];
+    let (uploading, sent) = (client.clone(), bytes.clone());
+    let file =
+        tokio::task::spawn_blocking(move || uploading.save_attachment("big.bin", &sent, None))
+            .await
+            .unwrap()
+            .unwrap();
+    let asset = ochre_wire::workspace::AssetRef::Attachment { file };
+    let got = client.call::<method::AssetGet>(asset).await.unwrap();
+    assert!(got.data.len() > bytes.len());
+}
+
+#[tokio::test]
 async fn a_certificate_nobody_vouches_for_ends_it_before_a_word_is_said() {
     let (_home, ochre) = engine().await;
     let (port, _, heard) = tls_front(serve(&ochre).await).await;
