@@ -139,3 +139,50 @@ async fn project_read_shows_the_layout_commands_and_agents_get_no_way_to_approve
             .any(|n| n.contains("approve") || n.contains("layout"))
     );
 }
+
+#[tokio::test]
+async fn git_tools_work_in_a_folders_only_repository_and_ask_which_of_several() {
+    let (ochre, _home, work) = open().await;
+    let desk = work.path().join("desk");
+    repo(&desk.join("code").join("api"));
+    let created = ok(call(
+        &ochre,
+        "project_create",
+        &json!({ "title": "desk", "workspace_root": desk }),
+    )
+    .await);
+    let id = created["project_id"].as_str().unwrap().to_owned();
+    let refs = ok(call(&ochre, "git_refs", &json!({ "project_id": id })).await);
+    assert_eq!(refs["refs"][0]["name"], "main");
+    assert!(refs.get("repositories").is_none(), "one needs no choice");
+    ok(call(
+        &ochre,
+        "git_switch_ref",
+        &json!({ "project_id": id, "ref": "idea", "create": true }),
+    )
+    .await);
+    let status = ok(call(&ochre, "git_status", &json!({ "project_id": id })).await);
+    assert_eq!(status["local"]["ref_name"], "idea");
+
+    // A second repository appears: a write has to say which it means.
+    repo(&desk.join("web"));
+    ok(call(&ochre, "project_read", &json!({ "project_id": id })).await);
+    let refs = ok(call(&ochre, "git_refs", &json!({ "project_id": id })).await);
+    assert_eq!(refs["repositories"].as_array().unwrap().len(), 2);
+    let unnamed = json!({ "project_id": id, "ref": "other", "create": true });
+    let refused = call(&ochre, "git_switch_ref", &unnamed).await.unwrap_err();
+    assert!(
+        refused.0.contains("api") && refused.0.contains("web"),
+        "{}",
+        refused.0
+    );
+    let named = json!({ "project_id": id, "repository": "web", "ref": "other", "create": true });
+    ok(call(&ochre, "git_switch_ref", &named).await);
+    let status = |name: &str| json!({ "project_id": id, "repository": name });
+    let web = ok(call(&ochre, "git_status", &status("web")).await);
+    let api = ok(call(&ochre, "git_status", &status("api")).await);
+    assert_eq!(
+        (&web["local"]["ref_name"], &api["local"]["ref_name"]),
+        (&json!("other"), &json!("idea"))
+    );
+}

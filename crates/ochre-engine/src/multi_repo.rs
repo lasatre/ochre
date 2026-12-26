@@ -47,6 +47,243 @@ impl Ochre {
         Ok(workspace_folders::list(&root, &added))
     }
 
+    /// The repositories found inside a project folder and the added ones, as a recent look found
+    /// them.
+    fn project_repositories(&self, project_id: &ProjectId) -> Vec<ThreadFolder> {
+        let Ok((_, root, added)) = self.project_roots(project_id) else {
+            return Vec::new();
+        };
+        let mut folders = folders_reached(None, &root, &added);
+        folders.retain(|f| f.is_git_repository);
+        folders
+    }
+
+    /// The repositories a thread, or a project outside one, reaches besides the folder itself.
+    pub(crate) fn repositories_at(
+        &self,
+        thread_id: Option<&ThreadId>,
+        project_id: Option<&ProjectId>,
+    ) -> Vec<ThreadFolder> {
+        let mut folders = match (thread_id, project_id) {
+            (Some(thread), _) => self.thread_folders(thread).folders,
+            (None, Some(project)) => self.project_repositories(project),
+            (None, None) => Vec::new(),
+        };
+        folders.retain(|f| f.is_git_repository);
+        folders
+    }
+
+    /// The folder Git works in for a thread, or for a project outside one: the folder itself
+    /// when it is in a repository, else the only repository it holds. With several, or none,
+    /// it is the folder itself, which Git then says is no repository.
+    pub fn git_folder(
+        &self,
+        thread_id: Option<&ThreadId>,
+        project_id: Option<&ProjectId>,
+    ) -> Option<PathBuf> {
+        let root = self.workspace_root(thread_id, project_id)?;
+        if workspace_folders::in_repository(&root) {
+            return Some(root);
+        }
+        match self.repositories_at(thread_id, project_id).as_slice() {
+            [only] => Some(only.path.clone().into()),
+            _ => Some(root),
+        }
+    }
+
+    /// [`Self::git_folder`], or the repository the caller names by its folder or, where only one
+    /// has it, its name. Refuses one the thread or project does not reach, and, when nothing is
+    /// named, a folder that leaves the choice open.
+    pub fn git_folder_in(
+        &self,
+        thread_id: Option<&ThreadId>,
+        project_id: Option<&ProjectId>,
+        repository: Option<&str>,
+    ) -> Result<PathBuf, OchreError> {
+        let invalid = |m: String| -> OchreError { CommandError::Invalid(m).into() };
+        let folder = self
+            .git_folder(thread_id, project_id)
+            .ok_or_else(|| invalid("give a `thread_id` or `project_id` that exists".to_owned()))?;
+        let listed = || self.repositories_at(thread_id, project_id);
+        let Some(named) = repository else {
+            let inside = if workspace_folders::in_repository(&folder) {
+                Vec::new()
+            } else {
+                listed()
+            };
+            if inside.is_empty() {
+                return Ok(folder);
+            }
+            return Err(invalid(format!(
+                "This folder holds several repositories. Name one with `repository`: {}.",
+                paths_of(&inside)
+            )));
+        };
+        let same = |p: &str| ochre_core::same_path(p, named);
+        if same(&folder.to_string_lossy()) {
+            return Ok(folder);
+        }
+        let find = |all: &[ThreadFolder]| -> Option<PathBuf> {
+            named_in(all, named).map(|f| f.path.clone().into())
+        };
+        let mut all = listed();
+        if let Some(found) = find(&all) {
+            return Ok(found);
+        }
+        // One made a moment ago.
+        self.look_again(thread_id, project_id);
+        all = listed();
+        find(&all).ok_or_else(|| {
+            invalid(if all.is_empty() {
+                format!("\"{named}\" is not a repository of this folder.")
+            } else {
+                format!(
+                    "\"{named}\" is not one of the repositories here: {}.",
+                    paths_of(&all)
+                )
+            })
+        })
+    }
+
+    /// Looks for the project's repositories now, so the next recent answer is a new one.
+    pub(crate) fn look_again(&self, thread_id: Option<&ThreadId>, project_id: Option<&ProjectId>) {
+        let project = match thread_id {
+            Some(t) => self.read(|s| s.threads.get(t).map(|t| t.project_id.clone())),
+            None => project_id.cloned(),
+        };
+        if let Some(Ok((_, root, added))) = project.map(|p| self.project_roots(&p)) {
+            workspace_folders::project_folders(&root, &added);
+        }
+    }
+
+    /// The record of the thread whose worktree is `path`, or whose task folder holds the
+    /// checkout `path`: another thread can work there only with that record.
+    pub(crate) fn task_folder_at(&self, path: &str) -> Option<WorktreeRef> {
+        self.read(|s| {
+            s.threads
+                .values()
+                .filter_map(|t| t.worktree.as_ref())
+                .find(|w| {
+                    w.task_folder.as_ref().is_some_and(|f| {
+                        ochre_core::same_path(&w.path, path)
+                            || f.repositories
+                                .iter()
+                                .any(|r| ochre_core::same_path(&r.worktree_path, path))
+                    })
+                })
+                .cloned()
+        })
+    }
+
+    /// Where branch actions run: the thread's folder, else the draft's existing worktree (a
+    /// linked worktree of the project, checked), else the project folder; and in it the
+    /// repository named, else its own, else the only one. `first` settles for the first of
+    /// several, for a list that says which it read.
+    pub(crate) fn ref_scope(
+        &self,
+        project_id: &ProjectId,
+        thread_id: Option<&ThreadId>,
+        draft_worktree: Option<&str>,
+        repository: Option<&str>,
+        first: bool,
+    ) -> Result<RefScope, OchreError> {
+        let (_, project_root, added) = self.project_roots(project_id)?;
+        let mut home = match thread_id {
+            Some(t) => self
+                .read(|s| s.threads.get(t).map(|t| t.worktree.clone()))
+                .ok_or_else(|| CommandError::NotFound("project or thread".into()))?,
+            None => None,
+        };
+        let main = self
+            .git_folder(None, Some(project_id))
+            .unwrap_or_else(|| project_root.clone().into());
+        if let (None, Some(path)) = (thread_id, draft_worktree) {
+            home = Some(match self.task_folder_at(path) {
+                Some(owned) => owned,
+                None if ochre_git::is_linked_worktree_of(&main, Path::new(path))
+                    .unwrap_or(false) =>
+                {
+                    WorktreeRef {
+                        path: path.to_owned(),
+                        branch: String::new(),
+                        base_ref: String::new(),
+                        task_folder: None,
+                    }
+                }
+                None => {
+                    return Err(CommandError::Invalid(format!(
+                        "{path} is not a worktree of this project"
+                    ))
+                    .into());
+                }
+            });
+        }
+        let folder = home.as_ref().map_or(&project_root, |w| &w.path).clone();
+        let mut inside = folders_reached(home.as_ref(), &project_root, &added);
+        inside.retain(|f| f.is_git_repository && !ochre_core::same_path(&f.path, &folder));
+        let own = workspace_folders::in_repository(Path::new(&folder));
+        let mut repositories = inside.clone();
+        if own {
+            repositories.insert(
+                0,
+                ThreadFolder {
+                    name: Path::new(&folder)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| folder.clone()),
+                    path: folder.clone(),
+                    is_git_repository: true,
+                    repository_path: None,
+                },
+            );
+        }
+        let more = home
+            .as_ref()
+            .and_then(|w| w.task_folder.as_ref())
+            .is_some_and(|f| self.project_repositories(project_id).len() > f.repositories.len());
+        let whole = |repositories| RefScope {
+            more,
+            root: main.clone(),
+            worktree: home.as_ref().map(|w| w.path.clone().into()),
+            home: home.as_ref().map(|w| w.path.clone()),
+            one_of_several: false,
+            repositories,
+        };
+        let chosen = match repository {
+            Some(named) if own && ochre_core::same_path(named, &folder) => {
+                return Ok(whole(repositories));
+            }
+            Some(named) => named_in(&inside, named).ok_or_else(|| {
+                CommandError::Invalid(format!("\"{named}\" is not one of the repositories here."))
+            })?,
+            None if own => return Ok(whole(repositories)),
+            None => match inside.as_slice() {
+                [] => return Ok(whole(repositories)),
+                [one] => one,
+                [one, ..] if first => one,
+                several => {
+                    return Err(CommandError::Invalid(format!(
+                        "This folder holds several repositories. Name one with `repository`: {}.",
+                        paths_of(several)
+                    ))
+                    .into());
+                }
+            },
+        };
+        let (root, worktree) = match &chosen.repository_path {
+            Some(main) => (main.into(), Some(chosen.path.clone().into())),
+            None => (chosen.path.clone().into(), None),
+        };
+        Ok(RefScope {
+            root,
+            worktree,
+            home: home.map(|w| w.path),
+            one_of_several: own || inside.len() > 1,
+            more,
+            repositories,
+        })
+    }
+
     /// Whether the project spans repositories of its own besides its folder (a repository found
     /// inside it or an added one), or lays its worktree folders out itself: its worktree threads
     /// are then task folders even when the project folder is no repository.
@@ -601,24 +838,7 @@ impl Ochre {
             return ThreadFolders::default();
         };
         let cwd_real = real_path(Path::new(&cwd));
-        let folders: Vec<ThreadFolder> = match &worktree {
-            Some(w) => match &w.task_folder {
-                None => Vec::new(),
-                Some(folder) => task_folder_folders(folder, &cwd_real),
-            },
-            None => workspace_folders::project_folders(&root, &added)
-                .into_iter()
-                .filter_map(|(f, _)| {
-                    let state = workspace_folders::classify(Path::new(&f.path));
-                    (state != FolderState::Missing).then(|| ThreadFolder {
-                        name: f.name,
-                        path: f.path,
-                        is_git_repository: state == FolderState::Git,
-                        repository_path: None,
-                    })
-                })
-                .collect(),
-        };
+        let folders = folders_reached(worktree.as_ref(), &root, &added);
         // Both spellings are granted: agents are told the stored path, sandboxes check the real
         // one.
         let anchor = match &worktree {
@@ -643,6 +863,70 @@ impl Ochre {
     }
 }
 
+/// Where a branch action runs, and what the branch controls can act on.
+pub(crate) struct RefScope {
+    /// The repository's main checkout.
+    pub(crate) root: PathBuf,
+    /// The worktree of it the thread or draft works in.
+    pub(crate) worktree: Option<PathBuf>,
+    /// The thread's or draft's worktree as recorded: a folder around `worktree` for a
+    /// repository inside it.
+    pub(crate) home: Option<String>,
+    /// Other repositories are worked on beside this one, so a pick in it never moves the thread.
+    pub(crate) one_of_several: bool,
+    pub(crate) repositories: Vec<ThreadFolder>,
+    /// The project holds repositories the worktree has none of.
+    pub(crate) more: bool,
+}
+
+impl RefScope {
+    pub(crate) fn cwd(&self) -> &Path {
+        self.worktree.as_deref().unwrap_or(&self.root)
+    }
+}
+
+/// The folder at the path `named`, else the only one with that name.
+pub(crate) fn named_in<'a>(folders: &'a [ThreadFolder], named: &str) -> Option<&'a ThreadFolder> {
+    let by_path = folders
+        .iter()
+        .find(|f| ochre_core::same_path(&f.path, named));
+    by_path.or_else(|| {
+        let mut by_name = folders.iter().filter(|f| f.name == named);
+        by_name.next().filter(|_| by_name.next().is_none())
+    })
+}
+
+fn paths_of(folders: &[ThreadFolder]) -> String {
+    let paths: Vec<&str> = folders.iter().map(|f| f.path.as_str()).collect();
+    paths.join(", ")
+}
+
+/// The tracked folders reached from a worktree, or, without one, from the project folder.
+fn folders_reached(
+    worktree: Option<&WorktreeRef>,
+    root: &str,
+    added: &[TrackedFolder],
+) -> Vec<ThreadFolder> {
+    match worktree {
+        Some(w) => match &w.task_folder {
+            None => Vec::new(),
+            Some(folder) => task_folder_folders(folder, &real_path(Path::new(&w.path))),
+        },
+        None => workspace_folders::recent_project_folders(root, added)
+            .into_iter()
+            .filter_map(|(f, _)| {
+                let state = workspace_folders::classify(Path::new(&f.path));
+                (state != FolderState::Missing).then(|| ThreadFolder {
+                    name: f.name,
+                    path: f.path,
+                    is_git_repository: state == FolderState::Git,
+                    repository_path: None,
+                })
+            })
+            .collect(),
+    }
+}
+
 /// A task folder's worktrees stand in for the tracked folders: the thread is told about, granted
 /// and checkpoints only those, never the checkouts they were made from. A tracked repository an
 /// agent checked out where the task folder would have put it, after the folder was laid out, is
@@ -660,7 +944,7 @@ fn task_folder_folders(folder: &TaskFolder, cwd_real: &Path) -> Vec<ThreadFolder
         .collect();
     let (root, anchor) = (Path::new(&folder.root), Path::new(&folder.anchor));
     let added: Vec<TrackedFolder> = Vec::new();
-    for (tracked, _) in workspace_folders::project_folders(&folder.project_root, &added) {
+    for (tracked, _) in workspace_folders::recent_project_folders(&folder.project_root, &added) {
         let repo = Path::new(&tracked.path);
         if !is_within(repo, anchor)
             || out.iter().any(|o| {

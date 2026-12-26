@@ -8,6 +8,7 @@ use ochre_core::{ProjectId, ThreadId};
 use ochre_i18n::{jsx, t};
 use ochre_wire::git::GitRef;
 use ochre_wire::git::sanitize_new_ref_name;
+use ochre_wire::multi_repo::ThreadFolder;
 use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, Placement, popover};
 
@@ -28,6 +29,8 @@ pub(crate) struct RefScope {
     pub(crate) branch: Option<String>,
     /// A draft's existing worktree, listed instead of the project folder.
     pub(crate) draft_worktree: Option<String>,
+    /// The repository picked where the folder holds several; `None` leaves it to the host.
+    pub(crate) repository: Option<String>,
 }
 
 impl RefScope {
@@ -37,6 +40,7 @@ impl RefScope {
             project_id: self.project_id.clone(),
             thread_id: self.thread_id.clone(),
             draft_worktree: self.draft_worktree.clone(),
+            repository: self.repository.clone(),
         }
     }
 }
@@ -51,6 +55,19 @@ pub(crate) enum RefLoad {
 pub(crate) struct Refs {
     pub(crate) scope: RefScope,
     pub(crate) load: RefLoad,
+    pub(crate) place: Place,
+}
+
+/// The repositories of the folder the refs were listed for.
+#[derive(Clone, Default)]
+pub(crate) struct Place {
+    /// The one the refs are of.
+    pub(crate) repository: Option<String>,
+    pub(crate) repositories: Vec<ThreadFolder>,
+    /// The folder is no repository itself.
+    pub(crate) plain: bool,
+    /// The project holds repositories the thread's worktree has none of.
+    pub(crate) more: bool,
 }
 
 /// Which trigger the picker hangs from.
@@ -74,6 +91,8 @@ pub(crate) struct BranchPicker {
     pub(crate) query: TextEdit,
     pub(crate) active: usize,
     pub(crate) limit: usize,
+    /// The repositories are listed instead of the refs.
+    pub(crate) repositories: bool,
 }
 
 /// One picker row: a ref, or T3's `Create new ref "<name>"`.
@@ -184,9 +203,75 @@ impl AppState {
         }
     }
 
-    /// Whether the open folder is a git repository (unknown while loading counts as yes). A No
-    /// project folder never is, even while its refs load.
+    /// Whether the open folder is a git repository, or stands for the only one inside it
+    /// (unknown while loading counts as yes). A No project folder never is, even while its refs
+    /// load.
     pub(crate) fn is_git_folder(&self) -> bool {
+        self.has_branches()
+            && self
+                .refs
+                .as_ref()
+                .is_none_or(|r| !r.place.plain || r.place.repositories.len() < 2)
+    }
+
+    /// Whether the folder is a plain one that stands for the only repository inside it.
+    pub(crate) fn only_repository(&self) -> bool {
+        self.refs
+            .as_ref()
+            .is_some_and(|r| r.place.plain && r.place.repositories.len() == 1)
+    }
+
+    /// Whether the refs are of the folder's own (or only) repository, not of one picked beside it.
+    pub(crate) fn lists_own_branch(&self) -> bool {
+        self.is_git_folder()
+            && self.refs.as_ref().is_some_and(|r| {
+                r.place.repositories.first().map(|f| &f.path) == r.place.repository.as_ref()
+            })
+    }
+
+    /// The repository the branch controls act on, where there is a choice: always named in a
+    /// plain folder, and beside a repository of the folder's own only once another is picked.
+    pub(crate) fn branch_repository(&self) -> Option<&ThreadFolder> {
+        let place = &self.refs.as_ref()?.place;
+        let listed = place.repository.as_deref()?;
+        if place.repositories.len() < 2 || self.selecting_worktree_base() {
+            return None;
+        }
+        place
+            .repositories
+            .iter()
+            .enumerate()
+            .find(|(_, r)| ochre_core::same_path(&r.path, listed))
+            .filter(|(index, _)| place.plain || *index > 0)
+            .map(|(_, r)| r)
+    }
+
+    /// The branch trigger's text: the branch, behind its repository's name where one is picked.
+    fn branch_text(&self) -> String {
+        let branch = self.branch_label();
+        match self.branch_repository() {
+            Some(r) => format!("{} \u{b7} {branch}", r.name),
+            None => branch,
+        }
+    }
+
+    /// Points the branch controls at one of the folder's repositories.
+    pub(crate) fn pick_branch_repository(&mut self, path: String, tx: &mut Tx) {
+        let Some(scope) = self.ref_scope() else {
+            return;
+        };
+        self.repos.branch_pick = Some((scope.project_id, scope.thread_id, path));
+        if let Some(p) = self.branch_picker.as_mut() {
+            p.repositories = false;
+            p.active = 0;
+            p.query = TextEdit::default();
+        }
+        self.sync_refs(false);
+        tx.focus_when_shown("branch-search", true);
+    }
+
+    /// Whether there are branches to show and switch.
+    pub(crate) fn has_branches(&self) -> bool {
         !self.in_scratch()
             && !matches!(
                 self.refs,
@@ -223,9 +308,12 @@ impl AppState {
 
     /// The draft's base: the one picked, else T3's default base.
     pub(crate) fn draft_base_ref(&self) -> Option<String> {
-        self.draft_base
-            .clone()
-            .or_else(|| self.listed_refs().and_then(default_base).map(str::to_owned))
+        self.draft_base.clone().or_else(|| {
+            self.listed_refs()
+                .filter(|_| self.is_git_folder())
+                .and_then(default_base)
+                .map(str::to_owned)
+        })
     }
 
     /// The branch trigger's label for the open draft or thread.
@@ -259,25 +347,37 @@ impl AppState {
     }
 
     /// The key of a branch button. A script that waits for its answer (`OCHRE_UI_SETTLE_MARKS`)
-    /// finds the button only once it names the branch.
+    /// finds the button only once it names the branch, unless the picker hangs from it.
     fn branch_button_key(&self, anchor: Anchor) -> &'static str {
         let answered = self
             .refs
             .as_ref()
             .is_some_and(|r| !matches!(r.load, RefLoad::Loading));
-        if crate::view::settle_keys() && !answered {
+        if crate::view::settle_keys() && !answered && self.branch_picker.is_none() {
             return "branch-loading";
         }
         anchor.key()
     }
 
     pub(crate) fn ref_scope(&self) -> Option<RefScope> {
+        let picked = |project: &ProjectId, thread: Option<&ThreadId>| {
+            let (p, t, path) = self.repos.branch_pick.as_ref()?;
+            (p == project && t.as_ref() == thread).then(|| path.clone())
+        };
         match (&self.thread, &self.draft_project) {
             (Some(t), _) => Some(RefScope {
                 project_id: t.summary.thread.project_id.clone(),
                 thread_id: Some(t.summary.thread.id.clone()),
                 branch: t.summary.thread.worktree.as_ref().map(|w| w.branch.clone()),
                 draft_worktree: None,
+                // The branch controls follow the open repository section until one is picked.
+                repository: picked(&t.summary.thread.project_id, Some(&t.summary.thread.id))
+                    .or_else(|| {
+                        let open = self.repos.thread.as_ref()?;
+                        (open.thread == t.summary.thread.id)
+                            .then(|| self.repos.expanded.clone())
+                            .flatten()
+                    }),
             }),
             (None, Some(p)) => Some(RefScope {
                 project_id: p.clone(),
@@ -289,6 +389,8 @@ impl AppState {
                 } else {
                     self.draft_worktree_path.clone()
                 },
+                // A new worktree's base is the project folder's.
+                repository: picked(p, None).filter(|_| !self.selecting_worktree_base()),
             }),
             _ => None,
         }
@@ -304,33 +406,64 @@ impl AppState {
         if !force && self.refs.as_ref().is_some_and(|r| r.scope == scope) {
             return;
         }
-        let keep = self
-            .refs
-            .take()
+        let known = self.refs.take();
+        let place = known
+            .as_ref()
+            .filter(|r| {
+                r.scope.project_id == scope.project_id && r.scope.thread_id == scope.thread_id
+            })
+            .map(|r| Place {
+                repository: scope
+                    .repository
+                    .clone()
+                    .or_else(|| r.place.repositories.first().map(|f| f.path.clone())),
+                ..r.place.clone()
+            })
+            .unwrap_or_default();
+        let keep = known
             .filter(|r| r.scope == scope)
             .map_or(RefLoad::Loading, |r| r.load);
         self.refs = Some(Refs {
             scope: scope.clone(),
             load: keep,
+            place,
         });
         let client = self.client.clone();
         self.spawn_message(async move {
             let result = client
                 .call::<ochre_wire::method::GitRefs>(scope.params())
                 .await
-                .map(|found| found.refs)
                 .map_err(|e| crate::client_calls::engine_text(&e));
             crate::app::Incoming::RefsLoaded { scope, result }
         });
     }
 
-    pub(crate) fn refs_loaded(&mut self, scope: RefScope, result: Result<Vec<GitRef>, String>) {
+    pub(crate) fn refs_loaded(
+        &mut self,
+        scope: RefScope,
+        result: Result<ochre_wire::git::Refs, String>,
+    ) {
         if self.refs.as_ref().is_some_and(|r| r.scope == scope) {
-            self.refs = Some(Refs {
-                scope,
-                load: match result {
-                    Ok(refs) => RefLoad::Loaded(refs),
-                    Err(_) => RefLoad::Failed,
+            // A picked repository that is gone leaves the choice to the host again.
+            if result.is_err() && self.repos.branch_pick.take().is_some() {
+                self.sync_refs(true);
+                return;
+            }
+            self.refs = Some(match result {
+                Ok(found) => Refs {
+                    scope,
+                    load: RefLoad::Loaded(found.refs),
+                    place: Place {
+                        repository: found.repository,
+                        repositories: found.repositories,
+                        plain: found.plain_folder,
+                        more: found.more,
+                    },
+                },
+                Err(_) => Refs {
+                    scope,
+                    load: RefLoad::Failed,
+                    place: Place::default(),
                 },
             });
             self.record_thread_branch(false);
@@ -352,6 +485,7 @@ impl AppState {
             query: TextEdit::default(),
             active: 0,
             limit: REF_PAGE,
+            repositories: false,
         });
         self.sync_refs(true);
         tx.focus_when_shown("branch-search", true);
@@ -454,7 +588,7 @@ impl AppState {
             self.draft_base = Some(name);
             return;
         }
-        let Some(scope) = self.ref_scope() else {
+        let Some(scope) = self.switch_scope() else {
             return;
         };
         if self.branch_busy {
@@ -465,7 +599,7 @@ impl AppState {
         self.spawn_message(async move {
             let result = client
                 .call::<ochre_wire::method::GitRefSwitch>(ochre_wire::git::SwitchParams {
-                    scope: scope.params(),
+                    scope,
                     name,
                     create,
                 })
@@ -473,6 +607,18 @@ impl AppState {
                 .map_err(|e| crate::client_calls::engine_text(&e));
             crate::app::Incoming::BranchSwitched { result, create }
         });
+    }
+
+    /// Where a pick is checked out. Beside other repositories it is named, so the one on screen
+    /// is the one that switches.
+    pub(crate) fn switch_scope(&self) -> Option<ochre_wire::git::RefsParams> {
+        let mut params = self.ref_scope()?.params();
+        if let Some(refs) = &self.refs
+            && refs.place.repositories.len() > 1
+        {
+            params.repository = refs.place.repository.clone();
+        }
+        Some(params)
     }
 
     pub(crate) fn branch_switched(
@@ -548,6 +694,16 @@ impl AppState {
                 .find(|p| p.id == s.project_id)
                 .map(|p| norm(&p.root))
         });
+        // Checked out where the refs are listed: the thread stays.
+        let listed = self
+            .refs
+            .as_ref()
+            .and_then(|r| r.place.repository.as_deref());
+        if let (Some(path), Some(listed)) = (&r.worktree_path, listed)
+            && ochre_core::same_path(path, listed)
+        {
+            return false;
+        }
         let next = match &r.worktree_path {
             Some(path) => Some(norm(path)).filter(|p| Some(p) != root.as_ref()),
             None if current.is_some() && r.default => None,
@@ -668,10 +824,11 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
             }))
             .children(crate::repositories_ui::strip_control(state, kit))
             .child(el().grow(1.0));
-        if !folder_is_git {
+        // The repositories control names the base of a plain folder's new worktrees.
+        if !folder_is_git && (state.selecting_worktree_base() || !state.has_branches()) {
             return Some(strip);
         }
-        let branch = state.branch_label();
+        let branch = state.branch_text();
         strip = strip.child(
             strip_control(
                 kit,
@@ -706,7 +863,7 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
 /// T3's composer context after a thread starts (with the setting on, in a git project): the
 /// workspace as a locked label, the branch still switchable.
 fn started_strip(state: &AppState, thread: &ochre_wire::ThreadView, kit: &Kit) -> Option<El> {
-    if !state.settings.appearance.composer_context || !state.is_git_folder() {
+    if !state.settings.appearance.composer_context || !state.has_branches() {
         return None;
     }
     let t = &thread.summary.thread;
@@ -716,7 +873,7 @@ fn started_strip(state: &AppState, thread: &ochre_wire::ThreadView, kit: &Kit) -
     } else {
         &icons::CHECKOUT
     };
-    let branch = state.branch_label();
+    let branch = state.branch_text();
     Some(
         row()
             .w_full()
@@ -761,7 +918,7 @@ pub(crate) fn details_branch(state: &AppState, kit: &Kit) -> Option<El> {
 /// One of the card's git blocks for a started thread: the workspace, or the branch.
 fn details_part(state: &AppState, kit: &Kit, workspace_part: bool) -> Option<El> {
     let thread = &state.thread.as_ref()?.summary.thread;
-    if !state.is_git_folder() && !(workspace_part && state.thread_spans_repositories()) {
+    if !state.has_branches() && !(workspace_part && state.thread_spans_repositories()) {
         return None;
     }
     let worktree = thread.worktree.as_ref();
@@ -787,7 +944,7 @@ fn details_part(state: &AppState, kit: &Kit, workspace_part: bool) -> Option<El>
             .center_y()
             .radius(8.0)
     };
-    let branch = state.branch_label();
+    let branch = state.branch_text();
     let open = state
         .branch_picker
         .as_ref()
@@ -979,7 +1136,142 @@ fn workspace_menu(state: &AppState, kit: &Kit) -> El {
         .children(previous)
 }
 
+/// The picker's first row where the folder holds several repositories: the one whose branches
+/// are listed, which opens the list of them.
+fn repository_row(state: &AppState, picker: &BranchPicker, kit: &Kit) -> Option<El> {
+    let place = &state.refs.as_ref()?.place;
+    if place.repositories.len() < 2 || state.selecting_worktree_base() {
+        return None;
+    }
+    let listed = place.repository.as_deref()?;
+    let name = place
+        .repositories
+        .iter()
+        .find(|r| ochre_core::same_path(&r.path, listed))
+        .map(|r| r.name.clone())?;
+    Some(
+        row()
+            .key("branch-repository")
+            .role("button")
+            .label(t!("Repository {name}", name = name.as_str()))
+            .focusable(true)
+            .w_full()
+            .h(tap(32.0))
+            .px(12.0)
+            .gap(6.0)
+            .center_y()
+            .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
+            .hover_fill(kit.c.text_base.alpha(0.09))
+            .on_press(|state: &mut AppState| {
+                if let Some(p) = state.branch_picker.as_mut() {
+                    p.repositories = !p.repositories;
+                }
+            })
+            .child(glyph(&icons::FOLDER_GIT, 14.0, kit.c.text_muted))
+            .child(
+                text(name)
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.text_base)
+                    .truncate()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(glyph(
+                if picker.repositories {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                14.0,
+                kit.c.text_muted,
+            )),
+    )
+}
+
+/// The repositories to pick from, each with its place in the folder where its name is not that.
+fn repository_list(state: &AppState, kit: &Kit) -> El {
+    let mut list = col().w_full();
+    let Some(refs) = &state.refs else {
+        return list;
+    };
+    let root = state
+        .workspace_root()
+        .map(|r| r.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for (index, r) in refs.place.repositories.iter().enumerate() {
+        let on = refs
+            .place
+            .repository
+            .as_deref()
+            .is_some_and(|p| ochre_core::same_path(p, &r.path));
+        let path = r.path.clone();
+        let place = crate::repositories_ui::relative_label(&root, &r.path)
+            .filter(|p| *p != r.name && !p.is_empty() && p != ".");
+        list = list.child(
+            row()
+                .key(format!("branch-repository-{index}"))
+                .role("option")
+                .label(r.name.clone())
+                .focusable(true)
+                .w_full()
+                .h(tap(28.0))
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(kit.radius.sm)
+                .fill(if on {
+                    kit.c.text_base.alpha(0.09)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(kit.c.text_base.alpha(0.09))
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.pick_branch_repository(path.clone(), tx)
+                })
+                .child(
+                    text(r.name.clone())
+                        .font(kit.ty.ui)
+                        .color(kit.c.text_base)
+                        .truncate()
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .children(place.map(|p| {
+                    text(p)
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted)
+                        .truncate_middle()
+                        .shrink()
+                        .min_w(0.0)
+                })),
+        );
+    }
+    list
+}
+
 fn picker_body(state: &AppState, picker: &BranchPicker, width: f32, kit: &Kit) -> El {
+    let repository = repository_row(state, picker, kit);
+    if picker.repositories && repository.is_some() {
+        return col()
+            .key("branch-picker")
+            .role("dialog")
+            .label(t!("Branch picker"))
+            .w(width)
+            .children(repository)
+            .child(
+                col()
+                    .key("branch-repositories")
+                    .role("listbox")
+                    .label(t!("Repositories"))
+                    .w_full()
+                    .max_h(260.0)
+                    .scroll(rune::ScrollSpec::default())
+                    .px(4.0)
+                    .py(8.0)
+                    .child(repository_list(state, kit)),
+            );
+    }
     let search = row().w_full().px(12.0).pt(10.0).child(
         row()
             .w_full()
@@ -1006,6 +1298,7 @@ fn picker_body(state: &AppState, picker: &BranchPicker, width: f32, kit: &Kit) -
                                 query: TextEdit::default(),
                                 active: 0,
                                 limit: REF_PAGE,
+                                repositories: false,
                             })
                             .query
                     })
@@ -1053,6 +1346,7 @@ fn picker_body(state: &AppState, picker: &BranchPicker, width: f32, kit: &Kit) -
         .role("dialog")
         .label(t!("Branch picker"))
         .w(width)
+        .children(repository)
         .child(search)
         .child(
             col()
@@ -1299,5 +1593,56 @@ mod tests {
         default.default = true;
         assert_eq!(default_base(&[current.clone(), default]), Some("main"));
         assert_eq!(default_base(&[current]), Some("dev"));
+    }
+
+    fn listed(state: &mut AppState, plain: bool, names: &[&str], repository: &str) {
+        let mut main = r("main");
+        main.current = true;
+        state.refs = Some(Refs {
+            scope: RefScope {
+                project_id: ProjectId::from("p"),
+                thread_id: None,
+                branch: None,
+                draft_worktree: None,
+                repository: None,
+            },
+            load: RefLoad::Loaded(vec![main]),
+            place: Place {
+                repository: Some(format!("C:/shop/{repository}")),
+                repositories: names
+                    .iter()
+                    .map(|n| ThreadFolder {
+                        name: (*n).into(),
+                        path: format!("C:/shop/{n}"),
+                        is_git_repository: true,
+                        repository_path: None,
+                    })
+                    .collect(),
+                plain,
+                more: false,
+            },
+        });
+    }
+
+    #[test]
+    fn the_branch_names_its_repository_only_where_there_is_a_choice() {
+        let mut state = crate::browser_ui::tests::state();
+        listed(&mut state, true, &["api"], "api");
+        assert!(state.is_git_folder() && state.only_repository() && state.lists_own_branch());
+        assert_eq!(state.branch_text(), "main", "the only one needs no name");
+
+        listed(&mut state, true, &["api", "web"], "api");
+        assert!(!state.is_git_folder() && !state.only_repository());
+        assert_eq!(state.branch_text(), "api \u{b7} main");
+        listed(&mut state, true, &["api", "web"], "web");
+        assert_eq!(state.branch_text(), "web \u{b7} main");
+
+        // A repository with another inside: its own branch stays unnamed.
+        listed(&mut state, false, &["shop", "docs"], "shop");
+        assert!(state.is_git_folder() && state.lists_own_branch());
+        assert_eq!(state.branch_text(), "main");
+        listed(&mut state, false, &["shop", "docs"], "docs");
+        assert!(!state.lists_own_branch());
+        assert_eq!(state.branch_text(), "docs \u{b7} main");
     }
 }

@@ -21,7 +21,7 @@ impl AppState {
     /// A local thread (no worktree) whose checkout moved off the branch it last ran on.
     pub(crate) fn branch_mismatch(&self) -> Option<Mismatch> {
         let thread = &self.thread.as_ref()?.summary.thread;
-        if thread.worktree.is_some() || self.in_scratch() {
+        if thread.worktree.is_some() || !self.lists_own_branch() {
             return None;
         }
         let current = self.current_branch()?;
@@ -38,7 +38,7 @@ impl AppState {
         let Some(thread) = self.thread.as_ref().map(|t| &t.summary.thread) else {
             return;
         };
-        if thread.worktree.is_some() || self.in_scratch() {
+        if thread.worktree.is_some() || !self.lists_own_branch() {
             return;
         }
         let id = thread.id.to_string();
@@ -58,7 +58,7 @@ impl AppState {
         if self.branch_busy || self.switch_blocked() {
             return;
         }
-        let Some(scope) = self.ref_scope() else {
+        let Some(scope) = self.switch_scope() else {
             return;
         };
         self.branch_busy = true;
@@ -67,7 +67,7 @@ impl AppState {
         self.spawn_message(async move {
             let result = client
                 .call::<ochre_wire::method::GitRefSwitch>(ochre_wire::git::SwitchParams {
-                    scope: scope.params(),
+                    scope,
                     name: mismatch.thread_branch,
                     create: false,
                 })

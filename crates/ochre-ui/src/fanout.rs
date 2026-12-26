@@ -533,7 +533,10 @@ impl AppState {
             branch: None,
             start_from_origin: self.draft_start_from_origin,
             path: None,
-            repositories: self.repos.launch_repositories(&project_id),
+            repositories: self
+                .repos
+                .launch_repositories(&project_id)
+                .filter(|_| !self.only_repository()),
             requested_by: None,
         };
         let mut blocked = Vec::new();

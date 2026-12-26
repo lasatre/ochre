@@ -547,7 +547,7 @@ fn file_header(state: &AppState, file: usize, collapsed: bool, kit: &Kit) -> El 
     let (adds, dels) = (diff.additions(), diff.deletions());
     let deleted = diff.status == rune_kit::diff::FileStatus::Deleted;
     let copied = state.files.copied.as_deref() == Some(format!("diff:{path}").as_str());
-    let open_path = path.clone();
+    let open_path = state.diff_file_place(&path);
     let copy_path = path.clone();
     let label = if collapsed {
         t!("Expand file")
@@ -1370,7 +1370,18 @@ fn comparison(
     // T3's base-ref combobox: a search, Automatic, then each branch; a branch that also exists
     // on a remote lists its remote twin beside it ("Remote"), a remote-only one says so.
     const AUTOMATIC: &str = "\u{1}automatic";
-    let refs = state.listed_refs().unwrap_or(&[]);
+    // Those of the repository the panel reads.
+    let read = state.panel_scope().and_then(|s| s.repository);
+    let refs = state
+        .listed_refs()
+        .filter(|_| match (&read, &state.refs) {
+            (Some(read), Some(refs)) => {
+                let listed = refs.place.repository.as_deref();
+                listed.is_some_and(|l| ochre_core::same_path(l, read))
+            }
+            _ => state.lists_own_branch(),
+        })
+        .unwrap_or(&[]);
     let (local, remote): (Vec<_>, Vec<_>) = refs
         .iter()
         .filter(|r| Some(&r.name) != head.as_ref())

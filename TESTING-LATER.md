@@ -246,6 +246,9 @@ Use a scratch repository you own and a thread on it; `ochre pr ...` works from t
   check that editing a linked file reaches the original and that deleting the thread leaves the originals.
 - ACP agents (OpenCode, Kiro, ...) are not told about folders outside their folder: check whether they can reach the other
   repositories of a task folder when those sit beside the project folder.
+- A plain project folder with one repository inside that has a real GitHub remote: commit, push and create a pull request
+  from the Git button, then see its badge in the sidebar and its page. With two such repositories, do it from each one's
+  section in the details card. The tests use a local remote and a fake `gh`.
 - Group Policy `worktreeLayoutCommands = Disabled` on a real machine: a worktree thread of such a project says so.
 
 ## Codex (built against `ochre-fake-codex`, never run against a real account)
