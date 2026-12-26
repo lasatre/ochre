@@ -25,11 +25,18 @@ const OUT_OF_SIGHT: f64 = 1.0;
 const RECHECK: f64 = 1.0;
 
 /// Tells one version of a file from the next; `None` while there is none.
-type Stamp = Option<(std::time::SystemTime, u64)>;
+type Stamp = Option<(ochre_core::time::SystemTime, u64)>;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stamp(path: &str) -> Stamp {
     let file = std::fs::metadata(path).ok()?;
     Some((file.modified().ok()?, file.len()))
+}
+
+/// A page has no files beside it.
+#[cfg(target_arch = "wasm32")]
+fn stamp(_: &str) -> Stamp {
+    None
 }
 
 struct Slot {
@@ -548,7 +555,8 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
     use super::*;
-    use std::time::{Duration, SystemTime};
+    use ochre_core::time::SystemTime;
+    use std::time::Duration;
 
     /// A silent clip of `seconds`, written at `minute`.
     fn write(path: &std::path::Path, seconds: u32, minute: u64) {
