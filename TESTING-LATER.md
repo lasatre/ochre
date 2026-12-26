@@ -1086,3 +1086,18 @@ The choice of handler, verb and argument is tested with made-up registries; no r
   recordings show the goal cleared only within one process.
 - Press Stop within the first second of a side chat's first message, then send another: expect a normal answer.
 - Codex: the same with a paused or active goal; `thread/goal/clear` after `thread/fork` must be accepted.
+
+## Other machines (branch `feat/machines`; needs two computers)
+There is no screen for pairing yet, so most of this waits for the Connections page.
+- A Windows window with a Linux host, and the reverse: name, system and kind are right in the list. Try a laptop, a desktop and a
+  virtual machine. "Machine name" in Settings changes what the other computer shows; empty brings the computer's own name back.
+- Pair over Tailscale HTTPS, over a tunnel, and over plain HTTP in the home network: the last must ask first. A link with a wrong or
+  used code says so.
+- Put one of the two to sleep and wake it: the window connects again without a new code.
+- Remove a machine while it is on: its session is gone from that computer's list. Remove one while it is off: it goes from this
+  list, and the session can be ended there.
+- Windows: restart, then change the Windows password in Settings: the machine stays signed in. After a password reset by an
+  administrator Windows cannot read the token any more: expect a request to pair again, not an error at every start.
+- Linux: the token file is `-rw-------`, its folder `drwx------`.
+- On a window of another machine: click a link to `http://localhost:3000`, a file path in the terminal, an attachment, "Open in" and an
+  MCP sign-in. Nothing opens here except a web address you clicked.

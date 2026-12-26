@@ -10,3 +10,36 @@ to `main`.
 Worth knowing: Ochre runs coding agents that can execute commands on your machine, within the
 permission mode you choose. Access from other devices is off until you turn it on
 ([DECISIONS.md](DECISIONS.md), ADR-032).
+
+## Other machines
+
+Ochre's window can be paired with Ochre on another computer. The two do not trust each other alike:
+the token this computer gets lets it control the other one as far as the pairing allows, while the
+other one gets nothing of this one.
+
+What a paired machine **cannot** do to this computer, also when it has been taken over:
+
+- open a file, a folder, a program or an editor here, or start anything;
+- read, write or look at a file here, except its own folder with the window's drafts for it, and
+  single files you pick or drop yourself;
+- open a link by itself. A link opens after your click, only as a web address, and not when it names
+  this computer (`localhost`, `127.0.0.1` and their other spellings);
+- use the microphone, the keyboard hook, SnapShots, web views, the `PATH` or the environment, or
+  learn whether you are at the computer;
+- change your keys, themes, language or the icon.
+
+What it **can** do: show you any text and any web link, so read an address before you click it; see
+what you send it and the files you attach; show notifications and play Ochre's own sounds. Two kinds of
+address cannot be recognised as this computer: a name whose DNS entry points to `127.0.0.1`, and this
+computer's own address in your network.
+
+The token lies in Ochre's data folder. On Windows it is encrypted for your Windows account (DPAPI), so a
+copy of the disk or a backup is of no use without it. On Linux only its file permissions protect it
+(0600), so a copy of the disk or a backup holds it readable. On neither does it protect against a program that runs
+as you. The token is bound to the address it was made for: an edited machine list does not send it elsewhere.
+Without a valid certificate it is sent only where you accepted plain HTTP, or to this computer itself.
+Removing a machine signs this computer out there and deletes the token and everything kept for the machine. When the
+machine cannot be reached, end the session in its own Settings.
+
+Before it is paired, an Ochre you opened to your network tells anyone who asks its name and its
+operating system. The name is the computer's own until you change it in Settings.

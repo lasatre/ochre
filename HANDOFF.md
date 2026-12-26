@@ -2943,3 +2943,37 @@ Not there, or different from Windows:
 - arm64 and musl systems are not built.
 
 Seen once and not explained: Ochre still running 15 seconds after Ctrl+C in one end-to-end run; `outage::tests::a_new_owner_is_asked_what_became_of_a_message_it_does_not_remember` and the screen `welcome-terminal@typed` each differed once on a busy computer.
+
+## Other machines (branch `feat/machines`, 2026-12-25)
+The window will show Ochre on other computers too. There so far: hosts say which computer they are, the
+client keeps a list of machines with their tokens, and `MachinePlatform` keeps a machine away from this
+computer. No screen uses it yet.
+
+Decisions:
+- **The guard is the platform, not the caller.** A paired machine's window gets `MachinePlatform` around this
+  computer's `Platform`. It refuses by default, so a place that forgets to ask does nothing. What the person
+  picks is let through path by path (`user_chose`).
+- **Every link of a host goes through `open_host_url`** (`host_links.rs`), and only from a click. Forge texts take
+  `md::with_web_links`: rune's own right-click menu on a link would open it past the gate.
+  `nothing_goes_around_the_gates` reads the source and fails on a new direct call.
+- **Attachments of a machine are saved, not opened**: a file it named would otherwise run in a program here.
+- **An MCP sign-in needs a second click** that shows the address, because the first one was on the machine's own text.
+- **What holds for the whole program stays this computer's**: themes, language, time format, keys, the icon, the
+  working shelf. Dictation and SnapShots are off for a machine until their settings come from here.
+- **The token is sealed together with the address, the home id and whether HTTP was accepted.** The list is
+  a plain file; changing it must not redirect the token.
+- **`PROTOCOL` stayed.** What a host says about itself is optional, and older ones say nothing. The public
+  address tells name and system only; version and kind come after pairing.
+
+Traps:
+- **The host in `ochre-ui` tests is a real engine in the same process.** "Open on the host" then means the
+  computer the tests run on. With one guard switched off on purpose, a test of this branch opened real VS Code
+  windows, with a network path as argument. So: tests of a machine use `Recorder` and `FakeHost`, never `NativePlatform`
+  or an engine; `ochre-testdir` bars `ochre_os::editors::open` for the whole process; and `NativePlatform` does
+  nothing visible under `cfg(test)`. A test program cannot be told by its folder: cargo's layout changed.
+- **On Windows only asking whether `\\server\share` exists signs in to that server.** Compare such a path as text before
+  any `exists`, `is_dir` or `metadata`. Under `cfg(test)` the reads panic when one gets that far.
+- A path of a Linux host joined on Windows contains `\`. `HostFs` sends `/`; other places still have to.
+
+Open: `settings.appearance` and writing settings back are still the machine's own, not split from this computer's.
+Hovering over a network path in a terminal beside the host still makes the host look at it, as before.
