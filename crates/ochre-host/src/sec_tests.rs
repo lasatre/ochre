@@ -282,7 +282,8 @@ async fn probe_runs_ssh_command(share: bool) {
         local = local.replace('/', "\\");
     }
     let root = if share {
-        format!("\\\\127.0.0.1\\{}$\\{}", &local[..1], &local[3..])
+        // Never looked at: a guard that lets it through panics in `never_a_share`.
+        r"\\server\share\repo".to_owned()
     } else {
         local
     };
@@ -431,7 +432,7 @@ async fn sec_read_scope_reads_no_folder_but_those_of_projects_and_threads() {
     assert!(r.to_string().contains("CANARY-SKILL"), "{r}");
 }
 
-/// The same over SMB to this machine's own loopback: naming a server must not make the host dial
+/// The same for a server's share: naming one must not make the host dial
 /// it, since that signs this user in there.
 #[cfg(windows)]
 #[tokio::test]
@@ -439,8 +440,8 @@ async fn sec_a_session_never_makes_the_host_dial_a_share() {
     let (_home, ochre) = engine().await;
     let other = ochre_testdir::tempdir().unwrap();
     skill(other.path());
-    let local = other.path().to_string_lossy().replace('/', "\\");
-    let unc = format!("\\\\127.0.0.1\\{}$\\{}", &local[..1], &local[3..]);
+    // Never looked at: a guard that lets it through panics in `never_a_share`.
+    let unc = r"\\server\share\project";
     let mut c = paired(&ochre, &Scope::ALL);
     for (method, params) in [
         ("skill_text", json!({"name": "leak", "project_root": unc})),
@@ -458,7 +459,6 @@ async fn sec_a_session_never_makes_the_host_dial_a_share() {
     // This machine's own drives are listed: "Add project" looks through them.
     let listed = ask(&mut c, "folder_list", json!({"path": other.path()}));
     assert_eq!(listed.await.unwrap()["folders"], json!([".claude"]));
-    assert!(Path::new(&unc).is_dir(), "the share is there to be dialled");
 }
 
 /// Linux reaches no server through a path's spelling: a share's name is no absolute folder, or

@@ -3,6 +3,9 @@
 //! open and their agents run in the folder, Windows refuses to delete it, and `TempDir` says
 //! nothing. A folder from here is removed when the test's thread ends instead. By then the
 //! runtime is gone, and with it the tasks, the database and (`kill_on_drop`) the agents.
+//!
+//! An engine in a test is a real one: asked to open a file in an editor, it would do so on the
+//! computer the tests run on. Making a folder or keeping a runtime here bars that for the process.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -103,6 +106,7 @@ pub fn tempdir() -> std::io::Result<TempDir> {
 
 /// [`tempdir`] whose folder name starts with `prefix`.
 pub fn labelled(prefix: &str) -> std::io::Result<TempDir> {
+    ochre_os::editors::bar();
     let dir = tempfile::Builder::new().prefix(prefix).tempdir()?;
     let path = dir.path().to_owned();
     PARKED.with(|parked| parked.borrow_mut().dirs.push(dir));
@@ -112,6 +116,7 @@ pub fn labelled(prefix: &str) -> std::io::Result<TempDir> {
 /// Keeps a runtime a test made itself until the test's thread ends, and stops it before the
 /// folders go.
 pub fn keep(runtime: tokio::runtime::Runtime) -> tokio::runtime::Handle {
+    ochre_os::editors::bar();
     let handle = runtime.handle().clone();
     PARKED.with(|parked| parked.borrow_mut().runtimes.push(runtime));
     handle
@@ -122,6 +127,16 @@ mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
 
     use super::*;
+
+    #[test]
+    fn a_test_with_a_folder_opens_nothing() {
+        let dir = tempdir().unwrap();
+        let refused = ochre_os::editors::reveal(&dir.path().join("none"));
+        assert!(matches!(
+            refused,
+            Err(ochre_os::editors::EditorError::InTest(_))
+        ));
+    }
 
     #[test]
     fn a_folder_goes_with_its_thread_after_the_tasks_that_hold_files_in_it() {

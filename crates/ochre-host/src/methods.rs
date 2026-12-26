@@ -2240,6 +2240,8 @@ mod handlers {
             if remote {
                 crate::named::on_this_disk(&dir)?;
             }
+            #[cfg(test)]
+            crate::named::never_a_share(&dir.to_string_lossy());
             let read = std::fs::read_dir(&dir).map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => {
                     WireError::new(ochre_wire::workspace::MISSING, p.path.clone())
@@ -2278,6 +2280,8 @@ mod handlers {
                     if !known.holds(path) {
                         return PathKind::Missing;
                     }
+                    #[cfg(test)]
+                    crate::named::never_a_share(path);
                     match std::fs::metadata(path) {
                         Ok(m) if m.is_dir() => PathKind::Dir,
                         Ok(_) => PathKind::File,
@@ -2289,7 +2293,12 @@ mod handlers {
                 .commits
                 .iter()
                 .map(|probe| {
-                    known.is_folder(&probe.root)
+                    let known = known.is_folder(&probe.root);
+                    #[cfg(test)]
+                    if known {
+                        crate::named::never_a_share(&probe.root);
+                    }
+                    known
                         && ochre_engine::git::has_local_commit(
                             std::path::Path::new(&probe.root),
                             &probe.sha,
@@ -2307,6 +2316,8 @@ mod handlers {
         p: ochre_wire::host_files::SkillsParams,
     ) -> Result<ochre_wire::host_files::Skills, WireError> {
         crate::named::Known::to(ctx).check(p.project_root.as_deref())?;
+        #[cfg(test)]
+        crate::named::never_a_share(p.project_root.as_deref().unwrap_or_default());
         tokio::task::spawn_blocking(move || {
             let config = std::env::var_os("CLAUDE_CONFIG_DIR")
                 .map(std::path::PathBuf::from)
@@ -2327,6 +2338,8 @@ mod handlers {
         p: ochre_wire::host_files::SkillTextParams,
     ) -> Result<ochre_wire::host_files::SkillText, WireError> {
         crate::named::Known::to(ctx).check(p.project_root.as_deref())?;
+        #[cfg(test)]
+        crate::named::never_a_share(p.project_root.as_deref().unwrap_or_default());
         tokio::task::spawn_blocking(move || {
             let config = std::env::var_os("CLAUDE_CONFIG_DIR")
                 .map(std::path::PathBuf::from)

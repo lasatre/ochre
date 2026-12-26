@@ -26,6 +26,8 @@ pub(crate) async fn outside(ctx: &Ctx, path: String) -> Result<(PathBuf, String)
         // Asked first: only looking at a share already signs in to its server.
         known.check(Some(&path))?;
         on_this_disk(Path::new(&path))?;
+        #[cfg(test)]
+        crate::named::never_a_share(&path);
         let real = std::fs::canonicalize(&path).map_err(|_| WireError::new(MISSING, &path))?;
         let text = real.to_string_lossy();
         let text = text.strip_prefix(r"\\?\").unwrap_or(&text);

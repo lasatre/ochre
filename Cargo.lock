@@ -4364,6 +4364,7 @@ dependencies = [
 name = "ochre-testdir"
 version = "0.1.0-beta.1"
 dependencies = [
+ "ochre-os",
  "tempfile",
  "tokio",
 ]
@@ -4401,6 +4402,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "unicode-normalization",
+ "url",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",

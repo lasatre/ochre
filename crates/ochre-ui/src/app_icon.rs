@@ -210,6 +210,10 @@ impl AppState {
     /// window's otherwise.
     #[cfg(any(windows, target_os = "linux"))]
     fn sync_shortcut_icon(&self, paint: Option<Paint>) {
+        // The shortcuts of the computer the tests run on are not theirs to change.
+        if cfg!(test) {
+            return;
+        }
         use std::sync::atomic::{AtomicU64, Ordering};
         static LATEST: AtomicU64 = AtomicU64::new(0);
         static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());

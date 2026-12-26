@@ -689,6 +689,20 @@ pub enum EditorError {
         command: String,
         source: std::io::Error,
     },
+    #[error("a test opens nothing on the computer it runs on: {0}")]
+    InTest(String),
+}
+
+static BARRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From here on this process opens and starts nothing: [`open`] fails instead. `ochre_testdir`
+/// calls it, so every test with a folder or an engine of its own is held to it.
+pub fn bar() {
+    BARRED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn barred() -> bool {
+    cfg!(test) || BARRED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// What [`plan`] decided, carried out by [`open`].
@@ -902,6 +916,10 @@ pub fn open(
         Some(program) if find(id).is_none() => {
             Plan::Run(crate::programs::launch(program, request)?)
         }
+        // Before the plan: it looks at the target, and looking at a share signs in to its server.
+        _ if barred() && find(id).is_some() => {
+            return Err(EditorError::InTest(format!("{id}, {request:?}")));
+        }
         _ => plan(id, request, &Env::from_process())?,
     })
 }
@@ -921,6 +939,9 @@ pub fn reveal(path: &Path) -> Result<(), EditorError> {
 }
 
 fn carry_out(plan: Plan) -> Result<(), EditorError> {
+    if barred() {
+        return Err(EditorError::InTest(format!("{plan:?}")));
+    }
     if dry_run(&plan) {
         return Ok(());
     }
@@ -1057,6 +1078,32 @@ mod tests {
             is_js_number("12") && is_js_number("") && is_js_number("0x1f") && is_js_number("1e3")
         );
         assert!(!is_js_number("C") && !is_js_number("inf") && !is_js_number("\\x"));
+    }
+
+    #[test]
+    fn a_test_opens_nothing() {
+        let here = std::env::current_exe().expect("a program");
+        for (id, reveal) in [
+            ("vscode", false),
+            (FILE_MANAGER, false),
+            (FILE_MANAGER, true),
+        ] {
+            let request = OpenRequest {
+                target: here.to_string_lossy().into_owned(),
+                reveal,
+                ..OpenRequest::default()
+            };
+            let refused = open(id, &request, &[]);
+            assert!(matches!(refused, Err(EditorError::InTest(_))), "{id}");
+        }
+        assert!(matches!(reveal(&here), Err(EditorError::InTest(_))));
+        let own = ochre_wire::editors::Program {
+            id: "custom-1".into(),
+            path: here.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let refused = open("custom-1", &OpenRequest::default(), &[own]);
+        assert!(matches!(refused, Err(EditorError::InTest(_))));
     }
 
     #[test]

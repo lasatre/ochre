@@ -1170,6 +1170,8 @@ pub fn read_page_file(file: &str, home: &Path) -> Result<String, PageError> {
     if !path.is_absolute() || is_network_path(file) {
         return Err(unreadable());
     }
+    #[cfg(test)]
+    assert!(!is_network_path(file), "a test looks at a share: {file}");
     let real = std::fs::canonicalize(path)
         .map(strip_verbatim)
         .map_err(|_| unreadable())?;

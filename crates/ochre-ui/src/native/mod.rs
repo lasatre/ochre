@@ -22,6 +22,24 @@ use crate::platform::{
     VoiceFake, WindowRequest,
 };
 
+/// A test never shows, plays, watches or changes anything on the computer it runs on, and looks
+/// at no share. What opens a program is barred below this, in `ochre_os::editors`.
+const IN_TEST: bool = cfg!(test);
+
+/// `path`, once it is sure that a test does not reach another computer with it: only asking
+/// whether a share exists signs in to its server.
+#[track_caller]
+fn local(path: &Path) -> &Path {
+    if IN_TEST {
+        let text = path.to_string_lossy();
+        assert!(
+            !ochre_wire::media::is_network_path(&text),
+            "a test looks at a share: {text}"
+        );
+    }
+    path
+}
+
 /// The desktop window: its data folder is the host's own, because the owner runs in-process.
 pub struct NativePlatform {
     data_dir: PathBuf,
@@ -109,15 +127,22 @@ impl Platform for NativePlatform {
         &self,
         tell: Box<dyn Fn(DesktopShortcut) + Send>,
     ) -> Result<KeyWatch, String> {
+        if IN_TEST {
+            return Err("not in a test".to_owned());
+        }
         ochre_os::watch_desktop_shortcut(tell).map(|watch| Box::new(watch) as KeyWatch)
     }
 
     fn notify_sound(&self, cue: Cue) {
-        notify::play(cue);
+        if !IN_TEST {
+            notify::play(cue);
+        }
     }
 
     fn toast(&self, toast: SystemToast, activate: Activation) {
-        notify::toast(toast, activate);
+        if !IN_TEST {
+            notify::toast(toast, activate);
+        }
     }
 
     fn capture_foreground(
@@ -125,6 +150,9 @@ impl Platform for NativePlatform {
         include_accessibility: bool,
         flash: bool,
     ) -> Result<Captured, Skipped> {
+        if IN_TEST {
+            return Err(Skipped::Failed("not in a test".to_owned()));
+        }
         let result = ochre_os::snapshot::capture_foreground(include_accessibility);
         if flash && let Ok(captured) = &result {
             ochre_os::flash(captured.bounds);
@@ -133,11 +161,15 @@ impl Platform for NativePlatform {
     }
 
     fn close_toast(&self, tag: &str) {
-        notify::close(tag);
+        if !IN_TEST {
+            notify::close(tag);
+        }
     }
 
     fn badge(&self, count: usize) {
-        notify::badge(count);
+        if !IN_TEST {
+            notify::badge(count);
+        }
     }
 
     fn watch_requests(&self, tell: Box<dyn Fn(WindowRequest) + Send + Sync>) {
@@ -154,6 +186,9 @@ impl Platform for NativePlatform {
     }
 
     fn focus_own_window(&self) {
+        if IN_TEST {
+            return;
+        }
         ochre_os::focus_own_window();
         // Windows finds it by process; elsewhere the window has to ask itself.
         #[cfg(not(windows))]
@@ -179,6 +214,9 @@ impl Platform for NativePlatform {
         pair: (u32, u32),
         on_press: Box<dyn Fn() + Send + Sync>,
     ) -> Result<KeyWatch, String> {
+        if IN_TEST {
+            return Err("not in a test".to_owned());
+        }
         ochre_os::watch_modifier_pair(pair, on_press).map(|watch| Box::new(watch) as KeyWatch)
     }
 
@@ -187,6 +225,9 @@ impl Platform for NativePlatform {
     }
 
     fn add_to_path(&self, dir: &Path) -> Result<(), String> {
+        if IN_TEST {
+            return Err("not in a test".to_owned());
+        }
         path::add(dir)
     }
 
@@ -201,15 +242,15 @@ impl Platform for NativePlatform {
     }
 
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
-        std::fs::read(path)
+        std::fs::read(local(path))
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-        std::fs::write(path, bytes)
+        std::fs::write(local(path), bytes)
     }
 
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-        let tmp = path.with_extension("json.tmp");
+        let tmp = local(path).with_extension("json.tmp");
         std::fs::write(&tmp, bytes)?;
         std::fs::rename(tmp, path)
     }
@@ -219,49 +260,49 @@ impl Platform for NativePlatform {
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(path)?
+            .open(local(path))?
             .write_all(bytes)
     }
 
     fn is_file(&self, path: &Path) -> bool {
-        path.is_file()
+        local(path).is_file()
     }
 
     fn is_dir(&self, path: &Path) -> bool {
-        path.is_dir()
+        local(path).is_dir()
     }
 
     fn exists(&self, path: &Path) -> bool {
-        path.exists()
+        local(path).exists()
     }
 
     fn remove_file(&self, path: &Path) -> std::io::Result<()> {
-        std::fs::remove_file(path)
+        std::fs::remove_file(local(path))
     }
 
     fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(path)
+        std::fs::create_dir_all(local(path))
     }
 
     fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64> {
-        std::fs::copy(from, to)
+        std::fs::copy(local(from), local(to))
     }
 
     fn file_len(&self, path: &Path) -> Option<u64> {
-        std::fs::metadata(path).ok().map(|m| m.len())
+        std::fs::metadata(local(path)).ok().map(|m| m.len())
     }
 
     fn read_head(&self, path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
         use std::io::Read;
         let mut bytes = Vec::new();
-        std::fs::File::open(path)?
+        std::fs::File::open(local(path))?
             .take(limit)
             .read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 
     fn list_dir(&self, path: &Path) -> std::io::Result<Vec<DirEntryInfo>> {
-        Ok(std::fs::read_dir(path)?
+        Ok(std::fs::read_dir(local(path))?
             .flatten()
             .map(|entry| DirEntryInfo {
                 name: entry.file_name().to_string_lossy().into_owned(),
@@ -272,6 +313,9 @@ impl Platform for NativePlatform {
     }
 
     fn audio_output(&self) -> Option<Box<dyn AudioOutput>> {
+        if IN_TEST {
+            return None;
+        }
         audio::open()
     }
 
@@ -280,7 +324,7 @@ impl Platform for NativePlatform {
         parent: Option<ochre_webview::ParentWindow>,
         wake: rune::Waker,
     ) -> Option<Views> {
-        views::open(&self.data_dir, parent, wake)
+        views::open(&self.data_dir, parent.filter(|_| !IN_TEST), wake)
     }
 
     fn voice_fake(&self) -> Option<VoiceFake> {
@@ -310,6 +354,9 @@ impl Platform for NativePlatform {
     fn speech_speak(&self, text: &str, voice: &str, speed: f32) -> Result<SpokenText, String> {
         if audio::speech_fake() {
             return Ok(audio::fake_speech(text));
+        }
+        if IN_TEST {
+            return Err("not in a test".to_owned());
         }
         let spoken = ochre_os::speech::speak(text, voice, speed)?;
         Ok(SpokenText {
