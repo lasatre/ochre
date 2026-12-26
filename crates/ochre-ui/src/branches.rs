@@ -446,7 +446,7 @@ impl AppState {
         if self.refs.as_ref().is_some_and(|r| r.scope == scope) {
             // A picked repository that is gone leaves the choice to the host again.
             if result.is_err() && self.repos.branch_pick.take().is_some() {
-                self.sync_refs(false);
+                self.sync_refs(true);
                 return;
             }
             self.refs = Some(match result {

@@ -499,7 +499,6 @@ impl AppState {
         }
     }
 
-    /// The scope the panel shows now; `None` while "Latest turn" has no finished turn.
     /// Where a file of the panel's diff is, for opening it. A diff of one repository names its
     /// files from there, which can be inside the thread's folder or outside it.
     pub(crate) fn diff_file_place(&self, path: &str) -> String {
@@ -518,6 +517,7 @@ impl AppState {
         }
     }
 
+    /// The scope the panel shows now; `None` while "Latest turn" has no finished turn.
     pub(crate) fn panel_scope(&self) -> Option<DiffScope> {
         let panel = self.diff_panel.as_ref()?;
         let ignore_whitespace = self.diff_ignore_whitespace();
