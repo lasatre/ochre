@@ -1101,3 +1101,13 @@ There is no screen for pairing yet, so most of this waits for the Connections pa
 - Linux: the token file is `-rw-------`, its folder `drwx------`.
 - On a window of another machine: click a link to `http://localhost:3000`, a file path in the terminal, an attachment, "Open in" and an
   MCP sign-in. Nothing opens here except a web address you clicked.
+
+## A browser looks like its desktop (branch `feat/browser-looks`)
+
+- Pair a real phone or browser with read rights, one with operate rights and one with full access. Expect the desktop's theme,
+  fonts, sizes, language and time format in the very first frame, with no flash of the default look.
+- Change the theme and the text size on the desktop: each browser follows without a reload.
+- With operate rights change the text size in the browser: only that browser changes, it survives a reload, and the reset arrow
+  and "Use the computer's settings" bring the desktop's value back.
+- Widen the right panel in a browser: the desktop's panel keeps its width.
+- Pick a font on the desktop that the phone does not have: the text stays readable in a fallback font.

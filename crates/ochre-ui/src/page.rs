@@ -363,7 +363,7 @@ impl AppState {
         let on_keyboard = Closure::<dyn FnMut()>::new(move || {
             let height = keyboard_height();
             if last.replace(height) != height {
-                tell(Box::new(move |state, _| state.phone.keyboard = height));
+                tell(Box::new(move |state, tx| state.keyboard_moved(height, tx)));
             }
         });
         if let Some(shown) = window.visual_viewport() {

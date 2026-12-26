@@ -14,6 +14,7 @@ use crate::app::{AppState, Incoming};
 use crate::icons;
 use crate::layout::tap;
 use crate::view::glyph;
+use ochre_wire::thread_link::{SCHEMES, thread_of};
 
 /// T3's `ANCHORED_COPY_TOAST_TIMEOUT_MS`: how long a copy button shows its check mark.
 const COPY_TICK: Duration = Duration::from_millis(1_000);
@@ -482,8 +483,8 @@ impl AppState {
                 self.open_attachment(file, tx);
             }
         } else if url == LABEL_LINK || url == SECRET_LINK {
-        } else if let Some(id) = thread_link_id(url) {
-            // T3's `t3-thread://` links open the thread, as a thread chip does.
+        } else if let Some(id) = thread_of(url) {
+            // Opens the thread, as a thread chip does.
             self.open_thread_chip(ochre_core::ThreadId::from(id), tx.mods().cmd, tx);
         } else if let Some(target) = self.file_link(url) {
             self.open_file_link(&target, force_system, tx);
@@ -703,45 +704,69 @@ pub(crate) fn scroll_to_end(state: &AppState, key: &str, kit: &Kit) -> El {
         )
 }
 
-/// The thread a `t3-thread://<id>` or `t3-thread://v2/<environment>/<id>` link names (T3's
-/// `parseThreadLinkHref`).
-pub(crate) fn thread_link_id(url: &str) -> Option<&str> {
-    let rest = url.trim().strip_prefix("t3-thread://")?;
-    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
-    let id = match rest.strip_prefix("v2/") {
-        Some(path) => {
-            let (environment, thread) = path.split_once('/')?;
-            (!environment.is_empty()).then_some(thread)?
+/// The thread links a reply shows as an address: `<ochre-thread://...>`, or one an agent wrote
+/// without the brackets. Not those in code, and not the target of a link with words of its own.
+fn bare_thread_links(source: &str) -> Vec<(std::ops::Range<usize>, &str)> {
+    use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
+    let mut found: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
+    // Inside a code block, a link or a picture.
+    let mut covered = 0usize;
+    for (event, range) in Parser::new(source).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Link {
+                link_type: LinkType::Autolink,
+                ..
+            }) => {
+                covered += 1;
+                let url = source[range.clone()].trim_matches(['<', '>']);
+                if thread_of(url).is_some() {
+                    found.push((range, url));
+                }
+            }
+            Event::Start(Tag::Link { .. } | Tag::Image { .. } | Tag::CodeBlock(_)) => covered += 1,
+            Event::End(TagEnd::Link | TagEnd::Image | TagEnd::CodeBlock) => {
+                covered = covered.saturating_sub(1)
+            }
+            Event::Text(_) if covered == 0 => {
+                let text = &source[range.clone()];
+                let mut from = 0;
+                while let Some(start) = SCHEMES
+                    .iter()
+                    .filter_map(|scheme| Some(from + text[from..].find(scheme)?))
+                    .min()
+                {
+                    let end = text[start..]
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || ":/-_".contains(c)))
+                        .map_or(text.len(), |length| start + length);
+                    let after_word = text[..start].ends_with(|c: char| c.is_alphanumeric());
+                    let url = &text[start..end];
+                    if !after_word && thread_of(url).is_some() {
+                        found.push((range.start + start..range.start + end, url));
+                    }
+                    from = end;
+                }
+            }
+            _ => {}
         }
-        None => rest,
-    };
-    (!id.is_empty() && !id.contains('/')).then_some(id)
+    }
+    found
 }
 
-/// A reply's `<t3-thread://...>` autolinks as links labelled with the thread's title, which the
-/// renderer draws as T3's thread chips (the link text is otherwise the address itself).
+/// A reply's thread links labelled with the thread's title, which the renderer draws as T3's
+/// thread chips (the link text is otherwise the address itself).
 pub(crate) fn with_thread_titles<'a>(
     state: &AppState,
     source: &'a str,
 ) -> std::borrow::Cow<'a, str> {
-    if !source.contains("<t3-thread://") {
+    if !SCHEMES.iter().any(|scheme| source.contains(scheme)) {
         return std::borrow::Cow::Borrowed(source);
     }
     let mut out = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(start) = rest.find("<t3-thread://") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        let end = after
-            .find(['>', ' ', '\n'])
-            .filter(|i| after[*i..].starts_with('>'));
-        let Some(end) = end else {
-            out.push('<');
-            rest = after;
-            continue;
-        };
-        let url = &after[..end];
-        let title = thread_link_id(url)
+    let mut done = 0;
+    for (range, url) in bare_thread_links(source) {
+        out.push_str(&source[done..range.start]);
+        done = range.end;
+        let title = thread_of(url)
             .and_then(|id| {
                 state
                     .summary_of(&ochre_core::ThreadId::from(id))
@@ -758,9 +783,8 @@ pub(crate) fn with_thread_titles<'a>(
             })
             .collect();
         out.push_str(&format!("[{label}]({url})"));
-        rest = &after[end + 1..];
     }
-    out.push_str(rest);
+    out.push_str(&source[done..]);
     std::borrow::Cow::Owned(out)
 }
 
@@ -805,15 +829,35 @@ mod tests {
     }
 
     #[test]
-    fn thread_links_name_their_thread() {
-        use super::thread_link_id;
-        assert_eq!(thread_link_id("t3-thread://abc"), Some("abc"));
+    fn a_thread_link_is_found_with_or_without_its_brackets() {
+        let found = |source: &'static str| -> Vec<&str> {
+            super::bare_thread_links(source)
+                .into_iter()
+                .map(|(range, url)| {
+                    assert!(source[range].contains(url));
+                    url
+                })
+                .collect()
+        };
         assert_eq!(
-            thread_link_id("t3-thread://v2/env-1/thread-9"),
-            Some("thread-9")
+            found(
+                "It's about to start: t3-thread://01a2-b. And <ochre-thread://c>, (ochre-thread://d)"
+            ),
+            ["t3-thread://01a2-b", "ochre-thread://c", "ochre-thread://d"]
         );
-        assert_eq!(thread_link_id("t3-thread://v2/env-1"), None);
-        assert_eq!(thread_link_id("https://example.com"), None);
+        assert_eq!(
+            found("- **ochre-thread://e**\n- <t3-thread://v2/env/f>"),
+            ["ochre-thread://e", "t3-thread://v2/env/f"]
+        );
+        for kept in [
+            "`ochre-thread://a`",
+            "```\nochre-thread://a\n```",
+            "[the fix](ochre-thread://a)",
+            "[ochre-thread://a](ochre-thread://a)",
+            "ochre-thread:// alone",
+        ] {
+            assert!(found(kept).is_empty(), "{kept}");
+        }
     }
 
     #[test]

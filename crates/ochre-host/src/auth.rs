@@ -237,6 +237,12 @@ async fn who(State(host): State<Host>, headers: HeaderMap) -> Response {
         "owner": p.session_id.is_none(),
         "session_id": p.session_id,
         "scopes": p.scopes.iter().collect::<Vec<_>>(),
+        // A page's first frame, painted before its link is up, looks like the desktop.
+        "opening": p.scopes.allows(Scope::Read).then(|| ochre_wire::Slices::opening(
+            &host.ochre.settings(),
+            p.scopes.allows(Scope::Admin),
+            &host.ochre.custom_themes(),
+        )),
     }))
     .into_response()
 }

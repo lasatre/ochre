@@ -1159,6 +1159,8 @@ async fn settings_travel_to_admin_sessions_and_a_stale_write_is_refused() {
     let revision = slices["settings_revision"].as_u64().unwrap();
     let hidden = call(&reader, "bootstrap", Value::Null).await.unwrap();
     assert_eq!(hidden["settings"], Value::Null);
+    assert_eq!(hidden["looks"]["language"], "en");
+    assert_eq!(slices.get("looks"), None);
 
     let mut settings = ochre.settings();
     settings.language = "de".into();
@@ -1181,6 +1183,21 @@ async fn settings_travel_to_admin_sessions_and_a_stale_write_is_refused() {
     .unwrap_err();
     assert_eq!(stale.code, "conflict");
     assert_eq!(ochre.settings().language, "de");
+    // A session without admin reads the change, and may not make one.
+    let hidden = call(&reader, "bootstrap", Value::Null).await.unwrap();
+    assert_eq!(hidden["looks"]["language"], "de");
+    let (mut session, mut rx) = session(&ochre, Scopes::only([Scope::Read, Scope::Operate]));
+    session
+        .client_message(request(
+            1,
+            "settings_update",
+            json!({ "settings": ochre.settings() }),
+        ))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
 }
 
 #[tokio::test]

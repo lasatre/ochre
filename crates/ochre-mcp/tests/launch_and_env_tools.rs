@@ -167,7 +167,7 @@ async fn thread_launch_follows_t3s_arguments_and_reports_a_link() {
     });
     let out = ok(call(&e.ochre, "thread_launch", &args).await);
     let thread = ThreadId::from(out["thread_id"].as_str().unwrap());
-    assert_eq!(out["link"], format!("t3-thread://{thread}"));
+    assert_eq!(out["link"], format!("<ochre-thread://{thread}>"));
     assert_eq!(out["project_id"], json!(e.project));
     assert_eq!(out["model_selection"]["provider"], "claude-code");
     assert_eq!(out["model_selection"]["model"], "sonnet");
@@ -315,7 +315,7 @@ async fn create_threads_makes_threads_in_the_callers_checkout() {
         made[0]["link"]
             .as_str()
             .unwrap()
-            .starts_with("t3-thread://")
+            .starts_with("<ochre-thread://")
     );
     let id = |n: usize| ThreadId::from(made[n]["thread_id"].as_str().unwrap());
     e.ochre.read(|s| {

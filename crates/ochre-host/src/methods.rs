@@ -198,6 +198,8 @@ mod handlers {
             custom_themes: (*ctx.ochre.custom_themes()).clone(),
             // Settings hold webhook tokens: only a session that may change them reads them.
             settings: ctx.is_admin().then(|| ctx.ochre.settings()),
+            looks: (!ctx.is_admin())
+                .then(|| ochre_wire::looks::Looks::shared(&ctx.ochre.settings())),
             thread_groups: ctx.ochre.thread_groups_enabled(),
             settings_revision: ctx.ochre.settings_revision(),
             usage_limits: ctx.ochre.usage_limits(),

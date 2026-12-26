@@ -684,6 +684,7 @@ impl AppState {
         let client = self.client.clone();
         self.ask_then(async move { client.refresh().await }, |state, ()| {
             state.settings.acp_agents = state.client.settings().acp_agents;
+            state.settings_shown.acp_agents = state.settings.acp_agents.clone();
             state.acp_edits = agent_edits(&state.settings.acp_agents);
             state.check_acp_agents();
         });

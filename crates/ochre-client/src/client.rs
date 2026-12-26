@@ -6,7 +6,8 @@ use ochre_core::{Project, Request, ThreadId};
 use ochre_wire::request_key;
 use ochre_wire::{
     ClientMessage, Method, Push, Replica, Reread, ServerMessage, Slices, ThreadSummary, ThreadView,
-    WireError, keybindings::Keybindings, policy::ManagedPolicy, settings::Settings, themes::Theme,
+    WireError, keybindings::Keybindings, looks::Looks, policy::ManagedPolicy, settings::Settings,
+    themes::Theme,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -71,6 +72,8 @@ pub(crate) struct Inner {
     restored: Mutex<crate::cache::Restored>,
     /// The slices read at connect and refreshed on a `Reread` (D6 of the plan, ADR-033).
     slices: Mutex<Arc<Slices>>,
+    /// The settings a browser keeps itself; `None` for a client that keeps none.
+    own_settings: Mutex<Option<Arc<Looks>>>,
     /// The key rules with the defaults merged in, built once per read of the slices.
     keybindings: Mutex<Arc<Keybindings>>,
     themes: Mutex<Arc<Vec<Theme>>>,
@@ -103,7 +106,11 @@ pub(crate) struct Inner {
 }
 
 enum SettingsWrite {
-    Write(Box<Settings>, oneshot::Sender<Result<(), ClientError>>),
+    Write(
+        /// What was shown, and what it was changed to.
+        Box<(Settings, Settings)>,
+        oneshot::Sender<Result<(), ClientError>>,
+    ),
     /// Answers once every write before it has.
     Flush(oneshot::Sender<()>),
 }
@@ -171,6 +178,7 @@ impl Client {
             watches: Mutex::default(),
             restored: Mutex::default(),
             slices: Mutex::default(),
+            own_settings: Mutex::default(),
             keybindings: Mutex::default(),
             themes: Mutex::default(),
             policy: Mutex::default(),
@@ -229,9 +237,10 @@ impl Client {
         runtime.spawn(async move {
             while let Some(write) = writes.recv().await {
                 match write {
-                    SettingsWrite::Write(settings, reply) => {
+                    SettingsWrite::Write(write, reply) => {
                         let Some(inner) = writer.upgrade() else { break };
-                        let done = Self { inner }.write_settings(*settings).await;
+                        let (shown, settings) = *write;
+                        let done = Self { inner }.write_settings(shown, settings).await;
                         let _ = reply.send(done);
                     }
                     SettingsWrite::Flush(reply) => {
@@ -498,9 +507,71 @@ impl Client {
         *self.inner.slices.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(slices);
     }
 
-    /// The effective settings as of the last read (defaults when the session may not read them).
+    /// The effective settings as of the last read: the host's (for a session without `admin` what
+    /// it is told of them, see [`ochre_wire::looks`]), with a browser's own values over them.
     pub fn settings(&self) -> Settings {
-        self.slices().settings.clone().unwrap_or_default()
+        let mut settings = self.host_settings();
+        if let Some(own) = self.own_settings() {
+            own.apply_own(&mut settings, self.may_change_settings(), &self.policy());
+        }
+        settings
+    }
+
+    /// The settings without this browser's own values.
+    fn host_settings(&self) -> Settings {
+        let slices = self.slices();
+        match (&slices.settings, &slices.looks) {
+            (Some(settings), _) => {
+                let mut settings = settings.clone();
+                if self.own_settings().is_some() {
+                    ochre_wire::looks::copy_window(&Settings::default(), &mut settings);
+                }
+                settings
+            }
+            (None, Some(looks)) => Settings {
+                thread_groups_enabled: slices.thread_groups,
+                ..looks.settings()
+            },
+            (None, None) => Settings::default(),
+        }
+    }
+
+    /// What resetting a setting goes back to: the desktop's value in a browser that keeps its
+    /// changes to itself, else the one Ochre comes with.
+    pub fn default_settings(&self) -> Settings {
+        if self.keeps_changes() {
+            self.host_settings()
+        } else {
+            Settings::default()
+        }
+    }
+
+    /// Whether changes to the settings stay with this client: a browser without `admin`.
+    pub fn keeps_changes(&self) -> bool {
+        self.own_settings().is_some() && !self.may_change_settings()
+    }
+
+    /// Whether this session may change the host's settings, as far as the host has said.
+    pub fn may_change_settings(&self) -> bool {
+        self.slices().settings.is_some()
+    }
+
+    /// Makes this client one that keeps settings of its own (a browser), starting from `own`.
+    pub fn keep_own_settings(&self, own: Looks) {
+        *self
+            .inner
+            .own_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(own));
+    }
+
+    /// The values this browser has of its own.
+    pub fn own_settings(&self) -> Option<Arc<Looks>> {
+        self.inner
+            .own_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The revision [`Self::settings`] was read at; a write that names it is refused when the
@@ -662,11 +733,21 @@ impl Client {
         &self,
         settings: Settings,
     ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send + 'static {
+        self.update_settings_from(self.settings(), settings)
+    }
+
+    /// [`Self::update_settings`], where the person changed `shown` into `settings`: the
+    /// difference is what a browser keeps to itself.
+    pub fn update_settings_from(
+        &self,
+        shown: Settings,
+        settings: Settings,
+    ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send + 'static {
         let (reply, answer) = oneshot::channel();
         let queued = self
             .inner
             .settings_writes
-            .send(SettingsWrite::Write(Box::new(settings), reply))
+            .send(SettingsWrite::Write(Box::new((shown, settings)), reply))
             .is_ok();
         async move {
             if !queued {
@@ -692,7 +773,27 @@ impl Client {
         }
     }
 
-    async fn write_settings(&self, settings: Settings) -> Result<(), ClientError> {
+    async fn write_settings(
+        &self,
+        shown: Settings,
+        mut settings: Settings,
+    ) -> Result<(), ClientError> {
+        let slices = self.slices();
+        // Until the host has said what this session may do, nobody knows whose change this is.
+        let known =
+            slices.settings.is_some() || slices.looks.is_some() || !slices.host.home.is_empty();
+        if let Some(own) = self.own_settings().filter(|_| known) {
+            let mut own = (*own).clone();
+            let default = self.host_settings();
+            own.take_own(&shown, &mut settings, &default, self.may_change_settings());
+            self.keep_own_settings(own);
+            if let Some(host) = &slices.settings {
+                ochre_wire::looks::copy_window(host, &mut settings);
+            }
+            if settings == *slices.settings.as_ref().unwrap_or(&shown) {
+                return Ok(());
+            }
+        }
         let saved = self
             .call::<ochre_wire::method::SettingsUpdateMethod>(ochre_wire::SettingsUpdate {
                 settings,

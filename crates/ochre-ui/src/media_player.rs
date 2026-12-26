@@ -21,9 +21,23 @@ const KEPT: usize = 6;
 /// A clip not drawn for this long while the window was is out of sight and pauses (T3 pauses
 /// what leaves the page).
 const OUT_OF_SIGHT: f64 = 1.0;
+/// How often a clip on screen is compared with its file.
+const RECHECK: f64 = 1.0;
+
+/// Tells one version of a file from the next; `None` while there is none.
+type Stamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp(path: &str) -> Stamp {
+    let file = std::fs::metadata(path).ok()?;
+    Some((file.modified().ok()?, file.len()))
+}
 
 struct Slot {
     player: Player,
+    kind: MediaKind,
+    /// The file the player opened: an agent may write another clip under the same name.
+    stamp: Stamp,
+    checked: f64,
     drawn: f64,
     seen: Option<(PlayerState, u64)>,
 }
@@ -43,12 +57,16 @@ struct Inner {
 pub(crate) struct Players(Rc<RefCell<Inner>>);
 
 impl Players {
-    /// The player of the file at `path`, made the first time it is drawn.
+    /// The player of the file at `path`, made the first time it is drawn and again when the file
+    /// is another one. What plays is left to finish.
     fn get(&self, path: &str, kind: MediaKind, wake: &rune::Waker) -> Player {
         let mut inner = self.0.borrow_mut();
         let now = inner.now;
         if let Some(slot) = inner.slots.get_mut(path) {
             slot.drawn = now;
+            if slot.checked + RECHECK <= now {
+                slot.renew(path, now, wake);
+            }
             return slot.player.clone();
         }
         let idle = inner
@@ -62,26 +80,76 @@ impl Players {
         {
             inner.slots.remove(&idle);
         }
-        let source = MediaSource::File(path.into());
-        let player = if kind == MediaKind::Audio {
-            Player::audio(source)
-        } else {
-            let player = Player::new(source);
-            player.set_muted(false);
-            player
-        };
-        player.set_waker(wake.clone());
-        player.preload();
+        // Read before the player opens the file: a write in between is seen at the next look.
+        let stamp = stamp(path);
+        let player = open(path, kind, wake);
         inner.slots.insert(
             path.to_owned(),
             Slot {
                 player: player.clone(),
+                kind,
+                stamp,
+                checked: now,
                 drawn: now,
                 seen: None,
             },
         );
         player
     }
+
+    /// Plays or pauses the clip at `path`, from the file as it is now.
+    fn toggle(&self, path: &str, wake: &rune::Waker) {
+        let mut inner = self.0.borrow_mut();
+        let now = inner.now;
+        if let Some(slot) = inner.slots.get_mut(path) {
+            slot.renew(path, now, wake);
+            if slot.player.is_playing() {
+                slot.player.pause();
+            } else {
+                slot.player.play();
+            }
+        }
+    }
+}
+
+impl Slot {
+    fn renew(&mut self, path: &str, now: f64, wake: &rune::Waker) {
+        if self.player.is_playing() {
+            return;
+        }
+        self.checked = now;
+        let stamp = stamp(path);
+        // A file that is gone may be on its way back; what was opened stays until then.
+        if stamp.is_none() || stamp == self.stamp {
+            return;
+        }
+        let muted = self.player.muted();
+        self.stamp = stamp;
+        self.player = open(path, self.kind, wake);
+        self.player.set_muted(muted);
+    }
+}
+
+fn open(path: &str, kind: MediaKind, wake: &rune::Waker) -> Player {
+    let source = MediaSource::File(path.into());
+    let player = if kind == MediaKind::Audio {
+        Player::audio(source)
+    } else {
+        let player = Player::new(source);
+        player.set_muted(false);
+        player
+    };
+    player.set_waker(wake.clone());
+    player.preload();
+    player
+}
+
+/// What a press on a clip does.
+type Toggle = Rc<dyn Fn()>;
+
+fn toggle(players: &Players, path: &str, wake: &rune::Waker) -> Toggle {
+    let (players, path, wake) = (players.clone(), path.to_owned(), wake.clone());
+    Rc::new(move || players.toggle(&path, &wake))
 }
 
 #[cfg(test)]
@@ -94,14 +162,6 @@ impl Players {
 fn clock(seconds: f64) -> String {
     let seconds = seconds.max(0.0) as u64;
     format!("{}:{:02}", seconds / 60, seconds % 60)
-}
-
-fn toggle(player: &Player) {
-    if player.is_playing() {
-        player.pause();
-    } else {
-        player.play();
-    }
 }
 
 impl AppState {
@@ -141,12 +201,18 @@ impl AppState {
 }
 
 /// The bar under a picture: play, the time, where it is, and sound.
-fn controls(player: &Player, key: &str, name: &str, seek_width: f32, kit: &Kit) -> El {
+fn controls(
+    player: &Player,
+    toggle: &Toggle,
+    key: &str,
+    name: &str,
+    seek_width: f32,
+    kit: &Kit,
+) -> El {
     let playing = player.is_playing();
     let total = player.duration().unwrap_or(0.0).max(0.0);
     let time = player.time().clamp(0.0, total.max(0.0));
-    let button = |icon: &'static rune::Icon, label: String, act: Rc<dyn Fn(&Player)>| {
-        let player = player.clone();
+    let button = |icon: &'static rune::Icon, label: String, act: Toggle| {
         el().role("button")
             .label(label.clone())
             .help(label)
@@ -155,10 +221,10 @@ fn controls(player: &Player, key: &str, name: &str, seek_width: f32, kit: &Kit) 
             .center()
             .radius(kit.radius.md)
             .hover(Color::WHITE.alpha(0.15))
-            .on_press(move |_: &mut AppState| act(&player))
+            .on_press(move |_: &mut AppState| act())
             .child(glyph(icon, 14.0, Color::WHITE))
     };
-    let seek = player.clone();
+    let (seek, sound) = (player.clone(), player.clone());
     row()
         .w_full()
         .h(36.0)
@@ -173,7 +239,7 @@ fn controls(player: &Player, key: &str, name: &str, seek_width: f32, kit: &Kit) 
             } else {
                 t!("Play {name}", name = name)
             },
-            Rc::new(toggle),
+            toggle.clone(),
         ))
         .child(
             text(format!("{} / {}", clock(time), clock(total)))
@@ -203,14 +269,14 @@ fn controls(player: &Player, key: &str, name: &str, seek_width: f32, kit: &Kit) 
             } else {
                 t!("Mute")
             },
-            Rc::new(|player: &Player| player.set_muted(!player.muted())),
+            Rc::new(move || sound.set_muted(!sound.muted())),
         ))
 }
 
 /// The picture with its big play button, in a 16:9 box as T3's.
-fn screen(player: &Player, name: &str) -> El {
+fn screen(player: &Player, toggle: &Toggle, name: &str) -> El {
     let playing = player.is_playing();
-    let press = player.clone();
+    let press = toggle.clone();
     el().w_full()
         .aspect_ratio(16.0 / 9.0)
         .center()
@@ -222,7 +288,7 @@ fn screen(player: &Player, name: &str) -> El {
         } else {
             t!("Play {name}", name = name)
         })
-        .on_press(move |_: &mut AppState| toggle(&press))
+        .on_press(move |_: &mut AppState| press())
         .children((!playing).then(|| {
             el().size(44.0, 44.0)
                 .center()
@@ -251,18 +317,20 @@ pub(crate) fn video(
     let name = media.name();
     let key = media.key();
     let opened = media.clone();
+    let toggle = toggle(players, path, wake);
     col()
         .key(key.clone())
         .w_full()
         .max_w(width)
         .radius(kit.radius.lg)
         .clip_rounded(kit.radius.lg)
-        .child(screen(&player, &name))
+        .child(screen(&player, &toggle, &name))
         .child(
             row()
                 .w_full()
                 .child(el().grow(1.0).shrink().min_w(0.0).child(controls(
                     &player,
+                    &toggle,
                     &key,
                     &name,
                     width - 220.0,
@@ -318,6 +386,7 @@ pub(crate) fn audio(
             .font(kit.ty.small)
             .color(kit.c.text_muted)
     });
+    let press = toggle(players, path, wake);
     el().key(media.key())
         .w_fit()
         .radius(kit.radius.md)
@@ -327,7 +396,7 @@ pub(crate) fn audio(
         .label(label)
         .help(media.address())
         .focusable(true)
-        .on_press(move |_: &mut AppState| toggle(&player))
+        .on_press(move |_: &mut AppState| press())
         .child(
             el().absolute(0.0, 0.0)
                 .w_frac(done)
@@ -414,16 +483,23 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .clamp(160.0, 1280.0);
     let shown = match state.local_path(&media.asset) {
         Some(path) => {
-            let player = state
-                .players
-                .get(&path.to_string_lossy(), MediaKind::Video, &state.wake);
+            let path = path.to_string_lossy();
+            let player = state.players.get(&path, MediaKind::Video, &state.wake);
+            let toggle = toggle(&state.players, &path, &state.wake);
             match player.state() {
                 PlayerState::Failed(_) => card(&media, Some(t!("Video unavailable")), kit),
                 _ => col()
                     .w_full()
                     .max_w(width)
-                    .child(screen(&player, &name))
-                    .child(controls(&player, "video-dialog", &name, width - 184.0, kit)),
+                    .child(screen(&player, &toggle, &name))
+                    .child(controls(
+                        &player,
+                        &toggle,
+                        "video-dialog",
+                        &name,
+                        width - 184.0,
+                        kit,
+                    )),
             }
         }
         None => card(&media, None, kit),
@@ -466,4 +542,66 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .child(col().w_full().grow(1.0).min_h(0.0).center().child(shown))
             .child(text(name).font(kit.ty.small).color(Color::WHITE.alpha(0.8))),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    /// A silent clip of `seconds`, written at `minute`.
+    fn write(path: &std::path::Path, seconds: u32, minute: u64) {
+        let data = seconds * 8000;
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + data).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend([1, 0, 1, 0]);
+        wav.extend(8000u32.to_le_bytes());
+        wav.extend(8000u32.to_le_bytes());
+        wav.extend([1, 0, 8, 0]);
+        wav.extend(b"data");
+        wav.extend(data.to_le_bytes());
+        wav.resize(44 + data as usize, 128);
+        std::fs::write(path, wav).unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + minute * 60);
+        file.set_modified(at).unwrap();
+    }
+
+    #[test]
+    fn a_clip_written_again_under_its_name_is_opened_again() {
+        let folder = ochre_testdir::tempdir().unwrap();
+        let file = folder.path().join("take.wav");
+        let path = file.to_string_lossy().into_owned();
+        let players = Players::default();
+        let wake: rune::Waker = std::sync::Arc::new(|| {});
+        let look = |now: f64| {
+            players.0.borrow_mut().now = now;
+            players.get(&path, MediaKind::Audio, &wake);
+            players.0.borrow().slots[&path].stamp
+        };
+        // Named before it is written.
+        assert_eq!(look(0.0), None);
+        write(&file, 1, 1);
+        let first = look(2.0);
+        assert!(first.is_some());
+        assert_eq!(look(4.0), first);
+        // The same length, a later take; drawn again within the second it is not looked at.
+        write(&file, 1, 2);
+        assert_eq!(look(4.5), first);
+        let second = look(6.0);
+        assert_ne!(second, first);
+        // A press always takes the file as it is.
+        write(&file, 2, 3);
+        players.toggle(&path, &wake);
+        let third = players.0.borrow().slots[&path].stamp;
+        assert_ne!(third, second);
+        players.toggle(&path, &wake);
+        // Gone for a moment: what was opened stays.
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(look(60.0), third);
+    }
 }

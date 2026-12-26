@@ -284,7 +284,7 @@ pub(crate) fn labs_row(state: &AppState, kit: &Kit) -> El {
         &t!("Broadcast mode"),
         &t!("Reset broadcast mode to default"),
         state.settings.broadcast_mode,
-        false,
+        state.defaults.broadcast_mode,
         |s, on| s.broadcast_mode = on,
     )
 }

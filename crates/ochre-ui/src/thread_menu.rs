@@ -86,7 +86,7 @@ impl AppState {
 
     /// T3's Copy > Thread: a link to the thread, which a message or a chip opens.
     pub(crate) fn copy_thread_link(&mut self, thread: ThreadId, tx: &mut Tx) {
-        tx.copy(format!("t3-thread://{thread}"));
+        tx.copy(ochre_wire::thread_link::thread_link(&thread));
         self.toast(t!("Thread copied"), None, false, Cta::None);
     }
 

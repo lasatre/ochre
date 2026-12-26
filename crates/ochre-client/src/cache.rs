@@ -7,7 +7,6 @@
 
 use crate::client::Client;
 use ochre_core::ThreadId;
-use ochre_wire::settings::Settings;
 use ochre_wire::{PROTOCOL, ServerMessage, ShellState, Slices, ThreadView};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -192,36 +191,16 @@ impl Keeper {
 }
 
 /// The slices a page needs to look like itself. Settings hold tokens and commands, so only what
-/// decides how the window looks is written to the browser's disk; a new setting is left out
-/// until it is named here.
+/// every client may know of them ([`ochre_wire::looks`]) is written to the browser's disk.
 fn looks(slices: &Slices) -> Slices {
-    let settings = slices.settings.as_ref().map(|s| Settings {
-        appearance: s.appearance.clone(),
-        language: s.language.clone(),
-        timestamp_format: s.timestamp_format.clone(),
-        boring_sidebar: s.boring_sidebar,
-        boring_sidebar_multiline: s.boring_sidebar_multiline,
-        boring_sidebar_closed: s.boring_sidebar_closed.clone(),
-        thread_groups_enabled: s.thread_groups_enabled,
-        thread_group_tint: s.thread_group_tint,
-        thread_groups_toggled: s.thread_groups_toggled.clone(),
-        project_sort_order: s.project_sort_order,
-        working_shelf: s.working_shelf,
-        working_on_top: s.working_on_top,
-        tool_calls: s.tool_calls,
-        hidden_tools: s.hidden_tools,
-        diffs: s.diffs,
-        panel_widths: s.panel_widths,
-        composer_rich_text: s.composer_rich_text,
-        send_shortcut: s.send_shortcut,
-        snooze_presets: s.snooze_presets.clone(),
-        hidden_navigation: s.hidden_navigation.clone(),
-        usage_limits_show_used: s.usage_limits_show_used,
-        usage_limits_open: s.usage_limits_open.clone(),
-        ..Settings::default()
-    });
+    let opening = slices
+        .settings
+        .as_ref()
+        .map(|s| Slices::opening(s, true, &[]))
+        .unwrap_or_default();
     Slices {
-        settings,
+        settings: opening.settings,
+        looks: slices.looks.clone(),
         thread_groups: slices.thread_groups,
         keybindings: slices.keybindings.clone(),
         custom_themes: slices.custom_themes.clone(),
@@ -257,6 +236,20 @@ impl Client {
         });
     }
 
+    /// Takes the look the host gave with the page itself ([`Slices::opening`]), newer than what an
+    /// earlier visit kept, for the frames before the link is up.
+    pub fn open_with(&self, opening: Slices) {
+        let mut slices = (*self.slices()).clone();
+        slices.settings = opening.settings;
+        slices.looks = opening.looks;
+        slices.thread_groups = opening.thread_groups;
+        for theme in opening.custom_themes {
+            slices.custom_themes.retain(|t| t.id != theme.id);
+            slices.custom_themes.push(theme);
+        }
+        self.keep(slices);
+    }
+
     /// When the lists this page started from were the host's (Unix milliseconds).
     pub fn kept_at(&self) -> Option<i64> {
         self.restored().saved_at
@@ -278,6 +271,7 @@ mod tests {
     use super::*;
     use crate::{ConnectionState, Link, LinkEnd};
     use ochre_core::{Event, Project};
+    use ochre_wire::settings::Settings;
     use ochre_wire::{ClientMessage, ThreadSummary};
 
     fn project() -> Project {
@@ -534,5 +528,48 @@ mod tests {
         let kept = serde_json::to_string(&looks(&slices)).unwrap();
         assert!(kept.contains("\"de\""));
         assert!(!kept.contains("hush") && !kept.contains("private words"));
+    }
+
+    fn german() -> Settings {
+        Settings {
+            language: "de".into(),
+            ..Settings::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_look_that_came_with_the_page_is_newer_than_the_kept_one() {
+        let (client, _end) = page();
+        client.keep(looks(&Slices {
+            settings: Some(Settings::default()),
+            ..Slices::default()
+        }));
+        client.open_with(Slices::opening(&german(), true, &[]));
+        assert_eq!(client.settings().language, "de");
+        // Cut to the look, so nothing may be written from it: it names no revision.
+        assert_eq!(client.settings_revision(), 0);
+        client.open_with(Slices::opening(&german(), false, &[]));
+        assert!(client.slices().settings.is_none());
+        assert_eq!(client.settings().language, "de");
+    }
+
+    #[tokio::test]
+    async fn an_older_host_that_tells_no_look_still_leaves_a_browser_its_own() {
+        let (client, _end) = page();
+        client.keep_own_settings(Default::default());
+        let old = serde_json::json!({ "settings": null, "host": { "home": "h", "mcp_port": 0 } });
+        client.keep(serde_json::from_value(old).unwrap());
+        assert_eq!(client.settings(), Settings::default());
+        client.update_settings(german()).await.unwrap();
+        assert_eq!(client.settings(), german());
+        assert_eq!(client.default_settings(), Settings::default());
+    }
+
+    #[test]
+    fn a_page_without_admin_keeps_the_look_it_was_told() {
+        let told = Slices::opening(&german(), false, &[]);
+        let kept = serde_json::to_string(&looks(&told)).unwrap();
+        let kept: Slices = serde_json::from_str(&kept).unwrap();
+        assert_eq!((kept.looks, kept.settings), (told.looks, None));
     }
 }
