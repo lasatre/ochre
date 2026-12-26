@@ -39,7 +39,7 @@ impl Ochre {
     /// What the issue service needs of the app, read now.
     pub fn issue_ctx(&self) -> Ctx {
         let overrides = self.settings().project_overrides;
-        let projects = self.read(|s| {
+        let mut projects = self.read(|s| {
             let mut list: Vec<_> = s
                 .projects
                 .values()
@@ -54,6 +54,11 @@ impl Ochre {
             list.sort_by_key(|p| p.title.to_lowercase());
             list
         });
+        for p in &mut projects {
+            if let Some(repo) = self.git_folder(None, Some(&p.id)) {
+                p.root = repo;
+            }
+        }
         Ctx {
             projects,
             store: self.issue_store(),

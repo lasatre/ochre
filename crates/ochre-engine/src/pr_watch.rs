@@ -1115,8 +1115,10 @@ impl Ochre {
         let Some(number) = input.number else {
             return Err(invalid("Pass `url`, or `repository` with `number`."));
         };
-        let cwd = self.read(|s| s.thread_cwd(thread_id));
         // A bare number names a pull request of the thread's own repository.
+        let cwd = self
+            .git_folder(Some(thread_id), None)
+            .map(|p| p.to_string_lossy().into_owned());
         let own = cwd
             .as_deref()
             .and_then(|cwd| self.forge_target(std::path::Path::new(cwd)));

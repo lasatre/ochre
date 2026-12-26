@@ -440,7 +440,7 @@ impl Ochre {
         thread: Option<&ThreadId>,
         project: Option<&ochre_core::ProjectId>,
     ) -> Result<PrScope, String> {
-        match self.workspace_root(thread, project) {
+        match self.git_folder(thread, project) {
             Some(cwd) => Ok(PrScope {
                 cwd,
                 thread: thread.cloned(),
@@ -452,11 +452,66 @@ impl Ochre {
         }
     }
 
+    /// [`Self::pr_scope`] for a tool that names a pull request's repository (`owner/name`) or its
+    /// URL: the checkout of that repository among those the folder holds, else the folder's own.
+    /// A folder that is none itself and holds several leaves it open without a name.
+    pub fn pr_scope_of(
+        &self,
+        thread: Option<&ThreadId>,
+        project: Option<&ochre_core::ProjectId>,
+        repository: Option<&str>,
+        url: Option<&str>,
+    ) -> Result<PrScope, String> {
+        let own = self.pr_scope(thread, project)?;
+        let repositories = self.repositories_at(thread, project);
+        if repositories.is_empty() {
+            return Ok(own);
+        }
+        let named = url
+            .and_then(parse_change_request_url)
+            .map(|(_, t)| t.repository)
+            .or_else(|| repository.map(str::to_owned));
+        let plain = !crate::workspace_folders::in_repository(&own.cwd);
+        let repo_of = |cwd: &Path| default_repo(&self.forge_env(cwd), cwd).map(|(_, repo)| repo);
+        let Some(named) = named else {
+            if !plain {
+                return Ok(own);
+            }
+            let names: Vec<String> = repositories
+                .iter()
+                .filter_map(|r| repo_of(Path::new(&r.path)))
+                .collect();
+            return Err(format!(
+                "This folder holds several repositories. Name one with `repository`: {}.",
+                names.join(", ")
+            ));
+        };
+        let is = |cwd: &Path| repo_of(cwd).is_some_and(|r| r.eq_ignore_ascii_case(&named));
+        if !plain && is(&own.cwd) {
+            return Ok(own);
+        }
+        let found = repositories.iter().find(|r| is(Path::new(&r.path)));
+        Ok(match found.or(repositories.first().filter(|_| plain)) {
+            Some(r) => PrScope {
+                cwd: r.path.clone().into(),
+                thread: own.thread,
+            },
+            None => own,
+        })
+    }
+
     /// Whether the thread's project is on a forge Ochre reads (GitHub); T3 hides the pull
     /// request tools from a thread whose project is not.
     pub fn thread_has_forge(&self, thread: &ThreadId) -> bool {
-        self.workspace_root(Some(thread), None)
-            .is_some_and(|cwd| default_repo(&self.forge_env(&cwd), &cwd).is_some())
+        let on_forge = |cwd: &Path| default_repo(&self.forge_env(cwd), cwd).is_some();
+        self.git_folder(Some(thread), None).is_some_and(|cwd| {
+            on_forge(&cwd)
+                || (!crate::workspace_folders::in_repository(&cwd)
+                    && self
+                        .repositories_at(Some(thread), None)
+                        .iter()
+                        .any(|r| on_forge(Path::new(&r.path))))
+        })
     }
 
     async fn pr_job<T: Send + 'static>(

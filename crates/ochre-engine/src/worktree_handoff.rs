@@ -98,10 +98,9 @@ impl Ochre {
         }
         let _claim = Claim(thread_id.to_string());
 
-        let root = self
-            .read(|s| s.projects.get(&project_id).map(|p| p.root.clone()))
+        let repo = self
+            .git_folder(None, Some(&project_id))
             .ok_or_else(|| "operation_failed: the project was not found.".to_owned())?;
-        let repo = std::path::PathBuf::from(&root);
         if let Ok(existing) = ochre_git::local_branch_names(&repo)
             && existing.contains(&branch)
         {

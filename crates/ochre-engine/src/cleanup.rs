@@ -495,7 +495,10 @@ impl Ochre {
         if !eligible && !unchanged_applies && !rules.on_merge {
             return keep(&not_due);
         }
-        let repo = Path::new(&project.root);
+        let repo = self
+            .git_folder(None, Some(&project.id))
+            .unwrap_or_else(|| PathBuf::from(&project.root));
+        let repo = repo.as_path();
         if let Some(reason) = self.path_reason(repo, path) {
             return keep(reason);
         }
@@ -1005,7 +1008,7 @@ impl Ochre {
         if let Some(session) = session {
             let _ = tokio::time::timeout(Duration::from_secs(10), session.closed()).await;
         }
-        let ochre = self.clone();
+        let (ochre, project) = (self.clone(), project_id.clone());
         tokio::task::spawn_blocking(move || {
             let folder = folder.filter(|f| ochre_core::same_path(&f.project_root, &repo));
             // The answer can come long after the question: a thread may have joined since.
@@ -1027,7 +1030,10 @@ impl Ochre {
                 return Err(kept(&untold));
             }
             let Some(folder) = folder else {
-                ochre_git::remove_worktree(Path::new(&repo), Path::new(&path), false, true)
+                let repo = ochre
+                    .git_folder(None, Some(&project))
+                    .unwrap_or_else(|| repo.into());
+                ochre_git::remove_worktree(&repo, Path::new(&path), false, true)
                     .map_err(|e| e.to_string())?;
                 ochre.left_worktrees().remove(&key);
                 return Ok(());
@@ -1114,8 +1120,10 @@ impl Ochre {
         if leftover {
             git::clear_leftovers(path);
         }
-        git::recreate_worktree(Path::new(&project.root), path, &w.branch)
-            .map_err(|e| e.to_string())?;
+        let repo = self
+            .git_folder(None, Some(&project.id))
+            .unwrap_or_else(|| PathBuf::from(&project.root));
+        git::recreate_worktree(&repo, path, &w.branch).map_err(|e| e.to_string())?;
         let setup = project
             .scripts
             .iter()

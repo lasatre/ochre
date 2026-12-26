@@ -144,6 +144,7 @@ pub fn definitions() -> Vec<Value> {
 
 fn core_definitions() -> Vec<Value> {
     let thread = json!({ "type": "string", "description": "Thread id" });
+    let repository = json!({ "type": "string", "description": "Which repository, by path or name, when the folder holds several" });
     vec![
         tool(
             "project_list",
@@ -534,6 +535,7 @@ fn core_definitions() -> Vec<Value> {
                 "project_id": { "type": "string", "description": "Optional with `thread_id`" },
                 "thread_id": thread,
                 "worktree_path": { "type": "string", "description": "Without a thread: an existing worktree of the project to list from" },
+                "repository": repository,
                 "query": { "type": "string", "maxLength": 256 },
                 "ref_kind": { "type": "string", "enum": ["all", "local", "remote"], "default": "all" },
                 "cursor": { "type": "integer", "minimum": 0 },
@@ -549,7 +551,8 @@ fn core_definitions() -> Vec<Value> {
                 "project_id": { "type": "string" },
                 "thread_id": thread,
                 "ref": { "type": "string" },
-                "create": { "type": "boolean", "default": false }
+                "create": { "type": "boolean", "default": false },
+                "repository": repository
             }),
             &["project_id", "ref"],
         ),
@@ -665,14 +668,14 @@ fn core_definitions() -> Vec<Value> {
             "git_commits",
             "The commits on a thread's branch since it left `base` (or the automatic base branch), newest first, at most 100.",
             true,
-            json!({ "thread_id": thread, "base": { "type": "string" } }),
+            json!({ "thread_id": thread, "base": { "type": "string" }, "repository": repository }),
             &["thread_id"],
         ),
         tool(
             "git_status",
             "Source control status of a thread's folder (or a project's): branch, whether it is the default branch, changed files with line counts, upstream, ahead/behind, commits ahead of the default branch, the Changes totals, and the branch's GitHub pull request (number, title, url, state).",
             true,
-            json!({ "thread_id": thread, "project_id": { "type": "string" } }),
+            json!({ "thread_id": thread, "project_id": { "type": "string" }, "repository": repository }),
             &[],
         ),
         tool(
@@ -685,7 +688,8 @@ fn core_definitions() -> Vec<Value> {
                 "action": { "type": "string", "enum": ["commit", "push", "create_pr", "commit_push", "commit_push_pr"] },
                 "commit_message": { "type": "string" },
                 "files": { "type": "array", "items": { "type": "string" } },
-                "feature_branch": { "type": "boolean", "default": false }
+                "feature_branch": { "type": "boolean", "default": false },
+                "repository": repository
             }),
             &["action"],
         ),
@@ -693,7 +697,7 @@ fn core_definitions() -> Vec<Value> {
             "git_pull",
             "Fast-forward a thread's (or project's) branch from its upstream (`git pull --ff-only`).",
             false,
-            json!({ "thread_id": thread, "project_id": { "type": "string" } }),
+            json!({ "thread_id": thread, "project_id": { "type": "string" }, "repository": repository }),
             &[],
         ),
         tool(
@@ -711,6 +715,7 @@ fn core_definitions() -> Vec<Value> {
                 "project_id": { "type": "string" },
                 "thread_id": thread,
                 "repository": { "type": "string", "description": "owner/name" },
+                "folder": repository,
                 "provider": { "type": "string", "enum": ["github", "gitlab"], "default": "github" },
                 "visibility": { "type": "string", "enum": ["private", "public"], "default": "private" },
                 "remote": { "type": "string", "default": "origin" },
@@ -2260,15 +2265,17 @@ fn by_repository(targets: &[ochre_engine::pr_watch::Target]) -> Value {
     json!(groups.into_iter().map(|(host, repository, numbers)| json!({ "host": host, "repository": repository, "numbers": numbers })).collect::<Vec<_>>())
 }
 
-/// The folder a git tool works in: the thread's, else the project's.
-fn folder(ochre: &Ochre, args: &Value) -> Result<std::path::PathBuf, ToolError> {
+/// The folder a git tool works in: the thread's, else the project's, or the repository in it
+/// that the argument `key` names or that is the only one.
+async fn folder(ochre: &Ochre, args: &Value, key: &str) -> Result<std::path::PathBuf, ToolError> {
     let thread = args["thread_id"].as_str().map(ThreadId::from);
-    let project = args["project_id"]
-        .as_str()
-        .map(ochre_engine::core::ProjectId::from);
-    ochre
-        .workspace_root(thread.as_ref(), project.as_ref())
-        .ok_or_else(|| ToolError("give a `thread_id` or `project_id` that exists".into()))
+    let project = args["project_id"].as_str().map(ProjectId::from);
+    let repository = args[key].as_str().map(str::to_owned);
+    let ochre = ochre.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        ochre.git_folder_in(thread.as_ref(), project.as_ref(), repository.as_deref())
+    });
+    Ok(found.await.map_err(|e| ToolError(e.to_string()))??)
 }
 
 fn now_ms() -> i64 {
@@ -3389,9 +3396,16 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         ToolError("give a `project_id`, or a `thread_id` that exists".into())
                     })?,
             };
-            let mut refs = ochre
-                .refs(&project, thread.as_ref(), args["worktree_path"].as_str())
+            let found = ochre
+                .refs_in(
+                    &project,
+                    thread.as_ref(),
+                    args["worktree_path"].as_str(),
+                    args["repository"].as_str(),
+                )
                 .await?;
+            let several = found.repositories.len() > 1;
+            let mut refs = found.refs;
             match args["ref_kind"].as_str().unwrap_or("all") {
                 "local" => refs.retain(|r| !r.remote),
                 "remote" => refs.retain(|r| r.remote),
@@ -3411,15 +3425,21 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 .map_or(total.max(1), |l| l.clamp(1, 200) as usize);
             let page: Vec<_> = refs.into_iter().skip(cursor).take(limit).collect();
             let next = (cursor + limit < total).then_some(cursor + limit);
-            json!({ "refs": page, "total_count": total, "next_cursor": next })
+            let mut out = json!({ "refs": page, "total_count": total, "next_cursor": next });
+            if several {
+                out["repository"] = json!(found.repository);
+                out["repositories"] = json!(found.repositories);
+            }
+            out
         }
         "git_switch_ref" => {
             let thread = args["thread_id"].as_str().map(ThreadId::from);
             let selection = ochre
-                .switch_ref(
+                .switch_ref_in(
                     &str_arg(args, "project_id")?.into(),
                     thread.as_ref(),
                     None,
+                    args["repository"].as_str(),
                     str_arg(args, "ref")?,
                     args["create"].as_bool().unwrap_or(false),
                 )
@@ -3683,19 +3703,20 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "git_commits" => {
             let commits = ochre
-                .review_commits(
+                .review_commits_in(
                     &str_arg(args, "thread_id")?.into(),
                     args["base"].as_str().map(str::to_owned),
+                    args["repository"].as_str(),
                 )
                 .await?;
             serde_json::to_value(commits).unwrap_or_default()
         }
         "git_status" => {
-            let cwd = folder(ochre, args)?;
+            let cwd = folder(ochre, args, "repository").await?;
             serde_json::to_value(ochre.vcs_status(cwd, true).await).unwrap_or_default()
         }
         "git_run_action" => {
-            let cwd = folder(ochre, args)?;
+            let cwd = folder(ochre, args, "repository").await?;
             let action: ochre_engine::source_control::StackedAction =
                 serde_json::from_value(args["action"].clone())
                     .map_err(|_| ToolError("unknown `action`".into()))?;
@@ -3717,17 +3738,19 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             serde_json::to_value(result).unwrap_or_default()
         }
         "git_pull" => {
-            let cwd = folder(ochre, args)?;
+            let cwd = folder(ochre, args, "repository").await?;
             let out = ochre.vcs_pull(cwd).await?;
             json!({ "status": if out.pulled { "pulled" } else { "skipped_up_to_date" }, "ref": out.ref_name, "upstream": out.upstream })
         }
         "git_init" => {
-            let cwd = folder(ochre, args)?;
+            let cwd = ochre
+                .workspace_root(None, Some(&str_arg(args, "project_id")?.into()))
+                .ok_or_else(|| ToolError("give a `project_id` that exists".into()))?;
             ochre.vcs_init(cwd).await?;
             json!({ "ok": true })
         }
         "git_publish" => {
-            let cwd = folder(ochre, args)?;
+            let cwd = folder(ochre, args, "folder").await?;
             let (owner, name) = str_arg(args, "repository")?
                 .rsplit_once('/')
                 .ok_or_else(|| ToolError("`repository` must be owner/name".into()))?;

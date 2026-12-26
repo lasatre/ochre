@@ -1352,7 +1352,7 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::source_control::StatusParams,
     ) -> Result<ochre_wire::source_control::VcsStatus, WireError> {
-        let cwd = root_of(&ctx.ochre, &p.root)?;
+        let cwd = git_root_of(ctx, p.root).await?;
         Ok(ctx.ochre.vcs_status(cwd, p.remote).await)
     }
 
@@ -1369,7 +1369,7 @@ mod handlers {
         ctx: &Ctx,
         root: ochre_wire::workspace::Root,
     ) -> Result<ochre_wire::git::PullOutcome, WireError> {
-        let cwd = root_of(&ctx.ochre, &root)?;
+        let cwd = git_root_of(ctx, root).await?;
         ctx.ochre.vcs_pull(cwd).await.map_err(error)
     }
 
@@ -1377,7 +1377,7 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::source_control::PublishParams,
     ) -> Result<ochre_wire::source_control::Published, WireError> {
-        let cwd = root_of(&ctx.ochre, &p.root)?;
+        let cwd = git_root_of(ctx, p.root).await?;
         let (repository, pushed) = ctx
             .ochre
             .vcs_publish(cwd, p.provider, p.owner, p.name, p.private, p.remote, p.ssh)
@@ -1390,7 +1390,7 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::source_control::PublishHostParams,
     ) -> Result<ochre_wire::source_control::Login, WireError> {
-        let cwd = root_of(&ctx.ochre, &p.root)?;
+        let cwd = git_root_of(ctx, p.root).await?;
         let login = ctx.ochre.publish_login(cwd, p.provider).await;
         Ok(ochre_wire::source_control::Login { login })
     }
@@ -1399,7 +1399,7 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::source_control::PublishHostParams,
     ) -> Result<ochre_wire::source_control::Namespaces, WireError> {
-        let cwd = root_of(&ctx.ochre, &p.root)?;
+        let cwd = git_root_of(ctx, p.root).await?;
         let namespaces = ctx.ochre.publish_namespaces(cwd, p.provider).await;
         Ok(ochre_wire::source_control::Namespaces { namespaces })
     }
@@ -1408,7 +1408,7 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::source_control::DetailParams,
     ) -> Result<ochre_wire::github::PrDetail, WireError> {
-        let cwd = root_of(&ctx.ochre, &p.root)?;
+        let cwd = git_root_of(ctx, p.root).await?;
         ctx.ochre
             .pr_detail(cwd, p.number)
             .await
@@ -1963,16 +1963,15 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::git::RefsParams,
     ) -> Result<ochre_wire::git::Refs, WireError> {
-        let refs = ctx
-            .ochre
-            .refs(
+        ctx.ochre
+            .refs_in(
                 &p.project_id,
                 p.thread_id.as_ref(),
                 p.draft_worktree.as_deref(),
+                p.repository.as_deref(),
             )
             .await
-            .map_err(error)?;
-        Ok(ochre_wire::git::Refs { refs })
+            .map_err(error)
     }
 
     pub async fn git_ref_switch(
@@ -1980,10 +1979,11 @@ mod handlers {
         p: ochre_wire::git::SwitchParams,
     ) -> Result<ochre_wire::git::RefSelection, WireError> {
         ctx.ochre
-            .switch_ref(
+            .switch_ref_in(
                 &p.scope.project_id,
                 p.scope.thread_id.as_ref(),
                 p.scope.draft_worktree.as_deref(),
+                p.scope.repository.as_deref(),
                 &p.name,
                 p.create,
             )
@@ -2049,7 +2049,7 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::source_control::ActionRunParams,
     ) -> Result<ochre_wire::source_control::ActionResult, WireError> {
-        let cwd = root_of(&ctx.ochre, &p.root)?;
+        let cwd = git_root_of(ctx, p.root).await?;
         let (out, request) = (ctx.out.clone(), ctx.request);
         // Steps go out before the answer, on the same channel, so they arrive in order.
         let progress = move |step: ochre_wire::source_control::ActionProgress| {
@@ -3696,6 +3696,22 @@ fn root_of(
     root: &ochre_wire::workspace::Root,
 ) -> Result<std::path::PathBuf, WireError> {
     resolve_root(ochre, root).ok_or_else(|| WireError::new("not-found", "No such workspace."))
+}
+
+/// The folder Git works in for a request: the one it names, or the only repository inside it.
+async fn git_root_of(
+    ctx: &Ctx,
+    root: ochre_wire::workspace::Root,
+) -> Result<std::path::PathBuf, WireError> {
+    let ochre = ctx.ochre.clone();
+    let found = tokio::task::spawn_blocking(move || match &root.repo {
+        Some(_) => resolve_root(&ochre, &root),
+        None => ochre.git_folder(root.thread.as_ref(), root.project.as_ref()),
+    });
+    found
+        .await
+        .map_err(|e| WireError::new("internal", e.to_string()))?
+        .ok_or_else(|| WireError::new("not-found", "No such workspace."))
 }
 
 /// The folder a [`Root`](ochre_wire::workspace::Root) names: a repository of a thread only when

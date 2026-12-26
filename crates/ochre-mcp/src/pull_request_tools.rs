@@ -388,10 +388,21 @@ fn name_list(args: &Value, key: &str) -> Result<Option<Vec<String>>, ToolError> 
         .map(Some)
 }
 
-fn scope(ochre: &Ochre, args: &Value) -> Result<PrScope, ToolError> {
+async fn scope(ochre: &Ochre, args: &Value) -> Result<PrScope, ToolError> {
     let thread = args["thread_id"].as_str().map(ThreadId::from);
     let project = args["project_id"].as_str().map(ProjectId::from);
-    Ok(ochre.pr_scope(thread.as_ref(), project.as_ref())?)
+    let repository = args["repository"].as_str().map(str::to_owned);
+    let url = args["url"].as_str().map(str::to_owned);
+    let ochre = ochre.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        ochre.pr_scope_of(
+            thread.as_ref(),
+            project.as_ref(),
+            repository.as_deref(),
+            url.as_deref(),
+        )
+    });
+    Ok(found.await.map_err(|e| ToolError(e.to_string()))??)
 }
 
 fn target(args: &Value) -> Result<TargetInput, ToolError> {
@@ -439,11 +450,11 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 limit: int(args, "limit", 1, 100)?,
                 cursor: text(args, "cursor")?,
             };
-            return Ok(ochre.pr_list(&scope(ochre, args)?, &list).await?);
+            return Ok(ochre.pr_list(&scope(ochre, args).await?, &list).await?);
         }
         _ => {}
     }
-    let scope = scope(ochre, args)?;
+    let scope = scope(ochre, args).await?;
     let input = target(args)?;
     Ok(match name {
         "pull_request_read" => {
