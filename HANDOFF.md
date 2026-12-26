@@ -2959,3 +2959,11 @@ Not there, or different from Windows:
 - arm64 and musl systems are not built.
 
 Seen once and not explained: Ochre still running 15 seconds after Ctrl+C in one end-to-end run; `outage::tests::a_new_owner_is_asked_what_became_of_a_message_it_does_not_remember` and the screen `welcome-terminal@typed` each differed once on a busy computer.
+
+## Working section, tool names, subscription use, clips and thread links (branch `feat/eight-small`, 2026-12-25)
+- **Working section at the top** (Settings > General, `working_on_top`): the shelf stands above pinned and active threads. Not in T3.
+- **Tool names** come from `tool_names.rs`: Ochre's own tools have a written name, other MCP tools read "Execute code · UnityMCP". The full name stays in the row's details.
+- **What is left of a subscription**: `usage_read` (`refresh`, at most once a minute) and `orchestrator_capabilities` (`usage` per provider), so an agent can pick where to send work. A provider without a known limit has no figure.
+- **Clips** (`media_player.rs`) are compared with their file about once a second while drawn and at each press of Play. One that plays is left to finish.
+- **Thread links** are `ochre-thread://<id>`; `t3-thread://` is still read. A bare one in a reply becomes a chip, in code it stays text.
+- **A phone's keyboard** that was closed takes the focus from the message box (`layout.rs::keyboard_moved`), or the next touch would open it again.
