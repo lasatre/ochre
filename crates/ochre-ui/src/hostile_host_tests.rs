@@ -420,7 +420,7 @@ fn nothing_goes_around_the_gates() {
         "tx.save_file(",
     ];
     // The file, how many times, and why it may.
-    const ALLOWED: [(&str, usize, &str); 8] = [
+    const ALLOWED: [(&str, usize, &str); 9] = [
         ("host_links.rs", 1, "the gate for links"),
         ("diagnostics_ui.rs", 1, "a button only beside the host"),
         (
@@ -438,6 +438,11 @@ fn nothing_goes_around_the_gates() {
             "page_surface.rs",
             1,
             "a web view's own file field; a machine has no web views",
+        ),
+        (
+            "media_player.rs",
+            1,
+            "a clip's file, only at a path `local_path` gives; a machine has none",
         ),
         ("pr_page.rs", 1, "git, only beside the host"),
         ("triage_ui.rs", 1, "the system's name"),
