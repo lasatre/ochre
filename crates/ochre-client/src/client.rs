@@ -6,7 +6,12 @@ use ochre_core::{Project, Request, ThreadId};
 use ochre_wire::request_key;
 use ochre_wire::{
     ClientMessage, Method, Push, Replica, Reread, ServerMessage, Slices, ThreadSummary, ThreadView,
-    WireError, keybindings::Keybindings, looks::Looks, policy::ManagedPolicy, settings::Settings,
+    WireError,
+    keybindings::Keybindings,
+    looks,
+    looks::{Keeps, Looks},
+    policy::ManagedPolicy,
+    settings::Settings,
     themes::Theme,
 };
 use serde_json::Value;
@@ -74,6 +79,7 @@ pub(crate) struct Inner {
     slices: Mutex<Arc<Slices>>,
     /// The settings a browser keeps itself; `None` for a client that keeps none.
     own_settings: Mutex<Option<Arc<Looks>>>,
+    device: std::sync::OnceLock<Client>,
     /// The key rules with the defaults merged in, built once per read of the slices.
     keybindings: Mutex<Arc<Keybindings>>,
     themes: Mutex<Arc<Vec<Theme>>>,
@@ -88,9 +94,8 @@ pub(crate) struct Inner {
     /// Settings waiting to be written, in the order they were asked for.
     settings_writes: mpsc::UnboundedSender<SettingsWrite>,
     pub(crate) spawner: Spawner,
-    /// What the host last said a new thread starts with, by project (a browser page cannot wait
+    /// What the host last said a new thread starts with, by project (for a client that cannot wait
     /// for the answer, so it reads the last one and asks again).
-    #[cfg(target_arch = "wasm32")]
     pub(crate) new_thread_models:
         Mutex<HashMap<Option<ochre_core::ProjectId>, crate::threads::NewThreadModel>>,
     pub(crate) preview: crate::preview::Mirror,
@@ -179,6 +184,7 @@ impl Client {
             restored: Mutex::default(),
             slices: Mutex::default(),
             own_settings: Mutex::default(),
+            device: std::sync::OnceLock::new(),
             keybindings: Mutex::default(),
             themes: Mutex::default(),
             policy: Mutex::default(),
@@ -187,7 +193,6 @@ impl Client {
             probing: Mutex::default(),
             catalog_asked: AtomicBool::new(false),
             spawner: runtime.clone(),
-            #[cfg(target_arch = "wasm32")]
             new_thread_models: Mutex::default(),
             preview: Default::default(),
             terminals: Default::default(),
@@ -512,9 +517,12 @@ impl Client {
     pub fn settings(&self) -> Settings {
         let mut settings = self.host_settings();
         if let Some(own) = self.own_settings() {
-            own.apply_own(&mut settings, self.may_change_settings(), &self.policy());
+            own.apply_own(&mut settings, self.keeps(), &self.policy());
         }
-        settings
+        match self.device() {
+            Some(device) => looks::with_device_half(settings, &device.settings()),
+            None => settings,
+        }
     }
 
     /// The settings without this browser's own values.
@@ -524,7 +532,7 @@ impl Client {
             (Some(settings), _) => {
                 let mut settings = settings.clone();
                 if self.own_settings().is_some() {
-                    ochre_wire::looks::copy_window(&Settings::default(), &mut settings);
+                    looks::copy_window(&Settings::default(), &mut settings);
                 }
                 settings
             }
@@ -548,7 +556,39 @@ impl Client {
 
     /// Whether changes to the settings stay with this client: a browser without `admin`.
     pub fn keeps_changes(&self) -> bool {
-        self.own_settings().is_some() && !self.may_change_settings()
+        self.own_settings().is_some() && self.device().is_none() && !self.may_change_settings()
+    }
+
+    fn keeps(&self) -> Keeps {
+        match self.device() {
+            Some(_) => Keeps::Machine,
+            None => Keeps::Browser {
+                admin: self.may_change_settings(),
+            },
+        }
+    }
+
+    /// Makes this the client of a paired machine in a window of `device`'s computer: how the window
+    /// looks and works, its keys and themes are `device`'s, and changes to them go there and never
+    /// to the machine. Such a client answers at once in every call that would else wait for the
+    /// host, which may be asleep.
+    pub fn show_on(&self, device: Client) {
+        let _ = self.inner.device.set(device);
+    }
+
+    /// The client of the computer the window is on, when this one is a paired machine's.
+    pub fn device(&self) -> Option<&Client> {
+        self.inner.device.get()
+    }
+
+    /// Whose keys, themes and microphone this window uses: always this computer's.
+    pub fn here(&self) -> &Client {
+        self.device().unwrap_or(self)
+    }
+
+    /// Whether the few calls that answer their caller at once may wait for the host.
+    pub(crate) fn may_wait(&self) -> bool {
+        cfg!(not(target_arch = "wasm32")) && self.device().is_none()
     }
 
     /// Whether this session may change the host's settings, as far as the host has said.
@@ -778,6 +818,9 @@ impl Client {
         shown: Settings,
         mut settings: Settings,
     ) -> Result<(), ClientError> {
+        if let Some(device) = self.device() {
+            return self.write_split(device, shown, settings).await;
+        }
         let slices = self.slices();
         // Until the host has said what this session may do, nobody knows whose change this is.
         let known =
@@ -785,15 +828,59 @@ impl Client {
         if let Some(own) = self.own_settings().filter(|_| known) {
             let mut own = (*own).clone();
             let default = self.host_settings();
-            own.take_own(&shown, &mut settings, &default, self.may_change_settings());
+            own.take_own(&shown, &mut settings, &default, self.keeps());
             self.keep_own_settings(own);
-            if let Some(host) = &slices.settings {
-                ochre_wire::looks::copy_window(host, &mut settings);
+            if let Some(host) = slices.settings.as_ref().filter(|_| self.device().is_none()) {
+                looks::copy_window(host, &mut settings);
             }
             if settings == *slices.settings.as_ref().unwrap_or(&shown) {
                 return Ok(());
             }
         }
+        self.send_settings(settings).await
+    }
+
+    /// A window on a paired machine: what is about this computer is saved on this computer, and
+    /// the machine is sent its own part only, with nothing of this computer in it.
+    async fn write_split(
+        &self,
+        device: &Client,
+        shown: Settings,
+        mut settings: Settings,
+    ) -> Result<(), ClientError> {
+        let mut own = (*self.own_settings().unwrap_or_default()).clone();
+        let default = self.host_settings();
+        own.take_own(&shown, &mut settings, &default, Keeps::Machine);
+        self.keep_own_settings(own);
+
+        let machine = self.slices().settings.clone();
+        let before = device.settings();
+        let mut here = before.clone();
+        let mut there = settings;
+        looks::split_change(
+            &shown,
+            &mut there,
+            &mut here,
+            machine.as_ref().unwrap_or(&shown),
+        );
+        let saved = if here == before {
+            Ok(())
+        } else {
+            Box::pin(device.update_settings_from(before, here)).await
+        };
+        match machine {
+            Some(machine) if there == machine => saved,
+            Some(_) => self.send_settings(there).await.and(saved),
+            None if there == shown => saved,
+            // It would refuse this session, so it is not even asked.
+            None => Err(ClientError::Wire(WireError::new(
+                "forbidden",
+                "this session may not change the settings of the machine",
+            ))),
+        }
+    }
+
+    async fn send_settings(&self, settings: Settings) -> Result<(), ClientError> {
         let saved = self
             .call::<ochre_wire::method::SettingsUpdateMethod>(ochre_wire::SettingsUpdate {
                 settings,
@@ -834,7 +921,8 @@ impl Client {
 
     /// The key rules in force, defaults merged in; cheap, so a key press may ask.
     pub fn keybindings(&self) -> Arc<Keybindings> {
-        self.inner
+        self.here()
+            .inner
             .keybindings
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -844,6 +932,7 @@ impl Client {
     /// Keeps rules the host just answered with, so the next read sees them.
     pub fn set_keybindings(&self, keybindings: Keybindings) {
         *self
+            .here()
             .inner
             .keybindings
             .lock()
@@ -852,7 +941,8 @@ impl Client {
 
     /// The user's own themes, in the order they were added.
     pub fn custom_themes(&self) -> Arc<Vec<Theme>> {
-        self.inner
+        self.here()
+            .inner
             .themes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1068,6 +1158,14 @@ impl Client {
                 restored.threads.remove(&id);
             }
         });
+    }
+
+    /// The data folder of the host this client is on, by the id the host gives it.
+    pub fn home_id(&self) -> Option<String> {
+        match self.inner.hello.borrow().as_deref() {
+            Some(ServerMessage::Hello { home_id, .. }) => Some(home_id.clone()),
+            _ => None,
+        }
     }
 
     /// The home this client is live with: connected, and its lists are the host's.

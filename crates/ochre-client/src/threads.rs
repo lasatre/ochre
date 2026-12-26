@@ -504,11 +504,15 @@ impl Client {
     }
 
     /// What a new thread starts with: the project's agent and model, or the fallback while the
-    /// default agent is out of usage. Natively waits for the host, so ask when a draft opens, not
-    /// per frame. A browser page never waits: it answers with what the host said last time (the
-    /// saved defaults the first time) and asks again for the next draft.
-    #[cfg(target_arch = "wasm32")]
+    /// default agent is out of usage. The desktop's own window waits for the host, so ask when a
+    /// draft opens, not per frame. A browser page and a window on a paired machine never wait: they
+    /// answer with what the host said last time (the saved defaults the first time) and ask again
+    /// for the next draft.
     pub fn new_thread_model(&self, project: Option<&ochre_core::ProjectId>) -> NewThreadModel {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.may_wait() {
+            return self.new_thread_model_now(project);
+        }
         let key = project.cloned();
         let last = self
             .inner
@@ -542,7 +546,7 @@ impl Client {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn new_thread_model(&self, project: Option<&ochre_core::ProjectId>) -> NewThreadModel {
+    fn new_thread_model_now(&self, project: Option<&ochre_core::ProjectId>) -> NewThreadModel {
         let asked = self.call_bounded::<method::NewThreadModelMethod>(
             ochre_wire::threads::NewThreadModelParams {
                 project: project.cloned(),

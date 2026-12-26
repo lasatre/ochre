@@ -369,3 +369,121 @@ async fn a_change_to_a_tab_is_seen_at_once_and_reports_coalesce_on_the_way_to_th
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(client.preview_tabs(&thread).is_empty());
 }
+
+/// Answers the next `settings_update` as a host that takes every change does.
+async fn next_settings_write(host: &mut crate::LinkEnd) -> ochre_wire::settings::Settings {
+    let Some(ClientMessage::Request {
+        id, method, params, ..
+    }) = host.incoming.recv().await
+    else {
+        panic!("no settings were written");
+    };
+    assert_eq!(method, "settings_update");
+    let asked: ochre_wire::SettingsUpdate = serde_json::from_value(params).unwrap();
+    let saved = ochre_wire::SettingsSaved {
+        settings: asked.settings.clone(),
+        revision: 2,
+    };
+    host.outgoing
+        .send(ServerMessage::ok(id, serde_json::to_value(saved).unwrap()))
+        .await
+        .unwrap();
+    asked.settings
+}
+
+fn mic(name: &str) -> ochre_wire::voice::MicEntry {
+    ochre_wire::voice::MicEntry::Device {
+        device_id: "mic-7".into(),
+        label: name.into(),
+    }
+}
+
+/// A paired machine's client and this computer's, each with settings of its own.
+async fn two_machines() -> ((Client, crate::LinkEnd), (Client, crate::LinkEnd)) {
+    let (here, machine) = (client().await, client().await);
+    let mut own = ochre_wire::settings::Settings {
+        language: "de".into(),
+        ..Default::default()
+    };
+    own.voice.microphones = vec![mic("The desk one")];
+    for (client, settings) in [(&here.0, own), (&machine.0, Default::default())] {
+        client.keep(ochre_wire::Slices {
+            settings: Some(settings),
+            settings_revision: 1,
+            ..Default::default()
+        });
+    }
+    machine.0.keep_own_settings(Default::default());
+    machine.0.show_on(here.0.clone());
+    (here, machine)
+}
+
+#[tokio::test]
+async fn a_paired_machine_is_never_told_what_is_set_on_this_computer() {
+    let ((here, mut here_end), (machine, mut machine_end)) = two_machines().await;
+    assert_eq!(machine.settings().voice, here.settings().voice);
+    assert_eq!(machine.settings().language, "de");
+
+    // One save changes both halves at once.
+    let mut wanted = machine.settings();
+    wanted.auto_pull = true;
+    wanted.voice.microphones = vec![mic("Another")];
+    wanted.language = "fr".into();
+    let (saved, there, kept) = tokio::join!(
+        machine.update_settings(wanted),
+        next_settings_write(&mut machine_end),
+        next_settings_write(&mut here_end),
+    );
+    saved.unwrap();
+    let only = ochre_wire::settings::Settings {
+        auto_pull: true,
+        ..Default::default()
+    };
+    assert_eq!(there, only);
+    assert!(!kept.auto_pull, "the machine's change is not made here");
+    assert_eq!(kept.voice.microphones, [mic("Another")]);
+    assert_eq!(machine.settings().language, "fr");
+    assert!(machine.settings().auto_pull);
+
+    // What is only about this computer asks the machine nothing at all.
+    let mut wanted = machine.settings();
+    wanted.voice.microphones.clear();
+    let (saved, kept) = tokio::join!(
+        machine.update_settings(wanted),
+        next_settings_write(&mut here_end),
+    );
+    saved.unwrap();
+    assert!(kept.voice.microphones.is_empty());
+    assert!(machine_end.incoming.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_session_without_the_right_does_not_ask_the_machine_to_change_its_settings() {
+    let ((_here, mut here_end), (machine, mut machine_end)) = two_machines().await;
+    let told = ochre_wire::Slices::opening(&Default::default(), false, &[]);
+    machine.keep(told);
+    let mut wanted = machine.settings();
+    wanted.auto_pull = true;
+    wanted.language = "fr".into();
+    let (saved, kept) = tokio::join!(
+        machine.update_settings(wanted),
+        next_settings_write(&mut here_end),
+    );
+    assert!(matches!(saved, Err(ClientError::Wire(e)) if e.code == "forbidden"));
+    assert_eq!(
+        kept.language, "fr",
+        "this computer's part is kept all the same"
+    );
+    assert!(!machine.settings().auto_pull);
+    assert!(machine_end.incoming.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_client_of_a_paired_machine_answers_without_waiting_for_it() {
+    let ((_here, _here_end), (machine, _silent)) = two_machines().await;
+    let began = ochre_core::time::Instant::now();
+    let _tabs = machine.preview_follow();
+    machine.new_thread_model(None);
+    assert!(machine.browser_history(&"p".into()).is_empty());
+    assert!(began.elapsed() < Duration::from_millis(500));
+}

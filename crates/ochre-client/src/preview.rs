@@ -79,15 +79,16 @@ impl Mirror {
 
 impl Client {
     /// Reads the tabs once and starts following the host's (hold the guard for the window's
-    /// life). Natively blocks for the first read; a browser page never blocks, so the copy
-    /// fills when the read lands.
+    /// life). The desktop's own window blocks for the first read; a browser page and a window on a
+    /// paired machine never do, so their copy fills when the read lands.
     pub fn preview_follow(&self) -> crate::TopicWatch {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Ok(view) = self.call_bounded::<method::PreviewTabsRead>(Default::default()) {
+        if self.may_wait()
+            && let Ok(view) = self.call_bounded::<method::PreviewTabsRead>(Default::default())
+        {
             self.inner.preview.apply(view);
         }
-        #[cfg(target_arch = "wasm32")]
-        {
+        if !self.may_wait() {
             let client = self.clone();
             self.spawn(async move {
                 if let Ok(view) = client
@@ -144,7 +145,11 @@ impl Client {
             Err("A browser page opens no tabs; use the host's window.".to_owned())
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.preview_open_blocking(thread, input, profile)
+        if self.may_wait() {
+            self.preview_open_blocking(thread, input, profile)
+        } else {
+            Err("This window opens no tabs for another machine.".to_owned())
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -246,7 +251,7 @@ impl Client {
     }
 
     /// The pages a project's previews visited, newest first. The first read of a project asks the
-    /// host (blocking natively; a browser page shows nothing until the answer lands); the copy
+    /// host (blocking in the desktop's own window; others show nothing until the answer lands); the copy
     /// follows this client's own visits after that.
     pub fn browser_history(&self, project: &ProjectId) -> Vec<ochre_wire::preview::HistoryEntry> {
         let known = self
@@ -259,7 +264,7 @@ impl Client {
             .contains(project);
         if !known {
             #[cfg(not(target_arch = "wasm32"))]
-            {
+            if self.may_wait() {
                 let entries = self
                     .call_bounded::<method::BrowserHistoryRead>(
                         ochre_wire::projects::ProjectParams {
@@ -276,8 +281,7 @@ impl Client {
                 held.0.set_entries(project.as_str(), entries);
                 held.1.insert(project.clone());
             }
-            #[cfg(target_arch = "wasm32")]
-            {
+            if !self.may_wait() {
                 self.inner
                     .preview
                     .history

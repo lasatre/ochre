@@ -333,7 +333,7 @@ fn own_values_are_what_was_changed_and_go_when_put_back() {
     wanted.language = "fr".into();
     wanted.panel_widths.right_panel = 700;
     wanted.auto_pull = true;
-    own.take_own(&host, &mut wanted, &host, false);
+    own.take_own(&host, &mut wanted, &host, Keeps::Browser { admin: false });
     assert_eq!(names(&own), ["language", "right_panel_width"]);
     // What is left is for the host.
     let asked = Settings {
@@ -343,14 +343,18 @@ fn own_values_are_what_was_changed_and_go_when_put_back() {
     assert_eq!(wanted, asked);
 
     let mut shown = host.clone();
-    own.apply_own(&mut shown, false, &ManagedPolicy::unmanaged());
+    own.apply_own(
+        &mut shown,
+        Keeps::Browser { admin: false },
+        &ManagedPolicy::unmanaged(),
+    );
     assert_eq!(
         (shown.language.as_str(), shown.panel_widths.right_panel),
         ("fr", 700)
     );
     let mut back = shown.clone();
     back.language = "de".into();
-    own.take_own(&shown, &mut back, &host, false);
+    own.take_own(&shown, &mut back, &host, Keeps::Browser { admin: false });
     assert_eq!(names(&own), ["right_panel_width"]);
 }
 
@@ -361,7 +365,7 @@ fn an_admin_browser_keeps_only_what_belongs_to_its_window() {
     wanted.language = "fr".into();
     wanted.panel_widths.explorer = 200;
     let mut own = Looks::default();
-    own.take_own(&host, &mut wanted, &host, true);
+    own.take_own(&host, &mut wanted, &host, Keeps::Browser { admin: true });
     assert_eq!(names(&own), ["explorer_width"]);
     assert_eq!(wanted.language, "fr");
     assert_eq!(wanted.panel_widths, host.panel_widths);
@@ -386,9 +390,45 @@ fn a_locked_setting_beats_a_browsers_own() {
     };
     let mut settings = Settings::default();
     settings.appearance.contrast = 150;
-    own.apply_own(&mut settings, false, &policy);
+    own.apply_own(&mut settings, Keeps::Browser { admin: false }, &policy);
     assert_eq!(
         (settings.appearance.contrast, settings.language.as_str()),
         (150, "fr")
     );
+}
+
+/// One window on two computers: this one, with every setting filled in, and a paired machine.
+#[test]
+fn a_paired_machine_gets_and_gives_its_own_half_only() {
+    let (device, machine) = (filled(), Settings::default());
+    let shown = with_device_half(machine.clone(), &device);
+    // How the window looks and what it records is this computer's, what it works with is not.
+    assert_eq!(shown.language, device.language);
+    assert_eq!(shown.voice, device.voice);
+    assert_eq!(shown.snap_shot, device.snap_shot);
+    assert_eq!(shown.panel_widths, device.panel_widths);
+    assert_eq!(shown.providers, machine.providers);
+    assert_eq!(shown.pull_requests, machine.pull_requests);
+    assert_eq!(
+        shown.default_permission_mode,
+        machine.default_permission_mode
+    );
+
+    let mut wanted = shown.clone();
+    wanted.language = "fr".into();
+    wanted.voice.streaming = !shown.voice.streaming;
+    wanted.auto_pull = true;
+    wanted.usage_page.window_days = 7;
+    let mut here = device.clone();
+    split_change(&shown, &mut wanted, &mut here, &machine);
+    // Whatever goes to the machine is what it said itself, and the one change.
+    let asked = Settings {
+        auto_pull: true,
+        ..machine
+    };
+    assert_eq!(wanted, asked);
+    let mut kept = device;
+    kept.language = "fr".into();
+    kept.voice.streaming = !kept.voice.streaming;
+    assert_eq!(here, kept);
 }
