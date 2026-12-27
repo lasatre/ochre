@@ -19,6 +19,7 @@ use crate::app::AppState;
 use crate::composer::{Pane, act};
 use crate::icons;
 use crate::layout::tap;
+use crate::machines::for_here;
 use crate::pasted_secret::{NameProblem, Secret, detect, detect_lines, name_problem};
 use crate::view::{glyph, icon_action_tx};
 
@@ -123,8 +124,11 @@ impl AppState {
     /// Ctrl+Shift+V: pastes without looking for keys.
     pub(crate) fn paste_as_is(&mut self, tx: &mut Tx) {
         let pane = self.subject_pane();
-        tx.read_clipboard(move |state: &mut AppState, content, _| {
-            state.as_pane(&pane, |state| state.paste_text(content));
+        let paste = for_here(move |state, content: rune::ClipboardContent, _| {
+            state.as_pane(&pane, |state| state.paste_text(&content));
+        });
+        tx.read_clipboard(move |state: &mut AppState, content, tx| {
+            paste(state, content.clone(), tx);
         });
     }
 

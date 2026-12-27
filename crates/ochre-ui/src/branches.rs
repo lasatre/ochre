@@ -752,7 +752,12 @@ impl AppState {
 
 /// A strip control: T3's `ComposerControl size="xs"` (h-6, px-1.75, gap-1.5, text-xs,
 /// muted, hover accent, `size-3` icon).
-fn strip_control(kit: &Kit, key: &'static str, label: String, icon: &'static rune::Icon) -> El {
+pub(crate) fn strip_control(
+    kit: &Kit,
+    key: &'static str,
+    label: String,
+    icon: &'static rune::Icon,
+) -> El {
     row()
         .key(key)
         .role("button")
@@ -776,8 +781,18 @@ fn strip_control(kit: &Kit, key: &'static str, label: String, icon: &'static run
 }
 
 /// T3's composer context strip under a new thread's composer: the workspace on the left, the
-/// branch on the right. `None` outside a draft.
+/// branch on the right, and the machine first when there is more than one.
 pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
+    let git = git_strip(state, kit);
+    let Some(machine) = crate::machines::composer_chip(state, kit) else {
+        return git;
+    };
+    let line = row().w_full().pl(8.0).center_y().child(machine);
+    Some(line.children(git.map(|git| git.pl(4.0).grow(1.0).shrink().min_w(0.0))))
+}
+
+/// `None` where there is no git, or nothing to choose.
+fn git_strip(state: &AppState, kit: &Kit) -> Option<El> {
     if let Some(thread) = &state.thread {
         return started_strip(state, thread, kit);
     }

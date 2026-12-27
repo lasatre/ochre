@@ -102,10 +102,17 @@ impl AppState {
         replace: Option<&ochre_wire::keybindings::Rule>,
         then: impl FnOnce(&mut AppState, Result<(), String>) + Send + 'static,
     ) {
-        self.call_then::<ochre_wire::method::KeybindingUpsert>(
-            ochre_wire::keybindings::Upsert {
-                rule: rule.clone(),
-                replace: replace.cloned(),
+        let client = self.client.here().clone();
+        let change = ochre_wire::keybindings::Upsert {
+            rule: rule.clone(),
+            replace: replace.cloned(),
+        };
+        self.ask_then(
+            async move {
+                client
+                    .call::<ochre_wire::method::KeybindingUpsert>(change)
+                    .await
+                    .map_err(|e| e.message())
             },
             move |state, saved| {
                 let done = saved.map(|saved| state.client.set_keybindings(saved));
@@ -119,8 +126,14 @@ impl AppState {
         rule: &ochre_wire::keybindings::Rule,
         then: impl FnOnce(&mut AppState, Result<(), String>) + Send + 'static,
     ) {
-        self.call_then::<ochre_wire::method::KeybindingRemove>(
-            rule.clone(),
+        let (client, rule) = (self.client.here().clone(), rule.clone());
+        self.ask_then(
+            async move {
+                client
+                    .call::<ochre_wire::method::KeybindingRemove>(rule)
+                    .await
+                    .map_err(|e| e.message())
+            },
             move |state, saved| {
                 let done = saved.map(|saved| state.client.set_keybindings(saved));
                 then(state, done);
@@ -616,7 +629,8 @@ impl AppState {
 }
 
 /// Theme changes for a future that runs several of them: the slices are read again after each,
-/// so the next read of the library sees the change.
+/// so the next read of the library sees the change. The library is this computer's, also in a
+/// window on a paired machine.
 pub(crate) mod theme_calls {
     use ochre_wire::themes::Theme;
 
@@ -624,6 +638,7 @@ pub(crate) mod theme_calls {
         client: &ochre_client::Client,
         theme: Theme,
     ) -> Result<Theme, String> {
+        let client = client.here();
         let done = client
             .call::<ochre_wire::method::ThemeInstall>(theme)
             .await
@@ -636,6 +651,7 @@ pub(crate) mod theme_calls {
         client: &ochre_client::Client,
         theme: Theme,
     ) -> Result<Theme, String> {
+        let client = client.here();
         let done = client
             .call::<ochre_wire::method::ThemeUpdate>(theme)
             .await
@@ -648,6 +664,7 @@ pub(crate) mod theme_calls {
         client: &ochre_client::Client,
         ids: Vec<String>,
     ) -> Result<(), String> {
+        let client = client.here();
         let done = client
             .call::<ochre_wire::method::ThemesRemove>(ochre_wire::themes::ThemeIds { ids })
             .await
@@ -661,6 +678,7 @@ pub(crate) mod theme_calls {
         client: &ochre_client::Client,
         id: String,
     ) -> Result<Theme, String> {
+        let client = client.here();
         let done = client
             .call::<ochre_wire::method::ThemeUse>(ochre_wire::IdParams { id })
             .await

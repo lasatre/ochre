@@ -37,6 +37,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # Native only (ADR-033): the machine's keyboard, toasts, microphone and speakers, behind
 # `Platform`. The browser build has none of them.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ochre-client = { workspace = true, features = ["ws"] }
 rune = { workspace = true }
 tokio = { workspace = true }
 ochre-os = { path = "../ochre-os" }

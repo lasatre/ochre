@@ -212,6 +212,12 @@ pub(crate) fn started_title(count: usize) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ToastAction {
     OpenThread(ThreadId),
+    /// A thread of the machine at this place.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    OpenThreadOn(crate::machines::Place, ThreadId),
+    /// The machine at this place comes to the front.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    ShowMachine(crate::machines::Place),
     /// T3's "Open keybindings.json" on the invalid-configuration warning.
     OpenKeybindingsFile,
     AllowRetry {
@@ -742,6 +748,10 @@ impl AppState {
     pub(crate) fn run_toast_action(&mut self, action: &ToastAction, toast: u64, tx: &mut Tx) {
         match action {
             ToastAction::OpenThread(thread) => self.select_thread(thread.clone(), tx),
+            ToastAction::ShowMachine(place) => {
+                self.bring_forward(place, tx);
+            }
+            ToastAction::OpenThreadOn(place, thread) => self.open_on(place, thread.clone(), tx),
             ToastAction::OpenKeybindingsFile => {
                 let path = self.client.keybindings().path.clone();
                 self.open_keybindings_file(&path, tx);

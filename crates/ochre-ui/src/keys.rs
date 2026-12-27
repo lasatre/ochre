@@ -191,12 +191,12 @@ impl AppState {
         move |name: &str| set.contains(&name)
     }
 
-    /// The key rules of this window: the host's, but never another machine's, which could put
+    /// The key rules of this window: this computer's, never a paired machine's, which could put
     /// what it likes on Enter.
     pub(crate) fn keys_in_force(&self) -> std::sync::Arc<ochre_wire::keybindings::Keybindings> {
         use std::sync::{Arc, OnceLock};
         static DEFAULTS: OnceLock<Arc<ochre_wire::keybindings::Keybindings>> = OnceLock::new();
-        if self.platform.paired() {
+        if !self.own_look() {
             let defaults =
                 || Arc::new(ochre_wire::keybindings::Keybindings::default().with_rules());
             return DEFAULTS.get_or_init(defaults).clone();

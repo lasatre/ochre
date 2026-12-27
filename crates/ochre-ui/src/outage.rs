@@ -1,5 +1,6 @@
-//! What a page does while its host is out of reach (7.4 W12). A desktop window sits beside its
-//! host or takes the home over, so none of this applies to it ([`AppState::page`]).
+//! What a window does while its host is out of reach (7.4 W12): a page, or a desktop window that
+//! shows another machine. On its own computer a window sits beside its host or takes the home
+//! over, so none of this applies there ([`AppState::host_can_be_away`]).
 //!
 //! A message sent during a short break waits for the connection and leaves once. T3 waits 15
 //! seconds for the next session (`UNSENT_MESSAGE_WAIT`) and its composer refuses a send while the
@@ -29,7 +30,7 @@ const QUIET: Duration = Duration::from_millis(600);
 /// How long a message waits for the connection (T3's `UNSENT_MESSAGE_WAIT`).
 pub(crate) const WAIT: Duration = Duration::from_secs(15);
 
-/// A page's picture of its link.
+/// A window's picture of its link.
 #[derive(Default)]
 pub(crate) struct Outage {
     /// When the link went down, or the page started without one; `None` while it is up.
@@ -145,14 +146,19 @@ impl AppState {
         self.platform.browser()
     }
 
-    /// A page whose host does not answer now.
+    /// Whether the host is another computer than the one the person sits at.
+    pub(crate) fn host_can_be_away(&self) -> bool {
+        self.page().is_some() || self.platform.paired()
+    }
+
+    /// The host is another computer, which does not answer now.
     pub(crate) fn offline(&self) -> bool {
-        self.page().is_some() && !self.client.connection().is_connected()
+        self.host_can_be_away() && !self.client.connection().is_connected()
     }
 
     /// The connection changed, or the page starts.
     pub(crate) fn follow_link(&mut self) {
-        if self.page().is_none() {
+        if !self.host_can_be_away() {
             return;
         }
         if self.client.connection().is_connected() {
@@ -169,7 +175,7 @@ impl AppState {
 
     /// The host's lists arrived over a live link: from here on they are current.
     pub(crate) fn link_is_current(&mut self) {
-        if self.page().is_none() || !self.client.connection().is_connected() {
+        if !self.host_can_be_away() || !self.client.connection().is_connected() {
             return;
         }
         self.outage.current_at = Some(crate::view::now_millis());
@@ -244,9 +250,12 @@ impl AppState {
         );
     }
 
-    /// Holds the subject composer's message until the host has it. `None` outside a page.
+    /// Holds the subject composer's message until the host has it. `None` where the host cannot be
+    /// away.
     pub(crate) fn hold_message(&mut self, typed: &str, pending: &[Pending]) -> Option<Ticket> {
-        self.page()?;
+        if !self.host_can_be_away() {
+            return None;
+        }
         let key = self.draft_key()?;
         self.outage.next += 1;
         let id = self.outage.next;

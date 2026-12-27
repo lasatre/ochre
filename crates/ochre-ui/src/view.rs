@@ -53,6 +53,16 @@ pub(crate) fn settle_keys() -> bool {
 
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let root = crate::draw_guard::window(state, cx, draw);
+    // Rune keeps focus, scroll positions and text fields by where an element is in the tree, so
+    // another machine's window is another tree.
+    let root = match &state.place {
+        Some(key) => col()
+            .key(format!("machine-{key}"))
+            .w_full()
+            .h_full()
+            .child(root),
+        None => root,
+    };
     crate::frame::around(root, cx)
 }
 
@@ -62,7 +72,7 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
         ochre_client::trace::mark("first-view");
         ochre_client::trace::report("first-view");
     });
-    if !state.platform.paired() {
+    if state.own_look() {
         ochre_i18n::ensure_language(&state.settings.language);
         ochre_i18n::format::set_time_format(ochre_i18n::format::TimeFormat::parse(
             &state.settings.timestamp_format,
@@ -99,6 +109,8 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
         return crate::connection_ui::signed_out(state, &kit);
     }
     let full_page = state.page_drawn();
+    // The switcher stays; everything else of that machine is gone.
+    let ended = state.machine_blank() && !(compact && state.settings_open);
     // T3 shows no sidebar on Welcome (`showSidebar={!isWelcome}`).
     let welcome_shown = state.welcome.is_some() && full_page.is_none();
     let mut root = row()
@@ -140,7 +152,24 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
             }),
         );
     let mut overlays = Vec::new();
-    let page = if compact && !welcome_shown {
+    // Dialogs lie over the note that a machine is away: it is not about what they do.
+    if !compact && state.host_can_be_away() {
+        crate::connection_ui::band(state, &kit, &mut overlays);
+    }
+    let page = if ended {
+        let page = crate::machines::blank(state, &kit);
+        Some(if compact {
+            let switcher = crate::machines::switcher(state, &look);
+            col()
+                .w_full()
+                .h_full()
+                .pt(12.0)
+                .children(switcher)
+                .child(page)
+        } else {
+            page
+        })
+    } else if compact && !welcome_shown {
         Some(crate::compact::screen(state, &look, &mut overlays))
     } else if state.pr.open {
         Some(crate::pr_page::page(state, &kit, &mut overlays))
@@ -157,7 +186,7 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
     };
     root = crate::motion::window(root, state)
         .children(page.map(|page| crate::motion::beside(page, state)));
-    if full_page.is_none() && !welcome_shown && !compact {
+    if full_page.is_none() && !welcome_shown && !compact && !ended {
         if state.right_panel_open() {
             let from = overlays.len();
             let panel = crate::files::right_panel(state, &kit, &mut overlays);
@@ -575,7 +604,7 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
         state.browser.track(&mut overlays, from, "app-menu", false);
     }
     state.note_overlay(state.browser.shows_overlay());
-    if !compact {
+    if !compact && !state.host_can_be_away() {
         crate::connection_ui::band(state, &kit, &mut overlays);
     }
     // A web view is a native window above this surface: it steps aside for what overlaps it.
@@ -1792,6 +1821,7 @@ fn list_of(
         .filter(|items| items.len() >= crate::timeline_minimap::MIN_ITEMS);
     let rows = Rc::new(rows);
     let key_rows = rows.clone();
+    let top_rows = rows.clone();
     let row_keys: Vec<String> = if minimap.is_some() {
         rows.iter().map(|row| row.key()).collect()
     } else {
@@ -1830,15 +1860,17 @@ fn list_of(
                     .child(shown)
             },
         );
-    let list = match &minimap {
-        Some(items) => {
-            let row_indices: Vec<usize> = items.iter().map(|item| item.row_index).collect();
-            list.on_visible_rows(move |state: &mut AppState, range: std::ops::Range<usize>| {
-                state.minimap_visible_rows(&row_keys, &row_indices, range)
-            })
-        }
-        None => list,
-    };
+    let row_indices: Option<Vec<usize>> = minimap
+        .as_ref()
+        .map(|items| items.iter().map(|item| item.row_index).collect());
+    let top_key = key.to_owned();
+    let list = list.on_visible_rows(move |state: &mut AppState, range: std::ops::Range<usize>| {
+        let first = top_rows.get(range.start).map(TimelineRow::key);
+        state.follow.first_row(&top_key, first);
+        row_indices
+            .as_ref()
+            .is_some_and(|indices| state.minimap_visible_rows(&row_keys, indices, range))
+    });
     let rect_key = key.to_owned();
     let far_key = key.to_owned();
     let scroller = crate::timeline_follow::viewport(col(), state, key)

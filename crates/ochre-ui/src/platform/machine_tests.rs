@@ -145,23 +145,12 @@ fn files_are_its_own_folder_and_what_was_picked() {
 fn it_offers_nothing_of_this_computer() {
     let (machine, computer) = here();
     let can = machine.capabilities();
-    assert!(!can.web_views && !can.dictation && !can.snap_shot);
+    assert!(!can.web_views);
     assert!(!can.reveal_path && !can.local_files);
     assert!(machine.paired() && !machine.host_is_local());
     assert!(machine.home_dir().is_none() && machine.path_offer().is_none());
     assert!(machine.env("PATH").is_none() && machine.env("USERPROFILE").is_none());
     assert!(machine.add_to_path(Path::new("x")).is_err());
-    assert!(machine.capture_foreground(true, true).is_err());
-    assert!(
-        machine
-            .watch_modifier_pair((1, 2), Box::new(|| {}))
-            .is_err()
-    );
-    assert!(machine.watch_desktop_shortcut(Box::new(|_| {})).is_err());
-    assert_eq!(
-        machine.snap_shot_support(),
-        ochre_wire::snapshot::Support::Missing
-    );
     assert!(machine.closing_stops().is_none());
     assert_eq!(machine.power(), Host::default());
     assert!(machine.view_factory(None, Arc::new(|| {})).is_none());

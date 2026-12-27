@@ -783,11 +783,13 @@ impl AppState {
 
     fn copy_when_decoded(&mut self, image: Image, tx: &mut Tx) {
         if image.is_ready() {
-            tx.copy_image_then(&image, |state: &mut AppState, copied, _| {
-                if copied.is_err() {
-                    state.say(t!("Could not copy image"));
-                }
-            });
+            let told =
+                |state: &mut AppState, copied: Result<(), rune::CopyImageError>, _: &mut Tx| {
+                    if copied.is_err() {
+                        state.say(t!("Could not copy image"));
+                    }
+                };
+            tx.copy_image_then(&image, crate::machines::for_here(told));
             return;
         }
         // Decoding wakes the window; look again then.

@@ -16,6 +16,7 @@ use rune::Tx;
 
 use crate::app::{AppState, Incoming};
 use crate::fanout::ToastAction;
+use crate::machines::{Badges, Place};
 use crate::platform::{Cue, Platform};
 use crate::view::now_millis;
 
@@ -74,8 +75,20 @@ impl Activation {
     }
 }
 
+/// A notification of a state no window shows, for the window to show.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+pub(crate) struct Notice {
+    heading: String,
+    title: String,
+    failed: bool,
+    thread: ThreadId,
+}
+
 /// The thread notifier's state.
 pub(crate) struct Notifier {
+    /// The taskbar has one badge for all machines.
+    badges: Badges,
+    place: Place,
     gate: Gate<ThreadId>,
     previous: HashMap<ThreadId, Observation>,
     seen: HashMap<ThreadId, Seen>,
@@ -94,6 +107,8 @@ impl Notifier {
 
     pub(crate) fn with_out(out: Box<dyn Out>) -> Self {
         Self {
+            badges: Badges::default(),
+            place: None,
             gate: Gate::new(),
             previous: HashMap::new(),
             seen: HashMap::new(),
@@ -101,6 +116,32 @@ impl Notifier {
             started: Instant::now(),
             out,
             baselined: false,
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) fn badges(&self) -> Badges {
+        self.badges.clone()
+    }
+
+    /// Counts together with the notifiers that hold `badges`, for the machine at `place`.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) fn share(&mut self, badges: Badges, place: &Place) {
+        self.badges = badges;
+        self.place = place.clone();
+    }
+
+    pub(crate) fn show_badge(&self) {
+        let mut badges = self.badges.borrow_mut();
+        badges.insert(self.place.clone(), self.pending.len());
+        self.out.badge(badges.values().sum());
+    }
+
+    /// Two machines can have a thread of the same id.
+    fn tag(&self, id: &ThreadId) -> String {
+        match &self.place {
+            Some(key) => notification_tag(&ThreadId::from(format!("{key}/{id}").as_str())),
+            None => notification_tag(id),
         }
     }
 
@@ -122,7 +163,7 @@ fn title(kind: Kind, need: Option<Need>) -> String {
 
 impl AppState {
     fn notifications_on(&self) -> bool {
-        if self.page().is_some() && !self.outage.caught_up {
+        if self.host_can_be_away() && !self.outage.caught_up {
             return false;
         }
         self.settings.notification_mode != ochre_wire::thread_notify::NotificationMode::Off
@@ -274,9 +315,18 @@ impl AppState {
         }
         if self.settings.in_app_notifications
             && self.window_focused
-            && self.selected.as_ref() != Some(id)
+            && (!self.front || self.selected.as_ref() != Some(id))
         {
             let failed = kind == Kind::Input && need == Some(Need::Failed);
+            if !self.front {
+                self.notices.push(Notice {
+                    heading,
+                    title: thread_title,
+                    failed,
+                    thread: id.clone(),
+                });
+                return;
+            }
             self.toast_with(
                 heading,
                 Some(thread_title),
@@ -295,9 +345,9 @@ impl AppState {
                 // It shows over whatever is shared, and the system may keep it in a list.
                 body: match self.settings.broadcast_mode {
                     true => crate::broadcast::APP.to_owned(),
-                    false => thread_title,
+                    false => on_machine(self.machine_name.as_deref(), &thread_title),
                 },
-                tag: notification_tag(id),
+                tag: self.notifier.tag(id),
                 long: kind == Kind::Completion,
             },
             Activation {
@@ -306,7 +356,22 @@ impl AppState {
                 wake: self.wake.clone(),
             },
         );
-        self.notifier.out.badge(self.notifier.pending.len());
+        self.notifier.show_badge();
+    }
+
+    /// A notification of the machine at `place`, which is not in front.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) fn show_notice(&mut self, place: Place, notice: Notice) {
+        let name = self.name_of(&place);
+        self.toast_with(
+            notice.heading,
+            Some(on_machine(Some(&name), &notice.title)),
+            notice.failed,
+            vec![(
+                t!("Open thread"),
+                ToastAction::OpenThreadOn(place, notice.thread),
+            )],
+        );
     }
 
     /// Opening a thread dismisses its in-app toasts and its share of the badge.
@@ -318,18 +383,23 @@ impl AppState {
                 .any(|(_, a)| *a == ToastAction::OpenThread(id.clone()))
         });
         if self.notifier.pending.remove(id) {
-            self.notifier.out.close(&notification_tag(id));
-            self.notifier.out.badge(self.notifier.pending.len());
+            self.notifier.out.close(&self.notifier.tag(id));
+            self.notifier.show_badge();
         }
     }
 
     /// The window gained or lost focus. Gaining it clears the badge (T3's clear on focus).
     pub(crate) fn notify_focus_changed(&mut self, focused: bool) {
-        self.window_focused = focused;
         self.toasts_focus_changed(focused);
+        self.parked_focus_changed(focused);
+    }
+
+    /// The same for a state the window does not show, whose toasts wait until it does.
+    pub(crate) fn parked_focus_changed(&mut self, focused: bool) {
+        self.window_focused = focused;
         if focused && !self.notifier.pending.is_empty() {
             self.notifier.pending.clear();
-            self.notifier.out.badge(0);
+            self.notifier.show_badge();
         }
     }
 
@@ -353,8 +423,16 @@ impl AppState {
             && !self.notifier.pending.is_empty()
         {
             self.notifier.pending.clear();
-            self.notifier.out.badge(0);
+            self.notifier.show_badge();
         }
+    }
+}
+
+/// A thread's title, after the machine it is on when that is not this computer.
+fn on_machine(machine: Option<&str>, title: &str) -> String {
+    match machine {
+        Some(machine) => format!("{machine} · {title}"),
+        None => title.to_owned(),
     }
 }
 

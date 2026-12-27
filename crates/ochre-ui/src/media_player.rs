@@ -165,6 +165,16 @@ fn clock(seconds: f64) -> String {
 }
 
 impl AppState {
+    /// Pauses every clip.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) fn players_stop(&self) {
+        for slot in self.players.0.borrow().slots.values() {
+            if slot.player.is_playing() {
+                slot.player.pause();
+            }
+        }
+    }
+
     /// Follows what plays: the times move on, and a clip that left the window pauses.
     pub(crate) fn players_tick(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let mut inner = self.players.0.borrow_mut();

@@ -15,6 +15,7 @@ use rune_kit::Kit;
 use crate::app::{AppState, Incoming};
 use crate::fanout::ToastAction;
 use crate::icons;
+use crate::machines::for_here;
 use crate::view::glyph;
 
 /// What the button changed, and the file it saved.
@@ -246,17 +247,21 @@ impl AppState {
                 let action = action.clone();
                 tx.copy_then(
                     path.display().to_string(),
-                    move |state: &mut AppState, result, _| match result {
-                        Ok(()) => state.mark_copied(toast, &action),
-                        Err(error) => state.capture_toast_error(
-                            if screenshot {
-                                t!("Unable to copy screenshot path")
-                            } else {
-                                t!("Unable to copy recording path")
-                            },
-                            error.to_string(),
-                        ),
-                    },
+                    for_here(
+                        move |state: &mut AppState, result: Result<(), rune::CopyError>, _| {
+                            match result {
+                                Ok(()) => state.mark_copied(toast, &action),
+                                Err(error) => state.capture_toast_error(
+                                    if screenshot {
+                                        t!("Unable to copy screenshot path")
+                                    } else {
+                                        t!("Unable to copy recording path")
+                                    },
+                                    error.to_string(),
+                                ),
+                            }
+                        },
+                    ),
                 );
             }
             ToastAction::CopyImage(path) => {
@@ -275,13 +280,17 @@ impl AppState {
                 };
                 tx.copy_rich_then(
                     rune::ClipboardContent::new(String::new()).with_image(image),
-                    move |state: &mut AppState, result, _| match result {
-                        Ok(()) => state.mark_copied(toast, &action),
-                        Err(error) => state.capture_toast_error(
-                            t!("Unable to copy screenshot"),
-                            error.to_string(),
-                        ),
-                    },
+                    for_here(
+                        move |state: &mut AppState, result: Result<(), rune::CopyError>, _| {
+                            match result {
+                                Ok(()) => state.mark_copied(toast, &action),
+                                Err(error) => state.capture_toast_error(
+                                    t!("Unable to copy screenshot"),
+                                    error.to_string(),
+                                ),
+                            }
+                        },
+                    ),
                 );
             }
             _ => {}

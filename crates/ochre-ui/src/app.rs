@@ -608,6 +608,29 @@ pub(crate) struct LeftWorktree {
 }
 
 pub(crate) struct AppState {
+    /// Whether the window shows this state: there is one for each machine, and one in front.
+    pub(crate) front: bool,
+    /// The same for whoever wakes the window.
+    in_front: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Whose state this is, and what that machine is called when it is not this computer.
+    pub(crate) place: crate::machines::Place,
+    pub(crate) machine_name: Option<String>,
+    /// The other machines of the window, while this state is in front.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) fleet: Option<Box<crate::machines::Fleet>>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) machines_ui: Box<crate::machines::Ui>,
+    /// Messages that need the window, for when this state is in front.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) later: std::collections::VecDeque<Incoming>,
+    /// One of them asks for it to come to the front.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) wants_window: bool,
+    /// Notifications to show in the window of the state in front.
+    pub(crate) notices: Vec<crate::notify_ui::Notice>,
+    /// Opened in the background, and never shown since.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) unopened: bool,
     /// Threads whose next message starts a fresh provider session (T3's `/clear`).
     pub(crate) fresh_armed: BTreeSet<ThreadId>,
     /// Threads where the idle-compaction offer was turned to "Keep".
@@ -1103,14 +1126,25 @@ pub(crate) fn incoming(update: ochre_client::ClientUpdate) -> Option<Incoming> {
 /// The themes every window of this program draws with: this computer's own, never those of a
 /// machine it is paired with.
 fn share_themes(platform: &dyn crate::platform::Platform, client: &ochre_client::Client) {
-    if !platform.paired() {
+    if own_look(platform, client) {
         crate::theme::set_custom(&client.custom_themes());
     }
 }
 
+/// Whether the look, keys and microphone settings `client` gives are this computer's. A window on a
+/// paired machine has them from [`AppState::parked`]; without that they would be the machine's, and
+/// nothing of this computer follows those.
+fn own_look(platform: &dyn crate::platform::Platform, client: &ochre_client::Client) -> bool {
+    !platform.paired() || client.device().is_some()
+}
+
 /// Likewise the settings that hold for the whole program.
-pub(crate) fn share_settings(platform: &dyn crate::platform::Platform, settings: &Settings) {
-    if platform.paired() {
+pub(crate) fn share_settings(
+    platform: &dyn crate::platform::Platform,
+    client: &ochre_client::Client,
+    settings: &Settings,
+) {
+    if !own_look(platform, client) {
         return;
     }
     crate::theme::set_diff_scheme(settings.diffs.color_scheme);
@@ -1119,7 +1153,36 @@ pub(crate) fn share_settings(platform: &dyn crate::platform::Platform, settings:
     crate::shelf::set_snooze_presets(&settings.snooze_presets);
 }
 
+/// How many messages a frame takes in before the window is drawn.
+const AT_ONCE: usize = 2_000;
+
 impl AppState {
+    /// The state of a window on a paired machine, whose looks, keys and microphone are `own`'s
+    /// (this computer's). It never waits for the machine, which may be asleep.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn parked(
+        client: ochre_client::Client,
+        platform: std::sync::Arc<dyn crate::platform::Platform>,
+        own: &ochre_client::Client,
+    ) -> Self {
+        client.show_on(own.clone());
+        let mut state = Self::new(client, platform);
+        state.come_to_front(false);
+        state.unopened = true;
+        state
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn come_to_front(&mut self, front: bool) {
+        self.front = front;
+        self.in_front
+            .store(front, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn own_look(&self) -> bool {
+        own_look(&*self.platform, &self.client)
+    }
+
     pub(crate) fn new(
         client: ochre_client::Client,
         platform: std::sync::Arc<dyn crate::platform::Platform>,
@@ -1138,6 +1201,7 @@ impl AppState {
         let archived = archived_of(all);
         let selected = threads
             .iter()
+            .filter(|_| client.device().is_none())
             .find(|summary| crate::sidebar::listed(summary))
             .map(|summary| summary.thread.id.clone());
         let (thread_watch, thread) = match &selected {
@@ -1159,7 +1223,7 @@ impl AppState {
         let custom_search_url = settings.browser.custom_search_url.clone();
         let acp_edits = crate::acp_ui::agent_edits(&settings.acp_agents);
         share_themes(&*platform, &client);
-        share_settings(&*platform, &settings);
+        share_settings(&*platform, &client, &settings);
         let (draft_provider, draft_model, draft_effort) = client.new_thread_model(None);
         let permission_mode = if ochre_wire::providers::capabilities(draft_provider)
             .permission_modes
@@ -1175,6 +1239,16 @@ impl AppState {
         let terminal_layouts = crate::terminals::Layouts::open(platform.clone());
         let terminal_panes = crate::terminals::Panes::new(platform.clone());
         let mut state = Self {
+            front: true,
+            in_front: std::sync::Arc::new(true.into()),
+            place: None,
+            machine_name: None,
+            fleet: None,
+            machines_ui: Default::default(),
+            later: Default::default(),
+            wants_window: false,
+            notices: Vec::new(),
+            unopened: false,
             thread_watch,
             live_session: None,
             fresh_armed: BTreeSet::new(),
@@ -1473,12 +1547,19 @@ impl AppState {
     }
 
     pub(crate) fn setup(&mut self, wake: Waker) {
-        let wake = crate::screen_sleep::quiet(wake, self.handle.clone(), self.screen_off.clone());
+        let wake = crate::screen_sleep::quiet(
+            wake,
+            self.handle.clone(),
+            self.screen_off.clone(),
+            self.in_front.clone(),
+        );
         self.wake = wake.clone();
         self.host_fs.tell(self.sender.clone(), wake.clone());
         #[cfg(target_arch = "wasm32")]
         crate::page::listen_for_drops(self.sender.clone(), wake.clone());
         self.probe_start();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.read_machines(|_, _| {});
         // The thread the window opens on: later ones are asked about when they are picked.
         self.sync_refs(false);
         #[cfg(target_arch = "wasm32")]
@@ -1588,14 +1669,15 @@ impl AppState {
     /// Takes in what happened; `true` when the window has to be drawn again.
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let menu = self.dismiss_stale_menu(tx);
-        (self.take_in(clock, tx) || menu) && !self.screen_off.get()
+        let machines = self.machines_tick(clock, tx);
+        (self.take_in(clock, tx) || menu || machines) && !self.screen_off.get()
     }
 
     fn take_in(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.clock = clock;
         let browser = self.browser_pump();
         // The interface and code fonts follow Typography (T3's `--font-sans` / `--font-mono`).
-        if !self.platform.paired() {
+        if self.own_look() {
             ochre_i18n::ensure_language(&self.settings.language);
         }
         let families = crate::theme::families(
@@ -1698,11 +1780,24 @@ impl AppState {
         if let Some(at) = next_wake {
             tx.wake_after(std::time::Duration::from_millis((at - now) as u64 + 50));
         }
+        self.drain(tx) || changed
+    }
+
+    /// Takes in the messages that came. True when one changed what is drawn.
+    pub(crate) fn drain(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = false;
         let Some(inbox) = self.inbox.take() else {
             return changed;
         };
         let mut refresh = false;
-        while let Ok(message) = inbox.try_recv() {
+        for left in (0..AT_ONCE).rev() {
+            let Some(message) = self.next_message(&inbox) else {
+                break;
+            };
+            if left == 0 {
+                // A host that never stops talking must not keep the window from being drawn.
+                (self.wake)();
+            }
             match &message {
                 Incoming::Update(Update::Settings | Update::Catalog) => self.clear_host_reads(),
                 Incoming::Update(Update::Committed(events)) => {
@@ -5991,6 +6086,14 @@ impl AppState {
             Target::Theme(id) => {
                 self.use_theme_id(&id);
                 self.close_palette(tx);
+            }
+            Target::Machine(place) => {
+                self.close_palette(tx);
+                self.bring_forward(&place, tx);
+            }
+            Target::AddMachine => {
+                self.close_palette(tx);
+                self.open_pairing(None, tx);
             }
             Target::Scheme(scheme) => {
                 self.set_appearance(true, move |a| a.color_scheme = scheme);

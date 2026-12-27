@@ -57,6 +57,8 @@ mod diff_sources;
 mod diff_view;
 mod emoji_aliases;
 mod empty_page;
+#[cfg(test)]
+mod fake_host;
 mod fanout;
 mod fields;
 mod file_comments;
@@ -100,6 +102,13 @@ mod link_pr_ui;
 mod linked_search;
 mod links_ui;
 mod machine_load;
+#[cfg(not(target_arch = "wasm32"))]
+mod machines;
+#[cfg(target_arch = "wasm32")]
+#[path = "machines_stub.rs"]
+mod machines;
+#[cfg(not(target_arch = "wasm32"))]
+mod machines_ui;
 mod mcp_app_ui;
 mod mcp_sign_in_ui;
 mod mcp_use_ui;
@@ -257,6 +266,8 @@ use rune::AppSpec;
 
 use app::AppState;
 #[cfg(not(target_arch = "wasm32"))]
+pub use machines::OtherMachines;
+#[cfg(not(target_arch = "wasm32"))]
 pub use native::{ClosingStops, NativePlatform, Requests};
 pub use notify_ui::{Activation, SystemToast};
 #[cfg(target_arch = "wasm32")]
@@ -290,6 +301,7 @@ fn config_dir(platform: &dyn Platform) -> Option<std::path::PathBuf> {
 fn app(
     client: ochre_client::Client,
     platform: std::sync::Arc<dyn Platform>,
+    #[cfg(not(target_arch = "wasm32"))] others: Option<OtherMachines>,
 ) -> rune::App<AppState> {
     let spec = AppSpec {
         setup: Some(AppState::setup),
@@ -318,7 +330,11 @@ fn app(
                 state.dismiss_menu(tx);
             }
             state.window_focus_changed(focused);
+            if focused {
+                state.machines_nudge();
+            }
             state.notify_focus_changed(focused);
+            state.each_parked(|state| state.parked_focus_changed(focused));
             if focused {
                 state.refocus_composer(tx);
             }
@@ -337,7 +353,10 @@ fn app(
         })
         .on_visibility(|state, visible, _| state.window_visibility_changed(visible))
         .on_ime(AppState::page_ime)
-        .on_close(|state, tx| state.browser_popouts_close_all(tx))
+        .on_close(|state, tx| {
+            state.browser_popouts_close_all(tx);
+            state.each_parked(|state| state.browser_popouts_close_all(&mut *tx));
+        })
         .init(move || {
             // First-run setup belongs to the host's own window: a remote window starts with an
             // empty replica (so it would always look like a first run) and may not write the
@@ -346,6 +365,10 @@ fn app(
             let mut state = AppState::new(client, platform);
             state.handle = own_handle;
             state.screen_off = own_screen;
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(others) = others {
+                state.attach_machines(others);
+            }
             if local {
                 state.first_run_gate();
             }
@@ -426,9 +449,12 @@ fn app(
 /// `args` go to rune. In debug builds that includes its headless tooling (`--snap out.png`,
 /// `--tree tree.json`, `--script events.json`, ...), which renders and drives the app on a
 /// virtual clock without a window.
+///
+/// `others` are the paired machines the window can switch to.
 pub fn run(
     client: ochre_client::Client,
     platform: std::sync::Arc<dyn Platform>,
+    #[cfg(not(target_arch = "wasm32"))] others: Option<OtherMachines>,
     args: Vec<String>,
 ) -> anyhow::Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
@@ -447,10 +473,13 @@ pub fn run(
         eprintln!("could not set the app's icon: {error}");
     }
     rune::set_labels(frame::label);
-    app(client, platform)
-        .args(args)
-        .try_run()
-        .map_err(|error| anyhow!(error))
+    let app = app(
+        client,
+        platform,
+        #[cfg(not(target_arch = "wasm32"))]
+        others,
+    );
+    app.args(args).try_run().map_err(|error| anyhow!(error))
 }
 
 /// Starts the app on the page's canvas (the browser build's entry; it returns once the first
@@ -459,7 +488,11 @@ pub fn run_in_page(
     client: ochre_client::Client,
     platform: std::sync::Arc<dyn Platform>,
 ) -> anyhow::Result<()> {
-    app(client, platform)
-        .try_run()
-        .map_err(|error| anyhow!(error))
+    let app = app(
+        client,
+        platform,
+        #[cfg(not(target_arch = "wasm32"))]
+        None,
+    );
+    app.try_run().map_err(|error| anyhow!(error))
 }

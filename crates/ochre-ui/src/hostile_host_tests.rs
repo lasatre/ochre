@@ -6,17 +6,17 @@
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use ochre_client::{Client, Link, LinkEnd};
-use ochre_wire::editors::{Available, EditorInfo, Opened};
-use ochre_wire::host_files::{LinkProbed, PathKind};
+use ochre_client::{Client, Link};
 use ochre_wire::keybindings::Keybindings;
-use ochre_wire::workspace::{AssetRef, AttachmentSaved};
-use ochre_wire::{ClientMessage, ServerMessage, Slices, Update, WireError};
+use ochre_wire::settings::Settings;
+use ochre_wire::workspace::AssetRef;
+use ochre_wire::{Slices, Update};
 use rune::{Env, Runtime};
 
 use crate::app::{AppState, Incoming};
+use crate::fake_host::FakeHost;
 use crate::fanout::ToastAction;
 use crate::platform::MachinePlatform;
 use crate::platform::recorder::Recorder;
@@ -29,70 +29,20 @@ const FOREIGN: [&str; 4] = [
     "/etc/passwd",
 ];
 
-/// The other machine: it answers from memory, says yes to every path it is asked about, and
-/// writes down what it was asked to do.
-#[derive(Clone, Default)]
-struct FakeHost {
-    slices: Slices,
-    asked: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
-}
-
-impl FakeHost {
-    fn answer(&self, method: &str, params: &serde_json::Value) -> Option<serde_json::Value> {
-        let answer = match method {
-            "bootstrap" => serde_json::to_value(&self.slices),
-            "link_probe" => serde_json::to_value(LinkProbed {
-                paths: vec![PathKind::File; params["paths"].as_array().map_or(0, Vec::len)],
-                commits: Vec::new(),
-            }),
-            "editors_available" => serde_json::to_value(Available {
-                editors: vec![EditorInfo::new("vscode", "VS Code")],
-                may_change: true,
-            }),
-            "editor_open" => serde_json::to_value(Opened {
-                editor: "vscode".into(),
-            }),
-            "attachment_put" => serde_json::to_value(AttachmentSaved {
-                file: "kept.txt".into(),
-            }),
-            _ => return None,
-        };
-        Some(answer.unwrap())
-    }
-
-    async fn serve(self, mut end: LinkEnd) {
-        while let Some(message) = end.incoming.recv().await {
-            let ClientMessage::Request {
-                id, method, params, ..
-            } = message
-            else {
-                continue;
-            };
-            let answer = match self.answer(&method, &params) {
-                Some(answer) => ServerMessage::ok(id, answer),
-                None => ServerMessage::err(id, WireError::new("invalid", "not on this host")),
-            };
-            self.asked.lock().unwrap().push((method, params));
-            if end.outgoing.send(answer).await.is_err() {
-                return;
-            }
-        }
-    }
-
-    fn was_asked(&self, method: &str) -> bool {
-        let asked = self.asked.lock().unwrap();
-        asked.iter().any(|(name, _)| name == method)
-    }
-}
-
 struct Bench {
     ui: Runtime<AppState>,
     host: FakeHost,
+    /// The Ochre of the computer the window is on.
+    here: FakeHost,
     computer: Arc<Recorder>,
 }
 
-/// A window on a machine that says `slices`.
+/// A window on a machine that says `slices`, on a computer with settings of its own.
 fn bench(slices: Slices) -> Bench {
+    bench_on(slices, Settings::default())
+}
+
+fn bench_on(slices: Slices, settings: Settings) -> Bench {
     let rt = crate::test_home::keep(tokio::runtime::Runtime::new().unwrap());
     let host = FakeHost {
         slices,
@@ -105,10 +55,23 @@ fn bench(slices: Slices) -> Bench {
 
     let computer = Arc::new(Recorder::new());
     let folder = computer.folder().to_owned();
-    let mut state = AppState::new(
+    let here = FakeHost {
+        slices: Slices {
+            settings: Some(settings),
+            ..Slices::default()
+        },
+        ..FakeHost::default()
+    };
+    let (link, end) = Link::pair();
+    rt.spawn(here.clone().serve(end));
+    let own = Client::over(link, &rt);
+    rt.block_on(own.refresh());
+    let mut state = AppState::parked(
         client,
         Arc::new(MachinePlatform::new(computer.clone(), folder)),
+        &own,
     );
+    state.front = true;
     state.rt = Some(rt);
     let project = crate::palette::tests::project("p1", "work");
     state.threads = vec![crate::palette::tests::summary("t1", "One", &project.id, 10)];
@@ -120,7 +83,12 @@ fn bench(slices: Slices) -> Bench {
         Env::new(true, 1.0),
     );
     ui.use_clipboard(&rune::clipboard::memory());
-    let mut bench = Bench { ui, host, computer };
+    let mut bench = Bench {
+        ui,
+        host,
+        here,
+        computer,
+    };
     bench.act(|state, tx| {
         state.setup(Arc::new(|| {}));
         state.select_thread("t1".into(), tx);
@@ -332,44 +300,119 @@ fn prompt_links_stay_with_the_machine_they_were_opened_on() {
     bench.untouched();
 }
 
+/// Settings that say to listen, to watch the keyboard and to look different.
+fn listening(language: &str) -> Settings {
+    let mut settings = Settings {
+        working_shelf: false,
+        language: language.into(),
+        ..Settings::default()
+    };
+    settings.snap_shot.enabled = true;
+    settings.voice.destination = ochre_wire::voice::Destination::Local;
+    settings
+}
+
 #[test]
 fn its_settings_and_keys_do_not_become_this_computers() {
     crate::shelf::set_working_shelf(true);
     let language = ochre_i18n::active_locale();
-    let rule = ochre_wire::keybindings::rule("enter", "sidebar.toggle", None);
-    let mut settings = ochre_wire::settings::Settings {
-        working_shelf: false,
-        language: if language.starts_with("de") {
-            "fr".into()
-        } else {
-            "de".into()
-        },
-        ..Default::default()
+    let own = Settings {
+        language: language.clone(),
+        ..Settings::default()
     };
-    settings.snap_shot.enabled = true;
-    settings.voice.destination = ochre_wire::voice::Destination::Local;
-    let mut bench = bench(Slices {
-        settings: Some(settings),
+    let other = if language.starts_with("de") {
+        "fr"
+    } else {
+        "de"
+    };
+    let slices = Slices {
+        settings: Some(listening(other)),
         keybindings: Keybindings {
-            custom: vec![rule],
+            custom: vec![ochre_wire::keybindings::rule(
+                "enter",
+                "sidebar.toggle",
+                None,
+            )],
             ..Keybindings::default()
         },
         ..Slices::default()
-    });
-    let kept = bench.state(|state| {
-        assert!(!state.settings.working_shelf, "the window has its settings");
-        assert!(!state.client.keybindings().custom.is_empty());
+    };
+    let mut bench = bench_on(slices, own.clone());
+    bench.act(|state, _| {
+        assert_eq!(state.settings.voice, Settings::default().voice);
+        assert!(!state.settings.snap_shot.enabled);
+        assert!(state.settings.working_shelf);
+        assert!(state.keys_in_force().custom.is_empty());
         state.save_settings();
         state.sync_snap_shot_hook();
-        state.keys_in_force().custom.is_empty()
-    });
-    assert!(kept);
-    bench.act(|state, tx| {
-        state.voice_start(crate::voice_ui::Target::Composer(None), tx);
-        assert!(!state.voice_shortcut(tx));
+        assert!(!state.snap_shot_watched());
     });
     assert!(crate::shelf::working_shelf());
     assert_eq!(ochre_i18n::active_locale(), language);
+    assert!(!bench.host.was_asked("settings_update"));
+    assert!(!bench.here.was_asked("settings_update"));
+    bench.untouched();
+}
+
+/// The microphones, and everything else that is set for this computer, stay on it, whoever saves
+/// the settings of a machine's window.
+#[test]
+fn the_machine_is_not_told_the_settings_of_this_computer() {
+    let slices = Slices {
+        settings: Some(Settings::default()),
+        ..Slices::default()
+    };
+    let mut bench = bench_on(slices, listening("en"));
+    let voice = crate::settings_view::PAGES
+        .iter()
+        .position(|page| *page == "Voice")
+        .unwrap();
+    bench.act(move |state, _| state.select_settings_page(voice));
+    assert!(!bench.state(|state| state.settings.voice.microphones.is_empty()));
+    bench.act(|state, _| {
+        state.settings.auto_pull = true;
+        state.save_settings();
+    });
+    let told = bench.host.asked_for("settings_update");
+    let only = Settings {
+        auto_pull: true,
+        ..Settings::default()
+    };
+    assert_eq!(told.len(), 1, "opening the page tells the machine nothing");
+    let told: ochre_wire::SettingsUpdate = serde_json::from_value(told[0].clone()).unwrap();
+    assert_eq!(told.settings, only);
+    let kept = bench.here.asked_for("settings_update");
+    assert!(!kept.is_empty(), "this computer remembers its microphones");
+    for write in kept {
+        assert_eq!(write["settings"]["auto_pull"], false);
+    }
+}
+
+/// Without this computer's settings a window would listen on the machine's word.
+#[test]
+fn a_window_that_only_has_the_machines_settings_does_not_listen() {
+    let slices = Slices {
+        settings: Some(listening("en")),
+        ..Slices::default()
+    };
+    let mut bench = bench(slices);
+    let (client, platform) = bench.state(|s| (s.client.clone(), s.platform.clone()));
+    // As if it had been opened without `AppState::parked`.
+    let (link, end) = Link::pair();
+    let rt = bench.state(|s| s.rt.clone().unwrap());
+    rt.spawn(bench.host.clone().serve(end));
+    let alone = Client::over(link, &rt);
+    rt.block_on(alone.refresh());
+    drop(client);
+    let mut state = AppState::new(alone, platform);
+    assert!(state.settings.snap_shot.enabled);
+    let mut tx = rune::Tx::default();
+    state.sync_snap_shot_hook();
+    state.voice_start(crate::voice_ui::Target::Composer(None), &mut tx);
+    state.refresh_voice_microphones();
+    state.mic_test_start();
+    assert!(!state.voice_shortcut(&mut tx));
+    std::thread::sleep(std::time::Duration::from_millis(50));
     bench.untouched();
 }
 
@@ -401,11 +444,56 @@ fn a_folder_of_this_computer_is_not_told_to_the_machine() {
     );
 }
 
+/// The window's own code by file, each on one line and without its tests: a call may be broken
+/// over lines. `native/` is this computer, and `platform/` hands on what it checked.
+pub(crate) fn window_code() -> Vec<(String, String)> {
+    fn walk(folder: &Path, files: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, files);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    walk(&source, &mut files);
+    let code = files.into_iter().filter_map(|file| {
+        let name = file.strip_prefix(&source).unwrap().to_string_lossy();
+        let name = name.replace('\\', "/");
+        if name.starts_with("native/")
+            || name.starts_with("platform")
+            || name.ends_with("_tests.rs")
+        {
+            return None;
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        // The tests of a file come last in it.
+        let tests = text
+            .match_indices("#[cfg(test)]")
+            .map(|(at, _)| at)
+            .find(|at| {
+                let rest = &text[*at..];
+                let head: String = rest.lines().take(6).collect::<Vec<_>>().join("\n");
+                head.contains("mod ") && head.contains('{')
+            });
+        let code: String = text[..tests.unwrap_or(text.len())]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace(" .", ".");
+        Some((name, code))
+    });
+    code.collect()
+}
+
 /// Every line of the window's code that reaches past [`Platform`] or the gates in
 /// `host_links.rs`. A new one belongs behind them; one that no host data can reach is added here.
 #[test]
 fn nothing_goes_around_the_gates() {
-    const REACHES: [&str; 12] = [
+    const REACHES: [&str; 17] = [
         ".open_url(",
         ".open_url_same_tab(",
         ".open_url_then(",
@@ -418,9 +506,14 @@ fn nothing_goes_around_the_gates() {
         "tx.open_file(",
         "tx.open_folder(",
         "tx.save_file(",
+        "Microphones::default(",
+        "list_microphones(",
+        ".capture_foreground(",
+        ".watch_modifier_pair(",
+        ".watch_desktop_shortcut(",
     ];
     // The file, how many times, and why it may.
-    const ALLOWED: [(&str, usize, &str); 9] = [
+    const ALLOWED: [(&str, usize, &str); 12] = [
         ("host_links.rs", 1, "the gate for links"),
         ("diagnostics_ui.rs", 1, "a button only beside the host"),
         (
@@ -446,47 +539,12 @@ fn nothing_goes_around_the_gates() {
         ),
         ("pr_page.rs", 1, "git, only beside the host"),
         ("triage_ui.rs", 1, "the system's name"),
+        ("voice_ui.rs", 3, "behind `voice_allowed`"),
+        ("voice_page.rs", 1, "behind `voice_allowed`"),
+        ("snap_shot_ui.rs", 3, "behind `own_look`, and only in front"),
     ];
-    fn walk(folder: &Path, files: &mut Vec<PathBuf>) {
-        for entry in std::fs::read_dir(folder).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                walk(&path, files);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                files.push(path);
-            }
-        }
-    }
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    walk(&source, &mut files);
     let mut wrong = Vec::new();
-    for file in files {
-        let name = file.strip_prefix(&source).unwrap().to_string_lossy();
-        let name = name.replace('\\', "/");
-        // `native/` is this computer; `platform/` hands on what it checked.
-        if name.starts_with("native/")
-            || name.starts_with("platform")
-            || name.ends_with("_tests.rs")
-        {
-            continue;
-        }
-        let text = std::fs::read_to_string(&file).unwrap();
-        // The tests of a file come last in it.
-        let tests = text
-            .match_indices("#[cfg(test)]")
-            .map(|(at, _)| at)
-            .find(|at| {
-                let rest = &text[*at..];
-                let head: String = rest.lines().take(6).collect::<Vec<_>>().join("\n");
-                head.contains("mod ") && head.contains('{')
-            });
-        // A call may be broken over lines.
-        let code: String = text[..tests.unwrap_or(text.len())]
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .replace(" .", ".");
+    for (name, code) in window_code() {
         let found: usize = REACHES
             .iter()
             .map(|reach| code.matches(reach).count())

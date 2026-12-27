@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use rune::{FileDialogOptions, Tx};
 
 use crate::app::AppState;
+use crate::machines::for_here;
 
 /// What was picked: `None` when the person closed the dialog.
 pub(crate) type Picked<T> = Result<Option<T>, String>;
@@ -25,9 +26,12 @@ pub(crate) fn open_file(
     answer: impl FnOnce(&mut AppState, Picked<PathBuf>) + Send + 'static,
 ) {
     let again = options.clone();
-    tx.open_file(options, move |state: &mut AppState, picked, _| {
-        answer_or_ask(state, Ask::File, again, one(picked), first(answer));
-    });
+    tx.open_file(
+        options,
+        for_here(move |state: &mut AppState, picked, _| {
+            answer_or_ask(state, Ask::File, again, one(picked), first(answer));
+        }),
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,10 +41,15 @@ pub(crate) fn open_files(
     answer: impl FnOnce(&mut AppState, Picked<Vec<PathBuf>>) + Send + 'static,
 ) {
     let again = options.clone();
-    tx.open_files(options, move |state: &mut AppState, picked, _| {
-        let picked = picked.map_err(|e| e.to_string());
-        answer_or_ask(state, Ask::Files, again, picked, answer);
-    });
+    tx.open_files(
+        options,
+        for_here(
+            move |state: &mut AppState, picked: rune::FileDialogFilesResult, _| {
+                let picked = picked.map_err(|e| e.to_string());
+                answer_or_ask(state, Ask::Files, again, picked, answer);
+            },
+        ),
+    );
 }
 
 pub(crate) fn open_folder(
@@ -49,9 +58,12 @@ pub(crate) fn open_folder(
     answer: impl FnOnce(&mut AppState, Picked<PathBuf>) + Send + 'static,
 ) {
     let again = options.clone();
-    tx.open_folder(options, move |state: &mut AppState, picked, _| {
-        answer_or_ask(state, Ask::Folder, again, one(picked), first(answer));
-    });
+    tx.open_folder(
+        options,
+        for_here(move |state: &mut AppState, picked, _| {
+            answer_or_ask(state, Ask::Folder, again, one(picked), first(answer));
+        }),
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -62,9 +74,12 @@ pub(crate) fn save_file(
 ) {
     options.file_name = options.file_name.map(|name| plain_name(&name));
     let again = options.clone();
-    tx.save_file(options, move |state: &mut AppState, picked, _| {
-        answer_or_ask(state, Ask::Save, again, one(picked), first(answer));
-    });
+    tx.save_file(
+        options,
+        for_here(move |state: &mut AppState, picked, _| {
+            answer_or_ask(state, Ask::Save, again, one(picked), first(answer));
+        }),
+    );
 }
 
 /// The file name a save dialog proposes for `name`, which a host may have made up: no folder, and

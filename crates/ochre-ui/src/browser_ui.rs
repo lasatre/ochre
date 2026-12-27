@@ -1412,6 +1412,10 @@ impl AppState {
     /// Hands the window's colours to the engine when the theme changes: the agent's cursor and the
     /// click rings of a recording follow them (T3's annotation theme).
     fn recording_theme_sync(&mut self) {
+        // A machine records with its own colours; these are this computer's.
+        if self.platform.paired() {
+            return;
+        }
         let key = (self.settings.appearance.clone(), self.system_dark.get());
         if self.browser.tools.theme_for.as_deref() == Some(&key) {
             return;

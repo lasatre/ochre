@@ -1081,7 +1081,7 @@ impl AppState {
 
     pub(crate) fn keybindings_warning_tick(&mut self) {
         // Another machine's file is not in force here ([`AppState::keys_in_force`]).
-        if self.platform.paired() {
+        if !self.own_look() {
             return;
         }
         let kb = self.client.keybindings();

@@ -186,8 +186,8 @@ impl AppState {
         })
     }
 
-    /// The host answered a send. One it refused goes back to its composer; a page does that
-    /// itself (`outage.rs`).
+    /// The host answered a send. One it refused goes back to its composer; where the
+    /// host can be away `outage.rs` does that.
     pub(crate) fn send_settled(&mut self, id: u64, taken: bool) {
         let clock = self.clock;
         let messages = &mut self.extra.sent.messages;
@@ -199,7 +199,7 @@ impl AppState {
             return;
         }
         let sent = messages.remove(at);
-        if self.page().is_none() {
+        if !self.host_can_be_away() {
             self.give_back(&sent.pane, &sent.key, &sent.typed, sent.pending);
         }
     }

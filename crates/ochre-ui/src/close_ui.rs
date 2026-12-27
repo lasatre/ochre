@@ -24,8 +24,17 @@ pub(crate) struct Asking {
 
 impl AppState {
     /// Shows the question when closing would stop work, or when it already shows. `false`: the
-    /// window may close.
+    /// window may close. Closing stops this computer's work only, so its state asks.
     pub(crate) fn ask_before_close(&mut self, tx: &mut Tx) -> bool {
+        if self.place.is_some() {
+            let mut asks = false;
+            self.on_machine(&None, tx, |here, tx| asks = here.ask_before_close(tx));
+            if asks {
+                self.bring_forward(&None, tx);
+                tx.focus_when_shown("close-keep-open", true);
+            }
+            return asks;
+        }
         if self.extra.closing.is_none() {
             let work = if self.settings.confirm_close_while_working {
                 self.platform.closing_stops()

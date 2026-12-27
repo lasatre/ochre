@@ -103,6 +103,11 @@ pub(crate) enum Target {
     CloneUrl(String),
     /// A workspace file to open beside the chat.
     File(String),
+    /// Another computer comes to the front.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    Machine(crate::machines::Place),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    AddMachine,
 }
 
 #[derive(Clone)]
@@ -131,7 +136,7 @@ pub(crate) struct Group {
     pub(crate) rows: Vec<Row>,
 }
 
-fn row_of(title: impl Into<String>, glyph: Glyph, target: Target) -> Row {
+pub(crate) fn row_of(title: impl Into<String>, glyph: Glyph, target: Target) -> Row {
     Row {
         title: title.into(),
         detail: None,
@@ -149,7 +154,7 @@ impl Row {
         self.detail = Some(detail.into());
         self
     }
-    fn keywords(mut self, keywords: impl Into<String>) -> Self {
+    pub(crate) fn keywords(mut self, keywords: impl Into<String>) -> Self {
         self.keywords = keywords.into();
         self
     }
@@ -297,6 +302,7 @@ fn actions(state: &AppState) -> Vec<Row> {
         )
         .keywords("preferences appearance theme providers"),
     );
+    list.extend(crate::machines::palette_rows(state));
     list.push(
         row_of(
             t!("Change theme"),

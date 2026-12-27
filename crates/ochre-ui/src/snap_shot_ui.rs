@@ -139,8 +139,19 @@ impl AppState {
         None
     }
 
+    #[cfg(test)]
+    pub(crate) fn snap_shot_watched(&self) -> bool {
+        self.snaps.hook.is_some()
+    }
+
     /// Starts or stops the keyboard watch to match the settings.
     pub(crate) fn sync_snap_shot_hook(&mut self) {
+        // One window listens for the keys, on this computer's word: the state in front.
+        if !self.front || !self.own_look() {
+            self.snaps.hook = None;
+            self.snaps.desktop_keys = None;
+            return;
+        }
         let Some(support) = self.snaps.support() else {
             self.ask_snap_shot_support();
             return;
@@ -216,7 +227,7 @@ impl AppState {
         let s = self.settings.snap_shot.clone();
         // The desktop would capture Ochre itself, which it cannot tell from another window.
         let own = self.snaps.support() == Some(Support::Desktop) && self.window_focused;
-        if !s.enabled || self.snaps.busy || own {
+        if !s.enabled || self.snaps.busy || own || !self.front || !self.own_look() {
             return;
         }
         self.snaps.busy = true;

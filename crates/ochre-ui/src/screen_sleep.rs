@@ -22,17 +22,21 @@ impl ScreenOff {
     }
 }
 
-/// `wake`, which draws a frame, but only polls while the screen is off.
+/// `wake`, which draws a frame, but only polls while the screen is off or
+/// the window shows another machine's state than the one woken for.
 pub(crate) fn quiet(
     wake: rune::Waker,
     handle: Arc<OnceLock<rune::AppHandle<AppState>>>,
     screen: ScreenOff,
+    in_front: Arc<AtomicBool>,
 ) -> rune::Waker {
     Arc::new(move || match handle.get() {
-        Some(handle) if screen.get() => handle.update_if(|state, tx| {
-            let clock = state.clock;
-            state.poll(clock, tx)
-        }),
+        Some(handle) if screen.get() || !in_front.load(Ordering::Relaxed) => {
+            handle.update_if(|state, tx| {
+                let clock = state.clock;
+                state.poll(clock, tx)
+            })
+        }
         _ => wake(),
     })
 }

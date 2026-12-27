@@ -197,11 +197,13 @@ impl AppState {
                     }
                 })
             });
-            handle.update(move |state, _| {
-                // A later change has its own icon on the way.
-                if state.app_icon.shown.get() == Some(want) {
-                    state.app_icon.apply(icons);
-                }
+            handle.update(move |state, tx| {
+                state.on_machine(&None, tx, |state, _| {
+                    // A later change has its own icon on the way.
+                    if state.app_icon.shown.get() == Some(want) {
+                        state.app_icon.apply(icons);
+                    }
+                })
             });
         }));
     }

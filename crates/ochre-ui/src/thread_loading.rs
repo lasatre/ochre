@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use ochre_client::ConnectionState;
 use ochre_core::ThreadId;
 use ochre_i18n::t;
 use ochre_wire::{ThreadSummary, ThreadView};
@@ -82,6 +83,16 @@ impl AppState {
     }
 }
 
+/// Nothing is on its way from a machine that is offline: the thread was never opened here.
+fn machine_is_away(state: &AppState) -> Option<String> {
+    let name = state.machine_name.as_deref()?;
+    let gone = !matches!(
+        state.client.connection(),
+        ConnectionState::Connected | ConnectionState::Connecting
+    );
+    (gone && state.outage_shows()).then(|| t!("{name} is offline", name = name))
+}
+
 pub(crate) fn placeholder(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
     let place = col().w_full().grow(1.0).center().gap(8.0).padding(24.0);
     let line = |words: String| text(words).font(kit.ty.ui).color(kit.c.text_muted);
@@ -100,6 +111,12 @@ pub(crate) fn placeholder(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
                     .build(kit)
                     .key("thread-load-retry"),
             );
+    }
+    if let Some(words) = machine_is_away(state) {
+        return place
+            .key("thread-load-away")
+            .child(glyph(&icons::ALERT, 16.0, kit.c.icon_muted))
+            .child(line(words));
     }
     place
         .key("thread-loading")

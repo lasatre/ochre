@@ -72,13 +72,7 @@ impl AppState {
     /// what applies.
     pub(crate) fn settings_refused(&mut self, error: String) {
         self.restore_settings();
-        let error = if self.client.keeps_changes() {
-            t!(
-                "This browser may not change that setting. Change it in Ochre on the computer it runs on."
-            )
-        } else {
-            error
-        };
+        let error = self.refusal(error);
         // The desktop shows it on the Settings page; a page has settings all over that a person
         // without the rights would see jump back for no reason.
         if self.client.keeps_changes() && !self.settings_open {
@@ -88,9 +82,30 @@ impl AppState {
         }
     }
 
+    /// Why the host refused a setting, in words that say where it can be changed.
+    fn refusal(&self, error: String) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.platform.paired() {
+            if self.offline() || self.may_manage() {
+                return error;
+            }
+            return t!(
+                "This computer may not change the settings of {name}. Pair it again with a link that allows \u{201c}{permission}\u{201d}.",
+                permission = t!("Manage access"),
+                name = self.machine_name.clone().unwrap_or_default()
+            );
+        }
+        if self.client.keeps_changes() {
+            return t!(
+                "This browser may not change that setting. Change it in Ochre on the computer it runs on."
+            );
+        }
+        error
+    }
+
     /// What is drawn from a copy of its own instead of from `settings`.
     pub(crate) fn apply_settings(&mut self) {
-        crate::app::share_settings(&*self.platform, &self.settings);
+        crate::app::share_settings(&*self.platform, &self.client, &self.settings);
         self.sync_snap_shot_hook();
         self.notify_settings_changed();
     }

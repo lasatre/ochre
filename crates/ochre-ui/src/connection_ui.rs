@@ -37,15 +37,22 @@ fn words(state: &ConnectionState) -> Option<(String, bool)> {
     }
 }
 
-/// A page's words: the state, what it means for what is on screen, and the button that helps.
-fn page_words(
-    state: &AppState,
-    page: &dyn crate::page_platform::Browser,
-) -> Option<(String, Option<String>, String)> {
+/// The words for a host that is another computer: the state, what it means for what is on screen,
+/// and the button that helps.
+fn away_words(state: &AppState) -> Option<(String, Option<String>, String)> {
     let connection = state.client.connection();
+    let machine = state.machine_name.as_deref();
     let title = match &connection {
-        // The signed-out page stands in for the app then.
+        // A page of its own says so then.
         ConnectionState::Connected | ConnectionState::Refused(_) => return None,
+        ConnectionState::Incompatible { host, client } if machine.is_some() => {
+            let name = machine.unwrap_or_default();
+            return Some((
+                t!("Client not supported"),
+                Some(crate::machines::update_words(name, host < client)),
+                t!("Try again"),
+            ));
+        }
         ConnectionState::Incompatible { .. } => {
             return Some((
                 t!("Ochre was updated"),
@@ -53,7 +60,16 @@ fn page_words(
                 t!("Reload"),
             ));
         }
-        _ if page.has_no_network() => t!("You are offline"),
+        _ if state.page().is_some_and(|page| page.has_no_network()) => t!("You are offline"),
+        ConnectionState::Connecting if machine.is_some() => {
+            t!(
+                "Connecting to {name}...",
+                name = machine.unwrap_or_default()
+            )
+        }
+        ConnectionState::Reconnecting { .. } if machine.is_some() => {
+            t!("{name} is offline", name = machine.unwrap_or_default())
+        }
         ConnectionState::Connecting => t!("Connecting..."),
         ConnectionState::Reconnecting { .. } => t!("Reconnecting..."),
     };
@@ -70,17 +86,16 @@ fn page_words(
     Some((title, detail, t!("Retry now")))
 }
 
-/// The band of a page: what is on screen may be old, so it says from when.
-fn page_band(
-    state: &AppState,
-    page: &dyn crate::page_platform::Browser,
-    kit: &Kit,
-    overlays: &mut Vec<El>,
-) {
-    let Some((title, detail, action)) = page_words(state, page).filter(|_| state.outage_shows())
-    else {
+/// The band for a host that is another computer: what is on screen may be old, so it says from
+/// when.
+fn away_band(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some((title, detail, action)) = away_words(state).filter(|_| state.outage_shows()) else {
         return;
     };
+    // The page says so itself.
+    if state.machine_blank() {
+        return;
+    }
     let reload = matches!(
         state.client.connection(),
         ConnectionState::Incompatible { .. }
@@ -135,16 +150,12 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
     if !state.compact() {
         return None;
     }
-    let (title, detail, action) = match state.page() {
-        Some(page) => {
-            let (title, detail, action) =
-                page_words(state, page).filter(|_| state.outage_shows())?;
-            (title, detail, Some(action))
-        }
-        None => {
-            let (title, can_retry) = words(&state.client.connection())?;
-            (title, None, can_retry.then(|| t!("Reconnect")))
-        }
+    let (title, detail, action) = if state.host_can_be_away() {
+        let (title, detail, action) = away_words(state).filter(|_| state.outage_shows())?;
+        (title, detail, Some(action))
+    } else {
+        let (title, can_retry) = words(&state.client.connection())?;
+        (title, None, can_retry.then(|| t!("Reconnect")))
     };
     let reload = matches!(
         state.client.connection(),
@@ -248,8 +259,8 @@ pub(crate) fn sign_out_row(state: &AppState, kit: &Kit) -> Option<El> {
 }
 
 pub(crate) fn band(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
-    if let Some(page) = state.page() {
-        return page_band(state, page, kit, overlays);
+    if state.host_can_be_away() {
+        return away_band(state, kit, overlays);
     }
     let shown = words(&state.client.connection());
     if ochre_client::trace::enabled() {

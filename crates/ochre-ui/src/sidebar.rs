@@ -357,7 +357,7 @@ pub(crate) fn draggable(
 /// T3's default sidebar width (`threadSidebarWidth.ts`).
 const WIDTH: f32 = 256.0;
 /// `--sidebar-content-inset` and `--sidebar-row-content-inset`.
-const INSET: f32 = 8.0;
+pub(crate) const INSET: f32 = 8.0;
 const ROW_INSET: f32 = 10.0;
 
 /// The threads as the sidebar lists them, top to bottom: pinned, active and working, then the
@@ -1017,7 +1017,11 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     let mut content = frame(state, look)
         .child(header(state, look))
         .children(crate::connection_ui::strip(state, kit))
-        .child(search_row(state, look));
+        .children(crate::machines::switcher(state, look));
+    if state.machine_blank() {
+        return content;
+    }
+    content = content.child(search_row(state, look));
 
     if state.compact() && crate::start_screen::shown(state) {
         // A phone shows one screen at a time: with no thread to list, this one starts the first.

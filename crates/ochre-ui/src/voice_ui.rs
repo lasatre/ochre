@@ -145,6 +145,15 @@ impl Voice {
         }
     }
 
+    /// Listens with what `own`, this computer's, has: there is one microphone, and the models are
+    /// downloaded once.
+    pub(crate) fn share(&mut self, own: &Self) {
+        self.store = own.store.clone();
+        self.engine = own.engine.clone();
+        self.cloud = own.cloud.clone();
+        self.lock = own.lock.clone();
+    }
+
     pub(crate) fn recording_seconds(&self) -> u64 {
         self.since.map_or(0, |s| s.elapsed().as_secs())
     }
@@ -402,7 +411,13 @@ impl AppState {
     pub(crate) fn voice_available(&self, target: &Target) -> bool {
         let chosen = *self.voice_destination() != Destination::Off;
         let offers = matches!(target, Target::Composer(_)) || chosen;
-        self.platform.capabilities().dictation && offers && !self.voice.busy_elsewhere(target)
+        self.voice_allowed() && offers && !self.voice.busy_elsewhere(target)
+    }
+
+    /// Whether this window may listen at all: its platform can, and the settings that say to what
+    /// and where the sound goes are this computer's.
+    pub(crate) fn voice_allowed(&self) -> bool {
+        self.platform.capabilities().dictation && self.own_look()
     }
 
     // ---- start, stop, cancel ----
@@ -422,9 +437,9 @@ impl AppState {
                     acceleration: v.acceleration,
                 }))
             }
-            // The host holds the key and makes the request (ADR-033).
+            // This computer's host holds the key and makes the request (ADR-033).
             Destination::Cloud { provider, model } => Ok(Arc::new(HostCloud {
-                client: self.client.clone(),
+                client: self.client.here().clone(),
                 provider: *provider,
                 model: model.clone(),
             })),
@@ -499,7 +514,7 @@ impl AppState {
         let instructions = v.cleanup_prompt.instructions();
         let cue = options.correction_word.clone().unwrap_or_default();
         let aliases = options.custom_words.clone();
-        let client = self.client.clone();
+        let client = self.client.here().clone();
         let draft = self.voice_read(target)?;
         let chars = |bytes: usize| draft.text[..bytes.min(draft.text.len())].chars().count();
         let context = cleanup::context(&Draft {
@@ -521,7 +536,7 @@ impl AppState {
 
     /// Starts a dictation into `target` (T3's `start`).
     pub(crate) fn voice_start(&mut self, target: Target, tx: &mut Tx) {
-        if !self.platform.capabilities().dictation {
+        if !self.voice_allowed() {
             return;
         }
         if self.voice.active() || !self.voice.state.can_start() && self.voice.running.is_some() {
@@ -668,6 +683,18 @@ impl AppState {
         self.voice.preview = None;
         self.voice.since = None;
         self.voice.press = None;
+    }
+
+    /// Another machine comes to the front: what was said so far still becomes text, in the draft
+    /// it was said for.
+    pub(crate) fn voice_leave(&mut self) {
+        self.voice.press = None;
+        self.mic_test_stop_all();
+        match self.voice.state.phase {
+            Phase::Recording => self.voice_stop(),
+            Phase::Preparing => self.voice_cancel(),
+            _ => {}
+        }
     }
 
     pub(crate) fn voice_skip_cleanup(&mut self) {
@@ -1044,7 +1071,7 @@ impl AppState {
 
     /// Reads the microphones off the UI thread.
     pub(crate) fn refresh_voice_microphones(&mut self) {
-        if self.voice.page.listing {
+        if self.voice.page.listing || !self.voice_allowed() {
             return;
         }
         self.voice.page.listing = true;

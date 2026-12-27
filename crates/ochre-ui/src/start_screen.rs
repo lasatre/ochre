@@ -84,7 +84,7 @@ impl AppState {
     }
 
     /// Whether the host has said what it has; an empty list means nothing before that.
-    fn shell_known(&self) -> bool {
+    pub(crate) fn shell_known(&self) -> bool {
         self.platform.host_is_local() || self.client.is_synced() || self.client.kept_at().is_some()
     }
 }

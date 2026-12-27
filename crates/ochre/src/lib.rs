@@ -284,12 +284,13 @@ pub fn desktop(
     client.synced_blocking(Duration::from_secs(10));
     ochre_client::trace::mark("synced");
     let engine = ochre.clone();
+    let others = other_machines(&ochre.config().home, &handle);
     let platform = platform(
         ochre.config().home.clone(),
         handle,
         std::sync::Arc::new(move || Some(engine.work_in_progress())),
     );
-    let ran = ochre_ui::run(client, platform, ui_args);
+    let ran = ochre_ui::run(client, platform, Some(others), ui_args);
     rt.block_on(ochre.reach().close());
     ran.map(|()| ExitCode::SUCCESS)
 }
@@ -325,6 +326,16 @@ async fn running_owner(wait: Duration) -> anyhow::Result<Option<ochre_mcp::Endpo
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// The paired machines of this home, which every window of it can switch to.
+#[cfg(feature = "ui")]
+fn other_machines(
+    home: &std::path::Path,
+    handle: &tokio::runtime::Handle,
+) -> ochre_ui::OtherMachines {
+    let list = ochre_client::machines::Machines::of(home);
+    ochre_ui::OtherMachines::new(list, handle.clone())
 }
 
 /// The owner this process holds when it started or took over the home for a window that talks to
@@ -400,8 +411,9 @@ fn attach(
         client.refresh_blocking();
     }
     ochre_client::trace::mark("refreshed");
+    let others = other_machines(&home, &handle);
     let platform = platform(home, handle, std::sync::Arc::new(owned_work));
-    let ran = ochre_ui::run(client, platform, ui_args);
+    let ran = ochre_ui::run(client, platform, Some(others), ui_args);
     let owned: Vec<_> = {
         let owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
         owned.iter().map(|(ochre, _)| ochre.clone()).collect()

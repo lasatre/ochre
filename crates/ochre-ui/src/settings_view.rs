@@ -443,7 +443,12 @@ fn page_content(
             .child(crate::background_ui::updates_section(state, kit))
             .child(advanced_providers_section(state, kit)),
         "Secrets" => crate::secrets_ui::page(state, kit),
-        "Connections" => connect_section(state, kit),
+        "Connections" => col()
+            .w_full()
+            .gap(24.0)
+            .children(crate::machines::section(state, kit))
+            // An agent connects to the Ochre of the computer it runs on.
+            .children((!state.platform.paired()).then(|| connect_section(state, kit))),
         "Sharing & access" => crate::access_ui::page(state, kit),
         "About" if state.extra.licenses.open => crate::licenses_ui::page(state, kit),
         "About" => about_section(state, kit),

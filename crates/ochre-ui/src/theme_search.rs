@@ -123,7 +123,7 @@ impl AppState {
         search.searching = true;
         search.error = None;
         let (seq, sort) = (search.seq, search.sort);
-        let client = self.client.clone();
+        let client = self.client.here().clone();
         self.spawn_message(async move {
             let result = client
                 .call::<ochre_wire::method::ThemeSearchMethod>(ochre_wire::themes::ThemeSearch {
@@ -152,7 +152,7 @@ impl AppState {
     }
 
     pub(crate) fn theme_searched(&mut self, seq: u64, result: Result<Vec<Extension>, String>) {
-        let client = self.client.clone();
+        let client = self.client.here().clone();
         let Some(search) = self.search_mut() else {
             return;
         };
@@ -201,7 +201,7 @@ impl AppState {
         search.error = None;
         search.installing = Some(extension.id.clone());
         search.due = None;
-        let client = self.client.clone();
+        let client = self.client.here().clone();
         self.spawn_message(async move {
             let result = client
                 .call::<ochre_wire::method::ThemeOpenVsxInstall>(extension)

@@ -481,6 +481,9 @@ impl AppState {
     // ---- the microphone test ----
 
     pub(crate) fn mic_test_start(&mut self) {
+        if !self.voice_allowed() {
+            return;
+        }
         self.mic_test_stop_all();
         let fake = self.platform.voice_fake().is_some();
         let order = mic::order(&self.settings.voice.microphones);

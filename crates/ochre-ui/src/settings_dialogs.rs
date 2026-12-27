@@ -101,6 +101,7 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     thread_confirm(state, kit, overlays);
     quit_hint(state, kit, overlays);
     overlays.extend(crate::stop_key::hint(state, kit));
+    crate::machines::dialogs(state, kit, overlays);
     crate::text_generators_ui::dialogs(state, kit, overlays);
     crate::open_in_settings::dialogs(state, kit, overlays);
     crate::secrets_ui::dialogs(state, kit, overlays);

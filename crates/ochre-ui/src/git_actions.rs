@@ -3008,8 +3008,10 @@ pub(crate) fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 move |state: &mut AppState, tx: &mut Tx| {
                     state.toasts.retain(|x| x.id != id);
                     let command = text.clone();
-                    tx.copy_then(text.clone(), move |state: &mut AppState, result, _| {
-                        if result.is_err() {
+                    let told = move |state: &mut AppState,
+                                     copied: Result<(), rune::CopyError>,
+                                     _: &mut Tx| {
+                        if copied.is_err() {
                             state.toast(
                                 t!("Could not copy. Type {command} instead.", command = command),
                                 None,
@@ -3017,7 +3019,8 @@ pub(crate) fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                                 Cta::None,
                             );
                         }
-                    });
+                    };
+                    tx.copy_then(text.clone(), crate::machines::for_here(told));
                 },
             );
         }

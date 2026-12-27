@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use ochre_core::marker::BoxWork;
 use ochre_i18n::t;
 use ochre_wire::background::Host;
-use ochre_wire::snapshot::{Captured, Skipped};
+use ochre_wire::snapshot::{Captured, DesktopShortcut, Skipped, Support};
 use url::{Host as Name, Url};
 
 use super::{
@@ -133,13 +133,11 @@ impl Platform for MachinePlatform {
         chosen.extend(paths.iter().cloned());
     }
 
-    /// Dictation and Snap Shot wait until their settings come from this computer: the ones here
-    /// are the machine's, and they say when to listen and where to send it.
+    /// Dictation and Snap Shots start with the person at this computer only, on settings of this
+    /// computer (`AppState::own_look`); the window asks for that itself.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             web_views: false,
-            dictation: false,
-            snap_shot: false,
             reveal_path: false,
             local_files: false,
             ..self.own.capabilities()
@@ -169,18 +167,6 @@ impl Platform for MachinePlatform {
     /// Whether somebody is at this computer is not the machine's business.
     fn power(&self) -> Host {
         Host::default()
-    }
-
-    fn capture_foreground(&self, _: bool, _: bool) -> Result<Captured, Skipped> {
-        Err(Skipped::Failed("no capture for another machine".to_owned()))
-    }
-
-    fn watch_modifier_pair(
-        &self,
-        _: (u32, u32),
-        _: Box<dyn Fn() + Send + Sync>,
-    ) -> Result<KeyWatch, String> {
-        Err("no keyboard watch for another machine".to_owned())
     }
 
     fn path_offer(&self) -> Option<PathBuf> {
@@ -260,6 +246,33 @@ impl Platform for MachinePlatform {
 
     fn spawn_blocking(&self, work: BoxWork) {
         self.own.spawn_blocking(work);
+    }
+
+    fn snap_shot_support(&self) -> Support {
+        self.own.snap_shot_support()
+    }
+
+    fn capture_foreground(
+        &self,
+        include_accessibility: bool,
+        flash: bool,
+    ) -> Result<Captured, Skipped> {
+        self.own.capture_foreground(include_accessibility, flash)
+    }
+
+    fn watch_modifier_pair(
+        &self,
+        keys: (u32, u32),
+        pressed: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<KeyWatch, String> {
+        self.own.watch_modifier_pair(keys, pressed)
+    }
+
+    fn watch_desktop_shortcut(
+        &self,
+        told: Box<dyn Fn(DesktopShortcut) + Send>,
+    ) -> Result<KeyWatch, String> {
+        self.own.watch_desktop_shortcut(told)
     }
 
     fn virtual_key(&self, name: &str) -> Option<u32> {

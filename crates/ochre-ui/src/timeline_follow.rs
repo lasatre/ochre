@@ -90,6 +90,10 @@ pub(crate) struct TimelineFollow {
     released: HashSet<String>,
     /// The wheel event under way is over a scroll box inside the timeline.
     inner_wheel: bool,
+    /// The first row in view of each timeline.
+    first: HashMap<String, String>,
+    /// That row when another machine's timelines took over, and how far below the top it was.
+    left_at: HashMap<String, (String, f32)>,
 }
 
 impl TimelineFollow {
@@ -140,6 +144,43 @@ impl TimelineFollow {
                 ..*r
             }
         });
+    }
+
+    pub(crate) fn first_row(&mut self, key: &str, row: Option<String>) {
+        match row {
+            Some(row) => self.first.insert(key.to_owned(), row),
+            None => self.first.remove(key),
+        };
+    }
+
+    /// Another machine's timelines take over. `rects` holds the timelines by key and their rows
+    /// by `timeline/row`.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) fn go_away(&mut self, rects: &HashMap<String, [f32; 4]>) {
+        let at = |(key, row): (&String, &String)| {
+            let below = rects.get(&format!("{key}/{row}"))?[1] - rects.get(key)?[1];
+            Some((key.clone(), (row.clone(), below)))
+        };
+        self.left_at = self.first.iter().filter_map(at).collect();
+    }
+
+    /// The timelines are drawn anew after another machine's were on screen: each goes back to
+    /// where its reader was.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) fn come_back(&mut self, tx: &mut Tx) {
+        for (key, reading) in self.readings.borrow_mut().iter_mut() {
+            if reading.released {
+                // An offset alone would miss: rows not drawn yet only have a guessed height.
+                match self.left_at.remove(key) {
+                    Some((row, below)) => tx.scroll_key_to(row, below),
+                    None => tx.scroll_to_y(key.clone(), reading.offset),
+                }
+                // Being drawn at the top first is not a scroll.
+                (reading.jumping, reading.opening) = (false, false);
+            } else {
+                tx.scroll_to_bottom_instant(key.clone());
+            }
+        }
     }
 
     /// The app is about to scroll to a row or by a page.
