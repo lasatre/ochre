@@ -913,7 +913,7 @@ fn rollback_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .padding(10.0)
                 .radius(kit.radius.md)
                 .fill(kit.c.danger.bg)
-                .child(text(error.clone()).font(kit.ty.small).color(kit.c.danger.fg).wrap())
+                .child(text(error.clone()).font(kit.ty.small).color(kit.c.danger.fg).wrap_anywhere())
         })))
         .child(actions)
         .build(kit, overlays);
@@ -1435,7 +1435,7 @@ impl TimelineRow {
                     text(message.clone())
                         .font(kit.ty.small)
                         .color(kit.c.danger.fg)
-                        .wrap()
+                        .wrap_anywhere()
                         .grow(1.0)
                         .shrink()
                         .min_w(0.0),
@@ -2837,7 +2837,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                 text(message)
                     .font(kit.ty.small)
                     .color(kit.c.text_muted)
-                    .wrap(),
+                    .wrap_anywhere(),
             ),
         ItemKind::McpSignIn { server, status } => {
             crate::mcp_sign_in_ui::notice_row(item, server, status, kit)
@@ -2870,7 +2870,12 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                     .font(kit.ty.small_medium)
                     .color(kit.c.danger.fg),
             )
-            .child(text(message).font(kit.ty.ui).color(kit.c.danger.fg).wrap()),
+            .child(
+                text(message)
+                    .font(kit.ty.ui)
+                    .color(kit.c.danger.fg)
+                    .wrap_anywhere(),
+            ),
     }
 }
 
@@ -3178,7 +3183,7 @@ fn thought_preview(thought: &str, toggle: String, turn: &TurnId, kit: &Kit) -> O
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0)
-                    .wrap()
+                    .wrap_anywhere()
                     .max_lines(4),
             )
     })
@@ -3202,7 +3207,7 @@ fn notice_line(key: String, lead: El, label: String, color: rune::Color, kit: &K
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .wrap(),
+                .wrap_anywhere(),
         )
 }
 
@@ -4015,7 +4020,7 @@ pub(crate) fn render_questions(
         text(q.question.clone())
             .font(kit.ty.ui)
             .color(kit.c.text_base)
-            .wrap(),
+            .wrap_anywhere(),
     );
     let key = AppState::answer_key(&request.id, &q.question);
     let typed = q.min_selections.is_none()
@@ -4055,14 +4060,14 @@ pub(crate) fn render_questions(
             text(option.label.clone())
                 .font(kit.ty.ui_medium)
                 .color(kit.c.text_base)
-                .wrap(),
+                .wrap_anywhere(),
         );
         if !option.description.is_empty() && option.description != option.label {
             words = words.child(
                 text(option.description.clone())
                     .font(kit.ty.small)
                     .color(kit.c.text_muted)
-                    .wrap(),
+                    .wrap_anywhere(),
             );
         }
         let mut line = row()
@@ -4446,7 +4451,7 @@ fn queued_messages(state: &AppState, kit: &Kit, pane: &Pane) -> Option<El> {
                 text(message.to_owned())
                     .font(kit.ty.ui)
                     .color(kit.c.text_muted)
-                    .wrap(),
+                    .wrap_anywhere(),
             )
     };
     let all = state.expanded.contains("queued-all");
@@ -4634,7 +4639,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                         .font(kit.ty.small)
                         .color(kit.c.danger.fg)
                         .grow(1.0)
-                        .wrap(),
+                        .wrap_anywhere(),
                 )
                 .child(
                     Button::new(jsx!("Dismiss"))
