@@ -201,6 +201,26 @@ HTTPS (Tailscale Serve or a Cloudflare tunnel) is the supported route. Plain HTT
 machine is refused unless you allow it. `ochre network --help` shows the other options. The preview
 browser and live HTML views are desktop only. This has not yet been tried on a real phone.
 
+## Show your other computers in Ochre's window
+
+The desktop window can also show and control Ochre on your other computers, one at a time. The
+others go on working meanwhile, and tell you when they need you.
+
+1. On the other computer, open Ochre and make it reachable: Settings > Sharing & access, Tailscale
+   HTTPS or a Cloudflare tunnel, as above. Then create a pairing link there and copy it.
+2. On this computer, open Settings > Connections, press **Add environment** and paste the link. Turn on
+   **Also manage this computer** if you want to change its settings from here; the link must allow it.
+3. Switch with the button that is now above the sidebar's search, or with Ctrl+K and the computer's
+   name. The switcher and the line under the message box name the computer you are writing to.
+
+What you see when another computer is in front: its projects, threads, files and settings. Your theme, keys,
+language, microphone and SnapShots stay this computer's. Files and programs of the other computer do not
+open here.
+
+When the other computer is asleep or offline, its threads stay readable. A message you send in the first
+moments waits and leaves once when the connection is back; after 15 seconds it is a draft again. Rename a
+computer, pair it again or remove it in the menu of its row in Settings > Connections.
+
 ## Layout
 
 | Path | What |

@@ -26,7 +26,13 @@ What a paired machine **cannot** do to this computer, also when it has been take
   this computer (`localhost`, `127.0.0.1` and their other spellings);
 - use the microphone, the keyboard hook, SnapShots, web views, the `PATH` or the environment, or
   learn whether you are at the computer;
-- change your keys, themes, language or the icon.
+- change your keys, themes, language or the icon, or learn this computer's own settings: its look, its
+  keys, its microphones and everything else that belongs to a device is left out of what is sent.
+
+Dictation, the microphone test and SnapShots do work while a paired machine is in front, because you start
+them and this computer's settings decide. Your speech is written down by this computer or the service you
+chose here; the machine gets the text you then send. A SnapShot goes into the draft you are writing, so it is
+uploaded to the machine that is in front: the switcher and the line under the message box name it.
 
 What it **can** do: show you any text and any web link, so read an address before you click it; see
 what you send it and the files you attach; show notifications and play Ochre's own sounds. Two kinds of
@@ -38,6 +44,8 @@ copy of the disk or a backup is of no use without it. On Linux only its file per
 (0600), so a copy of the disk or a backup holds it readable. On neither does it protect against a program that runs
 as you. The token is bound to the address it was made for: an edited machine list does not send it elsewhere.
 Without a valid certificate it is sent only where you accepted plain HTTP, or to this computer itself.
+So that its threads can be read while a machine is off, this computer keeps a copy of its lists and of the threads
+opened last. The copy is protected as the token is, and it is deleted when the machine ends the pairing.
 Removing a machine signs this computer out there and deletes the token and everything kept for the machine. When the
 machine cannot be reached, end the session in its own Settings.
 

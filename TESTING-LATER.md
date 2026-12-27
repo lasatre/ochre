@@ -1091,7 +1091,14 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - Codex: the same with a paused or active goal; `thread/goal/clear` after `thread/fork` must be accepted.
 
 ## Other machines (branch `feat/machines`; needs two computers)
-There is no screen for pairing yet, so most of this waits for the Connections page.
+- The whole way once: on computer B turn on Tailscale HTTPS and create a pairing link; on A, Settings > Connections > Add environment,
+  paste it. Expect the switcher above the search, B's threads after a switch, and a reply to a message sent there.
+- Work in a thread of B for an hour, switching to A and back: drafts, scroll place, open terminals and the right panel are as you left them.
+- Let an agent on B ask for approval while A is in front: a notification and a dot on the switcher; clicking it opens that thread.
+- Dictate and take a SnapShot with B in front: text and picture land in B's draft, and B's Settings > Voice shows A's microphones only.
+- Pull B's network cable while a message is being sent: it arrives once, or is back in the message box after 15 seconds.
+- Start A with B off: A opens as fast as before; B shows its last threads and "Offline".
+- End A's session on B: A shows "not paired any more", B's threads are gone from A, and "Pair again" brings them back.
 - A Windows window with a Linux host, and the reverse: name, system and kind are right in the list. Try a laptop, a desktop and a
   virtual machine. "Machine name" in Settings changes what the other computer shows; empty brings the computer's own name back.
 - Pair over Tailscale HTTPS, over a tunnel, and over plain HTTP in the home network: the last must ask first. A link with a wrong or

@@ -2961,9 +2961,10 @@ Not there, or different from Windows:
 Seen once and not explained: Ochre still running 15 seconds after Ctrl+C in one end-to-end run; `outage::tests::a_new_owner_is_asked_what_became_of_a_message_it_does_not_remember` and the screen `welcome-terminal@typed` each differed once on a busy computer.
 
 ## Other machines (branch `feat/machines`, 2026-12-25)
-The window will show Ochre on other computers too. There so far: hosts say which computer they are, the
-client keeps a list of machines with their tokens, and `MachinePlatform` keeps a machine away from this
-computer. No screen uses it yet.
+The desktop window shows and controls Ochre on other computers, one at a time (README, "Show your other computers in
+Ochre's window"). Hosts say which computer they are, the client keeps a list of machines with their tokens
+(`ochre-client/src/machines.rs`), `MachinePlatform` keeps a machine away from this computer, and `ochre-ui/src/machines.rs`
+holds one `AppState` per machine. Pages and dialogs: `machines_ui.rs`. A browser client has none of it (`machines_stub.rs`).
 
 Decisions:
 - **The guard is the platform, not the caller.** A paired machine's window gets `MachinePlatform` around this
@@ -2975,7 +2976,20 @@ Decisions:
 - **Attachments of a machine are saved, not opened**: a file it named would otherwise run in a program here.
 - **An MCP sign-in needs a second click** that shows the address, because the first one was on the machine's own text.
 - **What holds for the whole program stays this computer's**: themes, language, time format, keys, the icon, the
-  working shelf. Dictation and SnapShots are off for a machine until their settings come from here.
+  working shelf, dictation, SnapShots. `Client::show_on` gives a machine's client a handle to this computer's
+  (`here()`, `device()`): it reads the device half of the settings there and writes it back there, and only the
+  server half goes to the machine. The split is one exhaustive list in `ochre-wire/src/looks.rs`; a new field does not
+  compile until it is on one side.
+- **Swapping, not merging.** `bring_forward` swaps the whole `AppState` with a parked one. Element keys keep focus, menus and
+  terminals apart; the scroll position is restored by row (`TimelineFollow::go_away`), because the two timelines are the same
+  element and heights of rows not drawn yet are guesses. A parked state is polled, never drawn, and never blocks.
+- **An answer goes to who asked.** What rune hands back later (file dialogs, clipboard, `handle.update`) goes through
+  `for_here`; `what_the_window_answers_later_goes_to_who_asked` reads the source and fails on a new one that does not.
+- **A machine that can be away is treated as the browser treats its host** (`host_can_be_away`): a send waits 15 s, leaves
+  once, or becomes a draft again. Coming back to the window tries all of them at once.
+- **A name given in Settings > Connections is this computer's own**; the machine's name changes in its own General page.
+- **"Also manage this computer" is off by default**, so a pairing gets no more rights than switching needs.
+- **Closing the window asks for this computer's work only**, and shows it first: the other machines go on.
 - **The token is sealed together with the address, the home id and whether HTTP was accepted.** The list is
   a plain file; changing it must not redirect the token.
 - **`PROTOCOL` stayed.** What a host says about itself is optional, and older ones say nothing. The public
@@ -2991,5 +3005,12 @@ Traps:
   any `exists`, `is_dir` or `metadata`. Under `cfg(test)` the reads panic when one gets that far.
 - A path of a Linux host joined on Windows contains `\`. `HostFs` sends `/`; other places still have to.
 
-Open: `settings.appearance` and writing settings back are still the machine's own, not split from this computer's.
+- **A client that asks for its lists before it listens can lose the answer.** `open_parked` asks itself for both once it listens.
+- **A fake host must not answer each `Subscribe` with a `Hello`**: the client subscribes at every hello.
+
+Not as in T3, with reasons: one machine at a time instead of one merged sidebar (step 8 of the plan); no way to start a thread
+on a machine that is not in front, no `composer.host` key and no map of environments, which need the merged list; a machine
+is removed rather than switched off, as an idle one costs one connection; no several addresses per machine, SSH set-up or T3 Connect.
+
+Open: no message is queued for longer than 15 s while a machine is away.
 Hovering over a network path in a terminal beside the host still makes the host look at it, as before.
