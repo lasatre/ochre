@@ -903,6 +903,29 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_that_arrives_after_it_was_opened_brings_its_model() {
+        let mut page = Page::new();
+        page.state.main_composer.picker.model.replace_text("opus");
+        page.state.thread = None;
+        let mut late = thread(serde_json::json!([]));
+        late.summary.thread.model = Some("haiku".into());
+        page.say(ServerMessage::ThreadSnapshot {
+            seq: 2,
+            thread: Box::new(late),
+        });
+        page.poll();
+        page.state.refresh();
+        assert_eq!(page.state.picker_model_value().as_deref(), Some("haiku"));
+        page.state.main_composer.picker.model.replace_text("sonnet");
+        page.state.refresh();
+        assert_eq!(
+            page.state.picker_model_value().as_deref(),
+            Some("sonnet"),
+            "a pick stays"
+        );
+    }
+
+    #[test]
     fn a_message_sent_into_a_silent_link_is_kept_until_the_host_answers() {
         let mut page = Page::new();
         page.send("anyone there");

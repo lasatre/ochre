@@ -2658,6 +2658,16 @@ impl AppState {
                 old.summary.thread.model.as_deref(),
                 new.summary.thread.model.as_deref(),
             );
+        } else if let Some(new) = &view
+            && self.main_composer.picker.provider_pick.is_none()
+        {
+            // It was opened before it was here: the composer still names another thread's model.
+            let picker = &mut self.main_composer.picker;
+            let now = &new.summary.thread;
+            picker
+                .model
+                .replace_text(now.model.as_deref().unwrap_or(""));
+            picker.options = now.model_options.clone();
         }
         self.thread = view;
         // A thread whose history has not arrived yet is loading, not gone.
