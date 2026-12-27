@@ -1410,6 +1410,10 @@ impl TimelineRow {
             }
             Self::Diff(turn_id) => state.turn_diff(turn_id).map_or_else(el, |cache| {
                 let empty = matches!(&cache.load, crate::diff_sources::DiffLoad::Loaded(files) if files.is_empty());
+                // Asked again once the host is back; the notice of the outage says enough.
+                if state.offline() && matches!(cache.load, crate::diff_sources::DiffLoad::Failed(_)) {
+                    return el();
+                }
                 let latest = state
                     .thread
                     .as_ref()
