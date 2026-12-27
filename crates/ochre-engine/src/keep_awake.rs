@@ -279,6 +279,21 @@ impl<I: Inhibitor> KeepAwake<I> {
     }
 }
 
+#[cfg(target_os = "linux")]
+const NO_ASK_PASSWORD: &str = "--no-ask-password";
+
+/// Older versions of `systemd-inhibit` refuse to run with an option they do not know.
+#[cfg(target_os = "linux")]
+fn knows_no_ask_password(program: &std::path::Path) -> bool {
+    program == std::path::Path::new("systemd-inhibit")
+        && Command::new(program)
+            .arg("--help")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains(NO_ASK_PASSWORD))
+}
+
 /// The real inhibitor: a child process that holds it until killed.
 struct ProcessInhibitor {
     spec: InhibitorCommand,
@@ -321,6 +336,12 @@ impl Inhibitor for ProcessInhibitor {
     fn engage(&mut self) -> Result<(), String> {
         self.stop();
         let mut cmd = Command::new(&self.spec.program);
+        // Without a desktop session logind may want a password, and systemd would ask for it in the
+        // terminal Ochre was started from.
+        #[cfg(target_os = "linux")]
+        if knows_no_ask_password(&self.spec.program) {
+            cmd.arg(NO_ASK_PASSWORD);
+        }
         cmd.args(&self.spec.args)
             .stdin(if self.spec.stdin_pipe {
                 Stdio::piped()
