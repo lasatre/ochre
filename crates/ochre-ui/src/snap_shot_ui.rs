@@ -433,7 +433,7 @@ pub(crate) fn details_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>
         .control_size(ControlSize::Small)
         .on_press(move |state: &mut AppState| {
             let (client, file, text) = (state.client.clone(), png.clone(), copy_text.clone());
-            state.ask_with_tx(
+            state.ask_while_here(
                 async move {
                     client
                         .call::<ochre_wire::method::AssetGet>(

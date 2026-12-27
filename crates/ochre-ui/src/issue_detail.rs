@@ -618,7 +618,7 @@ impl AppState {
             preferred,
         };
         // The host decides; a link it does not know opens like any other.
-        self.ask_with_tx(
+        self.ask_while_here(
             async move {
                 client
                     .call::<ochre_wire::method::IssueLinkTarget>(params)

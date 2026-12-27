@@ -412,6 +412,36 @@ fn an_answer_that_comes_after_a_switch_goes_to_who_asked() {
 }
 
 #[test]
+fn a_parked_machine_cannot_take_the_window() {
+    let mut w = window();
+    let sender = w.parked(&there()).sender.clone();
+    sender
+        .send(Incoming::Update(ochre_wire::Update::PromptLink))
+        .unwrap();
+    w.settle();
+    assert_eq!(w.ui.state.place, None);
+}
+
+#[test]
+fn what_was_asked_for_the_clipboard_is_dropped_at_a_switch() {
+    let mut w = window();
+    w.ui.state.ask_while_here(async {}, |state, _, ()| {
+        state.toast("kept", None, true, Default::default());
+    });
+    w.settle();
+    assert_eq!(w.ui.state.toasts.len(), 1);
+    w.ui.state.ask_while_here(
+        async { tokio::time::sleep(std::time::Duration::from_millis(50)).await },
+        |state, _, ()| state.toast("late", None, true, Default::default()),
+    );
+    w.go(&there());
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    w.go(&None);
+    w.settle();
+    assert!(w.ui.state.toasts.iter().all(|toast| toast.title != "late"));
+}
+
+#[test]
 fn a_message_sent_while_the_machine_is_away_waits_and_leaves_once() {
     let mut w = window();
     w.go(&there());

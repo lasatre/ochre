@@ -123,6 +123,12 @@ impl Keeper {
         }
     }
 
+    /// The records are gone: the next ones are written whole.
+    pub fn start_over(&mut self) {
+        self.recent.clear();
+        self.written = None;
+    }
+
     /// The records of what `client` holds now. `None` while it is not live (a copy never
     /// overwrites a newer one with itself) or when nothing changed since the last call.
     pub fn records(&mut self, client: &Client, now: i64) -> Option<Records> {

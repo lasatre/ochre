@@ -769,7 +769,7 @@ impl AppState {
     /// Copies the picture at its own size: what a reply shows is scaled down.
     fn copy_media(&mut self, media: &Media) {
         let (client, asset, wake) = (self.client.clone(), media.asset.clone(), self.wake.clone());
-        self.ask_with_tx(
+        self.ask_while_here(
             async move {
                 let (_, bytes) = crate::media_cache::read(&client, &asset).await?;
                 Some(ImageCache::new(wake).load(bytes))

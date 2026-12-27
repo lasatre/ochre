@@ -623,6 +623,8 @@ pub(crate) struct AppState {
     /// Messages that need the window, for when this state is in front.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
     pub(crate) later: std::collections::VecDeque<Incoming>,
+    /// How often another machine took this one's place in the window.
+    pub(crate) times_left: u64,
     /// One of them asks for it to come to the front.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
     pub(crate) wants_window: bool,
@@ -1246,6 +1248,7 @@ impl AppState {
             fleet: None,
             machines_ui: Default::default(),
             later: Default::default(),
+            times_left: 0,
             wants_window: false,
             notices: Vec::new(),
             unopened: false,

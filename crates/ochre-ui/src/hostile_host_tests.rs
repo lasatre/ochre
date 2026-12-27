@@ -300,6 +300,28 @@ fn prompt_links_stay_with_the_machine_they_were_opened_on() {
     bench.untouched();
 }
 
+#[test]
+fn a_speech_key_typed_here_stays_on_this_computer() {
+    use ochre_wire::read_aloud::ReadAloudProvider;
+    use ochre_wire::voice::CloudProvider as Provider;
+    let mut bench = bench(Slices::default());
+    bench.act(|state, _| {
+        state.open_cloud_dialog(Provider::OpenAi);
+        state.voice.page.cloud.as_mut().unwrap().key.text = "typed-here".into();
+        state.cloud_submit(false);
+        state.open_read_aloud_key(ReadAloudProvider::Xai);
+        state.read_aloud.key.as_mut().unwrap().key.text = "typed-here".into();
+        state.read_aloud_key_submit(false);
+    });
+    // It is asked about its own keys for forges, never about these.
+    let asked = format!("{:?}", bench.host.asked_for("secret_has"));
+    for provider in ["openai", "xai"] {
+        assert!(!asked.to_lowercase().contains(provider), "{asked}");
+    }
+    assert!(!bench.host.was_asked("secret_set"));
+    assert_eq!(bench.here.asked_for("secret_set").len(), 2);
+}
+
 /// Settings that say to listen, to watch the keyboard and to look different.
 fn listening(language: &str) -> Settings {
     let mut settings = Settings {

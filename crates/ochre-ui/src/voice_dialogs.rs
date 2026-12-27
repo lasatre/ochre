@@ -385,7 +385,7 @@ impl AppState {
             remove: false,
             error: None,
         });
-        let client = self.client.clone();
+        let client = self.client.here().clone();
         self.ask_then(
             async move { crate::client_calls::secret_present(&client, &name).await },
             move |state, saved| {
@@ -410,7 +410,7 @@ impl AppState {
     }
 
     /// Saves or removes the key and, for "Save and enable", turns the provider on.
-    fn cloud_submit(&mut self, remove: bool) {
+    pub(crate) fn cloud_submit(&mut self, remove: bool) {
         let Some(dialog) = self.voice.page.cloud.take() else {
             return;
         };
@@ -425,7 +425,7 @@ impl AppState {
         } else {
             None
         };
-        let client = self.client.clone();
+        let client = self.client.here().clone();
         self.ask_then(
             async move {
                 match op {

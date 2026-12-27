@@ -39,6 +39,21 @@ impl AppState {
         });
     }
 
+    /// [`Self::ask_with_tx`] for what is only wanted now, like the clipboard: the answer is dropped
+    /// when the window went to another machine meanwhile, not acted on at the return.
+    pub(crate) fn ask_while_here<T: Send + 'static>(
+        &self,
+        work: impl std::future::Future<Output = T> + MaybeSend + 'static,
+        then: impl FnOnce(&mut AppState, &mut rune::Tx, T) + Send + 'static,
+    ) {
+        let asked = self.times_left;
+        self.ask_with_tx(work, move |state, tx, answer| {
+            if state.times_left == asked {
+                then(state, tx, answer);
+            }
+        });
+    }
+
     /// Asks the host off the UI thread and hands the answer to `then` on it, with the host's own
     /// message as the error.
     pub(crate) fn call_then<M: Method + 'static>(

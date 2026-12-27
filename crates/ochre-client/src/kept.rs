@@ -135,6 +135,7 @@ impl Follower {
                     self.client.forget();
                     let (machines, key) = (self.machines.clone(), self.key.clone());
                     let _ = tokio::task::spawn_blocking(move || machines.drop_copy(&key)).await;
+                    keeper.start_over();
                     if !self.listed().await {
                         return;
                     }

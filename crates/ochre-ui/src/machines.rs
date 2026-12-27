@@ -316,6 +316,7 @@ impl AppState {
     /// Lets go of what there is once in a window: the keyboard, the microphone, the speakers and
     /// whatever lies over the page for a moment.
     fn leave_window(&mut self, tx: &mut Tx) {
+        self.times_left += 1;
         self.dismiss_menu(tx);
         if self.palette_open {
             self.close_palette(tx);
@@ -530,6 +531,16 @@ impl AppState {
         }
         loop {
             let message = inbox.try_recv().ok()?;
+            // Its links are for the person at its own window, and it sends this when it likes:
+            // it must not take the window, and the keyboard with it.
+            if self.platform.paired()
+                && matches!(
+                    message,
+                    Incoming::PromptLinks(_) | Incoming::Update(ochre_wire::Update::PromptLink)
+                )
+            {
+                continue;
+            }
             if !needs_window(&message) {
                 return Some(message);
             }

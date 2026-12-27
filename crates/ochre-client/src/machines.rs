@@ -302,6 +302,11 @@ impl Machines {
     /// Another window of this home may have changed the list, so each change reads it first.
     fn change<T>(&self, change: impl FnOnce(&mut Vec<Machine>) -> T) -> io::Result<T> {
         let _changing = self.lock();
+        self.change_locked(change)
+    }
+
+    /// [`Self::change`] for who holds the lock.
+    fn change_locked<T>(&self, change: impl FnOnce(&mut Vec<Machine>) -> T) -> io::Result<T> {
         let mut list = self.read()?;
         let done = change(&mut list.machines);
         let bytes = serde_json::to_vec_pretty(&list).map_err(io::Error::other)?;
@@ -474,9 +479,11 @@ impl Machines {
     /// ended the session; when it did not, it is to be revoked there.
     pub fn remove(&self, key: &MachineKey) -> io::Result<bool> {
         let signed_out = self.remote(key).is_ok_and(|remote| leave(&remote));
+        // Off the list first and all under one lock: a copy being written looks there.
+        let _changing = self.lock();
         gone(std::fs::remove_file(self.token_file(key)))?;
+        self.change_locked(|machines| machines.retain(|m| m.key != *key))?;
         gone(std::fs::remove_dir_all(self.folder(key)))?;
-        self.change(|machines| machines.retain(|m| m.key != *key))?;
         Ok(signed_out)
     }
 }

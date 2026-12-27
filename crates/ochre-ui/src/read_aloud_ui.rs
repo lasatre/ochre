@@ -101,7 +101,7 @@ enum Catalog {
 pub(crate) struct KeyDialog {
     provider: ReadAloudProvider,
     saved: bool,
-    key: TextEdit,
+    pub(crate) key: TextEdit,
     error: Option<String>,
 }
 
@@ -335,7 +335,7 @@ impl AppState {
             });
             return;
         }
-        let client = self.client.clone();
+        let client = self.client.here().clone();
         let speed = settings.speed;
         let request = SpeechSynthesize {
             provider: settings.provider,
@@ -504,7 +504,7 @@ impl AppState {
             return;
         }
         self.read_aloud.catalogs.insert(provider, Catalog::Loading);
-        let client = self.client.clone();
+        let client = self.client.here().clone();
         self.ask_then(
             async move {
                 client
@@ -1015,7 +1015,7 @@ impl AppState {
             key: TextEdit::default(),
             error: None,
         });
-        let client = self.client.clone();
+        let client = self.client.here().clone();
         self.ask_then(
             async move { crate::client_calls::secret_present(&client, &name).await },
             move |state, saved| {
@@ -1031,7 +1031,7 @@ impl AppState {
         );
     }
 
-    fn read_aloud_key_submit(&mut self, remove: bool) {
+    pub(crate) fn read_aloud_key_submit(&mut self, remove: bool) {
         let Some(dialog) = self.read_aloud.key.take() else {
             return;
         };
@@ -1047,7 +1047,7 @@ impl AppState {
         } else {
             None
         };
-        let client = self.client.clone();
+        let client = self.client.here().clone();
         self.ask_then(
             async move {
                 match op {

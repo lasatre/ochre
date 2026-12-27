@@ -69,6 +69,7 @@ impl AppState {
         {
             // The pull request check needs the repositories the host knows: ask once.
             let (client, link) = (self.client.clone(), url.to_owned());
+            let asked = self.times_left;
             self.ask_with_tx(
                 async move {
                     client
@@ -80,7 +81,9 @@ impl AppState {
                 move |state, tx, projects| {
                     state.pr.projects = projects;
                     state.pr.projects_known = true;
-                    state.open_link(&link, force_system, tx);
+                    if state.times_left == asked {
+                        state.open_link(&link, force_system, tx);
+                    }
                 },
             );
             return;
