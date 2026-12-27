@@ -15,6 +15,8 @@ use crate::{Client, ClientUpdate, ConnectionState};
 
 /// A change is written this long after it happened, with what followed it.
 const SETTLE: Duration = Duration::from_secs(3);
+/// The first copy comes sooner: the computer may be on its way to bed.
+const FIRST: Duration = Duration::from_millis(500);
 /// Writing takes at most about this part of the time.
 const DUTY: u32 = 40;
 
@@ -40,12 +42,6 @@ fn record_name(file: &str) -> Option<String> {
 /// A record in another's place, or another machine's, does not open.
 fn purpose(key: &MachineKey, record: &str) -> String {
     format!("ochre machine copy {key} {record}")
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 impl Machines {
@@ -129,7 +125,7 @@ impl Follower {
     async fn run(self, mut keeper: Keeper) {
         let mut updates = self.client.listen();
         let mut link = self.client.watch_connection();
-        let mut rest = SETTLE;
+        let mut rest = FIRST;
         loop {
             let state = link.borrow_and_update().clone();
             match state {
@@ -180,7 +176,7 @@ impl Follower {
     /// False when the machine was removed.
     async fn write(&self, keeper: &mut Keeper) -> bool {
         // None while the link is down, also when it went down during the pause.
-        let Some(records) = keeper.records(&self.client, now()) else {
+        let Some(records) = keeper.records(&self.client, ochre_core::time::now_millis()) else {
             return true;
         };
         let (machines, key) = (self.machines.clone(), self.key.clone());
@@ -193,8 +189,10 @@ impl Follower {
     async fn seen(&self) {
         let about = self.client.about();
         let (machines, key) = (self.machines.clone(), self.key.clone());
-        let _ =
-            tokio::task::spawn_blocking(move || machines.seen(&key, about.as_ref(), now())).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            machines.seen(&key, about.as_ref(), ochre_core::time::now_millis())
+        })
+        .await;
     }
 
     async fn listed(&self) -> bool {
