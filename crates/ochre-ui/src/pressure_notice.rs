@@ -148,6 +148,10 @@ fn tomorrow_morning(now: u64) -> u64 {
 
 /// The notice above the sidebar footer: its details when open, then the pill.
 pub(crate) fn notice(state: &AppState, look: &Look) -> Option<El> {
+    // The reading is old then, and the notice of the outage lies over this place.
+    if state.outage_shows() {
+        return None;
+    }
     let held = &state.pressure_notice;
     let first = *held.shown.first()?;
     let pressure = held.pressure.as_ref()?;

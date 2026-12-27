@@ -202,9 +202,10 @@ impl AppState {
         std::mem::replace(&mut self.outage.shown, shows) != shows
     }
 
-    /// Whether a message waits for the connection.
+    /// Whether a message waits for the connection. One cut off on its way is asked again too.
     pub(crate) fn message_waits(&self) -> bool {
-        self.outage.messages.iter().any(|m| m.waiting)
+        let away = self.offline();
+        self.outage.messages.iter().any(|m| m.waiting || away)
     }
 
     /// Refuses a change while the host is away, and says so.
@@ -260,11 +261,10 @@ impl AppState {
         self.outage.next += 1;
         let id = self.outage.next;
         let waiting = !self.client.connection().is_connected();
-        if waiting {
-            // A page closed while the message waits finds it in its draft again.
-            let whole = crate::attachments::message_with(typed, pending);
-            self.memory.hold_unsent(id, &key, &whole);
-        }
+        // Until the host answers, a page that closes finds the message in its draft again: a link
+        // that went silent looks connected for a while, and a draft too many beats a lost message.
+        let whole = crate::attachments::message_with(typed, pending);
+        self.memory.hold_unsent(id, &key, &whole);
         self.outage.messages.push(Message {
             id,
             key,
@@ -338,10 +338,8 @@ impl AppState {
         });
     }
 
-    /// The message left: only from here on the host may have it, so a page closed now does not
-    /// offer its text again.
+    /// The message left; whether the host has it shows in [`Self::message_done`].
     pub(crate) fn message_left(&mut self, id: u64) {
-        self.memory.drop_unsent(id);
         if let Some(message) = self.outage.messages.iter_mut().find(|m| m.id == id) {
             message.waiting = false;
         }
@@ -902,6 +900,34 @@ mod tests {
         let platform = page.state.platform.clone();
         let memory = crate::composer_memory::ComposerMemory::open(platform);
         assert_eq!(memory.draft("t1"), "unfinished business");
+    }
+
+    #[test]
+    fn a_message_sent_into_a_silent_link_is_kept_until_the_host_answers() {
+        let mut page = Page::new();
+        page.send("anyone there");
+        let sent = page.take("send");
+        page.poll();
+        assert!(!page.state.message_waits(), "nothing looks wrong yet");
+        page.say(ServerMessage::err(
+            sent[0].0,
+            WireError::new(ochre_wire::INTERRUPTED, "gone"),
+        ));
+        page.drop_link();
+        assert!(page.state.message_waits());
+        let kept = |page: &Page| {
+            page.files
+                .all()
+                .iter()
+                .any(|(_, bytes)| String::from_utf8_lossy(bytes).contains("anyone there"))
+        };
+        assert!(kept(&page), "a window closed now finds it in its draft");
+        page.hello("owner-1");
+        page.poll();
+        let again = page.take("send");
+        assert_eq!(again, sent);
+        page.answer(again[0].0);
+        assert!(!kept(&page) && !page.state.message_waits());
     }
 
     #[test]

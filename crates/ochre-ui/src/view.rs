@@ -1671,7 +1671,8 @@ fn sent_rows(
         new.extend(sent.item().map(TimelineRow::Item));
         turn.get_or_insert((sent.at, worktree));
     }
-    if let Some((since, worktree)) = turn {
+    // Nobody works on a message that has not arrived; the notice of the outage says that it waits.
+    if let Some((since, worktree)) = turn.filter(|_| !state.outage_shows()) {
         new.push(TimelineRow::Working {
             since: Some(since),
             worktree,
