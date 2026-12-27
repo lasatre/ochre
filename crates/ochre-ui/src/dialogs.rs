@@ -234,6 +234,8 @@ mod programs {
         match &options.directory {
             Some(folder) => Some(folder.join(file).into_os_string()),
             None if file.is_empty() => None,
+            // The name can be a host's: one that starts with a dash is not an option.
+            None if file.starts_with('-') => Some(format!("./{file}").into()),
             None => Some(file.into()),
         }
     }

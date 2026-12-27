@@ -195,7 +195,7 @@ impl HtmlRows {
                 let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(got.data) else {
                     return;
                 };
-                if let Ok(image) = image::load_from_memory(&bytes) {
+                if let Ok(image) = crate::media_cache::load_picture(&bytes) {
                     let rgba = image.to_rgba8();
                     target.set(rgba.width(), rgba.height(), rgba.into_raw());
                 }

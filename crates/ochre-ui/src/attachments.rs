@@ -676,7 +676,7 @@ pub(crate) fn decode(name: &str, data: &[u8], edge: u32) -> Option<image::Dynami
                 }
                 let body = &data[at + 8..at + len];
                 if body.starts_with(&[0x89, b'P', b'N', b'G'])
-                    && let Ok(img) = image::load_from_memory(body)
+                    && let Ok(img) = crate::media_cache::load_picture(body)
                     && best.as_ref().is_none_or(|b| img.width() > b.width())
                 {
                     best = Some(img);
@@ -685,7 +685,7 @@ pub(crate) fn decode(name: &str, data: &[u8], edge: u32) -> Option<image::Dynami
             }
             best
         }
-        _ => image::load_from_memory(data).ok(),
+        _ => crate::media_cache::load_picture(data).ok(),
     }
 }
 

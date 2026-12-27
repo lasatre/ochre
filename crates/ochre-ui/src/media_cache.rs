@@ -223,6 +223,21 @@ pub(crate) async fn read(client: &Client, asset: &AssetRef) -> Option<(String, V
     Some((got.name, bytes))
 }
 
+/// The longest side of a picture that is decoded, and the most memory one takes.
+const PICTURE_SIDE_MAX: u32 = 16_384;
+const PICTURE_BYTES_MAX: u64 = 256 * 1024 * 1024;
+
+/// Decodes a picture a host sent. A small file can claim a huge picture, so its size is bounded.
+pub(crate) fn load_picture(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(PICTURE_SIDE_MAX);
+    limits.max_image_height = Some(PICTURE_SIDE_MAX);
+    limits.max_alloc = Some(PICTURE_BYTES_MAX);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(limits);
+    reader.decode()
+}
+
 /// A raster picture's size as its header has it, turned as its EXIF data says; none for an SVG,
 /// which the decoder measures.
 fn natural_size(bytes: &[u8]) -> Option<[f32; 2]> {
@@ -265,6 +280,12 @@ mod tests {
         AssetRef::Media {
             path: format!("C:/{n}.png"),
         }
+    }
+
+    #[test]
+    fn a_picture_larger_than_any_real_one_is_not_decoded() {
+        assert!(load_picture(&png(40, 30)).is_ok());
+        assert!(load_picture(&png(PICTURE_SIDE_MAX + 1, 1)).is_err());
     }
 
     fn png(w: u32, h: u32) -> Vec<u8> {

@@ -37,7 +37,9 @@ uploaded to the machine that is in front: the switcher and the line under the me
 What it **can** do: show you any text and any web link, so read an address before you click it; see
 what you send it and the files you attach; show notifications and play Ochre's own sounds. Two kinds of
 address cannot be recognised as this computer: a name whose DNS entry points to `127.0.0.1`, and this
-computer's own address in your network.
+computer's own address in your network. It can also fill this computer's memory until Ochre stops, and
+the agents here with it: single messages and pictures are bounded, their sum is not. Pair only with computers
+you trust.
 
 The token lies in Ochre's data folder. On Windows it is encrypted for your Windows account (DPAPI), so a
 copy of the disk or a backup is of no use without it. On Linux only its file permissions protect it
@@ -49,5 +51,6 @@ opened last. The copy is protected as the token is, and it is deleted when the m
 Removing a machine signs this computer out there and deletes the token and everything kept for the machine. When the
 machine cannot be reached, end the session in its own Settings.
 
-Before it is paired, an Ochre you opened to your network tells anyone who asks its name and its
-operating system. The name is the computer's own until you change it in Settings.
+Before it is paired, an Ochre you opened to your network tells anyone who asks its name, its
+operating system, a random number that stays the same (so a paired computer knows it again) and whether
+it takes plain HTTP. The name is the computer's own until you change it in Settings.
