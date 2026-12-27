@@ -144,8 +144,8 @@ pub fn file_url_path(url: &str) -> Option<String> {
     is_host_path(path).then(|| path.to_owned())
 }
 
-/// `/C:/x` is how an address writes `C:/x`.
-fn without_drive_slash(path: &str) -> &str {
+/// `/C:/x` is how an address writes `C:/x`, and some agents a path.
+pub fn without_drive_slash(path: &str) -> &str {
     path.strip_prefix('/')
         .filter(|rest| is_drive_path(rest))
         .unwrap_or(path)

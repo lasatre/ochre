@@ -7,7 +7,7 @@ use crate::host_fs::HostFs;
 use crate::terminal_links;
 use ochre_i18n::{jsx, t};
 use ochre_wire::editors::{FILE_MANAGER, Position};
-use ochre_wire::media::{is_network_path, percent_decode, relative_to};
+use ochre_wire::media::{is_network_path, percent_decode, relative_to, without_drive_slash};
 use rune::{PopupItem, PopupMenu, Tx};
 
 use crate::app::AppState;
@@ -58,13 +58,7 @@ pub(crate) fn resolve(fs: &HostFs, root: &Path, href: &str) -> Option<FileTarget
         None => (href, None),
     };
     let local = if let Some(rest) = path_part.strip_prefix("file://") {
-        let rest = percent_decode(rest);
-        // `file:///C:/x` carries a drive after the empty host.
-        let rest = rest
-            .strip_prefix('/')
-            .filter(|r| r.as_bytes().get(1) == Some(&b':'))
-            .unwrap_or(&rest);
-        rest.to_owned()
+        percent_decode(rest)
     } else if path_part.is_empty()
         || path_part.contains("://")
         || path_part.starts_with("mailto:")
@@ -76,7 +70,8 @@ pub(crate) fn resolve(fs: &HostFs, root: &Path, href: &str) -> Option<FileTarget
     } else {
         percent_decode(path_part)
     };
-    let found = terminal_links::resolve_path_target(&local, root, fs.home().as_deref());
+    let local = without_drive_slash(&local);
+    let found = terminal_links::resolve_path_target(local, root, fs.home().as_deref());
     // Only looking at a share signs in to its server, and this runs as the reply is drawn.
     let place = found.path.to_string_lossy();
     if is_network_path(&place) && relative_to(&root.to_string_lossy(), &place).is_none() {
@@ -416,6 +411,14 @@ mod tests {
         });
         assert!(state.files.views[&notes].editor.is_none());
         assert_eq!(state.files.views[&notes].reveal, Some(2));
+        #[cfg(windows)]
+        for href in [format!("/{notes}:2"), format!("file:///{notes}#L2")] {
+            let target = state.file_link(&href).expect("a drive after a slash");
+            assert_eq!(
+                (slashed(&target.path), target.line),
+                (notes.clone(), Some(2))
+            );
+        }
         let tone = format!("{beside}/tone.wav");
         press(&mut state, &tone);
         assert_eq!(state.active_tab(), Some(&Tab::File(tone.clone())));

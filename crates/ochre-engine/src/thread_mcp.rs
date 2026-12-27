@@ -82,10 +82,12 @@ pub fn runtime_info(harness: &str, model: Option<&str>, effort: Option<&str>) ->
         .filter(|m| !m.is_empty() && m != "auto" && m != "default");
     let effort = effort.map(line).filter(|e| !e.is_empty());
     format!(
-        "<runtime_info>In case you're asked: you are running in Ochre through the {}{}{}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in Ochre's files viewer.</runtime_info>",
+        "<runtime_info>In case you're asked: you are running in Ochre through the {}{}{}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42]({}/abs/path/http.ts:42), so the user can open it in Ochre's files viewer.</runtime_info>",
         format_args!("{} harness", line(harness)),
         model.map_or_else(String::new, |m| format!(", as {m}")),
         effort.map_or_else(String::new, |e| format!(" with {e} reasoning effort")),
+        // Shown a path without a drive, agents write `/C:/…`.
+        if cfg!(windows) { "C:" } else { "" },
     )
 }
 
@@ -265,7 +267,8 @@ mod tests {
         assert!(acp_mode_instructions(false).starts_with("## Ochre interaction mode: Default"));
         let info = runtime_info("Claude Code", Some("claude-sonnet"), Some("high"));
         assert!(info.starts_with("<runtime_info>In case you're asked: you are running in Ochre through the Claude Code harness, as claude-sonnet with high reasoning effort. No need to mention this otherwise."));
-        assert!(info.contains("[http.ts:42](/abs/path/http.ts:42)"));
+        let drive = if cfg!(windows) { "C:" } else { "" };
+        assert!(info.contains(&format!("[http.ts:42]({drive}/abs/path/http.ts:42)")));
         assert!(info.ends_with("</runtime_info>"));
         // A model the harness chooses is not named.
         let managed = runtime_info("Claude Code", Some("default"), None);
