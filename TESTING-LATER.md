@@ -1121,3 +1121,7 @@ The choice of handler, verb and argument is tested with made-up registries; no r
   and "Use the computer's settings" bring the desktop's value back.
 - Widen the right panel in a browser: the desktop's panel keeps its width.
 - Pick a font on the desktop that the phone does not have: the text stays readable in a fallback font.
+
+## Subscription use for agents, thread links (branch `feat/eight-small`)
+- Ask a real agent to use up what is left of another subscription "where possible": it should read the figures with `usage_read` or `orchestrator_capabilities` and delegate to that provider.
+- Ask a real agent to name another thread: the reply shows a chip that opens it.

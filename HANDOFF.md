@@ -3014,3 +3014,11 @@ is removed rather than switched off, as an idle one costs one connection; no sev
 
 Open: no message is queued for longer than 15 s while a machine is away.
 Hovering over a network path in a terminal beside the host still makes the host look at it, as before.
+
+## Working section, tool names, subscription use, clips and thread links (branch `feat/eight-small`, 2026-12-25)
+- **Working section at the top** (Settings > General, `working_on_top`): the shelf stands above pinned and active threads. Not in T3.
+- **Tool names** come from `tool_names.rs`: Ochre's own tools have a written name, other MCP tools read "Execute code · UnityMCP". The full name stays in the row's details.
+- **What is left of a subscription**: `usage_read` (`refresh`, at most once a minute) and `orchestrator_capabilities` (`usage` per provider), so an agent can pick where to send work. A provider without a known limit has no figure.
+- **Clips** (`media_player.rs`) are compared with their file about once a second while drawn and at each press of Play. One that plays is left to finish.
+- **Thread links** are `ochre-thread://<id>`; `t3-thread://` is still read. A bare one in a reply becomes a chip, in code it stays text.
+- **A phone's keyboard** that was closed takes the focus from the message box (`layout.rs::keyboard_moved`), or the next touch would open it again.
