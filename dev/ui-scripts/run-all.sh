@@ -650,13 +650,13 @@ if [[ "start-screen start-import start-sessions" =~ ${OCHRE_ONLY:-start} ]]; the
   for home in 15 16; do
     names="garden-planner"
     [ $home = 16 ] && names="recipe-box old-experiment $long tiny-synth notes photo-sorter"
-    mkdir -p "$run/home$home"
+    mkdir -p "$run/homenew$home"
     for n in $names; do
       mkdir -p "$run/newcomer-work/$n"
-      started="$(OCHRE_HOME="$(winpath "$run/home$home")" env "${iso[@]}" "$exe" project create "$(winpath "$run/newcomer-work/$n")" 2>/dev/null | field project_id)"
+      started="$(OCHRE_HOME="$(winpath "$run/homenew$home")" env "${iso[@]}" "$exe" project create "$(winpath "$run/newcomer-work/$n")" 2>/dev/null | field project_id)"
       [ "$n" = notes ] && notes16="$started"
     done
-    stop_owner "$run/home$home"
+    stop_owner "$run/homenew$home"
   done
   rm -r "$run/newcomer-work/photo-sorter" # a project whose folder is gone
   iso_was=("${iso[@]}")
@@ -667,8 +667,8 @@ if [[ "start-screen start-import start-sessions" =~ ${OCHRE_ONLY:-start} ]]; the
       cp -r "$run/newcomer" "$run/newcomerx"
       case "$name" in
         start-import) printf '{"onboarding_completed_at":"2026-12-01T00:00:00.000Z"}' > "$run/homestart/settings.json" ;;
-        start-sessions) cp -r "$run/home15/." "$run/homestart" ;;
-        start-screen) cp -r "$run/home16/." "$run/homestart" ;;
+        start-sessions) cp -r "$run/homenew15/." "$run/homestart" ;;
+        start-screen) cp -r "$run/homenew16/." "$run/homestart" ;;
       esac
       run_script "$here/$name.json" "$run/homestart" "${notes16:-no-project}" no-thread "$mark"
     done

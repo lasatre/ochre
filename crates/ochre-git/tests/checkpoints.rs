@@ -684,6 +684,9 @@ fn restore_reverts_edits_inside_a_submodule() {
         &[
             "-c",
             "protocol.file.allow=always",
+            // Set before the checkout: git may trust a file it wrote moments ago with other line ends.
+            "-c",
+            "core.autocrlf=false",
             "submodule",
             "add",
             "-q",
