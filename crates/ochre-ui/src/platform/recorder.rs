@@ -161,8 +161,9 @@ impl Platform for Recorder {
         }
     }
 
+    /// Not written down: Linux has to be asked at every start, and this computer's own settings
+    /// say what comes of it.
     fn snap_shot_support(&self) -> Support {
-        self.note("snap shot");
         Support::Keys
     }
 

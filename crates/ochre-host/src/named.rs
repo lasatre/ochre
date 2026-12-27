@@ -98,12 +98,12 @@ pub(crate) fn on_this_disk(path: &Path) -> Result<(), WireError> {
 }
 
 /// What every read of a path a request named passes in tests: one that got past its guard fails
-/// there instead of signing in to a server.
+/// there instead of signing in to a server. Elsewhere than on Windows such a path is a local one.
 #[cfg(test)]
 #[track_caller]
 pub(crate) fn never_a_share(path: &str) {
     assert!(
-        !ochre_wire::media::is_network_path(path),
+        !cfg!(windows) || !ochre_wire::media::is_network_path(path),
         "a test looks at a share: {path}"
     );
 }
