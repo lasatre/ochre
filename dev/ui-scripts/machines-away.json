@@ -1,0 +1,9 @@
+{"events":[
+{"t":0.2,"type":"mark","name":"ready","key":"machine-switcher","wait_s":30},
+{"t":1.0,"type":"tap","key":"machine-switcher"},
+{"t":2.2,"type":"tap","key":"menu-item-machine-1"},
+{"t":2.6,"type":"mark","name":"ready","key":"machine-away","wait_s":30},
+{"t":5.0,"type":"mark","name":"away"},
+{"t":5.3,"type":"tap","key":"open-settings"},
+{"t":5.7,"type":"tap","key":"settings-nav-Connections"},
+{"t":7.0,"type":"mark","name":"list"}]}

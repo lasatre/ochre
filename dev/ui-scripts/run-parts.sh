@@ -12,7 +12,7 @@ parts=(
   'pr-page|pr-artifacts'
   'issues|pr-line-.*|diff-turns|side-chat'
   'schedules|workflows|favicon-picker|image-file|save-plan|repositories-.*|actions|broadcast|html-rows|mcp-app|reply-media|viewed-images|file-links|approval|revert|fork|thread-menu|app-menus|task-rows|subagent-rows|family-approval'
-  'network-access|missing-folder|thread-groups|background-work|force-stop|close-.*|recent-.*|group-drag|folder-drop|queue|plan-ready|question-attachments'
+  'network-access|missing-folder|thread-groups|background-work|force-stop|close-.*|recent-.*|machines-.*|group-drag|folder-drop|queue|plan-ready|question-attachments'
   'shelves|sidebar-drag|prompt-suggestion|attachments|thread-switch|stop-key|stream-turn|new-thread|project-add|project-remove|work-log|add-project|start-.*|palette-views|forge-.*|theme-search|move-thread|mcp-import|mcp-switch'
 )
 others="$(IFS='|'; echo "${parts[*]}")"

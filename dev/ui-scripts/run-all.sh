@@ -350,7 +350,7 @@ run_script() {
   name="$(basename "$script" .json)"; tag="$name${mark:+@$mark}${tag_suffix:-}"
   # OCHRE_ONLY=<regex> runs only the scripts whose name matches (for iterating on one).
   if [ -n "${OCHRE_ONLY:-}" ] && ! [[ "$name" =~ $OCHRE_ONLY ]]; then return; fi
-  sed "s/THREAD_KEY/thread-$thread/g; s/FOLD_ITEM/${fold_item:-none}/g; s/THOUGHT_ITEM/${thought_item:-none}/g; s/OUTPUT_ITEM/${output_item:-none}/g; s|BACKGROUND_FILE|$background_file|g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g; s|PICK_DIR|$(dirname "${files_dir:-none}")/pick|g; s/TASK_ITEM/${task_item:-none}/g; s/SUB_ITEM/${sub_item:-none}/g" "$script" > "$run/out/$name.json"
+  sed "s/THREAD_KEY/thread-$thread/g; s/FOLD_ITEM/${fold_item:-none}/g; s/THOUGHT_ITEM/${thought_item:-none}/g; s/OUTPUT_ITEM/${output_item:-none}/g; s|BACKGROUND_FILE|$background_file|g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g; s|PICK_DIR|$(dirname "${files_dir:-none}")/pick|g; s/TASK_ITEM/${task_item:-none}/g; s/SUB_ITEM/${sub_item:-none}/g; s|PAIR_ADDRESS|${pair_address:-none}|g; s|PAIR_LINK|${pair_link:-none}|g" "$script" > "$run/out/$name.json"
   # Wait for the host's answers (git state) where the baseline shows them, not for the clock.
   python3 -I "$here/seed/await_keys.py" "$run/out/$name.json" "$baseline/$tag.tree.json" "$mark"
   # The scripts that send and then look at the timeline wait for the empty changed-files row.
@@ -440,6 +440,36 @@ sys.stdout.buffer.write(re.sub(r"install N\.[0-9]+\.", "install VERSION.", text)
     echo "DIFF  $tag"; fail=1
   fi
 }
+# A window that shows another machine: a copy of the seventh home, served on loopback. Both have
+# made-up names, or the trees would hold this computer's.
+named_copy() {
+  fresh_copy "$1" "$2"
+  python3 -I -c '
+import json, os, sys
+p = sys.argv[1]
+d = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
+d["environment_name"] = sys.argv[2]
+json.dump(d, open(p, "w", encoding="utf-8", newline="\n"))' "$(winpath "$2/settings.json")" "$3"
+}
+machine_start() {
+  named_copy "$home7" "$run/home7m" Garage; serve_start "$run/home7m"
+  pair_address="http://127.0.0.1:$(grep -oE '"port": *[0-9]+' "$run/home7m/endpoint.json" | grep -oE '[0-9]+')"
+}
+new_pair_link() {
+  pair_link="$(OCHRE_HOME="$(winpath "$run/home7m")" env "${iso[@]}" "$exe" pair --url "$pair_address" 2>/dev/null | grep -oE 'https?://[^ "]+/pair#[A-Za-z0-9_-]+' | head -1)"
+}
+# The eighth home, paired with that machine once, in `home8m`.
+machine_pair() {
+  named_copy "$home8" "$run/home8m" Workbench; new_pair_link
+  sed "s|PAIR_ADDRESS|$pair_address|g; s|PAIR_LINK|$pair_link|g" "$here/machines-add.json" > "$run/out/pair-once.json"
+  OCHRE_HOME="$(winpath "$run/home8m")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/pair-once.json")" --tree "$(winpath "$run/out/pair-once.tree.json")" --size 1280x800 >/dev/null 2>"$run/out/pair-once.err"
+  # Its threads are read and kept a moment after they came, for when it is away.
+  for _ in 1 2 3; do
+    ls "$run"/home8m/machines/*/offline/*.bin >/dev/null 2>&1 && break
+    OCHRE_HOME="$(winpath "$run/home8m")" env "${iso[@]}" "$exe" ui --script "$(winpath "$here/machines-switch.json")" --tree "$(winpath "$run/out/pair-once.tree.json")" --size 1280x800 >/dev/null 2>"$run/out/pair-once.err"
+  done
+  ls "$run"/home8m/machines/*/offline/*.bin >/dev/null 2>&1 || { echo "FAIL  the homes were not paired ($(tail -1 "$run/out/pair-once.err"))"; fail=1; }
+}
 if [ -n "${OCHRE_SUITE:-}" ]; then . "$OCHRE_SUITE"; exit $fail; fi
 for script in "$here"/*.json; do
   name="$(basename "$script" .json)"
@@ -449,7 +479,7 @@ for script in "$here"/*.json; do
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   case "$name" in open-in|open-in-buttons|open-in-settings) continue ;; esac
   # These need a home or a stand-in of their own, below.
-  case "$name" in add-project|start-screen|start-import|start-sessions|forge-azure|forge-forgejo|network-access|palette-views|theme-search) continue ;; esac
+  case "$name" in add-project|start-screen|start-import|start-sessions|forge-azure|forge-forgejo|network-access|palette-views|theme-search|machines-add|machines-switch|machines-away) continue ;; esac
   # These two run against the second home, below.
   case "$name" in app-menus|terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|branch-repositories|nested-repository|actions|broadcast|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|reply-media|viewed-images|file-links|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches|close-work|close-ended|big-thread|work-log|background-work|scroll-up) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
@@ -703,6 +733,25 @@ for name in close-work close-ended; do
     run_script "$here/$name.json" "$run/home8x" "$project8" "$thread8" "$mark"
   done
 done
+# Another machine: adding it, going there and back, and what is left of it while it is off. Over
+# the WebSocket nothing differs. `OCHRE_ONLY` decides here too, as pairing takes a while.
+if [ "${OCHRE_PARITY:-}" != ws ] && { [ -z "${OCHRE_ONLY:-}" ] || [[ machines-add =~ $OCHRE_ONLY ]]; }; then
+  machine_start
+  for mark in none refused added; do
+    named_copy "$home8" "$run/home8x" Workbench; new_pair_link
+    run_script "$here/machines-add.json" "$run/home8x" "$project8" "$thread8" "$mark"
+  done
+  machine_pair
+  for mark in $(marks_of machines-switch); do
+    fresh_copy "$run/home8m" "$run/home8x"
+    run_script "$here/machines-switch.json" "$run/home8x" "$project8" "$thread8" "$mark"
+  done
+  stop_owner "$run/home7m"
+  for mark in $(marks_of machines-away); do
+    fresh_copy "$run/home8m" "$run/home8x"
+    run_script "$here/machines-away.json" "$run/home8x" "$project8" "$thread8" "$mark"
+  done
+fi
 # The sidebar's recent searches, and adding an MCP server found in an agent's own config: made-up
 # configs in a profile of their own, never this machine's.
 agents="$run/iso-agents"; mkdir -p "$agents/.kiro/settings"

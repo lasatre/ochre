@@ -171,3 +171,4 @@ These are the desktop build at a phone's size; the page itself is checked by `de
 `OCHRE_SMOKE_BIN` a folder with the fakes, no `OCHRE_SMOKE_WEB`).
 `OCHRE_UI_PHONE="touch insets=47,0,34,0 keyboard=336"` is what makes a headless window a phone. Its `touch`
 drops the window's own title bar, which every other headless window on Windows draws (`rune-caption`).
+`machines-add.json`, `machines-switch.json` and `machines-away.json` run in `run-all.sh` against two homes with made-up names on loopback (`PAIR_ADDRESS` and `PAIR_LINK` are filled in by the run): pairing in Settings, the switcher and the other machine's threads, and the same machine when it is off.

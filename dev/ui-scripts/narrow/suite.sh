@@ -66,4 +66,10 @@ every_screen
 export OCHRE_UI_PHONE=""
 size=600x900 tag_suffix=.window language=""
 every_screen
+# The desktop window also shows other machines.
+if [ "${OCHRE_PARITY:-}" != ws ] && { [ -z "${OCHRE_ONLY:-}" ] || [[ machines =~ $OCHRE_ONLY ]]; }; then
+  machine_start; machine_pair
+  narrow_run machines "$run/home8m" "$project8" "$thread8"
+  stop_owner "$run/home7m"
+fi
 unset OCHRE_UI_PHONE size theme tag_suffix

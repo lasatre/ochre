@@ -1,0 +1,15 @@
+{"events":[
+{"t":0.2,"type":"mark","name":"ready","key":"machine-switcher","wait_s":30},
+{"t":2.0,"type":"mark","name":"here"},
+{"t":2.3,"type":"tap","key":"machine-switcher"},
+{"t":3.5,"type":"mark","name":"menu"},
+{"t":3.8,"type":"tap","key":"menu-item-machine-1"},
+{"t":4.2,"type":"mark","name":"ready","key":"composer-machine","wait_s":30},
+{"t":6.5,"type":"mark","name":"there"},
+{"t":6.8,"type":"key","cmd":true,"name":"k"},
+{"t":7.2,"type":"type","text":"switch"},
+{"t":8.0,"type":"mark","name":"palette"},
+{"t":8.3,"type":"key","name":"Escape"},
+{"t":8.8,"type":"tap","key":"open-settings"},
+{"t":9.2,"type":"tap","key":"settings-nav-Connections"},
+{"t":10.5,"type":"mark","name":"list"}]}
