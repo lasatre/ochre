@@ -3023,12 +3023,20 @@ system `ssh` per machine runs `ochre over-ssh` there (`ochre/src/over_ssh.rs`); 
   the tunnel has now, port 0 without one. The home id says whether it is the right machine.
 - **`supervisor.rs` stays the only one that retries.** `Transport::ready` runs before each attempt and opens the tunnel again. An error
   that needs a person (`ssh::Error::needs_person`) is kept, and no `ssh` starts until `Tunnels::may_ask`, which only a
-  press on Retry sets: retries in the background would lock an account, and nothing may ask by itself.
+  press on Retry sets: retries in the background would lock an account, and nothing may ask by itself. A press is good for
+  one attempt and a minute. An `ssh` that may not ask gets no `SSH_ASKPASS` or screen: `BatchMode` does not reach a jump host's.
 - **`ssh` asks through Ochre**: `SSH_ASKPASS` is this program, so `answer_ssh` is the first line of both `main`s. A new
-  program that opens the window needs it too.
+  program that opens the window needs it too. Every question ends with `Told::Over`, which is what takes it off the screen.
+- **An `ssh` ends with all it started** (`ochre_os::Family`: a job object, or its process group).
 - **`ochre serve --while-used`** ends after two minutes without a user (`ochre_engine::in_use`) and without
-  `work_in_progress`. Only `over-ssh` starts one. A new way to use an owner has to hold an `in_use::User`, or it ends under
-  its user. Nothing is ever stopped from the other side.
+  `work_in_progress` or `waits_for_later` (a thread armed for its usage limit, an enabled scheduled task). `over-ssh` starts
+  one, and so does `ochre mcp` when the owner it used has ended. A new way to use an owner has to hold an `in_use::User`, or
+  it ends under its user. Nothing is ever stopped from the other side.
+- **It has to outlive the connection**: Windows' SSH server ends the connection's job, so it is started outside of it. On
+  Linux it goes into a systemd scope only where the user lingers: without that, the user's systemd ends its scopes
+  at the last logout, while a plain process stays unless `KillUserProcesses` is on. It heeds logind's shutdown but no
+  desktop's logout.
+- **The tunnel leads to the host port** (`network_router`), as Tailscale and Cloudflare do, never to the owner's own.
 - **`ssh/find.sh` is all that runs there**, in Base64, because the login shell may be bash, zsh, fish, csh or `cmd`. PowerShell
   as the default shell of a Windows SSH server is not supported.
 - **Tests use `ochre-fake-ssh`** (`OCHRE_SSH_BIN`), which follows a JSON file. No test reads the real `~/.ssh`.

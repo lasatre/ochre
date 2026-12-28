@@ -212,7 +212,9 @@ others go on working meanwhile, and tell you when they need you.
    **Also manage this computer** if you want to change its settings from here; the link must allow it.
    If you can sign in to the other computer with SSH, you need no link and no open port: choose **SSH** there and
    enter its name from your SSH config or `user@host`. Ochre has to be installed on it. If it does not run, it is
-   started, and it ends again when nobody uses it and no agent works.
+   started, and it ends again when nobody uses it, no agent works, no thread waits for its usage limit to reset and no
+   scheduled task is on. If the other computer runs Linux and ends your programs when you log out (`KillUserProcesses=yes`), run
+   `loginctl enable-linger` there once, or agents stop when the connection does.
 3. Switch with the button that is now above the sidebar's search, or with Ctrl+K and the computer's
    name. The switcher and the line under the message box name the computer you are writing to.
 

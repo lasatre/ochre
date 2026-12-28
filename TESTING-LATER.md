@@ -1122,7 +1122,12 @@ The choice of handler, verb and argument is tested with made-up registries; no r
   password it says "Sign-in needed" and asks only after Retry now.
 - A passphrase from an agent, a hardware key, a second factor, a `ProxyJump`, and an existing `ControlMaster` connection.
 - Reinstall or change the host key: refused, with the line of `known_hosts`.
-- A Windows computer with OpenSSH Server and `cmd` as its shell: found and paired. Does an Ochre it started outlive a dropped connection?
+- A Windows computer with OpenSSH Server and `cmd` as its shell: found and paired. An Ochre it started, with an agent at
+  work, goes on after the window here is closed (`tasklist` there), and ends some minutes after the agent is done.
+- A Linux host: start Ochre over SSH, then log in and out at its GNOME screen: it goes on. With `KillUserProcesses=yes` and
+  `loginctl enable-linger`, `systemctl --user list-units --type=scope` shows it, and it outlives the connection.
+- A hardware key: the touch notice comes, goes away after the touch, and Cancel gives up. A PIN before it is asked for.
+- Pull the network while `ssh` waits for a jump host: a minute later no `ssh` is left here.
 - A Linux window, a macOS host, fish as login shell. A Windows 10 with its old OpenSSH 8.1: does it ask in the window?
 
 ## A browser looks like its desktop (branch `feat/browser-looks`)

@@ -57,13 +57,17 @@ Ochre starts the `ssh` program of this computer, so your keys, agent, config and
 names in `~/.ssh/config` and the files it includes, and no key.
 
 - A new host key is always shown to you first, also when your config would accept it. A changed key is
-  refused. `StrictHostKeyChecking yes` in your config stays in force.
+  refused. `StrictHostKeyChecking yes` in your config stays in force, and a key that only DNS vouches for is asked about.
 - Passwords, passphrases and codes are asked in Ochre's window and handed to `ssh` over a loopback connection
   that needs a one-time secret. They are not stored, logged or put into an argument or the environment. While
   nobody asked for a connection, `ssh` may not ask either, and a refused sign-in is not repeated.
+- A jump host (`ProxyJump`) is reached by a second `ssh` that `ssh` starts itself. It asks in the same window, but
+  follows your config alone: what this list says about host keys and forwardings does not hold for it.
 - Agent and X11 forwarding, the port forwardings and the local commands of your config are off for this connection.
 - What you type as a host is one argument after `--`. Names that start with `-` or hold spaces, control characters or
   what a shell reads are refused. The command that runs there is fixed.
+- The tunnel leads to the port there that serves paired computers only. MCP and the token of that Ochre's own user are not
+  behind it.
 - What the other computer prints is limited in length and shown as plain text. It cannot open a connection to this one.
 
 The tunnel ends at a port on this computer that only this computer can reach. Other programs and users here
