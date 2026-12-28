@@ -5,7 +5,7 @@
 #![expect(clippy::unwrap_used, reason = "tests")]
 
 use ochre_client::machines::{Machine, Machines, Me, PairError, Terms};
-use ochre_client::ssh::{Cancel, Error, Kind, Programs, Target, Told, Tunnels};
+use ochre_client::ssh::{Cancel, Error, Kind, Programs, Question, Target, Told, Tunnels};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -41,6 +41,8 @@ fn bench(mut plan: Value, answers: &[&str]) -> Bench {
     let (heard, left) = (asked.clone(), Mutex::new(left));
     let open = Arc::new(Mutex::new(Vec::new()));
     let (is_open, keys) = (open.clone(), Mutex::new(Vec::new()));
+    // Both start at once, and the key would be gone with the first right answer.
+    let (key_first, early) = (plan["touch"].is_string(), Mutex::new(Vec::new()));
     tunnels.ask_through(Arc::new(move |told| {
         let question = match told {
             Told::Asks(question) => question,
@@ -50,10 +52,14 @@ fn bench(mut plan: Value, answers: &[&str]) -> Bench {
         is_open.lock().unwrap().push(question.id);
         let seen = (question.kind, question.text.clone(), question.again);
         heard.lock().unwrap().push(seen);
+        let answer = |question: Question| question.answer(left.lock().unwrap().pop());
         if question.kind == Kind::Touch {
             keys.lock().unwrap().push(question);
+            early.lock().unwrap().drain(..).for_each(answer);
+        } else if key_first && keys.lock().unwrap().is_empty() {
+            early.lock().unwrap().push(question);
         } else {
-            question.answer(left.lock().unwrap().pop());
+            answer(question);
         }
     }));
     Bench {
