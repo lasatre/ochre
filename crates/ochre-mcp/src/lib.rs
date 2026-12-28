@@ -371,6 +371,11 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+async fn used(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let _user = ochre_engine::in_use::enter();
+    next.run(request).await
+}
+
 /// Serves MCP on 127.0.0.1 (`port` 0 picks one) and writes the endpoint file. The token is kept
 /// across restarts so configured agents keep working.
 pub async fn serve(ochre: Ochre, port: u16) -> std::io::Result<Endpoint> {
@@ -421,7 +426,8 @@ pub async fn serve_on_with(
             ochre,
             token: token.clone(),
         })
-        .merge(extra(&token));
+        .merge(extra(&token))
+        .layer(axum::middleware::from_fn(used));
     tokio::spawn(async move {
         if let Err(e) = axum::serve(
             listener,

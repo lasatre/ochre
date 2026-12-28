@@ -23,6 +23,7 @@ mod github_stack;
 pub use ochre_wire::host_pressure;
 pub mod host_resources;
 pub mod html_render;
+pub mod in_use;
 pub mod issues;
 pub mod keybindings;
 pub mod mcp_app;

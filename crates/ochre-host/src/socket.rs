@@ -44,6 +44,7 @@ async fn serve(
     socket: WebSocket,
 ) {
     use futures_util::{SinkExt, StreamExt};
+    let _user = ochre_engine::in_use::enter();
     let (mut sink, mut stream) = socket.split();
     let (out, mut outbox) = mpsc::channel::<ServerMessage>(OUTBOX);
     let mut session = Session::new(host.ochre.clone(), scopes, session_id.clone(), out.clone())
