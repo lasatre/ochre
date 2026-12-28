@@ -6,6 +6,7 @@ use crate::platform::recorder::Recorder;
 use crate::view::tests::{item, turn};
 use crate::voice_ui::Target;
 use ochre_client::Link;
+use ochre_client::ssh::{Kind, Question};
 use ochre_core::ItemKind;
 use ochre_core::time::Instant;
 use ochre_wire::settings::Settings;
@@ -639,6 +640,67 @@ fn a_pasted_link_fills_both_fields_and_a_bad_one_is_explained() {
     assert!(w.shows("Enter the pairing code."));
     w.click("machine-cancel");
     assert!(w.ui.presented("machine-host").is_none());
+}
+
+#[test]
+fn a_host_for_ssh_is_checked_before_anything_starts() {
+    let mut w = window();
+    w.ui.update(|state, tx| state.open_pairing(None, tx));
+    w.settle();
+    w.click("machine-mode-ssh");
+    assert!(w.focus().contains("machine-ssh-host"), "{}", w.focus());
+    assert!(w.ui.presented("machine-code").is_none());
+    w.type_text("-x@shed");
+    w.click("machine-pair");
+    assert!(w.shows("This is not a host."));
+    w.ui.update(|state, _| state.machines_ui.pair.ssh.host.replace_text("shed:0"));
+    w.click("machine-pair");
+    assert!(w.shows("SSH port must be between 1 and 65535."));
+    // This list has no `ssh` to go through.
+    w.ui.update(|state, _| state.machines_ui.pair.ssh.host.replace_text("shed"));
+    w.click("machine-pair");
+    w.until("told", |s| s.machines_ui.pair.problem.is_some());
+    assert!(w.shows("This computer has no ssh program."));
+    w.click("machine-cancel");
+    assert!(w.ui.presented("machine-ssh-host").is_none());
+}
+
+#[test]
+fn ssh_asks_in_the_window_and_gets_what_was_typed_or_nothing() {
+    let mut w = window();
+    let ask = |w: &mut Window, kind, text: &str, again| {
+        let (question, answer) = Question::new(kind, text.to_owned(), again);
+        w.ui.update(|state, tx| state.ssh_asks(question, tx));
+        w.settle();
+        answer
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    let password = ask(&mut w, Kind::Secret, "me@shed's password:", true);
+    assert!(w.shows("me@shed's password:") && w.shows("That was not accepted."));
+    assert!(w.focus().contains("machine-ssh-answer"), "{}", w.focus());
+    // The next one waits until this one is answered.
+    let key = ask(&mut w, Kind::HostKey, "SHA256:abc", false);
+    assert!(!w.shows("SHA256:abc"));
+    w.type_text("letmein");
+    assert!(!w.shows("letmein"), "it is not on the screen");
+    w.click("machine-ssh-go");
+    assert_eq!(rt.block_on(password).as_deref(), Some("letmein"));
+
+    assert!(w.shows("SHA256:abc") && !w.shows("That was not accepted."));
+    assert!(w.focus().contains("machine-cancel"), "{}", w.focus());
+    w.click("machine-cancel");
+    assert_eq!(rt.block_on(key), None);
+
+    let key = ask(&mut w, Kind::HostKey, "SHA256:def", false);
+    w.click("machine-ssh-go");
+    assert_eq!(rt.block_on(key).as_deref(), Some("yes"));
+
+    // One that nobody waits for any more goes away with the news that the attempt failed.
+    drop(ask(&mut w, Kind::Secret, "code:", false));
+    w.ui.update(|_, _| {});
+    w.settle();
+    assert!(w.ui.presented("machine-ssh-go").is_none());
 }
 
 /// Whatever the window answers later finds the state that is in front by then, which may be

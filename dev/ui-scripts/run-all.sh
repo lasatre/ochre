@@ -479,7 +479,7 @@ for script in "$here"/*.json; do
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   case "$name" in open-in|open-in-buttons|open-in-settings) continue ;; esac
   # These need a home or a stand-in of their own, below.
-  case "$name" in add-project|start-screen|start-import|start-sessions|forge-azure|forge-forgejo|network-access|palette-views|theme-search|machines-add|machines-switch|machines-away) continue ;; esac
+  case "$name" in add-project|start-screen|start-import|start-sessions|forge-azure|forge-forgejo|network-access|palette-views|theme-search|machines-add|machines-ssh|machines-switch|machines-away) continue ;; esac
   # These two run against the second home, below.
   case "$name" in app-menus|terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|branch-repositories|nested-repository|actions|broadcast|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|reply-media|viewed-images|file-links|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches|close-work|close-ended|big-thread|work-log|background-work|scroll-up) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi

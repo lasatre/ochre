@@ -108,6 +108,8 @@ mod machines;
 #[path = "machines_stub.rs"]
 mod machines;
 #[cfg(not(target_arch = "wasm32"))]
+mod machines_ssh;
+#[cfg(not(target_arch = "wasm32"))]
 mod machines_ui;
 mod mcp_app_ui;
 mod mcp_sign_in_ui;

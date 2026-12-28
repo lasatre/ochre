@@ -18,6 +18,7 @@ use crate::dialog::Dialog;
 use crate::icons;
 use crate::layout::tap;
 use crate::machines::Place;
+use crate::machines_ssh as ssh;
 use crate::palette::{Glyph, Row, Target, row_of};
 use crate::projects::lucide_icon;
 use crate::theme::Look;
@@ -30,6 +31,7 @@ pub(crate) struct Ui {
     rename: Option<MachineKey>,
     name: TextEdit,
     remove: Option<MachineKey>,
+    pub(crate) questions: ssh::Questions,
     /// A removal or a new name is on its way.
     busy: bool,
 }
@@ -38,16 +40,17 @@ pub(crate) struct Ui {
 pub(crate) struct Pair {
     pub(crate) open: bool,
     /// The machine to pair again; `None` adds one.
-    again: Option<MachineKey>,
+    pub(crate) again: Option<MachineKey>,
+    pub(crate) ssh: ssh::Ssh,
     pub(crate) host: TextEdit,
     pub(crate) code: TextEdit,
     /// How much was in both fields before the last change.
     typed: usize,
-    admin: bool,
+    pub(crate) admin: bool,
     /// The address is a plain `http` one, so the person is asked about it.
     asks_http: bool,
     accept_http: bool,
-    busy: bool,
+    pub(crate) busy: bool,
     pub(crate) problem: Option<(String, Option<String>)>,
 }
 
@@ -59,19 +62,23 @@ struct Status {
     help: Option<String>,
 }
 
-fn status(state: &AppState, name: &str) -> Status {
+/// `front` has the machines, `state` is the one's own.
+fn status(front: &AppState, state: &AppState, name: &str) -> Status {
     let says = |words, bad, help| Status { words, bad, help };
     match state.client.connection() {
         ConnectionState::Connected => says(t!("Connected"), false, None),
         ConnectionState::Connecting => says(t!("Connecting"), false, None),
-        ConnectionState::Reconnecting { .. } => says(
-            t!("Offline"),
-            false,
-            Some(t!(
-                "{name} does not answer. Check that it is on and that Ochre runs there; it connects by itself then.",
-                name = name
-            )),
-        ),
+        ConnectionState::Reconnecting { .. } => match front.ssh_problem(&state.place, name) {
+            Some((words, bad, help)) => says(words, bad, Some(help)),
+            None => says(
+                t!("Offline"),
+                false,
+                Some(t!(
+                    "{name} does not answer. Check that it is on and that Ochre runs there; it connects by itself then.",
+                    name = name
+                )),
+            ),
+        },
         ConnectionState::Refused(_) => says(
             t!("Not paired any more"),
             true,
@@ -114,7 +121,7 @@ fn kind_icon(kind: Option<MachineKind>) -> &'static Icon {
 }
 
 /// What went wrong in words a person can act on, and the machine's own for who wants them.
-fn pair_words(error: &PairError, address: &str, name: &str) -> (String, Option<String>) {
+pub(crate) fn pair_words(error: &PairError, address: &str, name: &str) -> (String, Option<String>) {
     let plain = |words| (words, None);
     match error {
         PairError::NotALink => plain(t!(
@@ -162,6 +169,7 @@ fn pair_words(error: &PairError, address: &str, name: &str) -> (String, Option<S
             t!("The pairing could not be saved on this computer."),
             Some(error.clone()),
         ),
+        // `machines_ssh` has the words for these.
         PairError::Ssh(error) => plain(error.to_string()),
     }
 }
@@ -227,7 +235,7 @@ impl AppState {
             let name = self.name_of(place);
             let state = self.state_of(place).filter(|s| s.place.is_some());
             let away = state
-                .map(|s| status(s, &name))
+                .map(|s| status(self, s, &name))
                 .filter(|_| state.is_some_and(|s| !s.client.connection().is_connected()));
             let waiting = self.state_of(place).map_or(0, AppState::waiting_threads);
             let title = match away {
@@ -275,16 +283,19 @@ impl AppState {
             admin: machine.is_some_and(|m| m.scopes.contains(&ochre_wire::Scope::Admin)),
             ..Pair::default()
         };
+        let mut field = "machine-host";
         if let Some(machine) = machine {
-            pair.host.replace_text(&machine.address);
+            match ssh::Ssh::of(machine) {
+                Some(ssh) => (pair.ssh, field) = (ssh, "machine-ssh-host"),
+                None => {
+                    pair.host.replace_text(&machine.address);
+                    field = "machine-code";
+                }
+            }
         }
-        let field = if machine.is_some() {
-            "machine-code"
-        } else {
-            "machine-host"
-        };
         pair.again = again;
         self.machines_ui.pair = pair;
+        self.read_ssh_hosts();
         tx.focus_when_shown(field, true);
     }
 
@@ -314,7 +325,19 @@ impl AppState {
         }
     }
 
+    /// What this computer is to a machine it pairs with.
+    pub(crate) fn as_client(&self) -> Me {
+        let own = self.client.here();
+        Me {
+            home_id: own.home_id().unwrap_or_default(),
+            label: own.about().map(|about| about.label),
+        }
+    }
+
     pub(crate) fn pair_now(&mut self) {
+        if self.machines_ui.pair.ssh.on {
+            return self.pair_over_ssh();
+        }
         self.pairing_split();
         let Some(fleet) = &self.fleet else { return };
         let pair = &self.machines_ui.pair;
@@ -330,11 +353,7 @@ impl AppState {
                 return;
             }
         };
-        let own = self.client.here();
-        let me = Me {
-            home_id: own.home_id().unwrap_or_default(),
-            label: own.about().map(|about| about.label),
-        };
+        let me = self.as_client();
         let terms = Terms {
             admin: pair.admin,
             accept_http: pair.accept_http,
@@ -347,18 +366,24 @@ impl AppState {
         self.machines_ui.pair.problem = None;
         self.off_thread(
             move || list.pair(&invite, &me, &terms, now),
-            move |state, done, _| state.pairing_done(done, &address, &name),
+            move |state, done, _| {
+                state.machines_ui.pair.asks_http |= matches!(done, Err(PairError::NotEncrypted));
+                state.pairing_done(done, |error| Some(pair_words(error, &address, &name)));
+            },
         );
     }
 
-    fn pairing_done(&mut self, done: Result<Machine, PairError>, address: &str, name: &str) {
+    pub(crate) fn pairing_done(
+        &mut self,
+        done: Result<Machine, PairError>,
+        words: impl FnOnce(&PairError) -> Option<(String, Option<String>)>,
+    ) {
         let pair = &mut self.machines_ui.pair;
         pair.busy = false;
         let machine = match done {
             Ok(machine) => machine,
             Err(error) => {
-                pair.asks_http |= error == PairError::NotEncrypted;
-                pair.problem = Some(pair_words(&error, address, name));
+                pair.problem = words(&error);
                 return;
             }
         };
@@ -499,7 +524,7 @@ pub(crate) fn switcher(state: &AppState, look: &Look) -> Option<El> {
     let (kit, side) = (&look.kit, &look.side);
     let elsewhere = state.place.is_some();
     let name = state.name_of(&state.place);
-    let status = elsewhere.then(|| status(state, &name));
+    let status = elsewhere.then(|| status(state, state, &name));
     let away = status
         .as_ref()
         .filter(|_| !state.client.connection().is_connected());
@@ -589,7 +614,7 @@ pub(crate) fn composer_chip(state: &AppState, kit: &Kit) -> Option<El> {
     let name = state.name_of(&state.place);
     let away = state.place.is_some() && !state.client.connection().is_connected();
     let words = if away {
-        format!("{name} \u{b7} {}", status(state, &name).words)
+        format!("{name} \u{b7} {}", status(state, state, &name).words)
     } else {
         name.clone()
     };
@@ -648,10 +673,10 @@ pub(crate) fn blank(state: &AppState, kit: &Kit) -> El {
         }
         ConnectionState::Reconnecting { .. } => (
             t!("{name} is offline", name = name.as_str()),
-            status(state, &name).help,
+            status(state, state, &name).help,
         ),
         ConnectionState::Incompatible { .. } => {
-            (t!("Client not supported"), status(state, &name).help)
+            (t!("Client not supported"), status(state, state, &name).help)
         }
     };
     let waiting = about.is_none();
@@ -671,7 +696,7 @@ pub(crate) fn blank(state: &AppState, kit: &Kit) -> El {
             t!("Retry now")
         })
         .variant(ButtonVariant::Outline)
-        .on_press(|state: &mut AppState| state.client.reconnect())
+        .on_press(|state: &mut AppState| state.try_again())
         .build(kit)
         .key("machine-ended-retry")
     });
@@ -859,7 +884,7 @@ fn machine_row(state: &AppState, machine: &Machine, kit: &Kit) -> El {
     let (line, help, retry, ended) = match state.state_of(&place) {
         Some(on) => {
             let connection = on.client.connection();
-            let status = status(on, name);
+            let status = status(state, on, name);
             let color = if status.bad {
                 kit.c.danger.fg
             } else {
@@ -870,7 +895,7 @@ fn machine_row(state: &AppState, machine: &Machine, kit: &Kit) -> El {
                 .min_w(0.0)
                 .gap(4.0)
                 .child(
-                    text(format!("{} \u{b7}", machine.address))
+                    text(format!("{} \u{b7}", ssh::address(machine)))
                         .font(kit.ty.small)
                         .color(kit.c.text_muted)
                         .truncate()
@@ -895,7 +920,7 @@ fn machine_row(state: &AppState, machine: &Machine, kit: &Kit) -> El {
                 );
             (line, help, retry, ended)
         }
-        None => (text(machine.address.clone()), None, false, false),
+        None => (text(ssh::address(machine)), None, false, false),
     };
     let (pair, more, retried) = (machine.key.clone(), machine.key.clone(), place.clone());
     let controls = row()
@@ -915,6 +940,7 @@ fn machine_row(state: &AppState, machine: &Machine, kit: &Kit) -> El {
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.may_ask(&retried);
                     state.on_machine(&retried, tx, |state, _| state.client.reconnect());
                 })
                 .build(kit)
@@ -944,7 +970,10 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         return;
     }
     let ui = &*state.machines_ui;
-    if ui.pair.open {
+    // One at a time: what is asked belongs to what the other one is doing.
+    if ui.questions.any() {
+        ssh::question_dialog(&ui.questions, kit, overlays);
+    } else if ui.pair.open {
         pair_dialog(state, &ui.pair, kit, overlays);
     }
     if ui.rename.is_some() {
@@ -972,7 +1001,7 @@ fn footer(kit: &Kit, busy: bool, close: fn(&mut AppState), action: El) -> El {
         .child(action)
 }
 
-fn field(kit: &Kit, label: String, input: El) -> El {
+pub(crate) fn field(kit: &Kit, label: String, input: El) -> El {
     col()
         .w_full()
         .gap(6.0)
@@ -1014,7 +1043,7 @@ fn choice(
 }
 
 fn pair_dialog(state: &AppState, pair: &Pair, kit: &Kit, overlays: &mut Vec<El>) {
-    let close = |state: &mut AppState| state.machines_ui.pair = Pair::default();
+    let over_ssh = pair.ssh.on;
     let host = TextInput::private(&pair.host)
         .label(jsx!("Host"))
         .placeholder("backend.example.com")
@@ -1037,25 +1066,31 @@ fn pair_dialog(state: &AppState, pair: &Pair, kit: &Kit, overlays: &mut Vec<El>)
         .w_full()
         .padding(16.0)
         .gap(14.0)
-        .child(field(kit, jsx!("Host"), host))
-        .child(field(kit, jsx!("Pairing code"), code))
-        .child(
+        .child(ssh::modes(pair, kit))
+        .children(over_ssh.then(|| ssh::fields(pair, kit)))
+        .children((!over_ssh).then(|| field(kit, jsx!("Host"), host)))
+        .children((!over_ssh).then(|| field(kit, jsx!("Pairing code"), code)))
+        .children((!over_ssh).then(|| {
             text(jsx!(
                 "Paste a full pairing URL here to fill both fields automatically."
             ))
             .font(kit.ty.small)
             .color(kit.c.text_muted)
-            .wrap(),
-        )
+            .wrap()
+        }))
         .child(choice(
             kit,
             "machine-admin",
             pair.admin,
             &t!("Also manage this computer"),
-            t!(
-                "Change its settings and who may use it. The pairing link must allow \u{201c}{permission}\u{201d} too.",
-                permission = t!("Manage access")
-            ),
+            if over_ssh {
+                t!("Change its settings and who may use it.")
+            } else {
+                t!(
+                    "Change its settings and who may use it. The pairing link must allow \u{201c}{permission}\u{201d} too.",
+                    permission = t!("Manage access")
+                )
+            },
             |pair| pair.admin = !pair.admin,
         ))
         .children(pair.problem.as_ref().map(|(words, detail)| {
@@ -1077,7 +1112,7 @@ fn pair_dialog(state: &AppState, pair: &Pair, kit: &Kit, overlays: &mut Vec<El>)
                         .wrap_anywhere()
                 }))
         }))
-        .children(pair.asks_http.then(|| {
+        .children((pair.asks_http && !over_ssh).then(|| {
             choice(
                 kit,
                 "machine-http",
@@ -1092,21 +1127,35 @@ fn pair_dialog(state: &AppState, pair: &Pair, kit: &Kit, overlays: &mut Vec<El>)
             let name = state.name_of(&pair.again);
             (
                 t!("Pair {name} again", name = name),
-                t!(
-                    "Create a pairing link on it, in Settings > Sharing & access, and enter it here. Drafts and the list stay."
-                ),
+                if over_ssh {
+                    t!("Ochre signs in over SSH and pairs again. Drafts and the list stay.")
+                } else {
+                    t!(
+                        "Create a pairing link on it, in Settings > Sharing & access, and enter it here. Drafts and the list stay."
+                    )
+                },
                 t!("Pair again"),
             )
         }
         None => (
             t!("Add Environment"),
-            t!(
-                "On the other computer, open Ochre's Settings > Sharing & access and create a pairing link."
-            ),
+            if over_ssh {
+                t!(
+                    "Ochre has to be installed on the other computer. It is started there when it does not run."
+                )
+            } else {
+                t!(
+                    "On the other computer, open Ochre's Settings > Sharing & access and create a pairing link."
+                )
+            },
             t!("Add environment"),
         ),
     };
-    let empty = pair.host.text.trim().is_empty() && pair.code.text.trim().is_empty();
+    let empty = if over_ssh {
+        pair.ssh.host.text.trim().is_empty()
+    } else {
+        pair.host.text.trim().is_empty() && pair.code.text.trim().is_empty()
+    };
     let action = Button::new(if pair.busy {
         t!("Adding\u{2026}")
     } else {
@@ -1122,9 +1171,9 @@ fn pair_dialog(state: &AppState, pair: &Pair, kit: &Kit, overlays: &mut Vec<El>)
         .fit()
         .open(true)
         .close_disabled(pair.busy)
-        .on_close(close)
+        .on_close(ssh::close)
         .child(body)
-        .child(footer(kit, pair.busy, close, action))
+        .child(footer(kit, pair.busy && !over_ssh, ssh::close, action))
         .build(kit, overlays);
 }
 

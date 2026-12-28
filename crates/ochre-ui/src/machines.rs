@@ -91,7 +91,7 @@ pub(crate) type Badges = Rc<RefCell<HashMap<Place, usize>>>;
 /// The machines of a window, held by the state in front.
 pub(crate) struct Fleet {
     pub(crate) others: OtherMachines,
-    platform: Arc<dyn Platform>,
+    pub(crate) platform: Arc<dyn Platform>,
     /// This computer's.
     client: Client,
     /// As last read, in the order they were added.
@@ -100,7 +100,7 @@ pub(crate) struct Fleet {
     /// What this computer's settings, keys and themes were read from last.
     own: Arc<ochre_wire::Slices>,
     /// For work about the machines themselves, whose answers are for the state in front.
-    sender: Sender<WithTx>,
+    pub(crate) sender: Sender<WithTx>,
     inbox: Receiver<WithTx>,
 }
 
