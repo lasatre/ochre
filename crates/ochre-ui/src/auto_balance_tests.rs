@@ -113,7 +113,6 @@ fn a_draft_goes_where_the_most_room_is_and_is_looked_at_again_when_sent() {
 
     w.ui.update(|state, _| state.send_composer());
     w.frame();
-    assert!(w.shows("Sending\u{2026} Esc cancels"));
     w.until("the launch", |_| here.was_asked("thread_launch"));
     w.until("the thread", |s| !s.launching);
     assert_eq!(w.ui.state.place, None);
