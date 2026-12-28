@@ -4,7 +4,7 @@
 //! "Publish repository", the branch's pull request row, and the toasts these raise.
 
 use ochre_i18n::{jsx, t};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use crate::broadcast::TextArea;
@@ -439,6 +439,11 @@ pub(crate) struct Publish {
 pub(crate) struct GitPanel {
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) status: Option<VcsStatus>,
+    /// The last status of each folder seen, shown while the folder is read again.
+    known: HashMap<PathBuf, VcsStatus>,
+    /// The folder was only read locally so far. Asking the remote may take seconds, so it comes
+    /// second.
+    remote_due: bool,
     pub(crate) remote_at: f64,
     pub(crate) local_at: f64,
     pub(crate) loading: bool,
@@ -596,9 +601,13 @@ impl AppState {
     pub(crate) fn git_status_loaded(&mut self, cwd: PathBuf, status: VcsStatus) {
         self.folder_prs
             .insert(cwd.clone(), (self.clock, status.pr.clone()));
+        self.git.known.insert(cwd.clone(), status.clone());
         if self.git_folder().as_ref() == Some(&cwd) {
             self.git.loading = false;
             self.git.status = Some(status);
+            if std::mem::take(&mut self.git.remote_due) {
+                self.refresh_git(true);
+            }
         }
     }
 
@@ -608,12 +617,16 @@ impl AppState {
         self.refresh_one_folder_pr();
         let cwd = self.git_folder();
         if cwd != self.git.cwd {
+            let known = std::mem::take(&mut self.git.known);
             self.git = GitPanel {
+                status: cwd.as_ref().and_then(|c| known.get(c).cloned()),
+                remote_due: cwd.is_some(),
                 cwd: cwd.clone(),
+                known,
                 ..Default::default()
             };
             if cwd.is_some() {
-                self.refresh_git(true);
+                self.refresh_git(false);
             }
             return None;
         }
@@ -3271,6 +3284,44 @@ mod tests {
         let mut other = owner.clone();
         other.project_id = ochre_core::ProjectId::from("other");
         assert!(!elsewhere(&bystander, &other));
+    }
+
+    #[test]
+    fn a_folder_seen_before_shows_its_last_status_while_it_is_read_again() {
+        let mut state = crate::browser_ui::tests::state();
+        let open = |state: &mut AppState, id: &str| {
+            let mut t = crate::side_chat_ui::tests::fixture(id);
+            t.side_chat = None;
+            t.worktree = Some(ochre_core::WorktreeRef {
+                path: format!("/worktrees/{id}"),
+                branch: id.into(),
+                ..Default::default()
+            });
+            let summary =
+                crate::relationships_ui::tests::summary(t, ochre_core::ThreadActivity::Idle);
+            state.threads = vec![summary.clone()];
+            state.selected = Some(summary.thread.id.clone());
+            state.thread = Some(ochre_wire::ThreadView {
+                summary,
+                turns: Vec::new(),
+                items: Vec::new(),
+                requests: Vec::new(),
+            });
+            state.git_tick();
+            state.git.cwd.clone().expect("a folder")
+        };
+        let first = open(&mut state, "one");
+        assert!(state.git.status.is_none());
+        state.git_status_loaded(first, status(|s| s.ahead = 3));
+        assert!(
+            state.git.loading,
+            "the remote is asked after the local read"
+        );
+        open(&mut state, "two");
+        assert!(state.git.status.is_none(), "another folder's is not shown");
+        open(&mut state, "one");
+        assert_eq!(state.git.status.as_ref().map(|s| s.ahead), Some(3));
+        assert!(state.git.loading);
     }
 
     #[test]

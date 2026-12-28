@@ -907,6 +907,8 @@ pub(crate) struct AppState {
     pub(crate) draft_worktree_path: Option<String>,
     /// The refs of the open draft's project or thread (branch toolbar).
     pub(crate) refs: Option<crate::branches::Refs>,
+    /// The refs of what was open before, shown while they are listed again.
+    pub(crate) known_refs: std::collections::VecDeque<crate::branches::Refs>,
     pub(crate) branch_picker: Option<crate::branches::BranchPicker>,
     pub(crate) workspace_menu_open: bool,
     /// A branch switch or create is running.
@@ -1434,6 +1436,7 @@ impl AppState {
             draft_start_from_origin: false,
             draft_worktree_path: None,
             refs: None,
+            known_refs: Default::default(),
             branch_picker: None,
             workspace_menu_open: false,
             branch_busy: false,

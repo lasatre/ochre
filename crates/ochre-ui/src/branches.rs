@@ -20,6 +20,9 @@ use crate::view::glyph;
 /// T3's `VCS_REF_LIST_LIMIT`: refs shown per page.
 pub(crate) const REF_PAGE: usize = 100;
 
+/// Of how many threads left the refs are kept.
+const KNOWN_REFS: usize = 30;
+
 /// Whose folder the refs were listed from: a draft's project, or a thread's worktree or folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RefScope {
@@ -399,15 +402,15 @@ impl AppState {
     /// Lists the refs of the open draft or thread when it changed, or always with `force`.
     pub(crate) fn sync_refs(&mut self, force: bool) {
         let scope = self.ref_scope().filter(|_| !self.in_scratch());
-        let Some(scope) = scope else {
-            self.refs = None;
-            return;
-        };
-        if !force && self.refs.as_ref().is_some_and(|r| r.scope == scope) {
+        if !force && self.refs.as_ref().map(|r| &r.scope) == scope.as_ref() {
             return;
         }
-        let known = self.refs.take();
-        let place = known
+        let left = self.refs.take();
+        let Some(scope) = scope else {
+            self.keep_refs(left);
+            return;
+        };
+        let place = left
             .as_ref()
             .filter(|r| {
                 r.scope.project_id == scope.project_id && r.scope.thread_id == scope.thread_id
@@ -418,15 +421,19 @@ impl AppState {
                     .clone()
                     .or_else(|| r.place.repositories.first().map(|f| f.path.clone())),
                 ..r.place.clone()
-            })
-            .unwrap_or_default();
-        let keep = known
-            .filter(|r| r.scope == scope)
-            .map_or(RefLoad::Loading, |r| r.load);
+            });
+        self.keep_refs(left);
+        let known = self
+            .known_refs
+            .iter()
+            .position(|r| r.scope == scope)
+            .and_then(|i| self.known_refs.remove(i));
+        let (load, known_place) =
+            known.map_or((RefLoad::Loading, None), |r| (r.load, Some(r.place)));
         self.refs = Some(Refs {
             scope: scope.clone(),
-            load: keep,
-            place,
+            load,
+            place: place.or(known_place).unwrap_or_default(),
         });
         let client = self.client.clone();
         self.spawn_message(async move {
@@ -436,6 +443,14 @@ impl AppState {
                 .map_err(|e| crate::client_calls::engine_text(&e));
             crate::app::Incoming::RefsLoaded { scope, result }
         });
+    }
+
+    fn keep_refs(&mut self, left: Option<Refs>) {
+        if let Some(left) = left.filter(|r| !matches!(r.load, RefLoad::Loading)) {
+            self.known_refs.retain(|r| r.scope != left.scope);
+            self.known_refs.push_front(left);
+            self.known_refs.truncate(KNOWN_REFS);
+        }
     }
 
     pub(crate) fn refs_loaded(
