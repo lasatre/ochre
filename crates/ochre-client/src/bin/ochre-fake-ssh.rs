@@ -6,6 +6,9 @@
 //! - `asks`: questions put through `SSH_ASKPASS`, each with the `answer` that is right. A wrong
 //!   one is asked again, three times at most, then this ends as `ssh` does. With `BatchMode` it
 //!   ends at once;
+//! - `touch`: words for a security key, shown through `SSH_ASKPASS` until the `asks` are answered;
+//! - `helper`: a port that a program this starts connects to for as long as it lives, as the `ssh`
+//!   to a jump host would;
 //! - `says` and `prints`: text for stderr and stdout;
 //! - `exit`: ends with this code instead of leading anywhere;
 //! - `run`: a program and its arguments to run instead of the command, such as a real
@@ -17,6 +20,8 @@ use std::io::{self, Write as _};
 use std::process::{Command, ExitCode, Stdio};
 
 use serde_json::Value;
+
+const HELPER: &str = "OCHRE_FAKE_SSH_HELPER";
 
 struct There {
     port: u16,
@@ -62,7 +67,43 @@ fn asks(plan: &Value, batch: bool) -> bool {
     true
 }
 
+/// What `ssh` starts for itself, which lives on unless somebody ends it.
+fn help(port: &str) {
+    let port = port.parse().unwrap_or(0);
+    if let Ok(mut to) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+        let _ = io::Read::read(&mut to, &mut [0]);
+    }
+}
+
+fn helper(port: u64) {
+    let started = std::env::current_exe().and_then(|own| {
+        Command::new(own)
+            .env(HELPER, port.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    });
+    if let Err(error) = started {
+        eprintln!("ochre-fake-ssh starts no helper: {error}");
+    }
+}
+
+fn touch(text: &str) -> Option<std::process::Child> {
+    Command::new(std::env::var_os("SSH_ASKPASS")?)
+        .arg(text)
+        .env("SSH_ASKPASS_PROMPT", "none")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
 fn main() -> ExitCode {
+    if let Ok(port) = std::env::var(HELPER) {
+        help(&port);
+        return ExitCode::SUCCESS;
+    }
     if std::env::args().len() == 2
         && let Some(answered) = ochre_client::ssh::answer_if_asked()
     {
@@ -91,7 +132,16 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    if !asks(&plan, args.iter().any(|arg| arg == "BatchMode=yes")) {
+    if let Some(port) = plan["helper"].as_u64() {
+        helper(port);
+    }
+    let touched = plan["touch"].as_str().and_then(touch);
+    let let_in = asks(&plan, args.iter().any(|arg| arg == "BatchMode=yes"));
+    if let Some(mut touched) = touched {
+        let _ = touched.kill();
+        let _ = touched.wait();
+    }
+    if !let_in {
         let why = plan["denied"].as_str();
         eprintln!(
             "{}",

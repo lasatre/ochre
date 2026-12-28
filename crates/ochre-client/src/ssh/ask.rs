@@ -5,7 +5,7 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,11 @@ use tokio::sync::oneshot;
 
 /// Where the window listens and the word that opens it: `<port>:<secret>`.
 const WHERE: &str = "OCHRE_SSH_ASK";
+/// How long the program that asks may take to say or to hear something.
+const LIMIT: Duration = Duration::from_secs(5);
 const LONGEST: u64 = 16 * 1024;
+/// What `ssh` says of its question: `none` for words that want no answer.
+const HINT: &str = "SSH_ASKPASS_PROMPT";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -25,11 +29,17 @@ pub enum Kind {
     Passphrase,
     /// A password or a code for the other computer, which wrote the question itself.
     Secret,
+    /// No question: a security key waits to be touched. Only giving up answers it.
+    Touch,
 }
 
 /// A question of `ssh`. Dropping it, or answering `None`, gives the attempt up.
 #[derive(Debug)]
 pub struct Question {
+    /// Another one for each question of this process.
+    pub id: u64,
+    /// The computer it is about, as the person wrote it.
+    pub target: String,
     pub kind: Kind,
     /// The words of `ssh`, or of the other computer.
     pub text: String,
@@ -41,12 +51,16 @@ pub struct Question {
 impl Question {
     /// A question and what waits for its answer.
     pub fn new(
+        target: String,
         kind: Kind,
         text: String,
         again: bool,
     ) -> (Self, impl Future<Output = Option<String>> + Send) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         let (answer, answered) = oneshot::channel();
         let question = Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            target,
             kind,
             text,
             again,
@@ -63,20 +77,23 @@ impl Question {
     pub fn trust(self, yes: bool) {
         self.answer(yes.then(|| "yes".to_owned()));
     }
+}
 
-    /// Nobody waits for the answer any more.
-    pub fn over(&self) -> bool {
-        self.answer.is_closed()
-    }
+#[derive(Debug)]
+pub enum Told {
+    Asks(Question),
+    /// Nobody waits for the answer to the question with this id any more. Comes for every one.
+    Over(u64),
 }
 
 /// Shows a question to the person.
-pub type Asker = Arc<dyn Fn(Question) + Send + Sync>;
+pub type Asker = Arc<dyn Fn(Told) + Send + Sync>;
 
 #[derive(Serialize, Deserialize)]
 struct Asked {
     secret: String,
     text: String,
+    touch: bool,
 }
 
 fn kind(text: &str) -> Kind {
@@ -103,8 +120,8 @@ fn shown(text: &str) -> String {
 pub(crate) struct Desk {
     listener: TcpListener,
     secret: String,
-    /// A question is with the person, who may take their time.
-    pub(crate) waits: AtomicBool,
+    /// How many questions are with the person, who may take their time.
+    pub(crate) waits: Arc<AtomicUsize>,
 }
 
 impl Desk {
@@ -114,7 +131,7 @@ impl Desk {
             secret: [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()]
                 .map(|part| part.simple().to_string())
                 .concat(),
-            waits: AtomicBool::new(false),
+            waits: Arc::default(),
         })
     }
 
@@ -136,38 +153,85 @@ impl Desk {
     }
 
     /// Answers until the person gives up.
-    pub(crate) async fn attend(&self, asker: &Asker) {
+    pub(crate) async fn attend(&self, asker: &Asker, target: &str) {
         let mut last = None;
+        // Side by side: `ssh` can go on to the next one while a key waits to be touched.
+        let mut open = tokio::task::JoinSet::new();
         loop {
-            let Ok((stream, _)) = self.listener.accept().await else {
+            let accepted = tokio::select! {
+                accepted = self.listener.accept() => accepted,
+                Some(goes_on) = open.join_next() => match goes_on {
+                    Ok(false) => return,
+                    _ => continue,
+                },
+            };
+            let Ok((stream, _)) = accepted else {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             };
-            let limit = Duration::from_secs(5);
-            let Ok(Some((text, stream))) = tokio::time::timeout(limit, self.hear(stream)).await
-            else {
+            let heard = tokio::time::timeout(LIMIT, self.hear(stream)).await;
+            let Ok(Some((asked, stream))) = heard else {
                 continue;
             };
-            let again = last.as_ref() == Some(&text);
-            last = Some(text.clone());
-            self.waits.store(true, Ordering::Relaxed);
-            let (question, answered) = Question::new(kind(&text), shown(&text), again);
-            asker(question);
-            let answered = answered.await;
-            self.waits.store(false, Ordering::Relaxed);
-            let Some(answer) = answered else { return };
-            let _ = tokio::time::timeout(limit, tell(stream, &answer)).await;
+            let text = asked.text;
+            let kind = if asked.touch {
+                Kind::Touch
+            } else {
+                kind(&text)
+            };
+            let again = !asked.touch && last.as_ref() == Some(&text);
+            let (question, answered) = Question::new(target.to_owned(), kind, shown(&text), again);
+            last = Some(text);
+            self.waits.fetch_add(1, Ordering::Relaxed);
+            let with_person = WithPerson {
+                id: question.id,
+                asker: asker.clone(),
+                waits: self.waits.clone(),
+            };
+            asker(Told::Asks(question));
+            open.spawn(answer(answered, stream, with_person));
         }
     }
 
-    async fn hear(&self, stream: TcpStream) -> Option<(String, TcpStream)> {
+    async fn hear(&self, stream: TcpStream) -> Option<(Asked, TcpStream)> {
         let mut stream = tokio::io::BufReader::new(stream);
         let mut line = String::new();
         let mut limited = (&mut stream).take(LONGEST);
         limited.read_line(&mut line).await.ok()?;
         let asked: Asked = serde_json::from_str(&line).ok()?;
-        (asked.secret == self.secret).then(|| (asked.text, stream.into_inner()))
+        (asked.secret == self.secret).then(|| (asked, stream.into_inner()))
     }
+}
+
+/// However a question ends, who shows it hears of it.
+struct WithPerson {
+    id: u64,
+    asker: Asker,
+    waits: Arc<AtomicUsize>,
+}
+
+impl Drop for WithPerson {
+    fn drop(&mut self) {
+        self.waits.fetch_sub(1, Ordering::Relaxed);
+        (self.asker)(Told::Over(self.id));
+    }
+}
+
+/// Hands the answer on. Whether the person goes on with it.
+async fn answer(
+    answered: impl Future<Output = Option<String>>,
+    mut stream: TcpStream,
+    with_person: WithPerson,
+) -> bool {
+    let answer = tokio::select! {
+        answer = answered => answer,
+        // It says nothing more: `ssh` ended the program that asks.
+        _ = stream.read_u8() => return true,
+    };
+    drop(with_person);
+    let Some(answer) = answer else { return false };
+    let _ = tokio::time::timeout(LIMIT, tell(stream, &answer)).await;
+    true
 }
 
 async fn tell(mut stream: TcpStream, answer: &str) -> io::Result<()> {
@@ -189,7 +253,14 @@ fn ask(place: &str, text: &str) -> Option<()> {
     let stream = std::net::TcpStream::connect(("127.0.0.1", port.parse().ok()?)).ok()?;
     let text = text.chars().take(2000).collect();
     let secret = secret.to_owned();
-    let line = serde_json::to_string(&Asked { secret, text }).ok()?;
+    // It runs until `ssh` ends it.
+    let touch = std::env::var(HINT).is_ok_and(|hint| hint == "none");
+    let asked = Asked {
+        secret,
+        text,
+        touch,
+    };
+    let line = serde_json::to_string(&asked).ok()?;
     (&stream).write_all(format!("{line}\n").as_bytes()).ok()?;
     let mut line = String::new();
     let mut from = BufReader::new((&stream).take(LONGEST));

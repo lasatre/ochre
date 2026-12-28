@@ -537,7 +537,17 @@ impl Machines {
             last_seen: now,
         };
         machine.describe(&environment.label, &environment.os);
-        let replaced = before.and_then(|m| self.remote(&m.key).ok());
+        let replaced = before.and_then(|m| self.remote(&m.key).ok()).map(|old| {
+            // Its own way may be gone, and it is the same Ochre at the end of this one.
+            if machine.ssh().is_some() || old.address.port == 0 {
+                Remote {
+                    token: old.token,
+                    ..remote.clone()
+                }
+            } else {
+                old
+            }
+        });
         if let Err(error) = self.keep(&machine, &remote) {
             // A session nobody holds the token of would stay in the machine's list.
             leave(&remote);

@@ -5,7 +5,7 @@
 #![expect(clippy::unwrap_used, reason = "tests")]
 
 use ochre_client::machines::{Machine, Machines, Me, PairError, Terms};
-use ochre_client::ssh::{Cancel, Error, Kind, Programs, Question, Target, Tunnels};
+use ochre_client::ssh::{Cancel, Error, Kind, Programs, Target, Told, Tunnels};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -18,6 +18,8 @@ struct Bench {
     here: ochre_testdir::TempDir,
     machines: Machines,
     asked: Arc<Mutex<Vec<(Kind, String, bool)>>>,
+    /// The questions that are still there. A key is never touched here.
+    open: Arc<Mutex<Vec<u64>>>,
 }
 
 /// An `ssh` that follows `plan`. The person gives the `answers` in turn, then gives up.
@@ -37,15 +39,28 @@ fn bench(mut plan: Value, answers: &[&str]) -> Bench {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let left: Vec<String> = answers.iter().rev().map(|a| (*a).to_owned()).collect();
     let (heard, left) = (asked.clone(), Mutex::new(left));
-    tunnels.ask_through(Arc::new(move |question: Question| {
+    let open = Arc::new(Mutex::new(Vec::new()));
+    let (is_open, keys) = (open.clone(), Mutex::new(Vec::new()));
+    tunnels.ask_through(Arc::new(move |told| {
+        let question = match told {
+            Told::Asks(question) => question,
+            Told::Over(id) => return is_open.lock().unwrap().retain(|open| *open != id),
+        };
+        assert_eq!(question.target, "me@box:2222");
+        is_open.lock().unwrap().push(question.id);
         let seen = (question.kind, question.text.clone(), question.again);
         heard.lock().unwrap().push(seen);
-        question.answer(left.lock().unwrap().pop());
+        if question.kind == Kind::Touch {
+            keys.lock().unwrap().push(question);
+        } else {
+            question.answer(left.lock().unwrap().pop());
+        }
     }));
     Bench {
         machines: Machines::with_tunnels(&here.path().join("home"), tunnels),
         here,
         asked,
+        open,
     }
 }
 
@@ -112,6 +127,36 @@ async fn giving_up_ends_the_attempt() {
     cancel.cancel();
     let ended = cancelled.pair(cancel).await;
     assert_eq!(ended, Err(PairError::Ssh(Error::Cancelled)));
+}
+
+#[tokio::test]
+async fn a_key_to_touch_holds_no_question_up_and_goes_away() {
+    let password = json!([{"text": "me@box's password: ", "answer": "right"}]);
+    let touch = "Confirm user presence for key ED25519-SK SHA256:abc";
+    let plan = json!({"touch": touch, "asks": password, "prints": "ochre-ssh:none\n", "exit": 0});
+    let bench = bench(plan, &["right"]);
+    assert_eq!(bench.fails().await, Error::NoOchre);
+    let mut asked = bench.asked();
+    asked.sort_by_key(|(kind, ..)| *kind != Kind::Touch);
+    assert_eq!(asked[0], (Kind::Touch, touch.to_owned(), false));
+    assert_eq!(asked[1].0, Kind::Secret);
+    assert!(bench.open.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn what_ssh_started_ends_with_it() {
+    let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let asks = json!([{"text": "code: ", "answer": "right"}]);
+    let helper = port.local_addr().unwrap().port();
+    let bench = bench(json!({"helper": helper, "asks": asks}), &[]);
+    let (ended, helper) = tokio::join!(bench.fails(), port.accept());
+    assert_eq!(ended, Error::Cancelled);
+    let mut helper = helper.unwrap().0;
+    let mut byte = [0];
+    let gone = tokio::io::AsyncReadExt::read(&mut helper, &mut byte);
+    let limit = std::time::Duration::from_secs(10);
+    let gone = tokio::time::timeout(limit, gone).await.unwrap();
+    assert!(matches!(gone, Ok(0) | Err(_)), "{gone:?}");
 }
 
 #[tokio::test]

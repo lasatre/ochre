@@ -4,7 +4,7 @@
 
 use crate::ws_tests::{engine, quick, serve, state_is, with_limit};
 use ochre_client::machines::{Machine, Machines, Me, PairError, Terms};
-use ochre_client::ssh::{Cancel, Error, Programs, Target, Tunnels};
+use ochre_client::ssh::{Cancel, Error, Programs, Target, Told, Tunnels};
 use ochre_client::{Client, ConnectionState};
 use ochre_engine::Ochre;
 use ochre_wire::{Scope, Scopes, method};
@@ -22,6 +22,21 @@ struct Bench {
     _there: ochre_testdir::TempDir,
 }
 
+/// The tunnels of one window, where every question gets the right answer.
+fn tunnels(ssh: &std::path::Path) -> Tunnels {
+    let programs = Programs {
+        askpass: ssh.to_owned(),
+        ssh: ssh.to_owned(),
+    };
+    let tunnels = Tunnels::new(programs, tokio::runtime::Handle::current());
+    tunnels.ask_through(std::sync::Arc::new(|told| {
+        if let Told::Asks(question) = told {
+            question.answer(Some("right".to_owned()));
+        }
+    }));
+    tunnels
+}
+
 async fn bench() -> Bench {
     let (there, ochre) = engine().await;
     let port = serve(&ochre).await;
@@ -30,14 +45,7 @@ async fn bench() -> Bench {
         .path()
         .join(format!("ssh{}", std::env::consts::EXE_SUFFIX));
     ochre_testdir::copy_program(crate::tests::fake_binary("ochre-fake-ssh"), &ssh).unwrap();
-    let programs = Programs {
-        askpass: ssh.clone(),
-        ssh: ssh.clone(),
-    };
-    let tunnels = Tunnels::new(programs, tokio::runtime::Handle::current());
-    tunnels.ask_through(std::sync::Arc::new(|question| {
-        question.answer(Some("right".to_owned()));
-    }));
+    let tunnels = tunnels(&ssh);
     let bench = Bench {
         ochre,
         port,
@@ -69,16 +77,7 @@ impl Bench {
     }
 
     async fn pair(&self, terms: Terms) -> Result<Machine, PairError> {
-        let machines = self.machines.clone();
-        let paired = tokio::task::spawn_blocking(move || {
-            let target = Target::parse("me@box", "").unwrap();
-            let me = Me {
-                home_id: "this-computer".into(),
-                label: None,
-            };
-            machines.pair_over_ssh(&target, &me, &terms, 1, &Cancel::default())
-        });
-        with_limit("pairing", paired).await.unwrap()
+        pair(self.machines.clone(), terms).await
     }
 
     /// How often `ssh` was started to connect.
@@ -94,6 +93,18 @@ impl Bench {
         state_is(client, "lost", |s| !matches!(s, ConnectionState::Connected)).await;
         std::fs::remove_file(&drop).unwrap();
     }
+}
+
+async fn pair(machines: Machines, terms: Terms) -> Result<Machine, PairError> {
+    let paired = tokio::task::spawn_blocking(move || {
+        let target = Target::parse("me@box", "").unwrap();
+        let me = Me {
+            home_id: "this-computer".into(),
+            label: None,
+        };
+        machines.pair_over_ssh(&target, &me, &terms, 1, &Cancel::default())
+    });
+    with_limit("pairing", paired).await.unwrap()
 }
 
 async fn live(client: &Client) {
@@ -147,6 +158,8 @@ async fn it_is_paired_comes_back_by_itself_and_ends_with_its_removal() {
 async fn what_needs_the_person_waits_for_the_person() {
     let bench = bench().await;
     let machine = bench.pair(Terms::default()).await.unwrap();
+    // There is a tunnel already, so this is no leave to ask when it is lost.
+    bench.tunnels.may_ask(&machine.key);
     let handle = tokio::runtime::Handle::current();
     let client = bench.machines.connect(&machine.key, &handle, quick());
     live(&client).await;
@@ -168,6 +181,22 @@ async fn what_needs_the_person_waits_for_the_person() {
     client.reconnect();
     live(&client).await;
     assert_eq!(bench.tunnels.problem(&machine.key), None);
+}
+
+#[tokio::test]
+async fn pairing_again_ends_the_session_before_though_its_tunnel_is_gone() {
+    let bench = bench().await;
+    let machine = bench.pair(Terms::default()).await.unwrap();
+    bench.leads_there(json!([]));
+    // The window was closed and opened since.
+    let home = bench.here.path().join("home");
+    let machines = Machines::with_tunnels(&home, tunnels(&bench.ssh));
+    let again = Terms {
+        again: Some(machine.key.clone()),
+        ..Terms::default()
+    };
+    pair(machines, again).await.unwrap();
+    assert_eq!(bench.ochre.access().list(2).sessions.len(), 1);
 }
 
 #[tokio::test]

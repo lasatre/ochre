@@ -6,7 +6,7 @@ use crate::platform::recorder::Recorder;
 use crate::view::tests::{item, turn};
 use crate::voice_ui::Target;
 use ochre_client::Link;
-use ochre_client::ssh::{Kind, Question};
+use ochre_client::ssh::{Kind, Question, Told};
 use ochre_core::ItemKind;
 use ochre_core::time::Instant;
 use ochre_wire::settings::Settings;
@@ -669,18 +669,24 @@ fn a_host_for_ssh_is_checked_before_anything_starts() {
 fn ssh_asks_in_the_window_and_gets_what_was_typed_or_nothing() {
     let mut w = window();
     let ask = |w: &mut Window, kind, text: &str, again| {
-        let (question, answer) = Question::new(kind, text.to_owned(), again);
-        w.ui.update(|state, tx| state.ssh_asks(question, tx));
+        let (question, answer) = Question::new("me@shed".to_owned(), kind, text.to_owned(), again);
+        let id = question.id;
+        w.ui.update(|state, tx| state.ssh_tells(Told::Asks(question), tx));
         w.settle();
-        answer
+        (id, answer)
+    };
+    let over = |w: &mut Window, id| {
+        w.ui.update(|state, tx| state.ssh_tells(Told::Over(id), tx));
+        w.settle();
     };
     let rt = tokio::runtime::Runtime::new().unwrap();
 
-    let password = ask(&mut w, Kind::Secret, "me@shed's password:", true);
+    let (_, password) = ask(&mut w, Kind::Secret, "me@shed's password:", true);
+    assert!(w.shows("SSH \u{b7} me@shed"));
     assert!(w.shows("me@shed's password:") && w.shows("That was not accepted."));
     assert!(w.focus().contains("machine-ssh-answer"), "{}", w.focus());
     // The next one waits until this one is answered.
-    let key = ask(&mut w, Kind::HostKey, "SHA256:abc", false);
+    let (_, key) = ask(&mut w, Kind::HostKey, "SHA256:abc", false);
     assert!(!w.shows("SHA256:abc"));
     w.type_text("letmein");
     assert!(!w.shows("letmein"), "it is not on the screen");
@@ -692,15 +698,31 @@ fn ssh_asks_in_the_window_and_gets_what_was_typed_or_nothing() {
     w.click("machine-cancel");
     assert_eq!(rt.block_on(key), None);
 
-    let key = ask(&mut w, Kind::HostKey, "SHA256:def", false);
+    let (_, key) = ask(&mut w, Kind::HostKey, "SHA256:def", false);
     w.click("machine-ssh-go");
     assert_eq!(rt.block_on(key).as_deref(), Some("yes"));
 
-    // One that nobody waits for any more goes away with the news that the attempt failed.
-    drop(ask(&mut w, Kind::Secret, "code:", false));
-    w.ui.update(|_, _| {});
-    w.settle();
+    // What was typed for one that is over goes to no other, and neither does the next key.
+    let (first, _answer) = ask(&mut w, Kind::Secret, "code of one:", false);
+    let (_, second) = ask(&mut w, Kind::Secret, "code of two:", false);
+    w.type_text("for one");
+    over(&mut w, first);
+    assert!(w.shows("code of two:") && !w.shows("code of one:"));
+    assert!(w.focus().contains("machine-cancel"), "{}", w.focus());
+    w.click("machine-ssh-go");
+    assert_eq!(rt.block_on(second).as_deref(), Some(""));
+
+    // A key to touch has nothing to fill in, lets a question through and goes by itself.
+    let (touch, _touched) = ask(&mut w, Kind::Touch, "Confirm user presence", false);
+    assert!(w.shows("Touch your security key"));
     assert!(w.ui.presented("machine-ssh-go").is_none());
+    let (_, pin) = ask(&mut w, Kind::Secret, "Enter PIN:", false);
+    assert!(w.shows("Enter PIN:"));
+    w.click("machine-cancel");
+    assert_eq!(rt.block_on(pin), None);
+    assert!(w.shows("Confirm user presence"));
+    over(&mut w, touch);
+    assert!(w.ui.presented("machine-cancel").is_none());
 }
 
 /// Whatever the window answers later finds the state that is in front by then, which may be

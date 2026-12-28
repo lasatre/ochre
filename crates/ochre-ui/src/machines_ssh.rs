@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use ochre_client::machines::{Machine, PairError, Terms};
-use ochre_client::ssh::{self, BadTarget, Cancel, Kind, Question, Target};
+use ochre_client::ssh::{self, BadTarget, Cancel, Kind, Question, Target, Told};
 use ochre_i18n::{jsx, t};
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
@@ -31,7 +31,7 @@ pub(crate) struct Ssh {
     cancel: Option<Cancel>,
 }
 
-/// What `ssh` waits for, oldest first.
+/// What `ssh` waits for, in the order it asked.
 #[derive(Default)]
 pub(crate) struct Questions {
     waiting: VecDeque<Question>,
@@ -39,19 +39,30 @@ pub(crate) struct Questions {
 }
 
 impl Questions {
-    /// The one to answer. An `ssh` that ended wants no answer any more.
+    /// The one to show. A key that waits to be touched holds no question up.
     fn first(&self) -> Option<&Question> {
-        self.waiting.iter().find(|question| !question.over())
+        let asks = |question: &&Question| question.kind != Kind::Touch;
+        let first = self.waiting.iter().find(asks);
+        first.or_else(|| self.waiting.front())
+    }
+
+    fn shown(&self) -> Option<u64> {
+        Some(self.first()?.id)
     }
 
     pub(crate) fn any(&self) -> bool {
         self.first().is_some()
     }
 
-    fn take(&mut self) -> Option<Question> {
-        self.answer = TextEdit::default();
-        self.waiting.retain(|question| !question.over());
-        self.waiting.pop_front()
+    /// Takes one out, with what was typed if it was the one on the screen.
+    fn take(&mut self, id: u64) -> Option<(Question, String)> {
+        let at = self.waiting.iter().position(|question| question.id == id)?;
+        let typed = if self.shown() == Some(id) {
+            std::mem::take(&mut std::mem::take(&mut self.answer).text)
+        } else {
+            String::new()
+        };
+        Some((self.waiting.remove(at)?, typed))
     }
 }
 
@@ -175,8 +186,8 @@ impl AppState {
             return;
         };
         let (sender, wake) = (fleet.sender.clone(), self.wake.clone());
-        tunnels.ask_through(Arc::new(move |question| {
-            let told: WithTx = Box::new(move |state, tx| state.ssh_asks(question, tx));
+        tunnels.ask_through(Arc::new(move |told| {
+            let told: WithTx = Box::new(move |state, tx| state.ssh_tells(told, tx));
             // Without a window nobody answers, and `ssh` ends.
             if sender.send(told).is_ok() {
                 wake();
@@ -184,35 +195,43 @@ impl AppState {
         }));
     }
 
-    pub(crate) fn ssh_asks(&mut self, question: Question, tx: &mut Tx) {
+    pub(crate) fn ssh_tells(&mut self, told: Told, tx: &mut Tx) {
         let questions = &mut self.machines_ui.questions;
-        questions.waiting.retain(|question| !question.over());
-        questions.waiting.push_back(question);
-        if questions.waiting.len() == 1 {
-            self.show_question(tx);
+        let before = questions.shown();
+        let ended = match told {
+            Told::Asks(question) => {
+                questions.waiting.push_back(question);
+                false
+            }
+            Told::Over(id) => questions.take(id).is_some(),
+        };
+        if questions.shown() != before {
+            // Who was still typing for the one before must not answer this one with it.
+            self.show_question(!ended, tx);
         }
     }
 
-    fn show_question(&self, tx: &mut Tx) {
+    fn show_question(&self, to_type: bool, tx: &mut Tx) {
         if let Some(question) = self.machines_ui.questions.first() {
             let field = match question.kind {
-                Kind::HostKey => "machine-cancel",
-                Kind::Passphrase | Kind::Secret => "machine-ssh-answer",
+                Kind::Passphrase | Kind::Secret if to_type => "machine-ssh-answer",
+                _ => "machine-cancel",
             };
             tx.focus_when_shown(field, true);
         }
     }
 
-    fn answer_question(&mut self, yes: bool, tx: &mut Tx) {
-        let questions = &mut self.machines_ui.questions;
-        let answer = std::mem::take(&mut questions.answer.text);
-        if let Some(question) = questions.take() {
-            match question.kind {
-                Kind::HostKey => question.trust(yes),
-                Kind::Passphrase | Kind::Secret => question.answer(yes.then_some(answer)),
-            }
+    /// Answers the question that was on the screen when the button was pressed.
+    fn answer_question(&mut self, id: u64, yes: bool, tx: &mut Tx) {
+        let Some((question, typed)) = self.machines_ui.questions.take(id) else {
+            return;
+        };
+        match question.kind {
+            Kind::HostKey => question.trust(yes),
+            Kind::Passphrase | Kind::Secret => question.answer(yes.then_some(typed)),
+            Kind::Touch => question.answer(None),
         }
-        self.show_question(tx);
+        self.show_question(true, tx);
     }
 
     /// The person wants the machine at `place` now, so its `ssh` may ask.
@@ -439,21 +458,34 @@ pub(crate) fn question_dialog(questions: &Questions, kit: &Kit, overlays: &mut V
     let Some(question) = questions.first() else {
         return;
     };
-    let cancel = |state: &mut AppState, tx: &mut Tx| state.answer_question(false, tx);
-    let go = |state: &mut AppState, tx: &mut Tx| state.answer_question(true, tx);
+    let id = question.id;
+    let cancel = move |state: &mut AppState, tx: &mut Tx| state.answer_question(id, false, tx);
+    let go = move |state: &mut AppState, tx: &mut Tx| state.answer_question(id, true, tx);
     let new = question.kind == Kind::HostKey;
     // The buttons ask what the last line of a new key does.
     let shown = question.text.split("Are you sure").next();
     let shown = shown.filter(|_| new).unwrap_or(&question.text).trim_end();
     let words = text(shown.to_owned()).color(kit.c.text_base);
-    let body = col().w_full().padding(16.0).gap(10.0);
-    let (title, about, action, body) = if new {
+    let body = col().w_full().padding(16.0).gap(10.0).child(
+        text(format!("SSH \u{b7} {}", question.target))
+            .font(kit.ty.small)
+            .color(kit.c.text_muted)
+            .wrap_anywhere(),
+    );
+    let (title, about, action, body) = if question.kind == Kind::Touch {
+        (
+            t!("Touch your security key"),
+            t!("The connection goes on after that."),
+            None,
+            body.child(words.font(kit.ty.small_medium).wrap_anywhere()),
+        )
+    } else if new {
         (
             t!("Connect to a new computer?"),
             t!(
                 "This computer has not connected to it before. Compare the fingerprint with the one of the other computer, and connect only if they are the same."
             ),
-            t!("Connect"),
+            Some(t!("Connect")),
             body.child(words.font(kit.ty.mono).wrap_anywhere()),
         )
     } else {
@@ -475,7 +507,7 @@ pub(crate) fn question_dialog(questions: &Questions, kit: &Kit, overlays: &mut V
         (
             jsx!("SSH verification required"),
             t!("Ochre passes the answer to ssh on this computer and does not keep it."),
-            jsx!("Continue"),
+            Some(jsx!("Continue")),
             body.child(words.font(kit.ty.small_medium).wrap_anywhere())
                 .child(input)
                 .children(wrong),
@@ -493,12 +525,12 @@ pub(crate) fn question_dialog(questions: &Questions, kit: &Kit, overlays: &mut V
                 .build(kit)
                 .key("machine-cancel"),
         )
-        .child(
+        .children(action.map(|action| {
             Button::new(action)
                 .on_press_tx(go)
                 .build(kit)
-                .key("machine-ssh-go"),
-        );
+                .key("machine-ssh-go")
+        }));
     Dialog::new("machine-ssh-question", title)
         .description(about)
         .width(460.0)

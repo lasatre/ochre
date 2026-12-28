@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use tokio::io::{AsyncBufRead, AsyncReadExt, BufReader};
@@ -27,7 +27,7 @@ use tokio::net::TcpListener;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, watch};
 
-pub use ask::{Asker, Kind, Question, answer_if_asked};
+pub use ask::{Asker, Kind, Question, Told, answer_if_asked};
 pub use hosts::hosts;
 pub use target::{BadTarget, Target};
 
@@ -41,6 +41,8 @@ use mux::{Event, Frame, Mux};
 const PATIENCE: Duration = Duration::from_secs(45);
 /// How long a tunnel has to show that it still leads somewhere.
 const ALIVE_WITHIN: Duration = Duration::from_secs(5);
+/// How long somebody who asked for a machine is taken to wait for it.
+const WANTED: Duration = Duration::from_secs(60);
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// What is kept of what `ssh` says, and read before the tunnel starts.
 const WORDS: usize = 16 * 1024;
@@ -119,8 +121,15 @@ fn system_ssh() -> PathBuf {
 struct Machine {
     tunnel: Option<Arc<Tunnel>>,
     problem: Option<Error>,
-    /// The person wants it now and is there to answer.
-    may_ask: bool,
+    /// When the person last asked for it, and so was there to answer.
+    wanted: Option<Instant>,
+}
+
+impl Machine {
+    /// Whether the person may be asked. It is good for one attempt.
+    fn may_ask(&mut self) -> bool {
+        self.wanted.take().is_some_and(|at| at.elapsed() < WANTED)
+    }
 }
 
 struct Inner {
@@ -184,7 +193,7 @@ impl Tunnels {
 
     /// The next attempt may ask the person, who has just asked for it.
     pub fn may_ask(&self, key: &MachineKey) {
-        self.machines().entry(key.clone()).or_default().may_ask = true;
+        self.machines().entry(key.clone()).or_default().wanted = Some(Instant::now());
     }
 
     /// Why the last attempt failed, `None` while there is a tunnel.
@@ -197,6 +206,10 @@ impl Tunnels {
         let machines = self.machines();
         let tunnel = machines.get(key)?.tunnel.as_ref()?;
         tunnel.alive().then_some(tunnel.port)
+    }
+
+    fn tunnel(&self, key: &MachineKey) -> Option<Arc<Tunnel>> {
+        self.machines().get(key)?.tunnel.clone()
     }
 
     pub(crate) fn keep(&self, key: &MachineKey, tunnel: Arc<Tunnel>) {
@@ -215,18 +228,22 @@ impl Tunnels {
 
     /// Makes sure that there is a tunnel to the machine and that it works.
     pub(crate) async fn ready(&self, key: &MachineKey, target: &Target) -> Result<(), Error> {
-        let (tunnel, may_ask) = {
+        // Another one can take its place meanwhile: the machine was paired again.
+        while let Some(tunnel) = self.tunnel(key) {
+            let answers = tunnel.answers().await;
             let mut machines = self.machines();
             let machine = machines.entry(key.clone()).or_default();
-            (machine.tunnel.clone(), std::mem::take(&mut machine.may_ask))
-        };
-        if let Some(tunnel) = tunnel {
-            if tunnel.answers().await {
+            if answers {
+                machine.wanted = None;
                 return Ok(());
             }
-            self.close(key);
+            machine.tunnel.take_if(|now| Arc::ptr_eq(now, &tunnel));
         }
-        let problem = self.problem(key);
+        let (problem, may_ask) = {
+            let mut machines = self.machines();
+            let machine = machines.entry(key.clone()).or_default();
+            (machine.problem.clone(), machine.may_ask())
+        };
         if let Some(problem) = problem.filter(|p| !may_ask && p.needs_person()) {
             return Err(problem);
         }
@@ -237,6 +254,8 @@ impl Tunnels {
             Ok(tunnel) => {
                 machine.tunnel = Some(tunnel);
                 machine.problem = None;
+                // Pressed while this went on. It is no leave to ask next time.
+                machine.wanted = None;
                 Ok(())
             }
             Err(error) => {
@@ -278,8 +297,11 @@ impl Tunnels {
         ]);
         if asker.is_some() {
             desk.serve_to(&mut ssh, &programs.askpass).map_err(here)?;
+        } else {
+            quiet(&mut ssh);
         }
-        let mut child = ssh.spawn().map_err(not_started)?;
+        let mut ssh = Ssh::start(&mut ssh)?;
+        let child = &mut ssh.child;
         let (Some(input), Some(output), Some(words)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
@@ -291,7 +313,7 @@ impl Tunnels {
 
         let attend = async {
             match &asker {
-                Some(asker) => desk.attend(asker).await,
+                Some(asker) => desk.attend(asker, &target.to_string()).await,
                 None => std::future::pending().await,
             }
         };
@@ -303,7 +325,7 @@ impl Tunnels {
             }
         };
         if greeting.as_deref() == Some(READY) {
-            return Tunnel::start(child, input, output).await.map_err(here);
+            return Tunnel::start(ssh, input, output).await.map_err(here);
         }
         let failed = greeting.as_deref().and_then(|g| g.strip_prefix(FAILED));
         if let Some(why) = failed {
@@ -314,7 +336,7 @@ impl Tunnels {
         }
         // Its last words may still be on their way.
         let last = async {
-            let _ = child.wait().await;
+            let _ = ssh.child.wait().await;
             let _ = listening.await;
         };
         let _ = tokio::time::timeout(Duration::from_secs(2), last).await;
@@ -353,6 +375,38 @@ fn command(ssh: &Path) -> Command {
     command
 }
 
+/// Keeps an `ssh` that may not ask from asking: `BatchMode` does not reach the one it starts for a
+/// jump host, and the desktop has an `SSH_ASKPASS` of its own.
+fn quiet(ssh: &mut Command) {
+    ssh.env("SSH_ASKPASS_REQUIRE", "never");
+    for name in ["SSH_ASKPASS", "DISPLAY", "WAYLAND_DISPLAY"] {
+        ssh.env_remove(name);
+    }
+}
+
+/// An `ssh` of ours. Dropping it ends it and everything it started.
+struct Ssh {
+    child: Child,
+    family: Option<ochre_os::Family>,
+}
+
+impl Ssh {
+    fn start(command: &mut Command) -> Result<Self, Error> {
+        let child = command.spawn().map_err(not_started)?;
+        let family = child.id().map(ochre_os::Family::of);
+        Ok(Self { child, family })
+    }
+}
+
+impl Drop for Ssh {
+    fn drop(&mut self) {
+        // One that was waited for has no number any more.
+        if let (Some(family), Some(_)) = (&self.family, self.child.id()) {
+            family.end();
+        }
+    }
+}
+
 fn options(target: &Target, strict: bool, asks: bool) -> Vec<String> {
     let host_key = format!(
         "StrictHostKeyChecking={}",
@@ -370,6 +424,8 @@ fn options(target: &Target, strict: bool, asks: bool) -> Vec<String> {
         "RemoteCommand=none",
         "RequestTTY=no",
         "PermitLocalCommand=no",
+        // A key that a name server vouches for would be taken without a question.
+        "VerifyHostKeyDNS=no",
         "ClearAllForwardings=yes",
         "ForwardAgent=no",
         "ForwardX11=no",
@@ -399,10 +455,20 @@ async fn strict(ssh: &Path, target: &Target) -> Result<bool, Error> {
     }
     command.args(["--", &target.destination()]);
     command.stdin(Stdio::null());
-    let asked = tokio::time::timeout(Duration::from_secs(10), command.output()).await;
-    let answer = asked
-        .map_err(|_| Error::Unreachable("ssh does not read its config".to_owned()))?
-        .map_err(not_started)?;
+    quiet(&mut command);
+    let child = command.spawn().map_err(not_started)?;
+    let family = child.id().map(ochre_os::Family::of);
+    let mut output = std::pin::pin!(child.wait_with_output());
+    let Ok(answer) = tokio::time::timeout(Duration::from_secs(10), &mut output).await else {
+        // The config can have it run programs.
+        if let Some(family) = family {
+            family.end();
+        }
+        return Err(Error::Unreachable(
+            "ssh does not read its config".to_owned(),
+        ));
+    };
+    let answer = answer.map_err(here)?;
     if !answer.status.success() {
         return Err(Error::Unreachable(line(&String::from_utf8_lossy(
             &answer.stderr,
@@ -435,7 +501,7 @@ async fn patience(desk: &Desk) {
     let mut left = PATIENCE;
     while !left.is_zero() {
         tokio::time::sleep(step).await;
-        if !desk.waits.load(Ordering::Relaxed) {
+        if desk.waits.load(Ordering::Relaxed) == 0 {
             left = left.saturating_sub(step);
         }
     }
@@ -532,7 +598,7 @@ impl Drop for Ending {
 
 impl Tunnel {
     async fn start(
-        child: Child,
+        ssh: Ssh,
         input: ChildStdin,
         output: BufReader<ChildStdout>,
     ) -> io::Result<Arc<Self>> {
@@ -544,7 +610,7 @@ impl Tunnel {
         let (answered, answers) = mpsc::channel(4);
         let ending = Ending(mux.clone(), alive.clone());
         let task = tokio::spawn(run(
-            ending, child, input, output, listener, frames, hears, answered,
+            ending, ssh, input, output, listener, frames, hears, answered,
         ))
         .abort_handle();
         Ok(Arc::new(Self {
@@ -592,7 +658,7 @@ impl Tunnel {
 #[expect(clippy::too_many_arguments, reason = "the parts of one tunnel, once")]
 async fn run(
     ending: Ending,
-    mut child: Child,
+    mut ssh: Ssh,
     mut input: ChildStdin,
     mut output: BufReader<ChildStdout>,
     listener: TcpListener,
@@ -651,7 +717,7 @@ async fn run(
         ended = mux::write(frames, &mut input) => ended.err(),
         () = accept => None,
         () = ping => None,
-        _ = child.wait() => None,
+        _ = ssh.child.wait() => None,
     };
     tracing::info!(?why, "the tunnel to a machine ended");
 }
@@ -659,6 +725,7 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     #[test]
     fn what_ssh_says_is_told_apart() {
@@ -695,10 +762,22 @@ mod tests {
             "ForwardAgent=no",
             "ForwardX11=no",
             "RemoteCommand=none",
+            "VerifyHostKeyDNS=no",
             "-p 2222",
         ] {
             assert!(options.contains(option), "{option}");
         }
+        let mut ssh = command(Path::new("ssh"));
+        quiet(&mut ssh);
+        let env: HashMap<_, _> = ssh.as_std().get_envs().collect();
+        assert_eq!(
+            env[OsStr::new("SSH_ASKPASS_REQUIRE")],
+            Some(OsStr::new("never"))
+        );
+        for name in ["SSH_ASKPASS", "DISPLAY", "WAYLAND_DISPLAY"] {
+            assert_eq!(env[OsStr::new(name)], None, "{name}");
+        }
+
         // Quotes in pairs, and nothing `cmd` or a shell reads outside of them but `||`.
         let there = there();
         assert!(there.len() < 8000 && there.is_ascii() && !there.contains('\n'));
