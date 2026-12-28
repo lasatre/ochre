@@ -392,6 +392,10 @@ impl AppState {
     pub(crate) fn notify_focus_changed(&mut self, focused: bool) {
         self.toasts_focus_changed(focused);
         self.parked_focus_changed(focused);
+        // What was edited elsewhere meanwhile (T3 refreshes on focus too).
+        if focused {
+            self.refresh_git(false);
+        }
     }
 
     /// The same for a state the window does not show, whose toasts wait until it does.

@@ -425,6 +425,7 @@ impl AppState {
                                 ochre_wire::source_control::StatusParams {
                                     root,
                                     remote: false,
+                                    unless_changed: false,
                                 },
                             )
                             .await

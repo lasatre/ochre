@@ -24,7 +24,9 @@ use crate::view::glyph;
 
 /// How long a success stays in place of the quick action (T3's `GIT_ACTION_SUCCESS_VISIBLE_MS`).
 const SUCCESS_SECS: f64 = 10.0;
-/// How often local status refreshes while a thread is open.
+/// How often the host looks whether Git's files changed while a thread is open. Edits of the
+/// project's files are read when a turn changes them, when the window gets the focus, and with the
+/// remote half.
 const LOCAL_SECS: f64 = 5.0;
 
 // ---- T3's decisions ----------------------------------------------------------------------
@@ -578,6 +580,10 @@ impl AppState {
     /// Loads the status for the open thread's folder (with `remote`, fetching and looking up
     /// its pull request too).
     pub(crate) fn refresh_git(&mut self, remote: bool) {
+        self.read_git(remote, false);
+    }
+
+    fn read_git(&mut self, remote: bool, unless_changed: bool) {
         let Some(cwd) = self.git_folder() else {
             return;
         };
@@ -590,7 +596,11 @@ impl AppState {
         self.spawn_message(async move {
             let status = client
                 .call::<ochre_wire::method::VcsStatusRead>(
-                    ochre_wire::source_control::StatusParams { root, remote },
+                    ochre_wire::source_control::StatusParams {
+                        root,
+                        remote,
+                        unless_changed,
+                    },
                 )
                 .await
                 .unwrap_or_default();
@@ -645,7 +655,7 @@ impl AppState {
         {
             self.refresh_git(true);
         } else if self.clock - self.git.local_at >= LOCAL_SECS {
-            self.refresh_git(false);
+            self.read_git(false, true);
         }
         let next = [
             Some(self.git.local_at + LOCAL_SECS),
@@ -731,6 +741,7 @@ impl AppState {
                     ochre_wire::source_control::StatusParams {
                         root: ochre_wire::workspace::Root::thread(Some(thread), None),
                         remote: true,
+                        unless_changed: true,
                     },
                 )
                 .await

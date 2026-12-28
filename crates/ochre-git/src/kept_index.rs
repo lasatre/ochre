@@ -42,16 +42,6 @@ pub(crate) struct KeptIndex {
 
 impl KeptIndex {
     pub(crate) fn locate(workspace: &Path, info: &RepoInfo) -> Result<Self, CheckpointError> {
-        let top_level = PathBuf::from(
-            git(
-                workspace,
-                &os_args(&["rev-parse", "--show-toplevel"]),
-                &[],
-                None,
-                false,
-            )?
-            .text(),
-        );
         let name = workspace.to_string_lossy().into_owned();
         Ok(Self {
             directory: info
@@ -59,8 +49,8 @@ impl KeptIndex {
                 .join(DIRECTORY)
                 .join(format!("{:016x}", fnv1a(name.as_bytes()))),
             workspace: name,
-            fingerprint: fingerprint(workspace, info, &top_level)?,
-            top_level,
+            fingerprint: fingerprint(workspace, info)?,
+            top_level: info.top_level.clone(),
             prefix: info.prefix.clone(),
         })
     }
@@ -324,17 +314,23 @@ fn list(folder: &Path) -> HashMap<OsString, bool> {
 
 /// What decides the blob of a file that did not change, apart from the files a snapshot holds: the
 /// conversion settings, and the attribute files above the folder or outside the work tree.
-fn fingerprint(
-    workspace: &Path,
-    info: &RepoInfo,
-    top_level: &Path,
-) -> Result<String, CheckpointError> {
+fn fingerprint(workspace: &Path, info: &RepoInfo) -> Result<String, CheckpointError> {
+    let top_level = &info.top_level;
     let query = os_args(&["config", "--null", "--get-regexp", CONVERSION_CONFIG]);
     let config = git(workspace, &query, &[], None, true)?;
-    let query = os_args(&["config", "--type=path", "--get", "core.attributesFile"]);
-    let named = git(workspace, &query, &[], None, true)?;
+    // Only a set path needs Git to expand it.
+    let is_named = config
+        .stdout
+        .split(|b| *b == 0)
+        .any(|entry| entry.starts_with(b"core.attributesfile"));
+    let named = if is_named {
+        let query = os_args(&["config", "--type=path", "--get", "core.attributesFile"]);
+        Some(git(workspace, &query, &[], None, true)?).filter(|out| out.code == 0)
+    } else {
+        None
+    };
     let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    let global = if named.code == 0 {
+    let global = if let Some(named) = named {
         // Git reads a relative path from the top of the work tree.
         Some(top_level.join(named.text()))
     } else if let Some(config) = set("XDG_CONFIG_HOME") {

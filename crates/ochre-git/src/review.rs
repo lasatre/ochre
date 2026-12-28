@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::capture::ensure_cone_sparse;
 use crate::capture::snapshot_tree;
-use crate::diff::diff_trees;
+use crate::diff::{diff_trees, joined};
 use crate::error::CheckpointError;
 use crate::process::{RepoInfo, git, os_args};
 pub use ochre_wire::git::{ReviewCommit, ReviewCommits, ReviewDiff, ReviewSource};
@@ -38,22 +38,33 @@ pub fn review_diff(
     ensure_cone_sparse(&info)?;
     match source {
         ReviewSource::Changes { base } => {
-            let (base, merge_base) = merge_base(cwd, &info, base.as_deref())?;
-            let from = match merge_base {
-                Some(commit) => tree_of(cwd, &commit)?,
-                None => empty_tree(cwd)?,
+            let from = || {
+                let (base, merge_base) = merge_base(cwd, &info, base.as_deref())?;
+                let from = match merge_base {
+                    Some(commit) => tree_of(cwd, &commit)?,
+                    None => empty_tree(cwd)?,
+                };
+                Ok((base, from, current_branch(cwd)?))
             };
             // Sparse checkout leaves files out of the folder: what the branch committed there
-            // comes from HEAD.
-            let seed = match &info.head {
-                Some(head) => tree_of(cwd, head)?,
-                None => from.clone(),
+            // comes from HEAD. The base does not depend on it, so both are read at once.
+            let to = |seed: &str| snapshot_tree(cwd, &info, Some(seed));
+            let ((base, from, head), to) = match &info.head {
+                Some(head) => std::thread::scope(|scope| {
+                    let from = scope.spawn(from);
+                    let to = tree_of(cwd, head).and_then(|seed| to(&seed));
+                    Ok::<_, CheckpointError>((joined(from)?, to?))
+                })?,
+                None => {
+                    let from = from()?;
+                    let to = to(&from.1)?;
+                    (from, to)
+                }
             };
-            let to = snapshot_tree(cwd, &info, Some(&seed))?;
             Ok(ReviewDiff {
                 files: diff_trees(cwd, &from, &to, ignore_whitespace)?,
                 base: base.map(|b| b.name),
-                head: current_branch(cwd)?,
+                head,
             })
         }
         ReviewSource::Uncommitted => {

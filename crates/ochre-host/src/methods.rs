@@ -1363,6 +1363,11 @@ mod handlers {
         p: ochre_wire::source_control::StatusParams,
     ) -> Result<ochre_wire::source_control::VcsStatus, WireError> {
         let cwd = git_root_of(ctx, p.root).await?;
+        if p.unless_changed
+            && let Some(known) = ctx.ochre.known_vcs_status(&cwd, p.remote).await
+        {
+            return Ok(known);
+        }
         Ok(ctx.ochre.vcs_status(cwd, p.remote).await)
     }
 

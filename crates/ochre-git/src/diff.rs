@@ -70,15 +70,20 @@ pub(crate) fn diff_trees(
         "--no-abbrev",
     ]);
     raw_args.extend(common.iter().cloned());
-    let mut records = parse_raw_records(&git(workspace, &raw_args, &[], None, false)?.stdout)?;
-
     let mut numstat_args = os_args(&["diff", "--numstat", "-z"]);
     numstat_args.extend(common.iter().cloned());
-    let numstat = parse_numstat(
-        &git(workspace, &numstat_args, &[], None, false)?.stdout,
-        from_tree,
-        to_tree,
-    )?;
+    let mut patch_args = os_args(&["diff", "--patch"]);
+    patch_args.extend(common.iter().cloned());
+    // Three looks at the same two trees, which nothing changes.
+    let run = |args: &[OsString]| git(workspace, args, &[], None, false).map(|out| out.stdout);
+    let (raw, numstat, patches) = std::thread::scope(|scope| {
+        let numstat = scope.spawn(|| run(&numstat_args));
+        let patches = scope.spawn(|| run(&patch_args));
+        let raw = run(&raw_args);
+        (raw, joined(numstat), joined(patches))
+    });
+    let mut records = parse_raw_records(&raw?)?;
+    let numstat = parse_numstat(&numstat?, from_tree, to_tree)?;
     // `--raw` still lists files whose only edits are whitespace; numstat and the patch drop them.
     if ignore_whitespace {
         let kept: std::collections::HashSet<&str> =
@@ -97,9 +102,7 @@ pub(crate) fn diff_trees(
         });
     }
 
-    let mut patch_args = os_args(&["diff", "--patch"]);
-    patch_args.extend(common.iter().cloned());
-    let sections = split_patch_sections(&git(workspace, &patch_args, &[], None, false)?.stdout);
+    let sections = split_patch_sections(&patches?);
     if sections.len() != records.len() {
         return Err(CheckpointError::UnexpectedGitOutput {
             operation: "git diff --patch".to_owned(),
@@ -129,6 +132,13 @@ pub(crate) fn diff_trees(
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(files)
+}
+
+/// A panic of the thread goes on in this one.
+pub(crate) fn joined<T>(thread: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    thread
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// Extensions of formats that are not text, whatever Git thinks: it calls a file binary only for

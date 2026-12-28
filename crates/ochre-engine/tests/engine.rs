@@ -2478,6 +2478,10 @@ async fn commit_push_and_pr_run_as_t3s_stacked_action() {
             && status.forge == Some(ochre_engine::forge::ForgeKind::GitHub)
             && status.local.has_working_tree_changes
     );
+    let known = e.ochre.known_vcs_status(&e.repo, false).await;
+    assert_eq!(known.as_ref(), Some(&status), "no Git is needed again");
+    git(&e.repo, &["config", "ochre.test", "1"]);
+    assert_eq!(e.ochre.known_vcs_status(&e.repo, false).await, None);
     assert!(!status.local.is_default_ref && !status.has_upstream);
 
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

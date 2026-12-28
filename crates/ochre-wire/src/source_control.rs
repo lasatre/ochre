@@ -144,6 +144,11 @@ pub struct StatusParams {
     pub root: Root,
     #[serde(default)]
     pub remote: bool,
+    /// The last answer will do if Git's own files did not change since and, with `remote`, its
+    /// pull request need not be looked up again. Edited files then do not show until the next
+    /// full read.
+    #[serde(default)]
+    pub unless_changed: bool,
 }
 
 /// `git_action_run`: one of T3's stacked actions in the checkout `root` names. Its steps arrive as

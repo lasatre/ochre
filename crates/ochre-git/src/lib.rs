@@ -43,6 +43,7 @@ mod refs;
 mod removal;
 mod restore;
 mod review;
+pub mod stamp;
 pub mod vcs;
 mod worktrees;
 

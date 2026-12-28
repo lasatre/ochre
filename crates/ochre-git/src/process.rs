@@ -179,6 +179,7 @@ pub struct RepoInfo {
     /// when non-empty.
     pub prefix: String,
     pub common_dir: PathBuf,
+    pub top_level: PathBuf,
     /// HEAD's commit, or None on an unborn branch.
     pub head: Option<String>,
     pub sparse_checkout: bool,
@@ -197,6 +198,7 @@ impl RepoInfo {
                 "--show-prefix",
                 "--path-format=absolute",
                 "--git-common-dir",
+                "--show-toplevel",
                 "-q",
                 "--verify",
                 "HEAD",
@@ -211,7 +213,9 @@ impl RepoInfo {
         if lines.next() != Some("true") {
             return Err(crate::refs::no_work_tree(workspace));
         }
-        let (Some(prefix), Some(common_dir)) = (lines.next(), lines.next()) else {
+        let (Some(prefix), Some(common_dir), Some(top_level)) =
+            (lines.next(), lines.next(), lines.next())
+        else {
             return Err(crate::refs::no_work_tree(workspace));
         };
         let sparse = git(
@@ -239,6 +243,7 @@ impl RepoInfo {
         Ok(Self {
             prefix: prefix.to_owned(),
             common_dir: PathBuf::from(common_dir),
+            top_level: PathBuf::from(top_level),
             head: lines.next().map(str::to_owned),
             sparse_checkout: is_on("core.sparsecheckout"),
             sparse_cone: is_on("core.sparsecheckoutcone"),

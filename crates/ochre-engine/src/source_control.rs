@@ -28,6 +28,14 @@ fn fail(phase: Option<Phase>, message: impl Into<String>) -> ActionError {
     }
 }
 
+type LastStatus = HashMap<PathBuf, (ochre_git::stamp::Stamp, VcsStatus)>;
+
+/// The last status of each checkout, with Git's files as they were when it was read.
+fn last_status() -> &'static Mutex<LastStatus> {
+    static L: OnceLock<Mutex<LastStatus>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
 /// When each checkout last fetched its upstream (T3 fetches at most every 15 s).
 fn fetched() -> &'static Mutex<HashMap<PathBuf, Instant>> {
     static F: OnceLock<Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
@@ -40,6 +48,10 @@ type PrCache = HashMap<(PathBuf, String), (Instant, Option<PullRequest>)>;
 fn pr_cache() -> &'static Mutex<PrCache> {
     static C: OnceLock<Mutex<PrCache>> = OnceLock::new();
     C.get_or_init(Default::default)
+}
+
+fn is_fresh((at, pr): &(Instant, Option<PullRequest>)) -> bool {
+    at.elapsed() < Duration::from_secs(if pr.is_some() { 60 } else { 300 })
 }
 
 /// Drops the cached pull request of a checkout's branch, after a tool changed it.
@@ -202,6 +214,20 @@ pub use ochre_wire::source_control::publish_host;
 /// The checkout's status (T3's `vcs.refreshStatus`): `remote` also fetches the upstream (at
 /// most every 15 s) and looks up the branch's pull request (cached).
 pub fn status(env: &ForgeEnv, cwd: &Path, remote: bool) -> VcsStatus {
+    let before = ochre_git::stamp::stamp(cwd);
+    let status = read_status(env, cwd, remote);
+    let mut last = last_status().lock().expect("last status");
+    match before {
+        Some(stamp) => {
+            let stamp = stamp.with_index_of(ochre_git::stamp::stamp(cwd).as_ref());
+            last.insert(cwd.to_owned(), (stamp, status.clone()))
+        }
+        None => last.remove(cwd),
+    };
+    status
+}
+
+fn read_status(env: &ForgeEnv, cwd: &Path, remote: bool) -> VcsStatus {
     if !ochre_git::is_repo(cwd) {
         return VcsStatus::default();
     }
@@ -243,9 +269,7 @@ pub fn status(env: &ForgeEnv, cwd: &Path, remote: bool) -> VcsStatus {
     let pr = local.ref_name.as_ref().and_then(|branch| {
         let key = (cwd.to_owned(), branch.clone());
         let cached = pr_cache().lock().expect("pr cache").get(&key).cloned();
-        let fresh = cached.as_ref().is_some_and(|(at, pr)| {
-            at.elapsed() < Duration::from_secs(if pr.is_some() { 60 } else { 300 })
-        });
+        let fresh = cached.as_ref().is_some_and(is_fresh);
         if (fresh || !remote)
             && let Some((_, pr)) = cached
         {
@@ -715,6 +739,27 @@ impl Ochre {
         } else {
             read
         }
+    }
+
+    /// The last status read of a checkout, if Git's own files are as they were then and, with
+    /// `remote`, its pull request is not due to be looked up.
+    pub async fn known_vcs_status(&self, cwd: &Path, remote: bool) -> Option<VcsStatus> {
+        let cwd = cwd.to_owned();
+        blocking(move || {
+            let now = ochre_git::stamp::stamp(&cwd)?;
+            let last = last_status().lock().expect("last status");
+            let (then, status) = last.get(&cwd)?;
+            let due = remote
+                && status.local.has_primary_remote
+                && status.local.ref_name.as_ref().is_some_and(|branch| {
+                    let cache = pr_cache().lock().expect("pr cache");
+                    !cache
+                        .get(&(cwd.clone(), branch.clone()))
+                        .is_some_and(is_fresh)
+                });
+            (*then == now && !due).then(|| status.clone())
+        })
+        .await
     }
 
     /// A local (no remote) status read, for what follows a pull.
