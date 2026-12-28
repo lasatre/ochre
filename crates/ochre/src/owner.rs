@@ -86,15 +86,15 @@ pub async fn serve(
         }
     };
     let stopped = tokio::select! {
-        stopped = wait_for_stop() => stopped,
+        stopped = wait_for_stop(while_used) => stopped,
         () = unused => Ok(()),
     };
     ochre.reach().close().await;
     stopped
 }
 
-/// Returns when nobody has used this owner for a while and no agent, command or terminal works in
-/// it: a window that lost its connection has time to come back.
+/// Returns when nobody has used this owner for a while, no agent, command or terminal works in
+/// it and nothing in it starts later: a window that lost its connection has time to come back.
 async fn until_unused(ochre: &Ochre) {
     const UNUSED: Duration = Duration::from_secs(120);
     let after = std::env::var("OCHRE_UNUSED_AFTER_MS")
@@ -103,7 +103,10 @@ async fn until_unused(ochre: &Ochre) {
         .map_or(UNUSED, Duration::from_millis);
     loop {
         tokio::time::sleep((after / 4).max(Duration::from_millis(50))).await;
-        if ochre_engine::in_use::idle_for() >= after && ochre.work_in_progress().is_empty() {
+        if ochre_engine::in_use::idle_for() >= after
+            && ochre.work_in_progress().is_empty()
+            && !ochre.waits_for_later()
+        {
             tracing::info!("nobody uses this Ochre any more");
             return;
         }
@@ -111,10 +114,12 @@ async fn until_unused(ochre: &Ochre) {
 }
 
 /// Ctrl+C, the console or terminal closing, the user logging off, and on Unix SIGTERM: how the
-/// background service's launcher stops its owner.
-async fn wait_for_stop() -> anyhow::Result<()> {
+/// background service's launcher stops its owner. One that is there `while_used` belongs to no
+/// desktop session: somebody who logs out at the screen leaves it to who uses it over SSH.
+async fn wait_for_stop(while_used: bool) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
+        let _ = while_used;
         let mut close = tokio::signal::windows::ctrl_close()?;
         let mut shutdown = tokio::signal::windows::ctrl_shutdown()?;
         let mut logoff = tokio::signal::windows::ctrl_logoff()?;
@@ -130,7 +135,9 @@ async fn wait_for_stop() -> anyhow::Result<()> {
     {
         let mut stop = crate::stop::Stop::listen()?;
         // The launcher would start it again; it is stopped itself.
-        if std::env::var_os("OCHRE_SERVICE_LAUNCHER").is_none() {
+        if while_used {
+            stop = stop.with_shutdown();
+        } else if std::env::var_os("OCHRE_SERVICE_LAUNCHER").is_none() {
             stop = stop.with_session_end();
         }
         stop.recv().await;
@@ -194,15 +201,46 @@ fn child_log_path() -> anyhow::Result<std::path::PathBuf> {
 
 /// Finds the running owner, or starts `ochre serve` in the background and waits for it.
 pub async fn connect() -> anyhow::Result<Endpoint> {
-    connect_or_start("serve").await
+    connect_or_start(false).await
 }
 
-/// [`connect`] where an owner that has to be started ends again when nobody uses it.
+/// [`connect`] where an owner that has to be started ends again when nobody uses it, and not with
+/// the SSH session it was started from.
 pub async fn connect_while_used() -> anyhow::Result<Endpoint> {
-    connect_or_start("serve --while-used").await
+    connect_or_start(true).await
 }
 
-async fn connect_or_start(serve: &str) -> anyhow::Result<Endpoint> {
+/// Whether systemd takes a program out of this login session. It has to when the system ends
+/// what a session leaves behind (`KillUserProcesses`). Only where the user's own systemd stays
+/// after the last logout ("linger"): elsewhere that ends sooner than the session's programs.
+#[cfg(target_os = "linux")]
+fn has_scopes() -> bool {
+    let user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME"));
+    user.is_ok_and(|user| {
+        std::path::Path::new("/var/lib/systemd/linger")
+            .join(user)
+            .exists()
+    }) && std::process::Command::new(SCOPE[0])
+        .args(&SCOPE[1..])
+        .arg("true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(target_os = "linux")]
+const SCOPE: [&str; 6] = [
+    "systemd-run",
+    "--user",
+    "--scope",
+    "--quiet",
+    "--collect",
+    "--",
+];
+
+async fn connect_or_start(while_used: bool) -> anyhow::Result<Endpoint> {
     if let Some(e) = read_endpoint()
         && alive(&e).await
     {
@@ -212,6 +250,11 @@ async fn connect_or_start(serve: &str) -> anyhow::Result<Endpoint> {
     // Not the running program: this owner outlives us, and so would have to its mount.
     let exe = ochre_engine::clean_env::stable_exe()?;
     let log = child_log_path()?;
+    let serve = if while_used {
+        "serve --while-used"
+    } else {
+        "serve"
+    };
     // CreateProcess hands every inheritable handle to the child, including the pipe our caller
     // reads our stdout from; a long-lived server holding it would keep `ochre ... | consumer`
     // from ever seeing EOF. Start-Process launches through the shell, which passes no handles;
@@ -219,7 +262,6 @@ async fn connect_or_start(serve: &str) -> anyhow::Result<Endpoint> {
     // the owner's stdout and stderr to the log (T3 desktop's `server-child.log`).
     #[cfg(windows)]
     let mut cmd = {
-        use std::os::windows::process::CommandExt;
         let line = format!(
             "/d /s /c \"\"{}\" {serve} >> \"{}\" 2>&1\"",
             exe.display(),
@@ -232,8 +274,7 @@ async fn connect_or_start(serve: &str) -> anyhow::Result<Endpoint> {
             "-NonInteractive",
             "-Command",
             &format!("Start-Process -WindowStyle Hidden -FilePath cmd.exe -ArgumentList '{line}'"),
-        ])
-        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        ]);
         // PowerShell keeps its start-up cache under %LOCALAPPDATA%; a caller that left it unset
         // or relative would get a `Microsoft\Windows\...` folder in whatever folder it runs in.
         if std::env::var_os("LOCALAPPDATA").is_none_or(|v| !std::path::Path::new(&v).is_absolute())
@@ -251,7 +292,12 @@ async fn connect_or_start(serve: &str) -> anyhow::Result<Endpoint> {
             .append(true)
             .open(&log)
             .context("opening the owner's log")?;
-        let mut cmd = std::process::Command::new(exe);
+        let mut cmd = std::process::Command::new(&exe);
+        #[cfg(target_os = "linux")]
+        if while_used && has_scopes() {
+            cmd = std::process::Command::new(SCOPE[0]);
+            cmd.args(&SCOPE[1..]).arg(&exe);
+        }
         cmd.args(serve.split(' '))
             .envs(ochre_engine::clean_env::stable_exe_vars())
             .stdout(out.try_clone()?)
@@ -261,7 +307,24 @@ async fn connect_or_start(serve: &str) -> anyhow::Result<Endpoint> {
         cmd
     };
     cmd.stdin(std::process::Stdio::null());
-    cmd.spawn().context("starting `ochre serve`")?;
+    #[cfg(windows)]
+    let started = {
+        use std::os::windows::process::CommandExt;
+        const NO_WINDOW: u32 = 0x0800_0000;
+        const BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        // The SSH server of Windows ends everything in the job of a connection with it.
+        // PowerShell leaves the job, and with it what it starts.
+        let left = while_used.then(|| cmd.creation_flags(NO_WINDOW | BREAKAWAY_FROM_JOB).spawn());
+        match left {
+            Some(Err(error)) if error.kind() != std::io::ErrorKind::PermissionDenied => Err(error),
+            Some(Ok(child)) => Ok(child),
+            // It is in no hurry to leave, or in a job that lets nobody go.
+            _ => cmd.creation_flags(NO_WINDOW).spawn(),
+        }
+    };
+    #[cfg(not(windows))]
+    let started = cmd.spawn();
+    started.context("starting `ochre serve`")?;
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         if let Some(e) = read_endpoint()
@@ -274,21 +337,57 @@ async fn connect_or_start(serve: &str) -> anyhow::Result<Endpoint> {
     bail!("`ochre serve` did not come up within 15 s; run it in a terminal to see why")
 }
 
+/// The owner that a bridge talks to.
+struct Way {
+    now: tokio::sync::Mutex<Endpoint>,
+    /// The token of an agent's session, for whichever owner there is.
+    token: Option<String>,
+}
+
+impl Way {
+    async fn open() -> anyhow::Result<Self> {
+        // An agent inside a thread gets the owner's endpoint with its session's own token
+        // (`OCHRE_MCP_TOKEN`); the token, not the binaries, says who it is.
+        let token = std::env::var("OCHRE_MCP_TOKEN").ok();
+        let now = match &token {
+            Some(token) => with_token(token).context("Ochre is not running")?,
+            None => connect().await?,
+        };
+        Ok(Self {
+            now: now.into(),
+            token,
+        })
+    }
+
+    async fn now(&self) -> Endpoint {
+        self.now.lock().await.clone()
+    }
+
+    /// The one to ask instead of `gone`, which can have ended because nobody used it.
+    async fn instead_of(&self, gone: &Endpoint) -> Option<Endpoint> {
+        let mut now = self.now.lock().await;
+        if (now.port, now.pid) == (gone.port, gone.pid) {
+            *now = match &self.token {
+                Some(token) => with_token(token)?,
+                None => connect_while_used().await.ok()?,
+            };
+        }
+        Some(now.clone())
+    }
+}
+
+fn with_token(token: &str) -> Option<Endpoint> {
+    Some(Endpoint {
+        token: token.to_owned(),
+        ..read_endpoint()?
+    })
+}
+
 /// MCP over stdio, forwarded to the owner. One JSON-RPC message per line, as the spec says.
 pub async fn stdio_bridge() -> anyhow::Result<()> {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
-    // An agent inside a thread gets the owner's endpoint with its session's own token
-    // (`OCHRE_MCP_TOKEN`); the token, not the binaries, says who it is.
-    let endpoint = match std::env::var("OCHRE_MCP_TOKEN") {
-        Ok(token) => {
-            let mut e = read_endpoint().context("Ochre is not running")?;
-            e.token = token;
-            e
-        }
-        Err(_) => connect().await?,
-    };
-    let endpoint = Arc::new(endpoint);
+    let way = Arc::new(Way::open().await?);
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     // Requests run side by side, so a long `thread_wait` or an event stream blocks nothing.
     let (out, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
@@ -325,9 +424,9 @@ pub async fn stdio_bridge() -> anyhow::Result<()> {
             h.abort();
             continue;
         }
-        let (endpoint, out) = (endpoint.clone(), out.clone());
+        let (way, out) = (way.clone(), out.clone());
         let failed = |id: Option<&Value>, e: ochre_mcp::client::ClientError| {
-            id.map(|id| json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": e.0 } }))
+            id.map(|id| json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": e.message } }))
         };
         if msg["method"] == "events/stream"
             && let Some(id) = msg.get("id").cloned()
@@ -335,9 +434,15 @@ pub async fn stdio_bridge() -> anyhow::Result<()> {
             let key = id.to_string();
             let (streams_done, key_done) = (streams.clone(), key.clone());
             let task = tokio::spawn(async move {
-                let sent = out.clone();
-                if let Err(e) =
-                    ochre_mcp::client::post_stream(&endpoint, &msg, |v| drop(sent.send(v))).await
+                let sent = |v| drop(out.send(v));
+                let endpoint = way.now().await;
+                let mut ended = ochre_mcp::client::post_stream(&endpoint, &msg, sent).await;
+                if matches!(&ended, Err(e) if e.nobody)
+                    && let Some(endpoint) = way.instead_of(&endpoint).await
+                {
+                    ended = ochre_mcp::client::post_stream(&endpoint, &msg, sent).await;
+                }
+                if let Err(e) = ended
                     && let Some(r) = failed(Some(&id), e)
                 {
                     let _ = out.send(r);
@@ -354,7 +459,14 @@ pub async fn stdio_bridge() -> anyhow::Result<()> {
             continue;
         }
         pending.spawn(async move {
-            let reply = match ochre_mcp::client::post(&endpoint, &msg).await {
+            let endpoint = way.now().await;
+            let mut reply = ochre_mcp::client::post(&endpoint, &msg).await;
+            if matches!(&reply, Err(e) if e.nobody)
+                && let Some(endpoint) = way.instead_of(&endpoint).await
+            {
+                reply = ochre_mcp::client::post(&endpoint, &msg).await;
+            }
+            let reply = match reply {
                 Ok(r) => r,
                 Err(e) => failed(msg.get("id"), e),
             };

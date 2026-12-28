@@ -87,7 +87,7 @@ pub async fn forward_link(url: &str) -> Result<bool, String> {
         serde_json::json!({ "url": url }),
     )
     .await
-    .map_err(|e| e.0)?;
+    .map_err(|e| e.message)?;
     #[cfg(all(target_os = "linux", feature = "ui"))]
     let _ = tokio::task::spawn_blocking(|| instance::raise(&ochre_engine::paths::home())).await;
     Ok(true)

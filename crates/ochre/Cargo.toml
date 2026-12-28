@@ -48,6 +48,9 @@ tempfile.workspace = true
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 
+[target.'cfg(windows)'.dev-dependencies]
+win32job = "2"
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 

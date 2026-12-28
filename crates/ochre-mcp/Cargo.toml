@@ -21,6 +21,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-util = "0.3"
 getrandom = "0.4"
 hmac = "0.12"
+http-body = "1"
 sha2 = "0.10"
 ureq = "3"
 url = "2"

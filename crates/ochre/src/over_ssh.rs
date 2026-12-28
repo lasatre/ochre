@@ -3,6 +3,7 @@
 //! when nobody uses it. An Ochre that was there before is only used.
 
 use std::io;
+use std::time::Duration;
 
 use anyhow::Context;
 use ochre_client::ssh::far;
@@ -21,12 +22,29 @@ impl Owner {
         let _starting = self.starting.lock().await;
         owner::connect_while_used().await
     }
+
+    /// Where the Ochre here serves paired sessions and nothing else. Its own port, which its token
+    /// opens, is not for who comes from outside.
+    async fn port(&self) -> anyhow::Result<u16> {
+        let endpoint = self.endpoint().await?;
+        // One that has just started may not listen there yet.
+        for _ in 0..50 {
+            let endpoint = endpoint.clone();
+            let view = move || crate::network_cli::view(&endpoint);
+            let view = tokio::task::spawn_blocking(view).await??;
+            if view.status.host_port != 0 {
+                return Ok(view.status.host_port);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        anyhow::bail!("the Ochre here does not listen for paired computers")
+    }
 }
 
 impl far::Host for Owner {
     async fn connect(&self) -> io::Result<TcpStream> {
-        let endpoint = self.endpoint().await.map_err(io::Error::other)?;
-        TcpStream::connect(("127.0.0.1", endpoint.port)).await
+        let port = self.port().await.map_err(io::Error::other)?;
+        TcpStream::connect(("127.0.0.1", port)).await
     }
 
     async fn code(&self, admin: bool) -> Result<String, String> {

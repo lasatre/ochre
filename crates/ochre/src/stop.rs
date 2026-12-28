@@ -26,15 +26,24 @@ impl Stop {
     }
 
     /// Also at the end of the desktop session and before a shutdown.
-    pub fn with_session_end(mut self) -> Self {
+    pub fn with_session_end(self) -> Self {
+        self.told_by(ochre_os::watch_session_end)
+    }
+
+    /// Also before a shutdown, but not at a logout.
+    pub fn with_shutdown(self) -> Self {
+        self.told_by(ochre_os::watch_shutdown)
+    }
+
+    fn told_by(mut self, watch: fn(Box<dyn Fn() + Send + Sync>)) -> Self {
         let (ended, session) = mpsc::unbounded_channel();
         // It asks two buses, which can take a while to answer.
         let _ = std::thread::Builder::new()
             .name("ochre-session-end".into())
             .spawn(move || {
-                ochre_os::watch_session_end(move || {
+                watch(Box::new(move || {
                     let _ = ended.send(());
-                });
+                }));
             });
         self.session = Some(session);
         self

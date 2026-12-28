@@ -1505,7 +1505,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         async move {
             ochre_mcp::client::call_tool(&endpoint, name, args)
                 .await
-                .map_err(|e| anyhow::anyhow!(e.0))
+                .map_err(|e| anyhow::anyhow!(e.message))
         }
     };
     let (value, wait) = match cmd {

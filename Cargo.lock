@@ -4130,6 +4130,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "win32job",
  "winreg 0.56.0",
  "winresource",
 ]
@@ -4300,6 +4301,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "hmac",
+ "http-body",
  "ochre-core",
  "ochre-engine",
  "ochre-testdir",
