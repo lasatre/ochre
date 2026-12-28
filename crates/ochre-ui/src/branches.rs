@@ -471,7 +471,7 @@ impl AppState {
         }
     }
 
-    fn take_wanted_base(&mut self) {
+    pub(crate) fn take_wanted_base(&mut self) {
         let Some((project, base)) = self.extra.wanted_base.take() else {
             return;
         };
@@ -597,6 +597,13 @@ impl AppState {
         };
         self.branch_picker = None;
         tx.focus("composer", false);
+        let remote = |r: &GitRef| r.remote && r.name == name;
+        // Any machine finds a remote branch; another one is on this machine alone.
+        if !self.selecting_worktree_base()
+            || !self.listed_refs().is_some_and(|l| l.iter().any(remote))
+        {
+            self.keep_draft_here();
+        }
         if self.selecting_worktree_base() {
             self.draft_base = Some(name);
             return;

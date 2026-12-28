@@ -32,14 +32,14 @@ fn models(slugs: &[&str]) -> Vec<ModelList> {
 }
 
 /// A host whose project is "Shop", with these models.
-fn shop(voice: &str, slugs: &[&str]) -> FakeHost {
+pub(crate) fn shop(voice: &str, slugs: &[&str]) -> FakeHost {
     let mut host = host(voice, Settings::default());
     host.shell.as_mut().unwrap().projects[0].name = "Shop".into();
     host.slices.models = models(slugs);
     host
 }
 
-fn two(here: FakeHost, garage: FakeHost) -> Window {
+pub(crate) fn two(here: FakeHost, garage: FakeHost) -> Window {
     let mut w = window_of(ConnectionState::Connected, &[KEY], here, garage);
     w.until("the other machine", |s| {
         s.at(&there()).is_some_and(|s| s.threads.len() == 2)
@@ -60,17 +60,17 @@ fn drafting(slugs: &[&str]) -> Window {
     w
 }
 
-fn pick(w: &mut Window, index: usize) {
+pub(crate) fn pick(w: &mut Window, index: usize) {
     w.click("composer-machine");
     w.click(&format!("menu-item-machine-{index}"));
 }
 
-fn arrives(w: &mut Window) {
+pub(crate) fn arrives(w: &mut Window) {
     w.until("the draft there", |s| s.place == there());
     w.settle();
 }
 
-fn said(w: &Window) -> Vec<String> {
+pub(crate) fn said(w: &Window) -> Vec<String> {
     let toasts = w.ui.state.toasts.iter();
     toasts.map(|toast| toast.title.clone()).collect()
 }

@@ -25,6 +25,7 @@ use rune::Tx;
 use crate::app::{AppState, Incoming, WithTx};
 use crate::platform::{MachinePlatform, Platform};
 
+pub(crate) use crate::auto_balance::settings as balance_settings;
 pub(crate) use crate::draft_machine::chip as composer_chip;
 pub(crate) use crate::machine_filter as filter;
 pub(crate) use crate::machines_ui::{
@@ -108,6 +109,7 @@ pub(crate) struct Fleet {
     /// The merged sidebar, as long as no list in it changed.
     pub(crate) list: RefCell<crate::sidebar_list::Kept>,
     pub(crate) filter: crate::machine_filter::Filter,
+    pub(crate) balance: crate::auto_balance::Balance,
     /// The parked machines as the window last showed them.
     drawn: HashMap<Place, Shown>,
     /// When the times in the rows of the parked machines are drawn again.
@@ -128,6 +130,7 @@ impl Fleet {
             parked: HashMap::new(),
             list: RefCell::default(),
             filter: crate::machine_filter::Filter::new(&*state.platform),
+            balance: Default::default(),
             drawn: HashMap::new(),
             row_times_at: 0.0,
         }
@@ -648,6 +651,7 @@ impl AppState {
             self.regroup_scope();
         }
         changed |= self.move_tick(tx);
+        changed |= self.balance_tick(clock, tx);
         changed |= self.own_settings_tick();
         if let Some(place) = wanted {
             changed |= self.bring_forward(&place, tx);

@@ -30,7 +30,7 @@ const ASK: f64 = 5.0;
 const LOOK: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug, PartialEq)]
-enum Goal {
+pub(crate) enum Goal {
     Project(ProjectId),
     /// "No project", which that machine may still have to make.
     Scratch,
@@ -132,14 +132,19 @@ pub(crate) fn chip(state: &AppState, kit: &Kit) -> Option<El> {
     }
     let name = state.name_of(&state.place);
     let away = state.place.is_some() && !state.client.connection().is_connected();
+    let balanced = state.balance_words();
     let words = match &state.machines_ui.moving {
         Some(moving) => t!("Moving to {name}...", name = state.name_of(&moving.to)),
+        None if balanced.is_some() => balanced.clone().unwrap_or_default(),
         None if away => format!("{name} \u{b7} {}", status(state, state, &name).words),
         None => name.clone(),
     };
+    let icon = match balanced {
+        Some(_) => &crate::icons::SCALE,
+        None => state.icon_of(&state.place),
+    };
     let chip =
-        crate::branches::strip_control(kit, "composer-machine", words, state.icon_of(&state.place))
-            .label(t!("Run on"));
+        crate::branches::strip_control(kit, "composer-machine", words, icon).label(t!("Run on"));
     let runs_on = t!("Runs on {name}", name = name);
     if !state.may_choose_machine() {
         return Some(chip.focusable(false).help(runs_on));
@@ -158,7 +163,7 @@ pub(crate) fn chip(state: &AppState, kit: &Kit) -> Option<El> {
 
 impl AppState {
     /// A new thread that was not sent yet.
-    fn may_choose_machine(&self) -> bool {
+    pub(crate) fn may_choose_machine(&self) -> bool {
         self.has_machines()
             && self.selected.is_none()
             && self.thread.is_none()
@@ -173,6 +178,11 @@ impl AppState {
         }
         let places = self.places();
         let mut menu = PopupMenu::new();
+        let balances = self.balances();
+        if self.may_balance() {
+            let words = self.balance_words().unwrap_or_else(|| t!("Auto balance"));
+            menu = menu.item(PopupItem::new("auto", words).checked(balances));
+        }
         for (index, place) in places.iter().enumerate() {
             let id = format!("machine-{index}");
             let name = self.name_of(place);
@@ -180,7 +190,7 @@ impl AppState {
                 continue;
             };
             menu = menu.item(if *place == self.place {
-                PopupItem::new(id, name).checked(true)
+                PopupItem::new(id, name).checked(!balances)
             } else if !there.answers() {
                 let about = status(self, there, &name).words;
                 PopupItem::new(id, format!("{name} \u{b7} {about}")).enabled(false)
@@ -202,6 +212,7 @@ impl AppState {
             menu,
             "composer-machine",
             move |state, picked, tx| match picked {
+                Some("auto") => state.balance_draft(tx),
                 Some("add-project") => state.open_add_to_machine(),
                 Some("add") => state.open_pairing(None, tx),
                 Some("manage") => state.manage_machines(),
@@ -224,6 +235,7 @@ impl AppState {
 
     fn run_draft_on(&mut self, place: &Place, tx: &mut Tx) {
         tx.focus("composer", false);
+        self.placed_by_hand(place);
         if *place == self.place {
             self.machines_ui.moving = None;
             return;
@@ -246,7 +258,7 @@ impl AppState {
 
     /// The draft's project on another machine: the same repository, its same folder first. Where
     /// one of the hosts does not say, the only one there of the same name.
-    fn same_project_on(&self, there: &AppState) -> Option<Goal> {
+    pub(crate) fn same_project_on(&self, there: &AppState) -> Option<Goal> {
         let id = self.draft_project.as_ref()?;
         if self.is_scratch(id) {
             return there.scratch.available.then_some(Goal::Scratch);
@@ -280,15 +292,17 @@ impl AppState {
 
     /// Moves the draft to a project of the machine at `place`, which may be this one.
     pub(crate) fn move_draft_on(&mut self, place: &Place, project: ProjectId, tx: &mut Tx) {
+        self.placed_by_hand(place);
         if *place == self.place {
             self.machines_ui.moving = None;
-            return self.move_draft_to_project(project);
+            self.move_draft_to_project(project);
+            return self.keep_draft_here();
         }
         self.start_move(place, Goal::Project(project), tx);
     }
 
     /// A move that is under way is replaced by the new one.
-    fn start_move(&mut self, place: &Place, goal: Goal, tx: &mut Tx) {
+    pub(crate) fn start_move(&mut self, place: &Place, goal: Goal, tx: &mut Tx) {
         let Some(key) = self.draft_key().filter(|_| self.may_choose_machine()) else {
             return;
         };
@@ -327,7 +341,7 @@ impl AppState {
     /// Holds Send back while the draft is on its way; true when it did.
     pub(crate) fn move_blocks_send(&mut self) -> bool {
         let Some(moving) = &self.machines_ui.moving else {
-            return false;
+            return self.balance_blocks_send();
         };
         let name = self.name_of(&moving.to);
         self.toast(
@@ -448,6 +462,7 @@ impl AppState {
             self.main_composer.fill_words_of(&text, &before);
             self.composer_changed();
         }
+        self.draft_arrived(&from, &moving.key);
     }
 
     fn let_go_of_draft(&mut self, key: &str) -> crate::pasted_keys::Kept {
@@ -497,7 +512,12 @@ impl AppState {
             .unwrap_or_else(|| self.draft_provider.label().to_owned())
     }
 
-    fn offers(&self, kind: ProviderKind, instance: Option<&str>, slug: Option<&str>) -> bool {
+    pub(crate) fn offers(
+        &self,
+        kind: ProviderKind,
+        instance: Option<&str>,
+        slug: Option<&str>,
+    ) -> bool {
         let pick = ModelPick {
             kind,
             instance: instance.map(str::to_owned),
@@ -591,4 +611,4 @@ impl AppState {
 
 #[cfg(test)]
 #[path = "draft_machine_tests.rs"]
-mod tests;
+pub(crate) mod tests;
