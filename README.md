@@ -71,8 +71,8 @@ own spread between runs.
 | Open a long thread until the whole window is still, first visit | **117 ms** | 307 ms |
 | The same, second visit | **74 ms** | 300 ms |
 | Open a diff of 40 files | **243 ms** | 581 ms |
-| Scroll a long thread, pictures per second | **98.4** | 97.4 |
-| Scroll a long thread, longest wait for a picture | **100 ms** | 139 ms |
+| Scroll a long thread, pictures per second | **99.3** | 98.7 |
+| Scroll a long thread, longest wait for a picture | **40 ms** | 70 ms |
 | CPU at rest, window in front | **3.5 ms/s** | 9.7 ms/s |
 | Wake-ups at rest, window in front | **93 /s** | 137 /s |
 | Wake-ups at rest, minimized | **86 /s** | 122 /s |
@@ -82,6 +82,9 @@ own spread between runs.
 | CPU of helper programs such as Git, 1 agent | **14 ms/s** | 145 ms/s |
 | CPU of helper programs, 4 agents | **60 ms/s** | 259 ms/s |
 | CPU of helper programs, 8 agents | **94 ms/s** | 400 ms/s |
+
+The longest wait while scrolling comes when the wheel changes direction. In 2 of 11 runs T3 Code stood
+still for half a second instead; Ochre never did.
 
 When a thread is opened, its conversation is there sooner than in T3 Code (next table), but the card
 with the branch and the changes is loaded again each time and comes late.

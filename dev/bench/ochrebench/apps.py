@@ -273,7 +273,8 @@ class Session:
             # Up for the first half, down again for the second; one notch every 1/30 s.
             w.do("wheel", x=round(x + width / 2), y=round(y + height / 2), delta=120 if passed < seconds / 2 else -120)
             time.sleep(1 / 30)
-        seen = w.screen().cadence(begin * 1000, time.perf_counter() * 1000, (x, y, width, height))
+        # Near the end the thread is back at its bottom and has nothing left to scroll.
+        seen = w.screen().cadence(begin * 1000, (begin + seconds * 0.95) * 1000, (x, y, width, height))
         if not seen:
             raise Failed("the thread did not scroll")
         return seen
