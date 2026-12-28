@@ -533,6 +533,14 @@ fn a_machine_that_is_asleep_holds_nothing_up() {
     w.settle();
     assert!(w.shows("Garage is offline"));
     assert!(w.shows("Garage does not answer.") && !w.shows("No projects yet"));
+
+    // Its data was reset, or something else has the address now.
+    w.link_is(ConnectionState::Reconnecting {
+        attempt: 1,
+        error: "another Ochre answered at this address".into(),
+    });
+    assert!(w.shows("Another Ochre answers") && !w.shows("Garage is offline"));
+    assert!(w.shows("Remove Garage here and pair it again."));
 }
 
 #[test]

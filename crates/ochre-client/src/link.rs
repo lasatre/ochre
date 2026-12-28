@@ -26,7 +26,16 @@ pub enum ConnectionState {
     Incompatible { host: u32, client: u32 },
 }
 
+/// Why a paired machine gets no token: the data folder that answers is not the one it was paired
+/// with. Its owner reset it, or something else has the address now; the next try asks again.
+pub(crate) const ANOTHER_OCHRE: &str = "another Ochre answered at this address";
+
 impl ConnectionState {
+    /// Something answers where the machine was, and it is not that machine.
+    pub fn is_another_ochre(&self) -> bool {
+        matches!(self, Self::Reconnecting { error, .. } if error == ANOTHER_OCHRE)
+    }
+
     /// No attempt follows until someone asks for one.
     pub fn is_final(&self) -> bool {
         matches!(self, Self::Refused(_) | Self::Incompatible { .. })

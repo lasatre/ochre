@@ -125,6 +125,7 @@ impl Follower {
     async fn run(self, mut keeper: Keeper) {
         let mut updates = self.client.listen();
         let mut link = self.client.watch_connection();
+        let mut hello = self.client.watch_hello();
         let mut rest = FIRST;
         loop {
             let state = link.borrow_and_update().clone();
@@ -149,6 +150,11 @@ impl Follower {
                         Ok(()) => break,
                         Err(_) => return,
                     },
+                    // The link is up a moment before the machine says what it is.
+                    Ok(()) = hello.changed() => {
+                        self.seen().await;
+                        continue;
+                    }
                     update = updates.recv() => match update {
                         Ok(
                             ClientUpdate::Committed(_)

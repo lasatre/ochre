@@ -28,7 +28,7 @@ use crate::platform::{MachinePlatform, Platform};
 pub(crate) use crate::draft_machine::chip as composer_chip;
 pub(crate) use crate::machine_filter as filter;
 pub(crate) use crate::machines_ui::{
-    Ui, blank, dialogs, palette_rows, section, switcher, update_words,
+    Ui, another_ochre, another_words, blank, dialogs, palette_rows, section, switcher, update_words,
 };
 
 /// Whose state it is: `None` for this computer's.
@@ -780,6 +780,7 @@ struct Shown {
     /// Its dialogs that an answer opens or closes.
     dialogs: [bool; 3],
     connection: ConnectionState,
+    kind: Option<ochre_wire::machine::MachineKind>,
     needs: usize,
     working: bool,
 }
@@ -798,6 +799,7 @@ impl Shown {
                 ]
             },
             connection: state.client.connection(),
+            kind: state.client.about().and_then(|about| about.kind),
             needs: state.waiting_threads(),
             working: state.any_working(),
         }

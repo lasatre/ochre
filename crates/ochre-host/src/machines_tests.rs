@@ -172,6 +172,10 @@ async fn what_is_kept_for_when_it_is_away_is_sealed_and_goes_with_the_pairing() 
         }
     };
     with_limit("the copy", written).await;
+    // It said what it is only after the link was up.
+    let listed = bench.machines.list().unwrap();
+    assert_eq!(listed[0].kind, client.about().unwrap().kind);
+    assert!(listed[0].kind.is_some());
     let folder = bench.machines.folder(&machine.key).join("offline");
     for file in files(&folder) {
         let bytes = std::fs::read(&file).unwrap();

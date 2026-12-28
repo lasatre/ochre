@@ -285,6 +285,12 @@ impl Client {
         hello.clone()
     }
 
+    /// Changes at each hello.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn watch_hello(&self) -> watch::Receiver<Option<Arc<ServerMessage>>> {
+        self.inner.hello.subscribe()
+    }
+
     /// The computer the host runs on, once it has said hello; older hosts do not say.
     pub fn about(&self) -> Option<ochre_wire::machine::About> {
         match self.inner.hello.borrow().as_deref() {

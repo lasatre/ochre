@@ -68,6 +68,7 @@ pub(crate) fn status(state: &AppState, name: &str) -> Status {
     match state.client.connection() {
         ConnectionState::Connected => says(t!("Connected"), false, None),
         ConnectionState::Connecting => says(t!("Connecting"), false, None),
+        state if state.is_another_ochre() => says(another_ochre(), true, Some(another_words(name))),
         ConnectionState::Reconnecting { .. } => says(
             t!("Offline"),
             false,
@@ -90,6 +91,18 @@ pub(crate) fn status(state: &AppState, name: &str) -> Status {
             Some(update_words(name, host < client)),
         ),
     }
+}
+
+/// What answers at a machine's address is not that machine.
+pub(crate) fn another_ochre() -> String {
+    t!("Another Ochre answers")
+}
+
+pub(crate) fn another_words(name: &str) -> String {
+    t!(
+        "Another Ochre answers at the address of {name}, for example because its data was reset there. Remove {name} here and pair it again.",
+        name = name
+    )
 }
 
 /// Which of the two has to be updated, for one that speaks another protocol version.
@@ -633,6 +646,7 @@ pub(crate) fn blank(state: &AppState, kit: &Kit) -> El {
         ConnectionState::Connecting | ConnectionState::Connected => {
             (t!("Connecting to {name}...", name = name.as_str()), None)
         }
+        state if state.is_another_ochre() => (another_ochre(), Some(another_words(&name))),
         ConnectionState::Reconnecting { .. } => (
             t!("{name} is offline", name = name.as_str()),
             status(state, &name).help,

@@ -67,6 +67,13 @@ fn away_words(state: &AppState) -> Option<(String, Option<String>, String)> {
                 name = machine.unwrap_or_default()
             )
         }
+        state if state.is_another_ochre() && machine.is_some() => {
+            return Some((
+                crate::machines::another_ochre(),
+                machine.map(crate::machines::another_words),
+                t!("Retry now"),
+            ));
+        }
         ConnectionState::Reconnecting { .. } if machine.is_some() => {
             t!("{name} is offline", name = machine.unwrap_or_default())
         }

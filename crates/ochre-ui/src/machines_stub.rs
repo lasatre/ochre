@@ -28,6 +28,14 @@ pub(crate) fn update_words(_: &str, _: bool) -> String {
     String::new()
 }
 
+pub(crate) fn another_ochre() -> String {
+    String::new()
+}
+
+pub(crate) fn another_words(_: &str) -> String {
+    String::new()
+}
+
 pub(crate) mod filter {
     use rune::El;
     use rune_kit::Kit;

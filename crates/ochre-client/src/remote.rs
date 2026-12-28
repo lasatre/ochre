@@ -159,7 +159,7 @@ impl Remote {
 
     fn admit(&self, environment: &Environment) -> Result<(), String> {
         if environment.home_id != self.home_id {
-            return Err("another Ochre answered at this address".to_owned());
+            return Err(crate::link::ANOTHER_OCHRE.to_owned());
         }
         if self.address.is_exposed() && !environment.allow_insecure {
             return Err(NOT_ENCRYPTED.to_owned());
@@ -254,7 +254,8 @@ mod tests {
         let r = remote("http://192.0.2.1:4317", true);
         assert!(r.admit(&says("h", true)).is_ok());
         assert!(r.admit(&says("h", false)).is_err());
-        assert!(r.admit(&says("other", true)).is_err());
+        let error = r.admit(&says("other", true)).unwrap_err();
+        assert!(crate::ConnectionState::Reconnecting { attempt: 1, error }.is_another_ochre());
         assert!(!format!("{r:?}").contains("secret"));
 
         // Not accepted here: nothing is even asked (the address belongs to nobody).
