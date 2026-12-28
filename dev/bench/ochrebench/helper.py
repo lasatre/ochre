@@ -1,5 +1,6 @@
 """Talks to the Rust helper. Its lines go to a raw file as they arrive and to whoever waits for one."""
 
+import ctypes
 import json
 import os
 import subprocess
@@ -17,6 +18,23 @@ def program():
         if place and Path(place).is_file():
             return str(place)
     raise SystemExit("The helper is not built: cargo build --release in dev/bench/helper, or set OCHRE_BENCH_HELPER.")
+
+
+def wait_calm(limit=60, rest=2.0, busy=0.05):
+    """Waits until the whole PC does next to nothing: copying the data back sets the virus scanner to work."""
+    def times():
+        idle, kernel, user = (ctypes.c_ulonglong() for _ in range(3))
+        ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user))
+        return idle.value, kernel.value + user.value  # the kernel's time holds the idle time
+
+    end = time.perf_counter() + limit
+    while time.perf_counter() < end:
+        idle, whole = times()
+        time.sleep(rest)
+        idle2, whole2 = times()
+        if whole2 > whole and 1 - (idle2 - idle) / (whole2 - whole) < busy:
+            return True
+    return False
 
 
 class Lines:

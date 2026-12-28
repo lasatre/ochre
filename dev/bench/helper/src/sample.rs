@@ -265,7 +265,7 @@ impl Sampler {
         }
     }
 
-    fn sample(&mut self, t: f64, rows: &[Row], outside: f64) {
+    fn sample(&mut self, t: f64, rows: &[Row], outside: f64, scanner: f64) {
         let mut p: Vec<Value> = Vec::new();
         for row in rows {
             if let Some(k) = self.tree.get(row.pid, row.created) {
@@ -280,7 +280,7 @@ impl Sampler {
         }
         emit(
             &*self.out,
-            &json!({"e": "s", "t": t, "p": p, "outside": (outside * 100.0).round() / 100.0}),
+            &json!({"e": "s", "t": t, "p": p, "outside": (outside * 100.0).round() / 100.0, "scanner": (scanner * 100.0).round() / 100.0}),
         );
     }
 }
@@ -290,6 +290,7 @@ impl Sampler {
 struct Outside {
     last: HashMap<(u32, i64), i64>,
     at: Option<Instant>,
+    scanner: f64,
 }
 
 impl Outside {
@@ -319,6 +320,9 @@ impl Outside {
             return (0.0, Vec::new());
         };
         let percent = |units: i64| units as f64 / 1e7 / span * 100.0;
+        // Windows' virus scanner works because of what the measured app reads and starts. It is no
+        // disturbance from outside and belongs to no app: written down on its own.
+        self.scanner = percent(by_name.remove("MsMpEng.exe").unwrap_or(0));
         let total = percent(by_name.values().sum());
         let mut top: Vec<_> = by_name
             .into_iter()
@@ -620,7 +624,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         scans += 1;
         if beat || stopping || marked {
             let (total, top) = outside.measure(&rows, &s.tree, &o.ignore);
-            s.sample(begin, &rows, total);
+            s.sample(begin, &rows, total, outside.scanner);
             if total > o.busy {
                 let names: Vec<_> = top.iter().map(|(n, p)| format!("{n} {p:.0} %")).collect();
                 eprintln!(

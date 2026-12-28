@@ -129,7 +129,7 @@ fn capture(window: HWND, out: Out) -> windows::core::Result<Capture> {
     )?;
     let session = pool.CreateCaptureSession(&item)?;
     let _ = session.SetIsCursorCaptureEnabled(false);
-    let _ = session.SetIsBorderRequired(false);
+    // The border stays: to go without it Windows asks for permission with a dialog over the whole screen.
     // Windows otherwise hands out at most 60 pictures a second.
     let _ = session.SetMinUpdateInterval(TimeSpan { Duration: 10_000 });
     let mut state: Option<(Tiles, ID3D11Texture2D)> = None;
@@ -426,6 +426,30 @@ impl Driver {
             "front" => {
                 // SAFETY: as above.
                 let _ = unsafe { SetForegroundWindow(self.window) };
+                if self.check_front().is_ok() || !self.real {
+                    return self.check_front();
+                }
+                // Windows may refuse that to a program in the background. Then the window is raised, and a
+                // click on its empty title bar brings it to the front as a person would.
+                let mut at = POINT { x: 420, y: 3 };
+                // SAFETY: moves only our measured window, then the pointer, which `--real-input` allows.
+                unsafe {
+                    let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                    for order in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                        SetWindowPos(self.window, Some(order), 0, 0, 0, 0, keep)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    let _ = ClientToScreen(self.window, &mut at);
+                    if owner(WindowFromPoint(at)) != self.pid {
+                        return Err("another window covers the title bar; no input sent".into());
+                    }
+                    SetCursorPos(at.x, at.y).map_err(|e| e.to_string())?;
+                }
+                send(&[
+                    mouse_input(MOUSEEVENTF_LEFTDOWN, 0, 0, 0),
+                    mouse_input(MOUSEEVENTF_LEFTUP, 0, 0, 0),
+                ])?;
+                std::thread::sleep(Duration::from_millis(300));
                 self.check_front()
             }
             // SAFETY: as above; the size is in physical pixels.

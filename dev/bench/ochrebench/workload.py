@@ -1,4 +1,4 @@
-"""The prompts of the streaming measures: 1, 4 or 10 agents doing the same thing at the same time."""
+"""The prompts of the streaming measures: 1, 4 or 8 agents doing the same thing at the same time."""
 
 from dataclasses import dataclass
 

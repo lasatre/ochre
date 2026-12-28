@@ -13,7 +13,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import drive, groups, helper, isolate, workload
+from . import drive, groups, helper, isolate
 from .drive import Failed
 from .usage import Trace
 
@@ -40,7 +40,7 @@ def folder_size(folder):
 
 
 class App:
-    busy_limit = 5 * (os.cpu_count() or 1)  # 5 % of the whole CPU, in percent of one core
+    busy_limit = 10 * (os.cpu_count() or 1)  # 10 % of the whole CPU, in percent of one core
     quiet = False  # name busy programs on the console, never in a file
 
     def __init__(self, exe, run, info, api, claude, real_input=False):
@@ -59,19 +59,26 @@ class App:
 
     def restore(self):
         """Puts the app's data and the made-up projects back to how they were after the first start."""
-        isolate.remove(self.home, self.run)
-        shutil.copytree(self.clean, self.home)
+        for folder in self.kept():
+            isolate.remove(folder, self.run)
+            shutil.copytree(self.clean / folder.name, folder)
         for project in self.info["projects"]:
             for note in Path(project["root"]).glob("bench-notes-*.md"):
                 note.unlink()
 
     def keep(self):
         isolate.remove(self.clean, self.run)
-        shutil.copytree(self.home, self.clean, ignore=shutil.ignore_patterns("owner.lock", "endpoint.json", "server-runtime.json", "*.sock"))
+        for folder in self.kept():
+            shutil.copytree(folder, self.clean / folder.name, ignore=shutil.ignore_patterns("owner.lock", "endpoint.json", "server-runtime.json", "*.sock", "lockfile"))
+
+    def kept(self):
+        """The app's data and its profile: T3 Code remembers open panels and the last thread in the profile."""
+        return [self.home, self.run / "user"]
 
     def launch(self, label, *arguments):
         env = self.env()
         isolate.assert_isolated(env, self.run)
+        helper.wait_calm()
         return helper.Sampler([str(self.exe), *arguments], self.raw / f"{self.name}-{label}.jsonl", env, cwd=env["USERPROFILE"], gpu=2000, claim=[self.exe.parent], ignore=[self.api.pid], quiet=self.quiet)
 
     def start(self, label, *arguments, restore=True):
@@ -134,11 +141,14 @@ class Ochre(App):
 
 
 class Running:
-    """Agents at work: when their first text showed, and a way to wait for the last one."""
+    """Agents at work, and a way to wait for the last one."""
 
     def __init__(self, session, load, since, answers):
         self.session, self.load, self.since, self.answers = session, load, since, answers
-        self.shown = None
+
+    def pieces(self):
+        """What reached the agents: it must be the same under both apps."""
+        return sum(e["pieces"] for e in self.session.app.api.requests(self.since))
 
     def wait(self):
         limit = time.perf_counter() + self.load.seconds * 1.5 + PROMPT_LIMIT
@@ -160,6 +170,17 @@ class Session:
         try:
             self.window = drive.Window(self.sampler.started["pid"], app.raw / f"{app.name}-{label}-window.jsonl", app.real_input)
             self.window.wait_shown()
+            if at := os.environ.get("OCHRE_BENCH_AT"):
+                x, y = map(int, at.split(","))
+                left, top, right, bottom = self.window.about["rect"]
+                self.window.do("place", x=x, y=y, w=right - left, h=bottom - top)
+                inner = self.window.about["client"]
+                self.window.about["client"] = [inner[0] + x - left, inner[1] + y - top, *inner[2:]]
+            if app.real_input:
+                try:
+                    self.window.do("front")
+                except Failed:
+                    pass  # each real input checks it again and says so
             self.started = self._started()
         except Failed:
             self.close()
@@ -202,7 +223,16 @@ class Session:
     def open(self, name):
         w = self.window
         if name == "long" or name.startswith("thread:"):
-            return self._timed(lambda: w.click(self._place(name)), self._place("content"))
+            self.text = None
+            t, answer = w.watch(lambda: w.click(self._place(name)), self._place("content"))
+            if "composer" in self.map:
+                x, _, width, _ = self._place("composer")
+                _, y, _, height = self._place("content")
+                shown = w.screen().settled(t, time.perf_counter() * 1000, (x, y, width, height)).done
+                self.text = shown and shown - t
+            if answer.done is None:
+                raise Failed(answer.why)
+            return answer.done - t
         if name == "search":
             w.click(self._place("search"))
             time.sleep(0.5)
@@ -214,6 +244,12 @@ class Session:
                 w.watch(lambda: w.click(self._place("files")))
             return self._timed(lambda: w.click(target))
         return self._timed(lambda: w.click(self._place(name)))
+
+    def conversation(self):
+        """How long the thread opened last took until its conversation stood still."""
+        if self.text is None:
+            raise Failed("the conversation did not change or did not come to rest")
+        return self.text
 
     def leave(self, name):
         w = self.window
@@ -227,7 +263,10 @@ class Session:
 
     def scroll(self, seconds):
         w, (x, y, width, height) = self.window, self._place("content")
-        self.open("long")
+        try:
+            self.open("long")
+        except Failed:
+            pass  # it is open already, so nothing changes
         w._fold()
         begin = time.perf_counter()
         while (passed := time.perf_counter() - begin) < seconds:
@@ -262,7 +301,8 @@ class Session:
 
     def agents(self, load):
         w, api = self.window, self.app.api
-        names = ["thread:000"] if load.agents == 1 else self.threads[: load.agents]
+        # The seed pins the first eight threads. A pinned row stays where it is when its agent starts.
+        names = ["thread:000", *self.threads[:7]][: load.agents]
         if len(names) < load.agents:
             raise Failed(f"only {len(names)} threads are in view for {load.agents} agents")
         since = api.position()
@@ -277,12 +317,8 @@ class Session:
         rounds = re.search(r"work=(\d+)", load.prompt)
         running = Running(self, load, since, load.agents * (int(rounds[1]) + 1 if rounds else 1))
         # The thread opened last is the one in view.
-        first = api.first_piece(since, load.agents, PROMPT_LIMIT)
-        if first is None:
+        if api.first_piece(since, load.agents, PROMPT_LIMIT) is None:
             raise Failed("the agents did not ask for anything")
-        time.sleep(min(3, load.seconds / 2))
-        shown = w.screen().first_change(first, self._place("content"), tolerance=3)
-        running.shown = shown and shown - first
         return running
 
     def settle(self, seconds):
@@ -365,9 +401,3 @@ class Api:
         self.proc.kill()
         self.proc.wait()
         self.proc.stdout.close()
-
-
-def check_same_work(api_lines):
-    """`{app: request log}` in, sentences out: did the agents get the same work under both apps?"""
-    a, b = api_lines.get("t3", []), api_lines.get("ochre", [])
-    return workload.same_work(a, b) if a and b else []

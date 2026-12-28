@@ -16,16 +16,18 @@ from .detector import QUIET_MS, Screen
 
 VK = {"enter": 13, "escape": 27, "ctrl": 17, "back": 8}
 
-# The same words in both apps, except where T3's page has no text to go by (see cdp.FIND).
+# The same words in both apps, except where T3's page has no text to go by (see cdp.FIND). T3 puts the
+# key that opens a panel behind its name.
 CONTROLS = {
     "settings": r"^Settings$",
     "search": r"^Search( threads)?$",
     "panel": r"^Toggle right panel",
-    "diff": r"^Diff$",
-    "files": r"^Files$",
+    "diff": r"^Diff( \w)?$",
+    "files": r"^Files( \w)?$",
     "file": r"^README\.md$",
     "composer": r"^Message$",
 }
+CHANGED = "harbor-00"  # the made-up project with the 40 changed files
 THREAD = re.compile(r"\b(\d{3})\b(?!.*\b\d{3}\b)")
 
 
@@ -134,24 +136,43 @@ def make_map(window, read, wait=time.sleep):
     measures that need it are later reported as failed."""
     found = {}
 
+    width, height = window.about["client"][2:]
+
+    changed = []
+
     def look(*names):
         controls = read(window)
-        numbers = [f"thread:{m[1]}" for n, _ in controls if (m := THREAD.search(n))]
+        # The list is on the left; other places show numbers too, such as the changed lines.
+        # A row behind the bar at the bottom is listed too, but a click there does not reach it.
+        bottom = found["settings"][1] if "settings" in found else height
+        rows = [(f"thread:{m[1]}", n) for n, r in controls if r[0] < width / 4 and r[1] + r[3] <= bottom and (m := THREAD.search(n))]
+        numbers = [t for t, _ in rows]
+        changed.extend(t for t, n in rows if CHANGED in n and t != "thread:000")
         for n in [*names, *numbers]:
             if n not in found and (rect := pick(controls, n)):
                 found[n] = [round(v) for v in rect]
 
-    look("settings", "search", "panel", "composer")
+    look("settings")
+    look("search")
     rows = [r for n, r in found.items() if n.startswith("thread:")]
     if not rows:
         raise Failed("no thread is in the list")
     edge = max(r[0] + r[2] for r in rows)
-    width, height = window.about["client"][2:]
+    # An app may start on its page for a new thread, where the message box has another place. Each panel
+    # is opened in a thread of its own, since a thread remembers what its panel showed.
+    short = [n for n in sorted(found) if n.startswith("thread:") and n != "thread:000"] or ["thread:000"]
+    found["diff_in"] = min(changed, default=short[0])
+    found["file_in"] = next((n for n in short if n != found["diff_in"]), short[0])
+    window.click(found[short[0]])
+    wait(2)
+    look("panel", "composer")
     found["sidebar"] = [0, 0, edge, height]
     bottom = found["composer"][1] if "composer" in found else height
     found["content"] = [edge + 1, 48, width - edge - 1, max(1, bottom - 48)]
     if "panel" in found:
-        for name in ("diff", "files"):
+        for name, thread in (("diff", found["diff_in"]), ("files", found["file_in"])):
+            window.click(found[thread])
+            wait(2)
             window.click(found["panel"])
             wait(1.5)
             look(name)

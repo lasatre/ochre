@@ -65,6 +65,8 @@ class StandIn:
 class StandInSession:
     threads = ["thread:001", "thread:002"]
 
+    map = {}
+
     def __init__(self, app, label):
         import socket
 
@@ -92,7 +94,12 @@ class StandInSession:
             raise Failed(f"it could not open: {name}")
         return (time.perf_counter() - begin) * 1000
 
-    open = ask
+    def open(self, name):
+        self.text = self.ask(name)
+        return self.text
+
+    def conversation(self):
+        return self.text
 
     def leave(self, name):
         pass
@@ -107,13 +114,15 @@ class StandInSession:
         return [self.ask("letter") for _ in range(letters)]
 
     def agents(self, load):
-        shown = self.ask("agents")
+        self.ask("agents")
 
         class Running:
+            def pieces(self):
+                return 0
+
             def wait(self):
                 time.sleep(load.seconds)
 
-        Running.shown = shown
         return Running()
 
     def settle(self, seconds):

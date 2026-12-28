@@ -24,7 +24,7 @@ def _agents(n):
     return [
         Measure(f"agents{n}.cpu", f"{many}: CPU of the app", "ms per s"),
         Measure(f"agents{n}.memory", f"{many}: memory of the app", MB),
-        Measure(f"agents{n}.shown", f"{many}: first text sent until something shows", MS),
+        Measure(f"agents{n}.pieces", f"{many}: pieces of text the agents got", "pieces", aside=True),
         Measure(f"agents{n}.tools_cpu", f"{many}: CPU of programs the app started", "ms per s", aside=True),
         Measure(f"agents{n}.agent_cpu", f"{many}: CPU of the agents and what they started", "ms per s", aside=True),
         Measure(f"agents{n}.whole_cpu", f"{many}: CPU of everything together", "ms per s", aside=True),
@@ -35,10 +35,14 @@ ALL = [
     Measure("start.window", "Start until the window shows a picture", MS),
     Measure("start.list", "Start until the thread list stands still", MS),
     Measure("start.ready", "Start until the whole window stands still", MS),
-    Measure("open.thread_first", "Open a short thread, first visit", MS),
-    Measure("open.thread_again", "Open a short thread, second visit", MS),
-    Measure("open.long_first", "Open the long thread, first visit", MS),
-    Measure("open.long_again", "Open the long thread, second visit", MS),
+    Measure("open.thread_first", "Open a short thread, first visit: whole window", MS),
+    Measure("open.thread_first_text", "Open a short thread, first visit: conversation", MS),
+    Measure("open.thread_again", "Open a short thread, second visit: whole window", MS),
+    Measure("open.thread_again_text", "Open a short thread, second visit: conversation", MS),
+    Measure("open.long_first", "Open the long thread, first visit: whole window", MS),
+    Measure("open.long_first_text", "Open the long thread, first visit: conversation", MS),
+    Measure("open.long_again", "Open the long thread, second visit: whole window", MS),
+    Measure("open.long_again_text", "Open the long thread, second visit: conversation", MS),
     Measure("open.settings", "Open the settings", MS),
     Measure("open.search", "Search the threads", MS),
     Measure("open.diff", "Open a diff of 40 files", MS),
@@ -55,7 +59,7 @@ ALL = [
     Measure("rest.wakeups", "At rest, window in front: wake-ups", "per s"),
     Measure("hidden.cpu", "At rest, minimized: CPU", "ms per s"),
     Measure("hidden.wakeups", "At rest, minimized: wake-ups", "per s"),
-    *_agents(1), *_agents(4), *_agents(10),
+    *_agents(1), *_agents(4), *_agents(8),
     Measure("leak.growth", "Memory growth while used without pause", "MB per hour"),
     Measure("size.program", "Size of the installed program", MB),
     Measure("size.data", "Size of the app's data after the first start", MB),
@@ -108,16 +112,14 @@ def start(s, note, plan):
             note(f"start.{name}", None, "the window never came to rest")
 
 
-def use(s, note, plan):
+def visit(s, note, measure, name):
+    attempt(note, measure, lambda: s.open(name))
+    # The conversation alone: details beside it can come later and matter less.
+    attempt(note, f"{measure}_text", s.conversation)
+
+
+def scroll(s, note, plan):
     s.settle(min(plan.settle, 5))
-    for name in s.threads[: plan.repeats]:
-        attempt(note, "open.thread_first", lambda n=name: s.open(n))
-    for name in s.threads[: plan.repeats]:
-        attempt(note, "open.thread_again", lambda n=name: s.open(n))
-    # The app starts on some thread, which may be the long one, so it is left before it is timed.
-    attempt(note, "open.long_first", lambda: s.open("long"))
-    _quietly(lambda: s.open(s.threads[0]))
-    attempt(note, "open.long_again", lambda: s.open("long"))
     try:
         seen = s.scroll(plan.scroll)
         note("scroll.fps", seen["fps"])
@@ -125,13 +127,28 @@ def use(s, note, plan):
     except Failed as e:
         note("scroll.fps", None, str(e))
         note("scroll.gap", None, str(e))
+
+
+def use(s, note, plan):
+    s.settle(min(plan.settle, 5))
+    for name in s.threads[: plan.repeats]:
+        visit(s, note, "open.thread_first", name)
+    for name in s.threads[: plan.repeats]:
+        visit(s, note, "open.thread_again", name)
+    # The app starts on some thread, which may be the long one, so it is left before it is timed.
+    visit(s, note, "open.long_first", "long")
+    _quietly(lambda: s.open(s.threads[0]))
+    visit(s, note, "open.long_again", "long")
     try:
         for ms in s.type(plan.letters):
             note("type.idle", ms)
     except Failed as e:
         note("type.idle", None, str(e))
     # The settings come last: if the way back from them fails, nothing after it is spoiled.
+    # Each panel in a thread of its own, as when the controls were found.
     for name in ("search", "diff", "file", "settings"):
+        if f"{name}_in" in s.map:
+            _quietly(lambda n=name: s.open(s.map[f"{n}_in"]))
         attempt(note, f"open.{name}", lambda n=name: s.open(n))
         _quietly(lambda n=name: s.leave(n))
 
@@ -187,10 +204,7 @@ def agents(n):
                 except Failed as e:
                     note("type.streaming", None, str(e))
             running.wait()
-        if running.shown is None:
-            note(f"agents{n}.shown", None, "nothing showed")
-        else:
-            note(f"agents{n}.shown", running.shown)
+        note(f"agents{n}.pieces", running.pieces())
 
         def later(trace):
             work = trace.work(*span)
@@ -237,7 +251,7 @@ def _ids(*starts):
 
 
 START = ("start.",)
-USE = ("open.", "scroll.", "type.idle")
+USE = ("open.", "type.idle")
 REST = ("rest.", "hidden.", "memory.")
 
 
@@ -246,6 +260,7 @@ def plan(name):
         return Plan("quick", (
             Block("start", start, 2, 6, _ids(*START)),
             Block("use", use, 1, 32, _ids(*USE)),
+            Block("scroll", scroll, 1, 12, _ids("scroll.")),
             Block("rest", rest, 1, 36, _ids(*REST)),
             Block("agents1", agents(1), 1, 20, _ids("agents1.", "type.streaming")),
         ), rest=6, settle=5, repeats=3, letters=8, scroll=3, stream=8)
@@ -253,10 +268,11 @@ def plan(name):
         return Plan("full", (
             Block("start", start, 10, 8, _ids(*START)),
             Block("use", use, 5, 95, _ids(*USE)),
+            Block("scroll", scroll, 5, 20, _ids("scroll.")),
             Block("rest", rest, 2, 800, _ids(*REST)),
             Block("agents1", agents(1), 5, 80, _ids("agents1.", "type.streaming")),
             Block("agents4", agents(4), 5, 80, _ids("agents4.")),
-            Block("agents10", agents(10), 5, 85, _ids("agents10.")),
+            Block("agents8", agents(8), 5, 85, _ids("agents8.")),
         ), rest=300, settle=120, repeats=10, letters=40, scroll=10, stream=60)
     if name == "leak":
         # An hour per start; on its own because nobody waits for it by accident.
@@ -266,6 +282,7 @@ def plan(name):
         return Plan("dry", (
             Block("start", start, 2, 1, _ids(*START)),
             Block("use", use, 1, 2, _ids(*USE)),
+            Block("scroll", scroll, 1, 1, _ids("scroll.")),
             Block("rest", rest, 1, 5, _ids(*REST)),
             Block("agents1", agents(1), 1, 3, _ids("agents1.", "type.streaming")),
         ), rest=1.5, settle=0.3, repeats=2, letters=3, scroll=0.2, stream=1)

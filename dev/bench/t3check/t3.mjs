@@ -45,10 +45,10 @@ try {
     const virtual = rows.filter((r) => /^CREATE VIRTUAL/i.test(r.sql)).map((r) => r.name);
     const shadow = (name) => virtual.some((v) => ["_data", "_idx", "_content", "_docsize", "_config"].some((s) => name === v + s));
     const quote = (v) => (v === null ? "NULL" : typeof v === "number" ? String(v) : `'${String(v).replaceAll("'", "''")}'`);
-    // One-space indents: the statements are data, and SQLite keeps their text.
+    // Unchanged: strings in them hold spaces and line ends that T3 looks its indexes up by.
     const out = rows
       .filter((r) => !shadow(r.name) && !r.name.startsWith("sqlite_"))
-      .map((r) => r.sql.replace(/[ \t]+$/gm, "").replace(/^\s+/gm, " ").trim() + ";");
+      .map((r) => r.sql + ";");
     for (const table of ["effect_sql_migrations", "orchestration_v2_projection_metadata"]) {
       for (const row of db.prepare(`SELECT * FROM ${table}`).all()) {
         if ("created_at" in row) row.created_at = "2026-01-01 00:00:00";

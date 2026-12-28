@@ -59,6 +59,11 @@ def text_of(message):
 def plan(body):
     """The script of the newest prompt that has one, and how many answers it already got."""
     messages = body.get("messages", [])
+    # `claude` can ask on its own after an answer, for a suggestion say. Those words are no script's step.
+    last = messages[-1] if messages else {}
+    results = isinstance(last.get("content"), list) and any(b.get("type") == "tool_result" for b in last["content"])
+    if last.get("role") == "user" and not results and not SCRIPT.search(text_of(last)):
+        return None, 0
     for i in range(len(messages) - 1, -1, -1):
         if messages[i]["role"] == "user" and (found := SCRIPT.findall(text_of(messages[i]))):
             values = {k: int(v) for k, v in (pair.split("=") for pair in found[-1].split())}

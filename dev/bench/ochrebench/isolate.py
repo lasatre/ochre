@@ -19,7 +19,7 @@ PASS = """SystemRoot windir SystemDrive ComSpec PATHEXT OS NUMBER_OF_PROCESSORS 
 PROCESSOR_IDENTIFIER PROCESSOR_LEVEL PROCESSOR_REVISION ProgramData ProgramFiles ProgramFiles(x86)
 ProgramW6432 CommonProgramFiles CommonProgramFiles(x86) CommonProgramW6432 USERNAME USERDOMAIN COMPUTERNAME
 SESSIONNAME DriverData PUBLIC ALLUSERSPROFILE""".split()
-WINDOW = {"x": 80, "y": 60, "width": 1280, "height": 860}
+WINDOW = {"x": 80, "y": 60, "width": 1280, "height": 800}  # the size Ochre opens with
 
 
 class NotIsolated(SystemExit):

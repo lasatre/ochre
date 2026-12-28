@@ -84,7 +84,7 @@ class Drivers(unittest.TestCase):
 
     def test_map(self):
         found = drive.make_map(FakeWindow(), controls, wait=lambda _: None)
-        self.assertEqual({"settings", "search", "panel", "composer", "thread:000", "thread:004", "diff", "files", "file", "sidebar", "content"}, set(found))
+        self.assertEqual({"settings", "search", "panel", "composer", "thread:000", "thread:004", "diff", "diff_in", "files", "file_in", "file", "sidebar", "content"}, set(found))
         self.assertEqual(found["thread:004"], [8, 139, 240, 60])
         self.assertEqual(found["content"], [249, 48, 1031, 709])
 

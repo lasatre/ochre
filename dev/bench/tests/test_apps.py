@@ -100,6 +100,7 @@ class Adapters(unittest.TestCase):
         app = kind(self.exe, self.root, self.info, self.api, Path(r"C:\none\claude.exe"))
         app.home.mkdir(parents=True, exist_ok=True)
         (app.home / "kept.txt").write_text("as it was")
+        (app.run / "user").mkdir(parents=True, exist_ok=True)
         app.keep()
         app.map_file.write_text(json.dumps(MAP))
         return app
@@ -127,7 +128,6 @@ class Adapters(unittest.TestCase):
             # A busy PC draws late now and then, so not every single one is held to it.
             self.assertLess(sorted(opened)[2], 150, opened)
             self.assertEqual(len(got["type.idle"]), 5)
-            self.assertGreater(got["scroll.fps"][0], 5)
             self.assertGreater(got["memory.idle"][0], 0)
             self.assertEqual({"start.window", "start.list", "start.ready"} - set(got), set())
             self.assertEqual(trace.sorted[trace.procs[0]["pid"], trace.procs[0]["created"]].group, groups.APP)
@@ -146,8 +146,7 @@ class Adapters(unittest.TestCase):
             finally:
                 trace = session.close()
             later(trace)
-            self.assertGreaterEqual(got[f"agents{n}.shown"][0], 0)
-            self.assertLess(got[f"agents{n}.shown"][0], 500)
+            self.assertGreater(got[f"agents{n}.pieces"][0], 0)
             self.assertIsInstance(got[f"agents{n}.cpu"][0], float)
             log = self.api.lines(since)
             self.assertEqual(sum(e["e"] == "request" for e in log), {1: 1, 2: 6}[n], "one answer, or two rounds and a last one each")

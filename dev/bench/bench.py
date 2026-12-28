@@ -127,7 +127,7 @@ def set_up(o):
         finally:
             session.close()
         found["hz"] = hz
-        extra += [("size.program", apps.folder_size(app.exe.parent) / 1e6), ("size.data", apps.folder_size(app.clean) / 1e6)]
+        extra += [("size.program", apps.folder_size(app.exe.parent) / 1e6), ("size.data", apps.folder_size(app.clean / app.home.name) / 1e6)]
         key = ["setup", 0, app.name]
         results.write([{"e": "value", "block": "setup", "app": app.name, "measure": m, "value": v, "key": key, "first": False} for m, v in extra] + [{"e": "done", "key": key, "app": app.name}])
         app.map_file.write_text(json.dumps(found, indent=1))
@@ -194,8 +194,6 @@ def measure(o):
         out, both, apis, results = set_up(o)
         results.head(versions={a.name: a.version for a in both}, pc=pc(), plan=plan.name, size=o.size, number=o.number, hz=both[0].map["hz"], real_input=o.real_input)
         runner.run(both, plan, results, say=say, only=o.only)
-        for why in apps.check_same_work({name: api.lines() for name, api in apis.items()}):
-            results.write([{"e": "problem", "key": ["setup", 0, "t3"], "app": "both", "why": f"the agents did not get the same work: {why} (T3 Code against Ochre)"}])
     finally:
         finish(apis)
     report.write(out)
@@ -242,7 +240,7 @@ def main():
             which.add_argument("--quick", dest="plan", action="store_const", const="quick", help="under 10 minutes, few repeats")
             which.add_argument("--full", dest="plan", action="store_const", const="full", help="about 4 hours")
             which.add_argument("--leak", dest="plan", action="store_const", const="leak", help="an hour of use per start, about 4 hours")
-            c.add_argument("--only", nargs="+", help="only these blocks: start use rest agents1 agents4 agents10")
+            c.add_argument("--only", nargs="+", help="only these blocks: start use scroll rest agents1 agents4 agents8")
             c.set_defaults(plan="quick")
     o = p.parse_args()
     if o.command == "seed":

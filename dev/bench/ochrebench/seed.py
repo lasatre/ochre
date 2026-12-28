@@ -358,7 +358,7 @@ def make(out, size="small", number=1, now=None):
     data.mkdir(parents=True, exist_ok=True)
     rng = random.Random(f"{number}/{size}")
     db = sqlite3.connect(data / "statev2.sqlite")
-    db.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;" + (Path(__file__).parent / "t3_schema.sql").read_text(encoding="utf-8"))
+    db.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;" + (Path(__file__).parent / "t3_schema.sql").read_bytes().decode("utf-8"))
     db.execute("BEGIN")
     w, projects, repos = Writer(db, rng, now), [], []
     for p in range(spec["projects"]):
@@ -378,7 +378,7 @@ def make(out, size="small", number=1, now=None):
         age = 0.02 + n * 0.02 if active else 1 + (SPREAD_DAYS - 2) * n / spec["threads"]
         title = f"{'Long history' if n == 0 else w.text.sentence()[4:44].strip().title()} {n:03d}"
         threads.append({**w.thread(project["id"], project["root"].replace("\\", "/"), title, items, now - timedelta(days=age),
-                                   {"settled": not active, "pinned": n in (1, 2)}), "active": active, "project": project["title"]})
+                                   {"settled": not active, "pinned": n < 8}), "active": active, "project": project["title"]})
         if n % 20 == 0:
             w.flush()
     w.flush()

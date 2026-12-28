@@ -887,8 +887,8 @@ CREATE INDEX orchestration_v2_projection_threads_worktree_path_key_idx
  );
 CREATE INDEX orchestration_v2_projection_messages_deferred_command_idx
  ON orchestration_v2_projection_messages(thread_id, created_at, message_id)
- WHERE role = 'user' AND json_valid(payload_json) AND trim(json_extract(payload_json, '$.text'), '
- ') GLOB '/*';
+ WHERE role = 'user' AND json_valid(payload_json) AND trim(json_extract(payload_json, '$.text'), ' 	
+                 　﻿') GLOB '/*';
 CREATE TABLE agent_feedback (
  id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, created_at TEXT NOT NULL,
  kind TEXT NOT NULL, subject TEXT NOT NULL, expected TEXT NOT NULL,
@@ -1106,8 +1106,8 @@ CREATE TRIGGER orchestration_v2_message_search_insert
  CASE
  WHEN NOT json_valid(new.payload_json) THEN NULL
  WHEN substr(json_extract(new.payload_json, '$.text'), 1, 11) = 'Ultrathink:' COLLATE NOCASE
- THEN ltrim(substr(json_extract(new.payload_json, '$.text'), 12), '
- ')
+ THEN ltrim(substr(json_extract(new.payload_json, '$.text'), 12), ' 	
+                 　﻿')
  ELSE json_extract(new.payload_json, '$.text')
  END COLLATE BINARY <> '[User attached one or more files without additional text. Respond using the conversation context and the attached files.]'
  BEGIN
@@ -1162,8 +1162,8 @@ CREATE TRIGGER orchestration_v2_message_search_update
  CASE
  WHEN NOT json_valid(new.payload_json) THEN NULL
  WHEN substr(json_extract(new.payload_json, '$.text'), 1, 11) = 'Ultrathink:' COLLATE NOCASE
- THEN ltrim(substr(json_extract(new.payload_json, '$.text'), 12), '
- ')
+ THEN ltrim(substr(json_extract(new.payload_json, '$.text'), 12), ' 	
+                 　﻿')
  ELSE json_extract(new.payload_json, '$.text')
  END COLLATE BINARY <> '[User attached one or more files without additional text. Respond using the conversation context and the attached files.]'
  AND json_extract(new.payload_json, '$.text') IS NOT NULL;
@@ -1287,8 +1287,8 @@ CREATE TRIGGER orchestration_v2_message_search_thread_include
  CASE
  WHEN NOT json_valid(messages.payload_json) THEN NULL
  WHEN substr(json_extract(messages.payload_json, '$.text'), 1, 11) = 'Ultrathink:' COLLATE NOCASE
- THEN ltrim(substr(json_extract(messages.payload_json, '$.text'), 12), '
- ')
+ THEN ltrim(substr(json_extract(messages.payload_json, '$.text'), 12), ' 	
+                 　﻿')
  ELSE json_extract(messages.payload_json, '$.text')
  END COLLATE BINARY <> '[User attached one or more files without additional text. Respond using the conversation context and the attached files.]'
  AND json_extract(messages.payload_json, '$.text') IS NOT NULL;

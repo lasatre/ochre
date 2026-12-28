@@ -25,8 +25,9 @@ python.exe bench.py report --out <folder>                   # write the report a
 
 `--size large` uses 450 threads and 45,000 items instead of 40 and 1,900. Without `--windows` nothing opens.
 `--real-input` moves the real pointer and presses real keys, only while a measured window is in front.
+`OCHRE_BENCH_AT=x,y` puts the measured windows there, on another screen for example.
 Ctrl+C stops a run and ends what it started; the same command goes on where it stopped. A start during
-which other programs used over 5 % of the CPU is thrown away and repeated; after three in a row the run stops.
+which other programs used over 10 % of the CPU for five seconds is thrown away and repeated; after six in a row the run stops.
 
 The folder then holds `report.md`, `report.html`, `summary.json`, `results.jsonl` (every single value) and
 `raw/` (every process, sample and frame). **Do not publish `raw/`**: it has paths and command lines of the PC.
@@ -41,7 +42,7 @@ The folder then holds `report.md`, `report.html`, `summary.json`, `results.jsonl
 | Typing | From the key until the message field changes. |
 | Memory | Private bytes, the median over the watched time. GPU memory is what Windows' own counters report. |
 | At rest | CPU time and context switches ("wake-ups") per second with nothing happening. |
-| Agents writing | 1, 4 or 10 `claude` programs get scripted answers at a fixed pace. CPU and memory are the app's alone. |
+| Agents writing | 1, 4 or 8 `claude` programs get scripted answers at a fixed pace. CPU and memory are the app's alone. |
 
 "Of the app" is the program itself with its browser and server processes. Tools it starts (git, shells), the
 agents, and what agents start are counted apart by parent chain and program path; `ochrebench/groups.py` has the

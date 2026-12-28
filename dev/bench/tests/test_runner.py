@@ -84,7 +84,7 @@ class Runner(unittest.TestCase):
         self.assertEqual(Counter(e["e"] for e in lines)["discarded"], 1)
         self.folder = self.folder / "two"
         with self.assertRaises(SystemExit):
-            self.go(Recorder("A", [], loads=[50, 50, 50]), Recorder("B", []))
+            self.go(Recorder("A", [], loads=[50] * runner.TRIES), Recorder("B", []))
 
     def test_an_app_that_does_not_start_is_a_result(self):
         lines = self.go(Recorder("A", []), Recorder("B", [], broken=True))
@@ -125,7 +125,7 @@ class DryRun(unittest.TestCase):
         text = (folder / "report.md").read_text(encoding="utf-8")
         self.assertLess(text.index("Open a diff of 40 files"), text.index("Open the long thread"))
         kinds = Counter(json.loads(x)["e"] for x in (folder / "results.jsonl").read_text().splitlines())
-        self.assertEqual(kinds["done"], 5 * 4)
+        self.assertEqual(kinds["done"], 6 * 4)
 
 
 if __name__ == "__main__":

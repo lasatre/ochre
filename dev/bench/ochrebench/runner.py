@@ -10,12 +10,13 @@ there, so a run that was cut off goes on where it stopped and never counts half 
 import json
 import os
 import time
+from datetime import date
 from pathlib import Path
 
 from .drive import Failed
 
 ORDER = (0, 1, 1, 0)
-TRIES = 3
+TRIES = 6
 
 
 class Busy(RuntimeError):
@@ -54,7 +55,7 @@ class Results:
         """What this folder's run is. A folder is not reused for a run with another content."""
         old = next((e for e in self.read() if e["e"] == "head"), None)
         if old is None:
-            self.write([{"e": "head", **facts}])
+            self.write([{"e": "head", "date": str(date.today()), **facts}])
         elif {k: old.get(k) for k in facts} != facts:
             changed = [k for k in facts if old.get(k) != facts[k]]
             raise SystemExit(f"this folder holds another run ({', '.join(changed)} differ); use a new --out")

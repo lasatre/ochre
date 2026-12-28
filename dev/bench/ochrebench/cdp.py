@@ -16,8 +16,10 @@ FIND = r"""(() => {
   const rect = (e) => { const r = e.getBoundingClientRect(), d = devicePixelRatio; return [r.x * d, r.y * d, r.width * d, r.height * d]; };
   const name = (e) => e.getAttribute("aria-label") || e.getAttribute("placeholder") || e.innerText || e.title || "";
   const out = [];
-  for (const e of document.querySelectorAll('button, a, input, [role="button"], [role="tab"], [role="treeitem"], [data-sidebar-row], [contenteditable="true"]'))
-    if (visible(e)) out.push({ name: e.isContentEditable ? "Message" : name(e).replace(/\s+/g, " ").trim(), rect: rect(e) });
+  // The file list lives in a shadow tree, which a plain query does not enter.
+  const all = (root) => [...root.querySelectorAll("*")].flatMap((e) => (e.shadowRoot ? [e, ...all(e.shadowRoot)] : [e]));
+  for (const e of all(document))
+    if (e.matches('button, a, input, [role="button"], [role="tab"], [role="treeitem"], [data-sidebar-row], [contenteditable="true"]') && visible(e)) out.push({ name: e.isContentEditable ? "Message" : name(e).replace(/\s+/g, " ").trim(), rect: rect(e) });
   return { controls: out, inner: [innerWidth * devicePixelRatio, innerHeight * devicePixelRatio] };
 })()"""
 
