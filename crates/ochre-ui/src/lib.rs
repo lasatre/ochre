@@ -101,6 +101,8 @@ mod lightbox;
 mod link_pr_ui;
 mod linked_search;
 mod links_ui;
+#[cfg(not(target_arch = "wasm32"))]
+mod machine_filter;
 mod machine_load;
 #[cfg(not(target_arch = "wasm32"))]
 mod machines;
@@ -131,6 +133,7 @@ mod output_box;
 #[cfg(target_os = "linux")]
 mod own_frame;
 mod own_settings;
+mod owner;
 #[cfg(target_arch = "wasm32")]
 mod page;
 mod page_platform;
@@ -198,6 +201,7 @@ mod setup_card;
 mod shelf;
 mod side_chat_ui;
 mod sidebar;
+mod sidebar_list;
 mod sleep;
 mod snap_shot_ui;
 mod snooze_ui;

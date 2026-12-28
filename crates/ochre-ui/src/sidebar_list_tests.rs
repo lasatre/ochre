@@ -259,8 +259,8 @@ fn the_working_section_stands_where_the_setting_puts_it() {
             state.expanded.insert("sidebar-working".into());
         });
         settle(&mut ui);
-        let order = thread_order(&ui.state);
-        let order: Vec<_> = order.iter().map(|id| id.as_str()).collect();
+        let order = crate::sidebar_list::thread_order(&ui.state);
+        let order: Vec<_> = order.iter().map(|(_, id)| id.as_str()).collect();
         assert_eq!(order, want);
         // The rows' own places: the section with its thread, and the other two.
         let top = |key: &str| rect(&ui, key)[1];

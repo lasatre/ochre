@@ -16,12 +16,12 @@ use tokio::sync::{mpsc, watch};
 
 const KEY: &str = "7f3c7b0a-52a4-4a3e-9d53-0d1f5a6b7c01";
 
-fn there() -> Place {
+pub(crate) fn there() -> Place {
     Some(MachineKey::try_from(KEY.to_owned()).unwrap())
 }
 
 /// A host whose thread `t1` has a long history told in `voice`, and `t2` none.
-fn host(voice: &str, settings: Settings) -> FakeHost {
+pub(crate) fn host(voice: &str, settings: Settings) -> FakeHost {
     let project = crate::palette::tests::project("p1", voice);
     let threads: Vec<_> = [("t1", 20), ("t2", 10)]
         .map(|(id, at)| {
@@ -71,11 +71,11 @@ fn host(voice: &str, settings: Settings) -> FakeHost {
     }
 }
 
-struct Window {
-    ui: Runtime<AppState>,
+pub(crate) struct Window {
+    pub(crate) ui: Runtime<AppState>,
     clock: f64,
-    here: FakeHost,
-    garage: FakeHost,
+    pub(crate) here: FakeHost,
+    pub(crate) garage: FakeHost,
     /// The other machine's end of its link.
     link: Arc<Mutex<Option<Wire>>>,
 }
@@ -95,7 +95,7 @@ fn has_history(state: &AppState) -> bool {
         .is_some_and(|t| t.turns.len() == 30 && t.items.len() == 60)
 }
 
-fn offline() -> ConnectionState {
+pub(crate) fn offline() -> ConnectionState {
     ConnectionState::Reconnecting {
         attempt: 3,
         error: "no route".into(),
@@ -103,7 +103,7 @@ fn offline() -> ConnectionState {
 }
 
 /// A window on this computer that is paired with one other, which has answered.
-fn window() -> Window {
+pub(crate) fn window() -> Window {
     let mut window = window_at(ConnectionState::Connected);
     window.until("the other machine", |s| {
         s.fleet
@@ -117,15 +117,32 @@ fn window() -> Window {
 
 /// The same with the other machine's link at `start`; one that is not connected says nothing.
 fn window_at(start: ConnectionState) -> Window {
-    let rt = crate::test_home::keep(tokio::runtime::Runtime::new().unwrap());
-    let home = crate::test_home::new("machines");
-    let list = serde_json::json!({ "machines": [{
-        "key": KEY, "label": "Garage", "address": "https://garage.test", "home_id": "g",
-    }] });
-    std::fs::write(home.join("machines.json"), list.to_string()).unwrap();
-
     let mut own = Settings::default();
     own.voice.destination = ochre_wire::voice::Destination::Local;
+    let there = host("There", Settings::default());
+    window_of(start, &[KEY], host("Here", own), there)
+}
+
+/// A window on `here` that is paired with machines of these `keys`, each one like `garage`.
+pub(crate) fn window_of(
+    start: ConnectionState,
+    keys: &[&str],
+    here: FakeHost,
+    garage: FakeHost,
+) -> Window {
+    let rt = crate::test_home::keep(tokio::runtime::Runtime::new().unwrap());
+    let home = crate::test_home::new("machines");
+    let machines = keys.len();
+    let machine = |key: &&str| {
+        serde_json::json!({
+            "key": key, "label": "Garage", "address": "https://garage.test", "home_id": key,
+        })
+    };
+    let list = serde_json::json!({
+        "machines": keys.iter().map(machine).collect::<Vec<_>>(),
+    });
+    std::fs::write(home.join("machines.json"), list.to_string()).unwrap();
+
     let connect = {
         let rt = rt.clone();
         move |host: FakeHost, start: ConnectionState| {
@@ -139,13 +156,11 @@ fn window_at(start: ConnectionState) -> Window {
             (Client::over(link, &rt), wire)
         }
     };
-    let here = host("Here", own);
     let (client, _) = connect(here.clone(), ConnectionState::Connected);
     rt.block_on(client.refresh());
     let platform = Arc::new(Recorder::new());
     let mut state = AppState::new(client, platform);
     state.rt = Some(rt);
-    let garage = host("There", Settings::default());
     let wire = Arc::new(Mutex::new(None));
     state.attach_machines(OtherMachines::with_connect(Machines::of(&home), {
         let (garage, wire) = (garage.clone(), wire.clone());
@@ -161,6 +176,7 @@ fn window_at(start: ConnectionState) -> Window {
         (1280.0, 800.0),
         Env::new(true, 1.0),
     );
+    ui.on_key = Some(AppState::handle_global_key);
     ui.use_clipboard(&rune::clipboard::memory());
     ui.update(|state, _| state.setup(Arc::new(|| {})));
     let mut window = Window {
@@ -171,9 +187,7 @@ fn window_at(start: ConnectionState) -> Window {
         link: wire,
     };
     window.until("the other machine's state", |s| {
-        s.fleet
-            .as_ref()
-            .is_some_and(|f| f.parked(&there()).is_some())
+        s.fleet.as_ref().is_some_and(|f| f.parked.len() == machines)
     });
     window.until("this computer's thread", |s| s.thread.is_some());
     window.ui.update(|state, tx| state.focus_thread(tx));
@@ -183,21 +197,21 @@ fn window_at(start: ConnectionState) -> Window {
 }
 
 impl Window {
-    fn frame(&mut self) {
+    pub(crate) fn frame(&mut self) {
         self.clock += 1.0 / 60.0;
         let clock = self.clock;
         self.ui.update_if(|state, tx| state.poll(clock, tx));
         self.ui.frame(1.0 / 60.0);
     }
 
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         for _ in 0..40 {
             self.frame();
         }
     }
 
     #[track_caller]
-    fn until(&mut self, what: &str, done: impl Fn(&AppState) -> bool) {
+    pub(crate) fn until(&mut self, what: &str, done: impl Fn(&AppState) -> bool) {
         let limit = Instant::now() + Duration::from_secs(10);
         while !done(&self.ui.state) {
             assert!(Instant::now() < limit, "never: {what}");
@@ -206,7 +220,7 @@ impl Window {
         }
     }
 
-    fn go(&mut self, place: &Place) {
+    pub(crate) fn go(&mut self, place: &Place) {
         let place = place.clone();
         self.ui.update(move |state, tx| {
             assert!(state.bring_forward(&place, tx));
@@ -216,7 +230,7 @@ impl Window {
     }
 
     /// Changes the other machine's link, as its transport would.
-    fn link_is(&mut self, state: ConnectionState) {
+    pub(crate) fn link_is(&mut self, state: ConnectionState) {
         let wire = self.link.lock().unwrap().clone().unwrap();
         let back = state.is_connected();
         wire.connection.send_replace(state);
@@ -227,7 +241,7 @@ impl Window {
         self.settle();
     }
 
-    fn say(&self, message: ServerMessage) {
+    pub(crate) fn say(&self, message: ServerMessage) {
         let wire = self.link.lock().unwrap().clone().unwrap();
         wire.outgoing.try_send(message).unwrap();
     }
@@ -237,18 +251,18 @@ impl Window {
         self.ui.update(|state, _| state.send_composer());
     }
 
-    fn click(&mut self, key: &str) {
+    pub(crate) fn click(&mut self, key: &str) {
         let ([x, y, w, h], _) = self.ui.presented(key).unwrap_or_else(|| panic!("no {key}"));
         self.ui.pointer_down(x + w / 2.0, y + h / 2.0);
         self.ui.pointer_up(x + w / 2.0, y + h / 2.0);
         self.settle();
     }
 
-    fn shows(&self, words: &str) -> bool {
+    pub(crate) fn shows(&self, words: &str) -> bool {
         format!("{:?}", self.ui.elements()).contains(words)
     }
 
-    fn type_text(&mut self, text: &str) {
+    pub(crate) fn type_text(&mut self, text: &str) {
         for letter in text.chars() {
             self.ui.key(KeyEvent {
                 key: Key::Text(letter.to_string()),
@@ -266,7 +280,7 @@ impl Window {
         self.settle();
     }
 
-    fn typed(&self) -> &str {
+    pub(crate) fn typed(&self) -> &str {
         &self.ui.state.main_composer.edit.text
     }
 
@@ -294,7 +308,7 @@ impl Window {
     }
 
     /// The path of the element that has the keyboard.
-    fn focus(&self) -> String {
+    pub(crate) fn focus(&self) -> String {
         let elements = self.ui.elements();
         let focused = elements.iter().find(|e| e.focused);
         focused
@@ -527,7 +541,7 @@ fn a_thread_never_opened_here_does_not_load_for_ever_while_its_machine_is_away()
     w.go(&there());
     w.link_is(offline());
     std::thread::sleep(Duration::from_millis(700));
-    w.click("thread-t2");
+    w.click(&format!("thread-t2@{KEY}"));
     assert!(w.ui.presented("thread-load-away").is_some());
     assert!(!w.shows("Loading messages..."));
 }
@@ -565,36 +579,20 @@ fn a_machine_that_ended_the_pairing_shows_nothing_of_it_and_can_be_left() {
     w.ui.update(|state, _| state.machines_ui.pair = Default::default());
     w.settle();
 
-    w.click("machine-switcher");
-    w.click("menu-item-machine-0");
+    // The sidebar goes on listing the others.
+    w.click("thread-t1");
     assert_eq!(w.ui.state.place, None);
     assert!(w.shows("Here asks"));
 }
 
 #[test]
-fn the_switcher_says_that_another_machine_waits_for_an_answer() {
+fn the_composer_says_where_a_thread_runs_and_switches() {
     let mut w = window();
-    assert!(w.ui.presented("machines-waiting").is_none());
-    assert!(w.shows("This machine"));
-    let mut shell = w.garage.shell.clone().unwrap();
-    shell.threads[1].pending_requests = 1;
-    w.say(ServerMessage::Snapshot { seq: 2, shell });
-    w.until("the count", |s| {
-        s.fleet
-            .as_ref()
-            .unwrap()
-            .parked(&there())
-            .unwrap()
-            .waiting_threads()
-            == 1
-    });
-    w.settle();
-    assert!(w.ui.presented("machines-waiting").is_some());
-    w.click("machine-switcher");
-    assert!(w.shows("1 thread waits for you"));
-    w.click("menu-item-machine-1");
-    assert_eq!(w.ui.state.place, there());
-    assert!(w.shows("Runs on Garage"), "the composer says so too");
+    w.go(&there());
+    assert!(w.shows("Runs on Garage"));
+    w.click("composer-machine");
+    w.click("menu-item-machine-0");
+    assert_eq!(w.ui.state.place, None);
 }
 
 #[test]
@@ -604,7 +602,7 @@ fn a_machine_that_leaves_the_list_gives_the_window_back() {
     w.ui.update(|state, tx| state.machines_listed(Vec::new(), &mut HashMap::new(), tx));
     w.settle();
     assert_eq!(w.ui.state.place, None);
-    assert!(w.ui.presented("machine-switcher").is_none());
+    assert!(!w.shows("There t1") && w.shows("Here t1"));
     assert!(!w.ui.state.bring_forward(&there(), &mut Tx::default()));
 }
 

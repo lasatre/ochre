@@ -293,6 +293,7 @@ impl History {
 /// A finger's swipe over a thread row.
 #[derive(Clone, Debug)]
 pub(crate) struct Swipe {
+    pub(crate) place: crate::machines::Place,
     pub(crate) thread: ThreadId,
     /// How far the row stands to the left, and stood when the finger came down.
     pub(crate) shift: f32,

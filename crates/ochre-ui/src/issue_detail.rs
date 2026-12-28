@@ -2273,6 +2273,7 @@ pub(crate) fn linked_rows_in(scope: &str, all: bool, state: &AppState, kit: &Kit
 /// how many are linked.
 pub(crate) fn sidebar_badge(
     state: &AppState,
+    owner: &crate::owner::Owner,
     thread: &ochre_core::Thread,
     secondary: Color,
     kit: &Kit,
@@ -2309,17 +2310,20 @@ pub(crate) fn sidebar_badge(
     };
     Some(
         row()
-            .key(format!("thread-issues-{id}"))
+            .key(format!("thread-issues-{id}{}", crate::owner::tag(&owner.0)))
             .role("link")
             .label(label.clone())
             .help(label)
             .focusable(true)
             .gap(3.0)
             .center_y()
-            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-                state.select_thread(id.clone(), tx);
-                state.open_issue_ref(r.clone());
-            })
+            .on_press_tx(owner.tx(move |state, tx| {
+                let (id, r) = (id.clone(), r.clone());
+                state.in_window(tx, move |state, tx| {
+                    state.select_thread(id, tx);
+                    state.open_issue_ref(r);
+                });
+            }))
             .child(match known {
                 Some(k) => state_glyph(&k.state, 12.0),
                 None => glyph(&icons::CIRCLE_DOT, 12.0, secondary),

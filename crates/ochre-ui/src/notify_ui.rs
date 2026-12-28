@@ -78,10 +78,10 @@ impl Activation {
 /// A notification of a state no window shows, for the window to show.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
 pub(crate) struct Notice {
-    heading: String,
-    title: String,
-    failed: bool,
-    thread: ThreadId,
+    pub(crate) heading: String,
+    pub(crate) title: String,
+    pub(crate) failed: bool,
+    pub(crate) thread: ThreadId,
 }
 
 /// The thread notifier's state.

@@ -86,27 +86,32 @@ fn away_words(state: &AppState) -> Option<(String, Option<String>, String)> {
     Some((title, detail, t!("Retry now")))
 }
 
-/// The band for a host that is another computer: what is on screen may be old, so it says from
+/// The note for a host that is another computer: what is on screen may be old, so it says from
 /// when.
-fn away_band(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
-    let Some((title, detail, action)) = away_words(state).filter(|_| state.outage_shows()) else {
-        return;
-    };
+fn away_note(state: &AppState, kit: &Kit) -> Option<El> {
+    let (title, detail, action) = away_words(state).filter(|_| state.outage_shows())?;
     // The page says so itself.
     if state.machine_blank() {
-        return;
+        return None;
     }
     let reload = matches!(
         state.client.connection(),
         ConnectionState::Incompatible { .. }
     );
-    overlays.push(
+    let words = |words: String, style| text(words).font(style).color(kit.c.warning.fg).wrap();
+    let button = Button::new(action)
+        .control_size(ControlSize::Small)
+        .variant(ButtonVariant::Outline)
+        .on_press(move |state: &mut AppState| match state.page() {
+            Some(page) if reload => page.reload(),
+            _ => state.client.reconnect(),
+        })
+        .build(kit)
+        .key("connection-reconnect");
+    Some(
         row()
             .key("connection-band")
             .role("alert")
-            .pin(Some(12.0), None, None, Some(48.0))
-            // Over the sidebar, clear of the composer and of the buttons at the bottom.
-            .w(232.0)
             .padding(10.0)
             .gap(8.0)
             .radius(kit.radius.lg)
@@ -118,30 +123,36 @@ fn away_band(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     .min_w(0.0)
                     .grow(1.0)
                     .gap(6.0)
-                    .child(
-                        text(title)
-                            .font(kit.ty.small_medium)
-                            .color(kit.c.warning.fg)
-                            .wrap(),
-                    )
-                    .children(
-                        detail.map(|d| text(d).font(kit.ty.small).color(kit.c.warning.fg).wrap()),
-                    )
-                    .child(
-                        row().child(
-                            Button::new(action)
-                                .control_size(ControlSize::Small)
-                                .variant(ButtonVariant::Outline)
-                                .on_press(move |state: &mut AppState| match state.page() {
-                                    Some(page) if reload => page.reload(),
-                                    _ => state.client.reconnect(),
-                                })
-                                .build(kit)
-                                .key("connection-reconnect"),
-                        ),
-                    ),
+                    .child(words(title, kit.ty.small_medium))
+                    .children(detail.map(|d| words(d, kit.ty.small)))
+                    .child(row().child(button)),
             ),
-    );
+    )
+}
+
+/// Whether the sidebar has room for the note, in its flow so that it covers nothing.
+fn sidebar_says(state: &AppState) -> bool {
+    state.machine_name.is_some() && !state.compact() && !state.sidebar_hidden
+}
+
+/// The note of a paired machine that is in front and away, over the sidebar's footer.
+pub(crate) fn in_sidebar(state: &AppState, kit: &Kit) -> Option<El> {
+    if !state.host_can_be_away() || !sidebar_says(state) {
+        return None;
+    }
+    let note = away_note(state, kit)?;
+    let room = row().w_full().px(crate::sidebar::INSET).py(6.0);
+    Some(room.child(note.grow(1.0).shrink().min_w(0.0)))
+}
+
+fn away_band(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    if sidebar_says(state) {
+        return;
+    }
+    overlays.extend(away_note(state, kit).map(|note| {
+        // Over the sidebar, clear of the composer and of the buttons at the bottom.
+        note.pin(Some(12.0), None, None, Some(48.0)).w(232.0)
+    }));
 }
 
 /// A compact window's notice, in the flow under the bar so it covers nothing: the state, how old

@@ -417,17 +417,16 @@ pub(crate) struct Undo {
 /// over them. Where the sentence does not fit only its button shows, and where the button's
 /// words do not, its icon.
 pub(crate) fn notice(state: &AppState, look: &Look) -> Option<El> {
-    let undo = state.undo.as_ref()?;
+    let (kind, n) = state.undo_shown()?;
     let kit = &look.kit;
     let side = &look.side;
-    let n = undo.threads.len();
     // T3's `text-2xs`.
     let sized = |mut style: rune::TextStyle| {
         style.size *= 11.0 / 12.0;
         style
     };
     let summary = || {
-        text(undo.kind.short(n))
+        text(kind.short(n))
             .font(sized(kit.ty.small))
             .color(side.muted)
     };
@@ -482,7 +481,7 @@ pub(crate) fn notice(state: &AppState, look: &Look) -> Option<El> {
         row()
             .key("undo-notice")
             .role("status")
-            .label(undo.kind.summary(n))
+            .label(kind.summary(n))
             .w(0.0)
             .grow(1.0)
             .min_w(0.0)

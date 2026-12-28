@@ -3,8 +3,9 @@
 //! touch neither the keyboard, the scroll positions nor anything else of the window.
 //!
 //! [`AppState::bring_forward`] exchanges two states in place, because rune holds the one it was
-//! given. What belongs to the window rather than to a machine goes over with it, the [`Fleet`]
-//! included. An answer that comes later (a file dialog, the clipboard) finds whatever state is in
+//! given. The sidebar shows the threads of all of them, each row drawn from its own state; what
+//! someone does to a row goes through [`AppState::on_row`]. What belongs to the window rather
+//! than to a machine goes over with it, the [`Fleet`] included. An answer that comes later (a file dialog, the clipboard) finds whatever state is in
 //! front then, so what asks goes through [`for_here`], which takes the answer to who asked.
 
 use std::cell::RefCell;
@@ -24,6 +25,7 @@ use rune::Tx;
 use crate::app::{AppState, Incoming, WithTx};
 use crate::platform::{MachinePlatform, Platform};
 
+pub(crate) use crate::machine_filter as filter;
 pub(crate) use crate::machines_ui::{
     Ui, blank, composer_chip, dialogs, palette_rows, section, switcher, update_words,
 };
@@ -91,7 +93,7 @@ pub(crate) type Badges = Rc<RefCell<HashMap<Place, usize>>>;
 /// The machines of a window, held by the state in front.
 pub(crate) struct Fleet {
     pub(crate) others: OtherMachines,
-    platform: Arc<dyn Platform>,
+    pub(crate) platform: Arc<dyn Platform>,
     /// This computer's.
     client: Client,
     /// As last read, in the order they were added.
@@ -102,6 +104,13 @@ pub(crate) struct Fleet {
     /// For work about the machines themselves, whose answers are for the state in front.
     sender: Sender<WithTx>,
     inbox: Receiver<WithTx>,
+    /// The merged sidebar, as long as no list in it changed.
+    pub(crate) list: RefCell<crate::sidebar_list::Kept>,
+    pub(crate) filter: crate::machine_filter::Filter,
+    /// The parked machines as the window last showed them.
+    drawn: HashMap<Place, Shown>,
+    /// When the times in the rows of the parked machines are drawn again.
+    row_times_at: f64,
 }
 
 impl Fleet {
@@ -116,6 +125,10 @@ impl Fleet {
             client: state.client.clone(),
             known: Vec::new(),
             parked: HashMap::new(),
+            list: RefCell::default(),
+            filter: crate::machine_filter::Filter::new(&*state.platform),
+            drawn: HashMap::new(),
+            row_times_at: 0.0,
         }
     }
 
@@ -125,6 +138,10 @@ impl Fleet {
 
     pub(crate) fn parked(&self, place: &Place) -> Option<&AppState> {
         self.parked.get(place).map(|state| &**state)
+    }
+
+    pub(crate) fn has_parked(&self) -> bool {
+        !self.parked.is_empty()
     }
 }
 
@@ -137,6 +154,9 @@ pub(crate) fn for_here<T>(
     let place = IN_FRONT.with(|front| front.borrow().clone());
     move |state, answer, tx| state.on_machine(&place, tx, |state, tx| then(state, answer, tx))
 }
+
+/// A toast's title, its words, and whether it is about an error.
+type Said = (String, Option<String>, bool);
 
 /// What only the state in front can take in: it moves the keyboard, scrolls or opens something.
 fn needs_window(message: &Incoming) -> bool {
@@ -177,8 +197,10 @@ impl AppState {
         let Some(fleet) = &self.fleet else { return };
         let list = fleet.others.list.clone();
         let missing: Vec<MachineKey> = fleet.known.iter().map(|m| m.key.clone()).collect();
+        let (filter, files) = (fleet.filter.clone(), fleet.platform.clone());
         self.off_thread(
             move || {
+                filter.read(&*files);
                 // A list that cannot be read keeps what the window has.
                 let known = list.list().ok();
                 let kept: HashMap<_, _> = known
@@ -216,7 +238,7 @@ impl AppState {
         }));
     }
 
-    fn machines_listed(
+    pub(crate) fn machines_listed(
         &mut self,
         known: Vec<Machine>,
         kept: &mut HashMap<MachineKey, Option<Kept>>,
@@ -234,6 +256,8 @@ impl AppState {
             return;
         };
         fleet.parked.retain(|place, _| !gone(place));
+        fleet.drawn.retain(|place, _| !gone(place));
+        fleet.filter.forget(&fleet.platform, known.is_empty(), gone);
         self.notifier
             .badges()
             .borrow_mut()
@@ -301,6 +325,7 @@ impl AppState {
         };
         let from_list = self.compact() && self.location().is_none();
         self.leave_window(tx);
+        fleet.parked.values_mut().for_each(|s| s.clear_selection());
         other.take_window(self);
         std::mem::swap(self, &mut other);
         fleet.parked.insert(other.place.clone(), other);
@@ -322,6 +347,9 @@ impl AppState {
             self.close_palette(tx);
         }
         self.recent_cancel();
+        self.close_scope_picker();
+        *self.selection = Default::default();
+        self.phone.swipe = None;
         self.drag = None;
         self.drop_hover = false;
         self.sidebar_drop = false;
@@ -343,6 +371,7 @@ impl AppState {
 
     /// Takes over from `front` what is the window's and not a machine's.
     fn take_window(&mut self, front: &mut AppState) {
+        self.take_sidebar(front);
         self.clock = front.clock;
         self.window_focused = front.window_focused;
         self.sidebar_hidden = front.sidebar_hidden;
@@ -357,6 +386,7 @@ impl AppState {
     }
 
     fn enter_window(&mut self, tx: &mut Tx) {
+        self.by_row = false;
         self.come_to_front(true);
         self.window_focus_changed(self.window_focused);
         self.toasts_focus_changed(self.window_focused);
@@ -381,6 +411,9 @@ impl AppState {
             return false;
         }
         fleet.own = now;
+        for state in fleet.parked.values_mut() {
+            state.follow_own_settings();
+        }
         if self.place.is_some() {
             self.follow_own_settings();
         }
@@ -448,6 +481,90 @@ impl AppState {
         }
     }
 
+    /// The state of the machine at `place`, in front or not.
+    pub(crate) fn at(&self, place: &Place) -> Option<&AppState> {
+        if self.place == *place {
+            return Some(self);
+        }
+        self.fleet.as_ref()?.parked(place)
+    }
+
+    pub(crate) fn at_mut(&mut self, place: &Place) -> Option<&mut AppState> {
+        if self.place == *place {
+            return Some(self);
+        }
+        let parked = self.fleet.as_mut()?.parked.get_mut(place)?;
+        Some(&mut **parked)
+    }
+
+    /// This computer and then the others, in the order they were added.
+    pub(crate) fn places(&self) -> Vec<Place> {
+        let known = self.fleet.iter().flat_map(|f| &f.known);
+        std::iter::once(None)
+            .chain(known.map(|m| Some(m.key.clone())))
+            .collect()
+    }
+
+    /// What someone did to a row of the machine at `place`, which stays where it is. Unlike in
+    /// [`Self::on_machine`] the keyboard and the clipboard are the window's; what needs the whole
+    /// window asks for it with [`Self::in_window`] or [`Self::tell_window`].
+    pub(crate) fn on_row(
+        &mut self,
+        place: &Place,
+        tx: &mut Tx,
+        act: impl FnOnce(&mut AppState, &mut Tx),
+    ) {
+        if self.place == *place {
+            return act(self, tx);
+        }
+        let Some(state) = self.fleet.as_mut().and_then(|f| f.parked.get_mut(place)) else {
+            return;
+        };
+        state.by_row = true;
+        state.for_window.clear();
+        act(state, tx);
+        for told in std::mem::take(&mut state.for_window) {
+            told(self, tx);
+        }
+    }
+
+    /// Runs `act` on the state in front, once this one is done.
+    pub(crate) fn tell_window(
+        &mut self,
+        tx: &mut Tx,
+        act: impl FnOnce(&mut AppState, &mut Tx) + 'static,
+    ) {
+        if self.front {
+            act(self, tx);
+        } else {
+            self.for_window.push(Box::new(act));
+        }
+    }
+
+    /// Runs `act`, which fills the window, on this state in front.
+    pub(crate) fn in_window(
+        &mut self,
+        tx: &mut Tx,
+        act: impl FnOnce(&mut AppState, &mut Tx) + 'static,
+    ) {
+        if self.front {
+            return act(self, tx);
+        }
+        let place = self.place.clone();
+        self.unopened = false;
+        self.tell_window(tx, move |state, tx| {
+            if state.bring_forward(&place, tx) {
+                act(state, tx);
+            }
+        });
+    }
+
+    /// Where the merged list is kept: a window with this computer alone keeps none.
+    pub(crate) fn kept_list(&self) -> Option<&RefCell<crate::sidebar_list::Kept>> {
+        let fleet = self.fleet.as_ref()?;
+        fleet.has_parked().then_some(&fleet.list)
+    }
+
     /// Everything of the window that also concerns the parked states.
     pub(crate) fn each_parked(&mut self, mut act: impl FnMut(&mut AppState)) {
         if let Some(fleet) = &mut self.fleet {
@@ -465,12 +582,24 @@ impl AppState {
         let mut changed = false;
         let mut wanted = None;
         let mut notices = Vec::new();
+        let (mut working, mut said) = (false, Vec::new());
         for (place, state) in &mut fleet.parked {
-            let before = Shown::of(state);
             if let Some(after) = state.poll_parked(clock) {
                 tx.wake_after(after);
             }
-            changed |= before != Shown::of(state);
+            let after = Shown::of(state);
+            working |= after.working;
+            // Kept from the last time: a connection changes on its own thread, between two polls.
+            if fleet.drawn.get(place) != Some(&after) {
+                fleet.drawn.insert(place.clone(), after);
+                changed = true;
+            }
+            said.extend(
+                state
+                    .said_by_rows()
+                    .into_iter()
+                    .map(|toast| (place.clone(), toast)),
+            );
             if std::mem::take(&mut state.wants_window) {
                 wanted = Some(place.clone());
             }
@@ -482,9 +611,17 @@ impl AppState {
             );
         }
         let told: Vec<_> = fleet.inbox.try_iter().collect();
+        if working && !self.sidebar_hidden {
+            changed |= clock >= fleet.row_times_at;
+            crate::app::wake_every(clock, &mut fleet.row_times_at, 1.0, tx);
+        }
         self.fleet = Some(fleet);
         for (place, notice) in notices {
             self.show_notice(place, notice);
+            changed = true;
+        }
+        for (place, toast) in said {
+            self.show_said(&place, toast);
             changed = true;
         }
         for apply in told {
@@ -517,7 +654,44 @@ impl AppState {
         }
         self.voice_tick(clock, &mut tx);
         self.drain(&mut tx);
-        [again, self.notify_tick()].into_iter().flatten().min()
+        if self.undo.as_ref().is_some_and(|u| clock >= u.due) {
+            self.undo = None;
+        }
+        let undo = self.undo.as_ref().map(|u| u.due - clock);
+        let undo = undo.map(|left| Duration::from_secs_f64(left.max(0.0)));
+        [again, self.notify_tick(), undo, self.next_snooze_end()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// What went wrong with something done on this machine's rows while it was not in front. A
+    /// notice with buttons stays for its own window, where they work.
+    fn said_by_rows(&mut self) -> Vec<Said> {
+        let mut said = Vec::new();
+        if self.by_row {
+            said.extend(self.error.take().map(|error| (error, None, true)));
+            self.toasts.retain(|toast| {
+                let plain = toast.actions.is_empty()
+                    && toast.cta == ochre_wire::source_control::Cta::None
+                    && !toast.loading;
+                if plain {
+                    said.push((toast.title.clone(), toast.description.clone(), toast.error));
+                }
+                !plain
+            });
+        }
+        said
+    }
+
+    fn show_said(&mut self, place: &Place, toast: Said) {
+        let (title, detail, error) = toast;
+        let name = self.name_of(place);
+        let about = match detail {
+            Some(detail) => format!("{name} \u{b7} {detail}"),
+            None => name,
+        };
+        self.toast(title, Some(about), error, Default::default());
     }
 
     /// The next message this state may take in now. What needs the window waits in `later` until
@@ -551,8 +725,14 @@ impl AppState {
 
     /// Opens a thread of the machine at `place`, which comes to the front for it.
     pub(crate) fn open_on(&mut self, place: &Place, thread: ThreadId, tx: &mut Tx) {
+        // Before it comes forward, or it would open the first of its list too.
+        if let Some(state) = self.at_mut(place) {
+            state.unopened = false;
+        }
         if self.bring_forward(place, tx) {
-            self.unopened = false;
+            let opened = crate::fanout::ToastAction::OpenThreadOn(place.clone(), thread.clone());
+            self.toasts
+                .retain(|toast| !toast.actions.iter().any(|(_, a)| *a == opened));
             self.select_thread(thread, tx);
         }
     }
@@ -580,9 +760,13 @@ impl AppState {
     }
 }
 
-/// What the switcher and Settings show of a parked machine.
+/// What the sidebar and Settings show of a parked machine.
 #[derive(PartialEq)]
 struct Shown {
+    rows: u64,
+    undo: bool,
+    /// Its dialogs that an answer opens or closes.
+    dialogs: [bool; 3],
     connection: ConnectionState,
     needs: usize,
     working: bool,
@@ -591,6 +775,16 @@ struct Shown {
 impl Shown {
     fn of(state: &AppState) -> Self {
         Self {
+            rows: state.rows_seq,
+            undo: state.undo.is_some(),
+            dialogs: {
+                let group = state.extra.groups.dialog.as_ref();
+                [
+                    state.delete_worktree.is_some(),
+                    group.is_some(),
+                    group.is_some_and(|dialog| dialog.busy()),
+                ]
+            },
             connection: state.client.connection(),
             needs: state.waiting_threads(),
             working: state.any_working(),
@@ -600,4 +794,4 @@ impl Shown {
 
 #[cfg(test)]
 #[path = "machines_tests.rs"]
-mod tests;
+pub(crate) mod tests;

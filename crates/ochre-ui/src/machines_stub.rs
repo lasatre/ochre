@@ -28,6 +28,21 @@ pub(crate) fn update_words(_: &str, _: bool) -> String {
     String::new()
 }
 
+pub(crate) mod filter {
+    use rune::El;
+    use rune_kit::Kit;
+
+    use crate::app::AppState;
+
+    pub(crate) fn label(_: &AppState) -> String {
+        String::new()
+    }
+
+    pub(crate) fn section(_: &AppState, _: bool, _: &Kit) -> Option<El> {
+        None
+    }
+}
+
 pub(crate) fn switcher(_: &AppState, _: &Look) -> Option<El> {
     None
 }
@@ -57,6 +72,61 @@ impl AppState {
 
     pub(crate) fn name_of(&self, _: &Place) -> String {
         String::new()
+    }
+
+    pub(crate) fn icon_of(&self, _: &Place) -> &'static rune::Icon {
+        &crate::icons::MONITOR
+    }
+
+    pub(crate) fn at(&self, _: &Place) -> Option<&AppState> {
+        Some(self)
+    }
+
+    pub(crate) fn at_mut(&mut self, _: &Place) -> Option<&mut AppState> {
+        Some(self)
+    }
+
+    pub(crate) fn places(&self) -> Vec<Place> {
+        vec![None]
+    }
+
+    pub(crate) fn place_hidden(&self, _: &Place) -> bool {
+        false
+    }
+
+    pub(crate) fn machines_filtered(&self) -> bool {
+        false
+    }
+
+    pub(crate) fn show_all_machines(&mut self) {}
+
+    pub(crate) fn kept_list(&self) -> Option<&std::cell::RefCell<crate::sidebar_list::Kept>> {
+        None
+    }
+
+    pub(crate) fn on_row(
+        &mut self,
+        _: &Place,
+        tx: &mut Tx,
+        act: impl FnOnce(&mut AppState, &mut Tx),
+    ) {
+        act(self, tx);
+    }
+
+    pub(crate) fn tell_window(
+        &mut self,
+        tx: &mut Tx,
+        act: impl FnOnce(&mut AppState, &mut Tx) + 'static,
+    ) {
+        act(self, tx);
+    }
+
+    pub(crate) fn in_window(
+        &mut self,
+        tx: &mut Tx,
+        act: impl FnOnce(&mut AppState, &mut Tx) + 'static,
+    ) {
+        act(self, tx);
     }
 
     pub(crate) fn machines_nudge(&self) {}

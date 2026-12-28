@@ -13,17 +13,24 @@ use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::AppState;
 use crate::app_menu::Look as _;
+use crate::machines::Place;
 use crate::view::now_millis;
 
+/// The threads picked of one machine. The machines have one each, so that an action never takes
+/// an id to another machine than the one it was picked on.
 #[derive(Default)]
 pub(crate) struct Selection {
     set: BTreeSet<ThreadId>,
-    anchor: Option<ThreadId>,
+    /// Where a range starts, held by the state in front.
+    anchor: Option<(Place, ThreadId)>,
     /// "Delete (n)" waiting for its confirmation.
     delete: Option<Vec<ThreadId>>,
-    /// The threads a bulk "Snooze > Custom..." dialog applies to besides its first.
+    /// The threads a "Snooze > Custom..." dialog applies to besides the one it is open for.
     snooze_also: Vec<ThreadId>,
 }
+
+/// The threads picked, of every machine: those that still exist, in the sidebar's order.
+type Picked = Vec<(Place, ochre_wire::ThreadSummary)>;
 
 impl AppState {
     pub(crate) fn is_selected(&self, thread: &ThreadId) -> bool {
@@ -31,87 +38,123 @@ impl AppState {
     }
 
     pub(crate) fn has_selection(&self) -> bool {
-        !self.selection.set.is_empty()
+        self.asker(|state| !state.selection.set.is_empty())
+            .is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selection_count(&self) -> usize {
+        let states = self
+            .places()
+            .into_iter()
+            .filter_map(|place| self.at(&place));
+        states.map(|state| state.selection.set.len()).sum()
     }
 
     pub(crate) fn clear_selection(&mut self) {
-        self.selection.set.clear();
-        self.selection.anchor = None;
+        self.everywhere(|state| {
+            state.selection.set.clear();
+            state.selection.anchor = None;
+        });
+    }
+
+    fn open_row(&self) -> Option<(Place, ThreadId)> {
+        let id = self.selected.clone()?;
+        (!self.row_away()).then(|| (self.place.clone(), id))
+    }
+
+    fn pick(&mut self, place: &Place, thread: ThreadId) {
+        if let Some(state) = self.at_mut(place).filter(|state| !state.row_away()) {
+            state.selection.set.insert(thread);
+        }
     }
 
     /// T3's `toggleThread`: the open thread looks selected, so a new selection starts from it.
-    pub(crate) fn toggle_selection(&mut self, thread: ThreadId) {
-        let open = self.selected.clone();
-        let set = &mut self.selection.set;
-        if set.is_empty()
-            && let Some(open) = open.filter(|o| *o != thread)
+    pub(crate) fn toggle_selection(&mut self, place: &Place, thread: ThreadId) {
+        let row = (place.clone(), thread.clone());
+        if !self.has_selection()
+            && let Some((on, open)) = self.open_row().filter(|open| *open != row)
         {
-            set.insert(open);
-            set.insert(thread.clone());
-        } else if !set.remove(&thread) {
-            set.insert(thread.clone());
+            self.pick(&on, open);
+            self.pick(place, thread.clone());
+        } else if let Some(state) = self.at_mut(place)
+            && !state.selection.set.remove(&thread)
+        {
+            self.pick(place, thread.clone());
         }
-        if self.selection.set.contains(&thread) {
-            self.selection.anchor = Some(thread);
+        if self
+            .at(place)
+            .is_some_and(|state| state.is_selected(&thread))
+        {
+            self.selection.anchor = Some(row);
         }
     }
 
     /// T3's `rangeSelectTo`: every listed thread between the anchor (else the open thread) and
     /// this one.
-    pub(crate) fn range_select(&mut self, thread: ThreadId) {
-        let order = crate::sidebar::thread_order(self);
-        let anchor = if self.selection.set.is_empty() {
-            self.selected.clone()
-        } else {
+    pub(crate) fn range_select(&mut self, place: &Place, thread: ThreadId) {
+        let order = crate::sidebar_list::thread_order(self);
+        let row = (place.clone(), thread);
+        let anchor = if self.has_selection() {
             self.selection.anchor.clone()
+        } else {
+            self.open_row()
         };
         let span = anchor.as_ref().and_then(|a| {
             Some((
                 order.iter().position(|t| t == a)?,
-                order.iter().position(|t| *t == thread)?,
+                order.iter().position(|t| *t == row)?,
             ))
         });
         match span {
             Some((a, b)) => {
                 let (from, to) = (a.min(b), a.max(b));
-                self.selection.set.extend(order[from..=to].iter().cloned());
+                for (place, thread) in order[from..=to].iter().cloned() {
+                    self.pick(&place, thread);
+                }
                 self.selection.anchor = anchor;
             }
             None => {
-                self.selection.set.insert(thread.clone());
-                self.selection.anchor = Some(thread);
+                self.pick(&row.0, row.1.clone());
+                self.selection.anchor = Some(row);
             }
         }
     }
 
-    /// The selected threads in the sidebar's order, which still exist.
-    fn selected_summaries(&self) -> Vec<ochre_wire::ThreadSummary> {
-        crate::sidebar::thread_order(self)
+    fn picked(&self) -> Picked {
+        crate::sidebar_list::thread_order(self)
             .into_iter()
-            .filter(|id| self.selection.set.contains(id))
-            .filter_map(|id| self.threads.iter().find(|s| s.thread.id == id).cloned())
+            .filter_map(|(place, id)| {
+                let state = self.at(&place)?;
+                let summary = state.summary_of(&id).filter(|_| state.is_selected(&id))?;
+                Some((place, summary.clone()))
+            })
             .collect()
+    }
+
+    fn reads_as_unread(&self, summary: &ochre_wire::ThreadSummary) -> bool {
+        summary.activity == ochre_core::ThreadActivity::Idle
+            && self.can_mark_unread(&summary.thread.id)
     }
 
     /// T3's `handleMultiSelectContextMenu`.
     pub(crate) fn bulk_menu(&self) -> PopupMenu {
         let now = now_millis();
-        let threads = self.selected_summaries();
+        let threads = self.picked();
         let count = threads.len();
         let pinned = threads
             .iter()
-            .filter(|s| s.thread.shelf.pin.is_some())
+            .filter(|(_, s)| s.thread.shelf.pin.is_some())
             .count();
         let settling = threads
             .iter()
-            .filter(|s| s.thread.shelf.settled_at.is_none())
+            .filter(|(_, s)| s.thread.shelf.settled_at.is_none())
             .count();
         let unread = threads
             .iter()
-            .filter(|s| {
-                s.activity == ochre_core::ThreadActivity::Idle && self.can_mark_unread(&s.thread.id)
-            })
+            .filter(|(place, s)| self.at(place).is_some_and(|state| state.reads_as_unread(s)))
             .count();
+        let online = |(place, _): &(Place, _)| self.at(place).is_some_and(|s| !s.offline());
         let mut menu = PopupMenu::new();
         if pinned > 0 {
             menu = menu.item(PopupItem::new(
@@ -125,14 +168,21 @@ impl AppState {
                     "settle",
                     t!("Settle ({count})", count = settling.to_string()),
                 )
-                .enabled(settling > 0 && !self.offline()),
+                .enabled(settling > 0 && threads.iter().any(online)),
             )
             .submenu(
                 t!("Snooze ({count})", count = count.to_string()),
                 crate::shelf::snooze_menu(now),
             );
-        let picked: Vec<&ochre_wire::ThreadSummary> = threads.iter().collect();
-        menu = crate::groups_ui::menu_items(menu, self, &picked).item(PopupItem::new(
+        // A group is of one machine.
+        let first = threads.first().map(|(place, _)| place);
+        if let Some(state) = first.and_then(|place| self.at(place))
+            && threads.iter().all(|(place, _)| *place == state.place)
+        {
+            let picked: Vec<_> = threads.iter().map(|(_, summary)| summary).collect();
+            menu = crate::groups_ui::menu_items(menu, state, &picked);
+        }
+        menu = menu.item(PopupItem::new(
             "retitle",
             t!("Regenerate titles ({count})", count = count.to_string()),
         ));
@@ -147,11 +197,52 @@ impl AppState {
         )
     }
 
+    /// Does it on every machine to the threads picked there.
     pub(crate) fn bulk_pick(&mut self, picked: Option<&str>, tx: &mut Tx) {
-        let threads = self.selected_summaries();
-        let ids: Vec<ThreadId> = threads.iter().map(|s| s.thread.id.clone()).collect();
         let Some(picked) = picked else {
             return;
+        };
+        let mut parts: Vec<(Place, Vec<ochre_wire::ThreadSummary>)> = Vec::new();
+        for (place, summary) in self.picked() {
+            match parts.iter_mut().find(|(on, _)| *on == place) {
+                Some((_, threads)) => threads.push(summary),
+                None => parts.push((place, vec![summary])),
+            }
+        }
+        if picked == "snooze-custom" {
+            let mut parts = parts.into_iter();
+            let ids = |threads: Vec<ochre_wire::ThreadSummary>| -> Vec<ThreadId> {
+                threads.into_iter().map(|s| s.thread.id).collect()
+            };
+            // One dialog asks for the time of all.
+            if let Some((place, threads)) = parts.next() {
+                self.on_row(&place, tx, |state, tx| {
+                    state.snooze_custom_for(ids(threads), tx)
+                });
+            }
+            for (place, threads) in parts {
+                if let Some(state) = self.at_mut(&place) {
+                    state.selection.snooze_also = ids(threads);
+                }
+            }
+            return;
+        }
+        for (place, threads) in parts {
+            self.on_row(&place, tx, |state, tx| state.bulk_own(&threads, picked, tx));
+        }
+        // These have a dialog, which clears the selection once it is answered.
+        let asks = picked == "group" || picked == "delete" && self.settings.confirm_thread_delete;
+        if !asks {
+            self.clear_selection();
+        }
+    }
+
+    fn bulk_own(&mut self, threads: &[ochre_wire::ThreadSummary], picked: &str, tx: &mut Tx) {
+        let ids: Vec<ThreadId> = threads.iter().map(|s| s.thread.id.clone()).collect();
+        let shelve = |state: &mut Self, action: ShelfAction| {
+            for id in &ids {
+                state.shelve(id.clone(), action);
+            }
         };
         match picked {
             "unpin" => {
@@ -171,49 +262,22 @@ impl AppState {
                 self.regenerate_titles(ids);
             }
             "mark-unread" => {
-                let unread: Vec<ThreadId> = threads
-                    .iter()
-                    .filter(|s| {
-                        s.activity == ochre_core::ThreadActivity::Idle
-                            && self.can_mark_unread(&s.thread.id)
-                    })
-                    .map(|s| s.thread.id.clone())
-                    .collect();
-                for id in unread {
-                    self.mark_thread_unread(id);
-                }
-            }
-            "delete" => {
-                if self.settings.confirm_thread_delete {
-                    self.selection.delete = Some(ids);
-                    return;
-                }
-                self.delete_selected(ids);
-            }
-            "snooze-custom" => {
-                self.snooze_custom_for(ids, tx);
-                return;
-            }
-            "snooze-forever" => {
-                for id in ids {
-                    self.shelve(id, ShelfAction::Snooze(None));
-                }
-            }
-            // The dialog clears the selection once it made the group.
-            "group" => {
-                self.group_pick(&ids, picked, tx);
-                return;
-            }
-            other if self.group_pick(&ids, other, tx) => {}
-            other => {
-                if let Some(until) = other.strip_prefix("snooze:").and_then(|u| u.parse().ok()) {
-                    for id in ids {
-                        self.shelve(id, ShelfAction::Snooze(Some(until)));
+                for s in threads {
+                    if self.reads_as_unread(s) {
+                        self.mark_thread_unread(s.thread.id.clone());
                     }
                 }
             }
+            "delete" if self.settings.confirm_thread_delete => self.selection.delete = Some(ids),
+            "delete" => self.delete_all(ids),
+            "snooze-forever" => shelve(self, ShelfAction::Snooze(None)),
+            other if self.group_pick(&ids, other, tx) => {}
+            other => {
+                if let Some(until) = other.strip_prefix("snooze:").and_then(|u| u.parse().ok()) {
+                    shelve(self, ShelfAction::Snooze(Some(until)));
+                }
+            }
         }
-        self.clear_selection();
     }
 
     /// "Snooze > Custom…" for several threads.
@@ -221,7 +285,7 @@ impl AppState {
         if let Some((first, rest)) = ids.split_first() {
             self.selection.snooze_also = rest.to_vec();
             self.snooze_custom = Some((first.clone(), rune::TextEdit::default()));
-            tx.focus("snooze-custom-input", false);
+            tx.focus_when_shown("snooze-custom-input", false);
         }
     }
 
@@ -233,25 +297,45 @@ impl AppState {
         self.clear_selection();
     }
 
-    fn delete_selected(&mut self, ids: Vec<ThreadId>) {
+    /// The threads a dialog that was closed was for do not wait for the next one.
+    pub(crate) fn snooze_custom_cancel(&mut self) {
+        self.everywhere(|state| {
+            state.snooze_custom = None;
+            state.selection.snooze_also.clear();
+        });
+    }
+
+    fn delete_all(&mut self, ids: Vec<ThreadId>) {
         for id in ids {
             self.delete_thread_now(id, None);
         }
-        self.clear_selection();
     }
 
     pub(crate) fn confirm_bulk_delete(&mut self) {
-        if let Some(ids) = self.selection.delete.take() {
-            self.delete_selected(ids);
-        }
+        self.everywhere(|state| {
+            if let Some(ids) = state.selection.delete.take() {
+                state.by_row |= !state.front;
+                state.delete_all(ids);
+            }
+        });
+        self.clear_selection();
+    }
+
+    fn cancel_bulk_delete(&mut self) {
+        self.everywhere(|state| state.selection.delete = None);
     }
 }
 
 pub(crate) fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<rune::El>) {
-    let Some(ids) = &state.selection.delete else {
+    let places = state.places();
+    let count: usize = places
+        .iter()
+        .filter_map(|place| state.at(place)?.selection.delete.as_ref())
+        .map(Vec::len)
+        .sum();
+    if count == 0 {
         return;
-    };
-    let count = ids.len();
+    }
     let actions = row()
         .w_full()
         .padding(16.0)
@@ -260,7 +344,7 @@ pub(crate) fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<rune
         .child(
             Button::new(jsx!("Cancel"))
                 .variant(ButtonVariant::Outline)
-                .on_press(|state: &mut AppState| state.selection.delete = None)
+                .on_press(AppState::cancel_bulk_delete)
                 .build(kit),
         )
         .child(
@@ -283,7 +367,7 @@ pub(crate) fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<rune
     .width(440.0)
     .fit()
     .open(true)
-    .on_close(|state: &mut AppState| state.selection.delete = None)
+    .on_close(AppState::cancel_bulk_delete)
     .child(actions)
     .build(kit, overlays);
 }

@@ -19,6 +19,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 use crate::app::AppState;
 use crate::icons;
 use crate::layout::tap;
+use crate::owner::Owner;
 use crate::projects::{IconPicker, custom_icon, icon_color, icon_fields, lucide_icon};
 use crate::status_icon::StatusIcon;
 use crate::theme::Look;
@@ -331,7 +332,8 @@ impl AppState {
             Some("snooze-forever") => all(self, ShelfAction::Snooze(None)),
             Some(other) => {
                 if let Some(project) = other.strip_prefix("new:") {
-                    self.new_thread_in_group(ProjectId::from(project), heading.group.clone());
+                    let (project, group) = (ProjectId::from(project), heading.group.clone());
+                    self.in_window(tx, |state, _| state.new_thread_in_group(project, group));
                 } else if let Some(Ok(until)) = other.strip_prefix("snooze:").map(str::parse) {
                     all(self, ShelfAction::Snooze(Some(until)));
                 }
@@ -513,6 +515,11 @@ fn seeded(value: &str) -> TextEdit {
 }
 
 impl GroupDialog {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) fn busy(&self) -> bool {
+        self.busy
+    }
+
     /// The icon as edited; `Err` while the fields hold none that is valid.
     fn shown_icon(&self) -> Result<Option<ProjectIcon>, ()> {
         match &self.picker {
@@ -584,15 +591,26 @@ fn status_mark(status: GroupStatus, look: &Look) -> El {
 pub(crate) const HEADING_HEIGHT: f32 = 36.0;
 
 /// `lit`: a dragged thread would join the group here.
-pub(crate) fn heading_row(state: &AppState, heading: &Heading, lit: bool, look: &Look) -> El {
+pub(crate) fn heading_row(
+    state: &AppState,
+    win: &AppState,
+    heading: &Heading,
+    lit: bool,
+    look: &Look,
+) -> El {
     let kit = &look.kit;
     let side = &look.side;
-    let key = heading.key();
+    let owner = Owner::of(state);
+    let away = state.row_away();
+    // Two machines can have a group with one id.
+    let own_key = heading.key();
+    let key = format!("{own_key}{}", crate::owner::tag(&state.place));
     let group = &heading.group;
     let count = heading.threads.len();
     let plus = if heading.partial { "+" } else { "" };
-    let hovered =
-        state.extra.groups.hovered.as_deref() == Some(key.as_str()) && state.drag.is_none();
+    let hovered = state.extra.groups.hovered.as_deref() == Some(own_key.as_str())
+        && win.drag.is_none()
+        && !away;
     let small = |s: String, color| text(s).font(kit.ty.small).color(color);
     let mut line = row()
         .key(key.clone())
@@ -652,7 +670,8 @@ pub(crate) fn heading_row(state: &AppState, heading: &Heading, lit: bool, look: 
                 .help(said)
                 .child(glyph(&icons::GIT_PR, 12.0, look.secondary_label))
                 .child(small(shown, look.secondary_label))
-        }));
+        }))
+        .children(crate::sidebar::machine_mark(state, win, &own_key, look));
     line = line.child(if hovered {
         // The menu button takes the count's place.
         let label = t!("Group actions for {name}", name = group.name.clone());
@@ -670,7 +689,7 @@ pub(crate) fn heading_row(state: &AppState, heading: &Heading, lit: bool, look: 
             .on_press_tx({
                 // The button goes with the hover once the menu opens.
                 let anchor = key.clone();
-                move |state: &mut AppState, tx: &mut Tx| {
+                owner.tx(move |state, tx| {
                     let heading = heading.clone();
                     state.show_menu(
                         tx,
@@ -680,7 +699,7 @@ pub(crate) fn heading_row(state: &AppState, heading: &Heading, lit: bool, look: 
                             state.heading_pick(&heading, picked, tx)
                         },
                     );
-                }
+                })
             })
             .child(glyph(&icons::ELLIPSIS, 14.0, side.muted))
     } else {
@@ -692,26 +711,29 @@ pub(crate) fn heading_row(state: &AppState, heading: &Heading, lit: bool, look: 
     let (section, id) = (heading.section, group.id.clone());
     line = line
         .on_hover_change({
-            let key = key.clone();
-            move |state: &mut AppState, on: bool, _: &mut Tx| {
+            let key = own_key.clone();
+            owner.hover(move |state, on| {
                 let hovered = &mut state.extra.groups.hovered;
                 if on {
                     *hovered = Some(key.clone());
                 } else if hovered.as_ref() == Some(&key) {
                     *hovered = None;
                 }
-            }
+            })
         })
         .on_press_tx({
             let (id, key) = (id.clone(), key.clone());
-            move |state: &mut AppState, tx: &mut Tx| {
+            owner.tx(move |state, tx| {
                 state.toggle_group(section, &id);
                 tx.keep_on_screen(key.clone());
-            }
+            })
         })
         .on_secondary_press({
             let heading = heading.clone();
-            move |state: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+            owner.secondary(move |state, press, tx| {
+                if state.row_away() {
+                    return;
+                }
                 let heading = heading.clone();
                 state.show_menu(
                     tx,
@@ -721,7 +743,7 @@ pub(crate) fn heading_row(state: &AppState, heading: &Heading, lit: bool, look: 
                         state.heading_pick(&heading, picked, tx)
                     },
                 );
-            }
+            })
         });
     if lit {
         line = line
@@ -729,15 +751,18 @@ pub(crate) fn heading_row(state: &AppState, heading: &Heading, lit: bool, look: 
             .border(1.0, kit.c.text_accent.alpha(0.7));
     }
     // A group moves among the pinned rows; elsewhere its place follows from its threads.
-    if section == Section::Pinned && !state.settings.boring_sidebar {
+    if section == Section::Pinned && !state.settings.boring_sidebar && !away {
         if let Some(first) = heading.threads.first() {
-            line = crate::sidebar::draggable(line, state, &key, first, Some(&id), look);
+            line = crate::sidebar::draggable(line, win, &state.place, &key, first, Some(&id), look);
         }
         let group = id.clone();
-        line = line.on_key(move |state: &mut AppState, event, _| {
+        line = line.on_key(owner.key(move |state, event, _| {
             crate::sidebar::move_key(event)
                 .is_some_and(|up| state.move_pinned(crate::sidebar::Moved::Group(&group), up))
-        });
+        }));
+    }
+    if away {
+        line = line.opacity(crate::sidebar::AWAY);
     }
     let mut out = col().w_full().pt(4.0);
     if let Some(tint) = tint(state, group, kit) {
@@ -766,6 +791,10 @@ pub(crate) fn connector(last: bool, active: bool, look: &Look) -> El {
 }
 
 fn unpin_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(state) = state.asker(|s| s.extra.groups.unpin.is_some()) else {
+        return;
+    };
+    let owner = Owner::of(state);
     let Some(group) = &state.extra.groups.unpin else {
         return;
     };
@@ -777,16 +806,16 @@ fn unpin_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .child(
             Button::new(jsx!("Cancel"))
                 .variant(ButtonVariant::Outline)
-                .on_press(|state: &mut AppState| state.extra.groups.unpin = None)
+                .on_press(owner.act(|state| state.extra.groups.unpin = None))
                 .build(kit),
         )
         .child(
             Button::new(jsx!("Unpin group"))
-                .on_press(|state: &mut AppState| {
+                .on_press(owner.act(|state| {
                     if let Some(group) = state.extra.groups.unpin.take() {
                         state.unpin_group(&group.id);
                     }
-                })
+                }))
                 .build(kit)
                 .key("group-unpin-ok"),
         );
@@ -800,14 +829,23 @@ fn unpin_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     .width(440.0)
     .fit()
     .open(true)
-    .on_close(|state: &mut AppState| state.extra.groups.unpin = None)
+    .on_close(owner.act(|state| state.extra.groups.unpin = None))
     .child(actions)
     .build(kit, overlays);
+}
+
+/// The machine whose group dialog is open.
+pub(crate) fn asking(state: &AppState) -> Option<&AppState> {
+    state.asker(|s| s.extra.groups.dialog.is_some())
 }
 
 /// T3's `ThreadGroupDialog`: Add to group, Edit group, and Ungroup threads.
 pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     unpin_dialog(state, kit, overlays);
+    let Some(state) = asking(state) else {
+        return;
+    };
+    let owner = Owner::of(state);
     let Some(d) = &state.extra.groups.dialog else {
         return;
     };
@@ -817,22 +855,14 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .label(label)
             .placeholder(placeholder)
             .width(None)
-            .on_edit(|state: &mut AppState| {
-                &mut state
-                    .extra
-                    .groups
-                    .dialog
-                    .as_mut()
-                    .expect("the field shows with its dialog")
-                    .name
-            })
-            .on_key(|state: &mut AppState, event, _| {
+            .on_edit(owner.edit(|state| Some(&mut state.extra.groups.dialog.as_mut()?.name)))
+            .on_key(owner.key(|state, event, _| {
                 if event.key == rune::Key::Enter {
                     state.submit_group();
                     return true;
                 }
                 false
-            })
+            }))
             .build(kit)
             .key("group-name")
     };
@@ -883,17 +913,18 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                             .truncate(),
                     );
                 if !d.busy {
-                    pick = pick.focusable(true).hover(kit.c.hover).on_press(
-                        move |state: &mut AppState| {
-                            let Some(d) = state.extra.groups.dialog.as_mut() else {
-                                return;
-                            };
-                            let Ask::Add(threads) = &d.ask else { return };
-                            let threads = threads.clone();
-                            d.busy = true;
-                            state.set_groups(threads, Some(g.clone()));
-                        },
-                    );
+                    pick =
+                        pick.focusable(true)
+                            .hover(kit.c.hover)
+                            .on_press(owner.act(move |state| {
+                                let Some(d) = state.extra.groups.dialog.as_mut() else {
+                                    return;
+                                };
+                                let Ask::Add(threads) = &d.ask else { return };
+                                let threads = threads.clone();
+                                d.busy = true;
+                                state.set_groups(threads, Some(g.clone()));
+                            }));
                 }
                 list = list.child(pick);
             }
@@ -924,14 +955,14 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 Button::new(jsx!("Remove icon"))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
-                    .on_press(|state: &mut AppState| {
+                    .on_press(owner.act(|state| {
                         if let Some(d) = &mut state.extra.groups.dialog {
                             d.icon = None;
                             if let Some(p) = &mut d.picker {
                                 p.touched = false;
                             }
                         }
-                    })
+                    }))
                     .build(kit)
                     .key("group-remove-icon")
             });
@@ -1025,14 +1056,14 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             Button::new(jsx!("Cancel"))
                 .variant(ButtonVariant::Outline)
                 .disabled(d.busy)
-                .on_press(close)
+                .on_press(owner.act(close))
                 .build(kit),
         )
         .child(
             Button::new(submit)
                 .variant(ButtonVariant::Submit)
                 .disabled(!ready)
-                .on_press(|state: &mut AppState| state.submit_group())
+                .on_press(owner.act(AppState::submit_group))
                 .build(kit)
                 .key("group-submit"),
         );
@@ -1045,7 +1076,7 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .fit()
         .open(true)
         .close_disabled(d.busy)
-        .on_close(close);
+        .on_close(owner.act(close));
     if let Some(description) = description {
         dialog = dialog.description(description);
     }

@@ -50,6 +50,8 @@ pub(crate) struct Extra {
     /// The pop-up or context menu on screen.
     pub(crate) menu: Option<crate::app_menu::OpenMenu>,
     pub(crate) thread_confirm: Option<ThreadConfirm>,
+    /// Where a field types whose machine or dialog has just gone.
+    pub(crate) nowhere: rune::TextEdit,
     pub(crate) quit: QuitPress,
     pub(crate) stop_key: crate::stop_key::StopKey,
     /// The question before closing while work runs.
@@ -241,6 +243,10 @@ fn title_of(state: &AppState, id: &ThreadId) -> String {
 }
 
 fn thread_confirm(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(state) = state.asker(|s| s.extra.thread_confirm.is_some()) else {
+        return;
+    };
+    let owner = crate::owner::Owner::of(state);
     let Some(confirm) = &state.extra.thread_confirm else {
         return;
     };
@@ -257,7 +263,7 @@ fn thread_confirm(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .child(
             Button::new(jsx!("Cancel"))
                 .variant(ButtonVariant::Outline)
-                .on_press(|state: &mut AppState| state.extra.thread_confirm = None)
+                .on_press(owner.act(|state| state.extra.thread_confirm = None))
                 .build(kit),
         )
         .child(
@@ -266,15 +272,13 @@ fn thread_confirm(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             } else {
                 t!("Unpin thread")
             })
-            .on_press(
-                |state: &mut AppState| match state.extra.thread_confirm.take() {
-                    Some(ThreadConfirm::Archive(id)) => state.archive_thread_now(id),
-                    Some(ThreadConfirm::Unpin(id)) => {
-                        state.shelve_now(id, ochre_wire::threads::ShelfAction::Unpin)
-                    }
-                    None => {}
-                },
-            )
+            .on_press(owner.act(|state| match state.extra.thread_confirm.take() {
+                Some(ThreadConfirm::Archive(id)) => state.archive_thread_now(id),
+                Some(ThreadConfirm::Unpin(id)) => {
+                    state.shelve_now(id, ochre_wire::threads::ShelfAction::Unpin)
+                }
+                None => {}
+            }))
             .build(kit)
             .key("thread-confirm-ok"),
         );
@@ -294,7 +298,7 @@ fn thread_confirm(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .width(440.0)
         .fit()
         .open(true)
-        .on_close(|state: &mut AppState| state.extra.thread_confirm = None)
+        .on_close(owner.act(|state| state.extra.thread_confirm = None))
         .child(actions)
         .build(kit, overlays);
 }

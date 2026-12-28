@@ -351,6 +351,7 @@ impl AppState {
         match result {
             Ok(project) => {
                 self.projects = self.read_projects();
+                self.lists_changed();
                 self.open_prompt_link_in(link, Some(project), tx);
             }
             Err(error) => {

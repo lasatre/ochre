@@ -301,6 +301,9 @@ pub(crate) fn folder_layout(l: &Layout, multiline: bool) -> Layout {
 pub(crate) struct RowParts {
     /// The mark of unsent text, ahead of the first line.
     pub(crate) draft: Option<El>,
+    /// The machine, on another one's thread (T3's `EnvironmentMachineIcon`): it starts the
+    /// bottom line, or stands by the time on a row without one.
+    pub(crate) environment: Option<El>,
     pub(crate) title: El,
     pub(crate) project_icon: El,
     pub(crate) project_name: El,
@@ -320,6 +323,7 @@ pub(crate) struct RowParts {
 pub(crate) fn compose(l: &Layout, parts: RowParts) -> Vec<El> {
     let RowParts {
         mut draft,
+        mut environment,
         title,
         project_icon,
         project_name,
@@ -398,9 +402,15 @@ pub(crate) fn compose(l: &Layout, parts: RowParts) -> Vec<El> {
             .min_h(height)
             .gap(6.0)
             .center_y()
-            .children(draft.take());
+            .children(draft.take())
+            .children(environment.take_if(|_| i == 2 && title_line != 2));
         let mut any = false;
+        // Without a bottom line it goes ahead of the time, wherever the title's line has it.
+        let beside = i == title_line && (title_line == 2 || folded[2]);
         for e in &l.lines[i] {
+            if beside && e.id == "time" {
+                line = line.children(environment.take());
+            }
             let el_ = match e.id.as_str() {
                 "title" => title.take(),
                 "projectIcon" => project_icon.take(),
@@ -422,6 +432,9 @@ pub(crate) fn compose(l: &Layout, parts: RowParts) -> Vec<El> {
                 line = line.child(x);
                 any = true;
             }
+        }
+        if beside {
+            line = line.children(environment.take());
         }
         if i == title_line
             && moved_agents

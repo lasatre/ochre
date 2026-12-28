@@ -825,6 +825,7 @@ impl AppState {
             },
         };
         self.diffs.insert(key, cache);
+        self.rows_seq += 1;
         if self.panel_scope().is_some_and(|panel| panel == scope) {
             self.rebuild_panel_diff(tx);
         }

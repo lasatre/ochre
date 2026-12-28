@@ -59,6 +59,8 @@ pub(crate) struct ComposerMemory {
     pub(crate) side_tabs: BTreeMap<String, SideTabs>,
     /// Unsent composer text by location (a thread id, or `draft:<project>`).
     pub(crate) drafts: BTreeMap<String, String>,
+    /// Counts the changes of the texts that are for new threads.
+    pub(crate) drafts_seq: u64,
     /// Newest first.
     pub(crate) stash: Vec<StashEntry>,
     /// The sidebar's last searches, newest first.
@@ -87,6 +89,7 @@ impl ComposerMemory {
             thread_branches: load(&*platform, &thread_branches_path),
             thread_branches_path,
             drafts: load(&*platform, &drafts_path),
+            drafts_seq: 0,
             stash: load(&*platform, &stash_path),
             side_tabs: load(&*platform, &side_tabs_path),
             drafts_path,
@@ -163,6 +166,8 @@ impl ComposerMemory {
                 != Some(text)
         };
         if changed {
+            // A thread's own text only marks its row, which is read as the row is drawn.
+            self.drafts_seq += u64::from(key.starts_with("draft:"));
             save(&*self.platform, &self.drafts_path, &self.drafts);
         }
     }

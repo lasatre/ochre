@@ -40,6 +40,9 @@ pub(crate) use crate::diff_sources::{DiffCache, DiffLoad, DiffPanel, DiffScope, 
 
 /// A follow-up that runs on the window's thread with its event handle.
 pub(crate) type WithTx = Box<dyn FnOnce(&mut AppState, &mut Tx) + Send>;
+/// Something for the state in front to do.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type ForWindow = Box<dyn FnOnce(&mut AppState, &mut Tx)>;
 
 #[cfg_attr(
     target_arch = "wasm32",
@@ -804,7 +807,17 @@ pub(crate) struct AppState {
     /// Laid-out sidebar rows in window points, by key, for drops.
     pub(crate) row_rects: std::collections::HashMap<String, [f32; 4]>,
     /// What each sidebar row shown means to a drop, in order.
-    pub(crate) sidebar_hits: std::cell::RefCell<Vec<crate::sidebar::RowHit>>,
+    pub(crate) sidebar_hits: std::cell::RefCell<Rc<Vec<crate::sidebar::RowHit>>>,
+    /// Counts the times the threads or projects were read, and those something else that a
+    /// sidebar row shows came in.
+    pub(crate) lists_seq: u64,
+    pub(crate) rows_seq: u64,
+    /// Someone used a row of this state since it was last in front, so what it says about that
+    /// is shown by the window.
+    pub(crate) by_row: bool,
+    /// What a row's action asks of the window ([`Self::tell_window`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) for_window: Vec<ForWindow>,
     /// T3's find bar, while open.
     pub(crate) find: Option<crate::find::Find>,
     /// Matches for the find query, cached against the query and the shown items.
@@ -1360,7 +1373,12 @@ impl AppState {
             stop_requested: None,
             recent: Box::default(),
             row_rects: std::collections::HashMap::new(),
-            sidebar_hits: std::cell::RefCell::new(Vec::new()),
+            sidebar_hits: std::cell::RefCell::default(),
+            lists_seq: 0,
+            rows_seq: 0,
+            by_row: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            for_window: Vec::new(),
             find_cache: std::cell::RefCell::new(None),
             browse: None,
             launching: false,
@@ -1772,18 +1790,26 @@ impl AppState {
         if let Some(undo) = &self.undo {
             tx.wake_at(undo.due);
         }
-        let now = now_millis();
         // Wake when the next snooze comes due, so its row moves back on its own.
-        let next_wake = self
-            .threads
+        if let Some(after) = self.next_snooze_end() {
+            tx.wake_after(after);
+        }
+        self.drain(tx) || changed
+    }
+
+    /// When the first of the snoozes that still run ends.
+    pub(crate) fn next_snooze(&self, now: ochre_core::Millis) -> Option<ochre_core::Millis> {
+        self.threads
             .iter()
             .filter_map(|s| s.thread.shelf.snooze.as_ref()?.until)
             .filter(|at| *at > now)
-            .min();
-        if let Some(at) = next_wake {
-            tx.wake_after(std::time::Duration::from_millis((at - now) as u64 + 50));
-        }
-        self.drain(tx) || changed
+            .min()
+    }
+
+    pub(crate) fn next_snooze_end(&self) -> Option<std::time::Duration> {
+        let now = now_millis();
+        let at = self.next_snooze(now)?;
+        Some(std::time::Duration::from_millis((at - now) as u64 + 50))
     }
 
     /// Takes in the messages that came. True when one changed what is drawn.
@@ -2313,6 +2339,7 @@ impl AppState {
                             self.palette_view.clear();
                             self.error = None;
                             self.projects = self.read_projects();
+                            self.lists_changed();
                             self.new_thread(project_id);
                             refresh = true;
                         }
@@ -2584,6 +2611,7 @@ impl AppState {
                     changed = true;
                     self.folder_pr_pending = false;
                     self.folder_prs.insert(cwd, (self.clock, pr));
+                    self.rows_seq += 1;
                 }
                 Incoming::PrDetail { number, detail } => {
                     changed = true;
@@ -2642,12 +2670,19 @@ impl AppState {
         changed
     }
 
+    /// The threads or projects were read again: the sidebar's list is made anew.
+    pub(crate) fn lists_changed(&mut self) {
+        self.lists_seq += 1;
+        self.rows_seq += 1;
+    }
+
     pub(crate) fn refresh(&mut self) {
         self.projects = self.read_projects();
         self.sync_scratch_id();
         let all = self.read_threads(true);
         self.threads = all.iter().filter(|s| !s.thread.archived).cloned().collect();
         self.archived = archived_of(all);
+        self.lists_changed();
         self.probe_start();
         self.sync_thread_watch();
         let view = self.selected.as_ref().and_then(|id| self.read_view(id));
@@ -2850,8 +2885,36 @@ impl AppState {
         });
     }
 
+    /// What the undo notice names: the last action, on however many threads of whichever machines.
+    pub(crate) fn undo_shown(&self) -> Option<(crate::shelf::UndoKind, usize)> {
+        let undos = || {
+            let states = self
+                .places()
+                .into_iter()
+                .filter_map(|place| self.at(&place));
+            states.filter_map(|state| state.undo.as_ref())
+        };
+        let kind = undos().max_by(|a, b| a.due.total_cmp(&b.due))?.kind;
+        let threads = undos().filter(|u| u.kind == kind).map(|u| u.threads.len());
+        Some((kind, threads.sum()))
+    }
+
     /// Ctrl+Z on the notice: put every thread it names back as it was.
     pub(crate) fn undo_last(&mut self) {
+        let Some((kind, _)) = self.undo_shown() else {
+            return;
+        };
+        self.everywhere(|state| {
+            if state.undo.as_ref().is_some_and(|undo| undo.kind == kind) {
+                state.by_row |= !state.front;
+                state.undo_own();
+            } else {
+                state.undo = None;
+            }
+        });
+    }
+
+    fn undo_own(&mut self) {
         if self.undo.is_none() || self.refuse_offline() {
             return;
         }
@@ -3087,6 +3150,24 @@ impl AppState {
             }
             None => self.snooze_custom = Some((thread_id, edit)),
         }
+    }
+
+    /// The typed time counts for the threads picked on every machine; one of them has the dialog.
+    pub(crate) fn snooze_custom_done(&mut self) {
+        let now = now_millis();
+        let asker = self.asker(|s| s.snooze_custom.is_some());
+        let until = asker
+            .and_then(|s| s.snooze_custom.as_ref())
+            .and_then(|(_, edit)| crate::shelf::parse_custom(&edit.text, now));
+        let Some(until) = until else { return };
+        self.everywhere(|state| {
+            state.by_row |= !state.front;
+            if state.snooze_custom.is_some() {
+                state.snooze_custom_commit();
+            } else {
+                state.snooze_rest(until);
+            }
+        });
     }
 
     pub(crate) fn select_thread(&mut self, thread_id: ThreadId, tx: &mut Tx) {
@@ -5821,7 +5902,18 @@ impl AppState {
         self.rename = Some(thread_id);
         self.header_menu_open = false;
         self.main_composer.edit.focused = false;
-        tx.focus_when_shown("rename-input", true);
+        let place = self.place.clone();
+        let field = format!("rename-input{}", crate::owner::tag(&place));
+        // One title is typed at a time.
+        self.tell_window(tx, move |state, _| {
+            state.main_composer.edit.focused = false;
+            state.everywhere(|state| {
+                if state.place != place {
+                    state.rename = None;
+                }
+            });
+        });
+        tx.focus_when_shown(field, true);
     }
 
     pub(crate) fn cancel_rename(&mut self) {
@@ -6284,6 +6376,11 @@ impl AppState {
             self.details_popover = false;
             return true;
         }
+        // The machines listed in the project filter take the focus from its search field.
+        if matches!(event.key, RuneKey::Escape) && self.scope_picker.is_some() {
+            self.close_scope_picker();
+            return true;
+        }
         if matches!(event.key, RuneKey::Escape) && self.has_selection() && !self.palette_open {
             self.clear_selection();
             return true;
@@ -6330,15 +6427,20 @@ impl AppState {
             && !event.mods.shift
             && matches!(&event.key, RuneKey::Text(t) if t == "z")
                 | matches!(&event.key, RuneKey::Command('z'));
-        if let Some(undo) = &mut self.undo {
+        if self.undo_shown().is_some() {
             // T3's notice claims Ctrl+Z until the next other key; after that `thread.undo` takes
             // it outside a text field.
-            if ctrl_z && undo.fresh {
+            let fresh = |s: &AppState| s.undo.as_ref().is_some_and(|undo| undo.fresh);
+            if ctrl_z && self.asker(fresh).is_some() {
                 self.undo_last();
                 return true;
             }
             if !ctrl_z {
-                undo.fresh = false;
+                self.everywhere(|state| {
+                    if let Some(undo) = &mut state.undo {
+                        undo.fresh = false;
+                    }
+                });
             }
         }
         // T3's keybindings: the defaults merged with keybindings.json (the composer runs its own
@@ -6693,28 +6795,34 @@ impl AppState {
         let next = self
             .selected
             .as_ref()
-            .and_then(|s| order.iter().position(|t| t == s))
+            .and_then(|s| {
+                let open = |(place, id): &(_, ThreadId)| *place == self.place && id == s;
+                order.iter().position(open)
+            })
             .and_then(|at| {
-                order.iter().skip(at + 1).find(|id| {
-                    self.summary_of(id).is_some_and(|s| {
-                        !matches!(
-                            crate::shelf::place(s, now),
-                            crate::shelf::Place::Settled | crate::shelf::Place::Snoozed
-                        )
-                    })
+                order.iter().skip(at + 1).find(|(place, id)| {
+                    let state = self.at(place).filter(|state| !state.row_away());
+                    state
+                        .and_then(|state| state.summary_of(id))
+                        .is_some_and(|s| {
+                            !matches!(
+                                crate::shelf::place(s, now),
+                                crate::shelf::Place::Settled | crate::shelf::Place::Snoozed
+                            )
+                        })
                 })
             })
             .cloned();
         self.send_composer_as(false);
         match next {
-            Some(id) => self.select_thread(id, tx),
+            Some((place, id)) => self.open_on(&place, id, tx),
             None => self.start_new_thread(tx),
         }
     }
 
     /// The threads in sidebar order (T3's thread.previous / thread.next and Ctrl+1..9).
-    pub(crate) fn sidebar_thread_order(&self) -> Vec<ThreadId> {
-        crate::sidebar::thread_order(self)
+    pub(crate) fn sidebar_thread_order(&self) -> Vec<(crate::machines::Place, ThreadId)> {
+        crate::sidebar_list::thread_order(self)
     }
 
     /// Opens the thread `offset` places from the open one in sidebar order.
@@ -6723,17 +6831,17 @@ impl AppState {
         if order.is_empty() {
             return;
         }
-        let at = self
-            .selected
-            .as_ref()
-            .and_then(|s| order.iter().position(|t| t == s));
+        let at = self.selected.as_ref().and_then(|s| {
+            let open = |(place, id): &(_, ThreadId)| *place == self.place && id == s;
+            order.iter().position(open)
+        });
         let next = match at {
             Some(i) => (i as isize + offset).clamp(0, order.len() as isize - 1) as usize,
             None if offset < 0 => order.len() - 1,
             None => 0,
         };
-        let id = order[next].clone();
-        self.select_thread(id, tx);
+        let (place, id) = order[next].clone();
+        self.open_on(&place, id, tx);
     }
 
     /// T3's thread.copyReference: the thread's pull request link, else the thread itself.
@@ -6931,6 +7039,26 @@ impl AppState {
         picked: Option<&str>,
         tx: &mut Tx,
     ) {
+        // These open a page or a dialog of that machine.
+        let fills_window = matches!(
+            picked,
+            Some(
+                "new-thread-on-branch"
+                    | "project-settings"
+                    | "fork"
+                    | "tools"
+                    | "turn-into-project"
+                    | "move-workspace"
+                    | "find"
+            )
+        );
+        if fills_window && !self.front {
+            let picked = picked.map(str::to_owned);
+            self.in_window(tx, move |state, tx| {
+                state.thread_menu_pick(thread_id, picked.as_deref(), tx);
+            });
+            return;
+        }
         match picked {
             Some("rename") => self.start_rename(thread_id, tx),
             Some("archive") => self.archive_thread(thread_id),
@@ -6957,10 +7085,13 @@ impl AppState {
             Some("unsettle") => self.shelve(thread_id, ochre_wire::threads::ShelfAction::Unsettle),
             Some("wake") => self.shelve(thread_id, ochre_wire::threads::ShelfAction::Wake),
             Some("filter") => {
-                let project = self.project_of(&thread_id);
-                self.set_scope(project.into_iter().collect());
+                let place = self.place.clone();
+                let project = self.project_of(&thread_id).map(|project| (place, project));
+                self.tell_window(tx, move |state, _| {
+                    state.scope_to(project.into_iter().collect());
+                });
             }
-            Some("filter-all") => self.set_scope(Vec::new()),
+            Some("filter-all") => self.tell_window(tx, |state, _| state.scope_to(Vec::new())),
             Some(choice @ ("auto-settle-follow" | "auto-settle-never")) => {
                 if let Some(mut shelf) = self.shelf_of(&thread_id) {
                     shelf.never_auto_settle = choice == "auto-settle-never";
@@ -6999,8 +7130,7 @@ impl AppState {
                 }
             }
             Some("snooze-custom") => {
-                self.snooze_custom = Some((thread_id, TextEdit::default()));
-                tx.focus("snooze-custom-input", false);
+                self.snooze_custom_for(vec![thread_id], tx);
             }
             Some("snooze-forever") => {
                 self.shelve(thread_id, ochre_wire::threads::ShelfAction::Snooze(None))

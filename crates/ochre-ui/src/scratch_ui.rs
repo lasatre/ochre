@@ -109,6 +109,7 @@ impl AppState {
             Ok(project_id) => {
                 self.scratch.available = true;
                 self.projects = self.read_projects();
+                self.lists_changed();
                 self.scratch.id = Some(project_id.clone());
                 self.new_thread(project_id);
             }

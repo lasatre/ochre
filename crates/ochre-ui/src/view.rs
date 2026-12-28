@@ -53,16 +53,6 @@ pub(crate) fn settle_keys() -> bool {
 
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let root = crate::draw_guard::window(state, cx, draw);
-    // Rune keeps focus, scroll positions and text fields by where an element is in the tree, so
-    // another machine's window is another tree.
-    let root = match &state.place {
-        Some(key) => col()
-            .key(format!("machine-{key}"))
-            .w_full()
-            .h_full()
-            .child(root),
-        None => root,
-    };
     crate::frame::around(root, cx)
 }
 
@@ -184,8 +174,17 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
     } else {
         Some(main_area(state, &kit))
     };
-    root = crate::motion::window(root, state)
-        .children(page.map(|page| crate::motion::beside(page, state)));
+    root = crate::motion::window(root, state);
+    // Rune keeps focus, scroll positions and text fields by where an element is in the tree, so
+    // another machine's page is another tree. The sidebar is one list, whichever is in front; a
+    // narrow window has it as its page.
+    let own_tree = state
+        .place
+        .as_ref()
+        .filter(|_| !compact || state.chat_open() || ended)
+        .map(|key| format!("machine-{key}"));
+    let mut beside_sidebar: Vec<El> = Vec::new();
+    beside_sidebar.extend(page.map(|page| crate::motion::beside(page, state)));
     if full_page.is_none() && !welcome_shown && !compact && !ended {
         if state.right_panel_open() {
             let from = overlays.len();
@@ -193,16 +192,29 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
             state
                 .browser
                 .track(&mut overlays, from, "right-panel", false);
-            root = root.child(crate::motion::panel(panel, state, rune::Edge::Trailing));
+            beside_sidebar.push(crate::motion::panel(panel, state, rune::Edge::Trailing));
         } else if state.surfaces_open {
-            root = root.child(crate::motion::panel(
+            beside_sidebar.push(crate::motion::panel(
                 surface_launcher(state, &kit, &mut overlays),
                 state,
                 rune::Edge::Trailing,
             ));
         }
-        root = root.children(crate::browser_float::player(state, &kit).map(crate::motion::still));
+        beside_sidebar.extend(crate::browser_float::player(state, &kit).map(crate::motion::still));
     }
+    root = match &own_tree {
+        Some(key) => root.child(
+            crate::motion::window(row(), state)
+                .key(key.clone())
+                .h_full()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .transition(rune::Transition::none())
+                .children(beside_sidebar),
+        ),
+        None => root.children(beside_sidebar),
+    };
     // Settings or Usage over all of that; what is built from here on lies above it.
     let mut behind = Vec::new();
     let mut popup = crate::page_popup::panel(state, &kit, &mut behind);
@@ -616,6 +628,10 @@ fn draw(state: &AppState, cx: &mut Cx<AppState>) -> El {
         let above = std::mem::take(&mut floating);
         floating.extend(behind.into_iter().map(crate::motion::floating));
         floating.push(crate::page_popup::layer(popup, above));
+    }
+    if let Some(key) = own_tree.filter(|_| !floating.is_empty()) {
+        let over = el().key(key).absolute(0.0, 0.0).w_full().h_full();
+        floating = vec![crate::motion::list(over).children(floating)];
     }
     crate::broadcast::hide(rune_kit::root(root, floating))
 }
@@ -5589,7 +5605,9 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
     let mut menu = rune::PopupMenu::new();
     // T3 (#53166): the keys of settle, pin and Regenerate title show on the open thread's menu,
     // where they would act on this thread.
-    let open = state.selected.as_ref() == Some(id);
+    let open = state.front && state.selected.as_ref() == Some(id);
+    // What a machine that is away was last known to have can be copied, and no more.
+    let there = !state.row_away();
     let with_keys =
         |item: PopupItem, command: &str| match open.then(|| state.shortcut_hint(command)).flatten()
         {
@@ -5600,10 +5618,13 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
         menu = menu.item(PopupItem::new("find", t!("Find in thread")));
     }
     if let Some(worktree) = &summary.thread.worktree {
-        menu = menu.item(PopupItem::new(
-            "new-thread-on-branch",
-            t!("New thread on {branch}", branch = worktree.branch.as_str()),
-        ));
+        menu = menu.item(
+            PopupItem::new(
+                "new-thread-on-branch",
+                t!("New thread on {branch}", branch = worktree.branch.as_str()),
+            )
+            .enabled(there),
+        );
     }
     if !summary.thread.archived {
         let online = !state.offline();
@@ -5639,22 +5660,24 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
                 crate::shelf::snooze_menu(now),
             )
         };
-        menu = crate::groups_ui::menu_items(menu, state, &[summary]);
+        if there {
+            menu = crate::groups_ui::menu_items(menu, state, &[summary]);
+        }
         menu = menu.separator();
     }
     let can_fork = state.fork_point(id).is_some();
     menu = menu
-        .item(PopupItem::new("rename", t!("Rename thread")))
+        .item(PopupItem::new("rename", t!("Rename thread")).enabled(there))
         .item(with_keys(
-            PopupItem::new("retitle", t!("Regenerate title")),
+            PopupItem::new("retitle", t!("Regenerate title")).enabled(there),
             "thread.regenerateTitle",
         ));
     if summary.activity == ThreadActivity::Idle && state.can_mark_unread(id) {
-        menu = menu.item(PopupItem::new("mark-unread", t!("Mark unread")));
+        menu = menu.item(PopupItem::new("mark-unread", t!("Mark unread")).enabled(there));
     }
     menu = menu
-        .item(PopupItem::new("fork", t!("Fork from latest turn")).enabled(can_fork))
-        .item(PopupItem::new("tools", t!("Tools\u{2026}")));
+        .item(PopupItem::new("fork", t!("Fork from latest turn")).enabled(can_fork && there))
+        .item(PopupItem::new("tools", t!("Tools\u{2026}")).enabled(there));
     let project = state
         .projects
         .iter()
@@ -5671,13 +5694,13 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
     if crate::workspace_ui::can_move(summary) {
         menu = menu.item(
             PopupItem::new("move-workspace", t!("Move to project…"))
-                .enabled(summary.activity == ThreadActivity::Idle),
+                .enabled(there && summary.activity == ThreadActivity::Idle),
         );
     }
     if state.can_turn_into_project(&summary.thread) {
         menu = menu.item(
             PopupItem::new("turn-into-project", t!("Turn into project"))
-                .enabled(summary.activity == ThreadActivity::Idle),
+                .enabled(there && summary.activity == ThreadActivity::Idle),
         );
     }
     if !summary.thread.archived {
@@ -5686,14 +5709,16 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
             rune::PopupMenu::new()
                 .item(
                     PopupItem::new("auto-settle-follow", t!("Follow settings"))
-                        .checked(!shelf.never_auto_settle),
+                        .checked(!shelf.never_auto_settle)
+                        .enabled(there),
                 )
                 .item(
                     PopupItem::new(
                         "auto-settle-never",
                         t!("Never", context = "auto-settle never"),
                     )
-                    .checked(shelf.never_auto_settle),
+                    .checked(shelf.never_auto_settle)
+                    .enabled(there),
                 ),
         );
     }
@@ -5724,21 +5749,29 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
             t!("Copy other", context = "submenu of other things to copy"),
             copy,
         )
-        .item(PopupItem::new("project-settings", t!("Project settings")))
+        .item(PopupItem::new("project-settings", t!("Project settings")).enabled(there))
         .separator();
     menu = if summary.thread.archived {
-        menu.item(PopupItem::new("unarchive", t!("Unarchive thread")))
+        menu.item(PopupItem::new("unarchive", t!("Unarchive thread")).enabled(there))
     } else {
         menu.item(
             PopupItem::new("archive", t!("Archive thread"))
-                .enabled(summary.activity == ThreadActivity::Idle),
+                .enabled(there && summary.activity == ThreadActivity::Idle),
         )
     };
-    menu.item(PopupItem::new("delete", t!("Delete", context = "verb, delete the thread")).danger())
+    menu.item(
+        PopupItem::new("delete", t!("Delete", context = "verb, delete the thread"))
+            .danger()
+            .enabled(there),
+    )
 }
 
 /// The thread menu's "Snooze" → "Custom…": wake at a typed time.
 fn snooze_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(state) = state.asker(|s| s.snooze_custom.is_some()) else {
+        return;
+    };
+    let owner = crate::owner::Owner::of(state);
     let Some((_, edit)) = &state.snooze_custom else {
         return;
     };
@@ -5747,15 +5780,10 @@ fn snooze_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .label(t!("Wake at"))
         .placeholder(t!("17:30 or 2026-12-01 09:00"))
         .width(None)
-        .on_edit(|state: &mut AppState| {
-            &mut state
-                .snooze_custom
-                .get_or_insert_with(|| (ochre_core::ThreadId::new(), rune::TextEdit::default()))
-                .1
-        })
+        .on_edit(owner.edit(|state| Some(&mut state.snooze_custom.as_mut()?.1)))
         .on_key(|state: &mut AppState, event, _| match event.key {
             Key::Enter => {
-                state.snooze_custom_commit();
+                state.snooze_custom_done();
                 true
             }
             _ => false,
@@ -5770,13 +5798,13 @@ fn snooze_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .child(
             Button::new(jsx!("Cancel"))
                 .variant(ButtonVariant::Outline)
-                .on_press(|state: &mut AppState| state.snooze_custom = None)
+                .on_press(AppState::snooze_custom_cancel)
                 .build(kit),
         )
         .child(
             Button::new(t!("Snooze", context = "verb, snooze the thread"))
                 .disabled(!valid)
-                .on_press(|state: &mut AppState| state.snooze_custom_commit())
+                .on_press(|state: &mut AppState| state.snooze_custom_done())
                 .build(kit),
         );
     Dialog::new("snooze-custom", t!("Snooze until"))
@@ -5786,7 +5814,7 @@ fn snooze_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .width(400.0)
         .fit()
         .open(true)
-        .on_close(|state: &mut AppState| state.snooze_custom = None)
+        .on_close(AppState::snooze_custom_cancel)
         .child(
             col()
                 .w_full()
@@ -5799,6 +5827,10 @@ fn snooze_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
 }
 
 fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(state) = state.asker(|s| s.delete_confirm.is_some()) else {
+        return;
+    };
+    let owner = crate::owner::Owner::of(state);
     let Some(thread_id) = &state.delete_confirm else {
         return;
     };
@@ -5817,13 +5849,13 @@ fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .child(
             Button::new(jsx!("Cancel"))
                 .variant(ButtonVariant::Outline)
-                .on_press(|state: &mut AppState| state.cancel_delete())
+                .on_press(owner.act(AppState::cancel_delete))
                 .build(kit),
         )
         .child(
             Button::new(t!("Delete thread"))
                 .variant(ButtonVariant::Danger)
-                .on_press(|state: &mut AppState| state.delete_thread())
+                .on_press(owner.act(AppState::delete_thread))
                 .build(kit)
                 .key("delete-thread-confirm"),
         );
@@ -5837,7 +5869,7 @@ fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     .width(440.0)
     .fit()
     .open(true)
-    .on_close(|state: &mut AppState| state.cancel_delete())
+    .on_close(owner.act(AppState::cancel_delete))
     .child(actions)
     .build(kit, overlays);
 }
@@ -5845,6 +5877,10 @@ fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
 /// T3's confirm after deleting the only thread in a worktree. Dismissing it keeps the worktree;
 /// the thread is deleted either way.
 fn delete_worktree_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(state) = state.asker(|s| s.delete_worktree.is_some()) else {
+        return;
+    };
+    let owner = crate::owner::Owner::of(state);
     let Some(left) = &state.delete_worktree else {
         return;
     };
@@ -5875,14 +5911,14 @@ fn delete_worktree_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .child(
             Button::new(t!("Keep worktree"))
                 .variant(ButtonVariant::Outline)
-                .on_press(|state: &mut AppState| state.finish_delete(false))
+                .on_press(owner.act(|state| state.finish_delete(false)))
                 .build(kit)
                 .key("delete-worktree-keep"),
         )
         .child(
             Button::new(t!("Delete worktree"))
                 .variant(ButtonVariant::Danger)
-                .on_press(|state: &mut AppState| state.finish_delete(true))
+                .on_press(owner.act(|state| state.finish_delete(true)))
                 .build(kit)
                 .key("delete-worktree-confirm"),
         );
@@ -5895,7 +5931,7 @@ fn delete_worktree_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .width(440.0)
         .fit()
         .open(true)
-        .on_close(|state: &mut AppState| state.finish_delete(false))
+        .on_close(owner.act(|state| state.finish_delete(false)))
         .child(actions)
         .build(kit, overlays);
 }

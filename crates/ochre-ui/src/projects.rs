@@ -476,6 +476,9 @@ fn cell(kit: &Kit, key: String, label: String, selected: bool, child: El) -> El 
 
 /// The icon fields on screen: a thread group's while its dialog is open, else a project's.
 fn open_picker(state: &mut AppState) -> Option<&mut IconPicker> {
+    let asking = crate::groups_ui::asking(state);
+    let place = asking.map_or_else(|| state.place.clone(), |s| s.place.clone());
+    let state = state.at_mut(&place)?;
     match state.extra.groups.dialog.as_mut() {
         Some(dialog) => dialog.picker.as_mut(),
         None => state.icon_picker.as_mut(),

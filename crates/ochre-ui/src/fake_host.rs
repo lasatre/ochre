@@ -41,6 +41,8 @@ impl FakeHost {
                 editor: "vscode".into(),
             }),
             "send" => serde_json::to_value(serde_json::json!({ "turn_id": "u9" })),
+            "thread_shelve" => serde_json::to_value(ochre_core::Shelf::default()),
+            "thread_set_shelf" => serde_json::to_value(ochre_wire::Empty {}),
             "attachment_put" => serde_json::to_value(AttachmentSaved {
                 file: "kept.txt".into(),
             }),

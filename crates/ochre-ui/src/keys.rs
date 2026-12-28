@@ -263,8 +263,8 @@ impl AppState {
             .strip_prefix("thread.jump.")
             .and_then(|n| n.parse::<usize>().ok())
         {
-            if let Some(id) = self.sidebar_thread_order().get(n - 1).cloned() {
-                self.select_thread(id, tx);
+            if let Some((place, id)) = self.sidebar_thread_order().get(n - 1).cloned() {
+                self.open_on(&place, id, tx);
             }
             return true;
         }
@@ -475,7 +475,7 @@ impl AppState {
                 self.regenerate_titles(vec![id]);
             }
             "thread.undo" => {
-                if self.undo.is_none() {
+                if self.undo_shown().is_none() {
                     return false;
                 }
                 self.undo_last();

@@ -19,6 +19,8 @@ const KEPT: usize = 6;
 pub(crate) struct Finds {
     answered: Vec<(String, Vec<Match>)>,
     pending: BTreeSet<String>,
+    /// Counts the answers.
+    seq: u64,
 }
 
 /// What a search is keyed by: the scope and the words.
@@ -55,6 +57,8 @@ impl AppState {
 
     pub(crate) fn message_hits_arrived(&mut self, key: String, matches: Option<Vec<Match>>) {
         self.finds.pending.remove(&key);
+        self.finds.seq += 1;
+        self.rows_seq += 1;
         if let Some(matches) = matches {
             self.finds.answered.retain(|(k, _)| *k != key);
             self.finds.answered.push((key, matches));
@@ -62,6 +66,10 @@ impl AppState {
                 self.finds.answered.remove(0);
             }
         }
+    }
+
+    pub(crate) fn finds_seq(&self) -> u64 {
+        self.finds.seq
     }
 
     /// What the engine found for `query` in `scope`, once it has answered.

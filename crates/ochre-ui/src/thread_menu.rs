@@ -93,6 +93,17 @@ impl AppState {
     /// The sidebar's New thread button (T3's `handleNewThreadClick`): the one scoped project,
     /// or with Shift (or a single open project) the current project, else the project picker.
     pub(crate) fn sidebar_new_thread(&mut self, shift: bool, tx: &mut Tx) {
+        let scoped = self.all_scope();
+        if let [(place, project)] = scoped.as_slice()
+            && *place != self.place
+            && !shift
+            && !self.settings.boring_sidebar
+        {
+            if self.bring_forward(place, tx) {
+                self.new_thread(project.clone());
+            }
+            return;
+        }
         let scope = self.scope();
         if !shift && !self.settings.boring_sidebar && scope.len() == 1 {
             let project = self

@@ -365,8 +365,8 @@ fn compose_button(state: &AppState, look: &Look) -> Option<El> {
 
 /// T3's undo toast after a swipe or a menu action.
 fn undo_notice(state: &AppState, kit: &Kit) -> Option<El> {
-    let undo = state.undo.as_ref()?;
-    let said = undo.kind.summary(undo.threads.len());
+    let (kind, threads) = state.undo_shown()?;
+    let said = kind.summary(threads);
     Some(
         row()
             .key("undo-notice")
@@ -496,10 +496,11 @@ fn released(shift: f32, travel: f32, width: f32, buttons: f32) -> Released {
     }
 }
 
-/// Puts a thread row over its swipe buttons.
+/// Puts a thread row of `state` over its swipe buttons.
 pub(crate) fn swipeable(
     surface: El,
     state: &AppState,
+    win: &AppState,
     summary: &ochre_wire::ThreadSummary,
     side: &Side,
     kit: &Kit,
@@ -507,7 +508,7 @@ pub(crate) fn swipeable(
     let id = summary.thread.id.clone();
     let place = crate::shelf::place(summary, crate::view::now_millis());
     let action = swipe_action(place).filter(|_| {
-        state.touch() && !summary.thread.archived && !state.offline() && !state.has_selection()
+        win.touch() && !summary.thread.archived && !state.offline() && !win.has_selection()
     });
     let Some((primary, snooze)) = action else {
         return surface;
@@ -517,20 +518,24 @@ pub(crate) fn swipeable(
     } else {
         SWIPE_BUTTON
     };
-    let swipe = state.phone.swipe.as_ref().filter(|s| s.thread == id);
+    let on = state.place.clone();
+    let swipe = win.phone.swipe.as_ref();
+    let swipe = swipe.filter(|s| s.thread == id && s.place == on);
     let shift = swipe.map_or(0.0, |s| s.shift);
-    let drag_id = id.clone();
+    let (drag_on, drag_id) = (on.clone(), id.clone());
     let on_swipe = move |state: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| {
+        let own = |s: &Swipe| s.thread == drag_id && s.place == drag_on;
         let from = match (&state.phone.swipe, drag.phase) {
-            (Some(s), rune::Phase::Down) if s.thread == drag_id => s.shift,
+            (Some(s), rune::Phase::Down) if own(s) => s.shift,
             (_, rune::Phase::Down) => 0.0,
-            (Some(s), _) if s.thread == drag_id => s.from,
+            (Some(s), _) if own(s) => s.from,
             // Another row's swipe took over.
             _ => return,
         };
         let shift = (from - drag.dx).clamp(0.0, drag.w);
         if drag.phase != rune::Phase::Up {
             state.phone.swipe = Some(Swipe {
+                place: drag_on.clone(),
                 thread: drag_id.clone(),
                 shift,
                 from,
@@ -547,12 +552,15 @@ pub(crate) fn swipeable(
                 Released::Open => width,
                 Released::Run => {
                     state.phone.swipe = None;
-                    state.shelve(drag_id.clone(), primary);
+                    state.on_row(&drag_on, tx, |state, _| {
+                        state.shelve(drag_id.clone(), primary);
+                    });
                     return;
                 }
             }
         };
         state.phone.swipe = (end > 0.0).then(|| Swipe {
+            place: drag_on.clone(),
             thread: drag_id.clone(),
             shift: end,
             from: end,
@@ -563,7 +571,7 @@ pub(crate) fn swipeable(
     // The frame stays while the row moves: a new parent would end the finger's gesture.
     // The zone is the whole row: only a first move to the left is a swipe, the rest scrolls.
     let mut slider = crate::motion::following(col())
-        .key(format!("swipe-{id}"))
+        .key(format!("swipe-{id}{}", crate::owner::tag(&on)))
         .w_full()
         .on_edge_drag(SwipeEdge::Right, f32::MAX, on_swipe)
         .offset(-shift, 0.0);
@@ -581,10 +589,11 @@ pub(crate) fn swipeable(
     if shift <= 0.0 {
         return frame.child(slider.child(surface));
     }
-    let open = id.clone();
+    let (open_on, open) = (on.clone(), id.clone());
     // An open row closes at a tap instead of opening its thread.
     let surface = surface.on_press(move |state: &mut AppState| {
-        if state.phone.swipe.as_ref().is_some_and(|s| s.thread == open) {
+        let swipe = state.phone.swipe.as_ref();
+        if swipe.is_some_and(|s| s.thread == open && s.place == open_on) {
             state.phone.swipe = None;
         }
     });
@@ -592,7 +601,7 @@ pub(crate) fn swipeable(
         .on_edge_drag(SwipeEdge::Left, f32::MAX, close)
         .fill(side.bg)
         .child(surface);
-    let full = shift >= state.phone.layout.get().width * FULL_SWIPE;
+    let full = shift >= win.phone.layout.get().width * FULL_SWIPE;
     let cell = |key: &'static str, icon: &'static Icon, label: String, fill: Color, ink: Color| {
         col()
             .key(key)
@@ -615,7 +624,7 @@ pub(crate) fn swipeable(
         ShelfAction::Unsettle => (&icons::UNDO, t!("Un-settle")),
         _ => (&icons::CHECK, ochre_i18n::jsx!("Settle")),
     };
-    let run_id = id.clone();
+    let (run_on, run_id) = (on.clone(), id.clone());
     let primary_cell = cell(
         "swipe-primary",
         icon,
@@ -623,9 +632,11 @@ pub(crate) fn swipeable(
         kit.c.bg_accent,
         kit.c.submit_fg,
     )
-    .on_press(move |state: &mut AppState| {
+    .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
         state.phone.swipe = None;
-        state.shelve(run_id.clone(), primary);
+        state.on_row(&run_on, tx, |state, _| {
+            state.shelve(run_id.clone(), primary);
+        });
     });
     let snooze_cell = (snooze && !full).then(|| {
         cell(
@@ -636,14 +647,14 @@ pub(crate) fn swipeable(
             kit.c.text_base,
         )
         .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-            let id = id.clone();
+            let (on, id) = (on.clone(), id.clone());
             state.show_menu(
                 tx,
                 crate::shelf::snooze_menu(crate::view::now_millis()),
                 "swipe-snooze",
                 move |state: &mut AppState, picked, tx| {
                     state.phone.swipe = None;
-                    state.thread_menu_pick(id.clone(), picked, tx)
+                    state.on_row(&on, tx, |state, tx| state.thread_menu_pick(id, picked, tx));
                 },
             );
         })

@@ -66,8 +66,20 @@ impl AppState {
         anchor: impl Into<PopupAnchor>,
         on_pick: impl FnOnce(&mut AppState, Option<&str>, &mut Tx) + 'static,
     ) {
+        self.ask_menu(tx, menu, anchor.into(), Box::new(on_pick));
+    }
+
+    fn ask_menu(&mut self, tx: &mut Tx, menu: PopupMenu, anchor: PopupAnchor, on_pick: OnPick) {
+        if !self.front {
+            // The window shows it, and the answer comes back to this machine.
+            let place = self.place.clone();
+            let answer: OnPick = Box::new(move |state, picked, tx| {
+                state.on_row(&place, tx, |state, tx| on_pick(state, picked, tx));
+            });
+            self.tell_window(tx, |state, tx| state.ask_menu(tx, menu, anchor, answer));
+            return;
+        }
         self.answer_menu(None, tx);
-        let anchor = anchor.into();
         let rect = match anchor {
             PopupAnchor::Point(x, y) => [x, y, 0.0, 0.0],
             PopupAnchor::Key(_) => [0.0; 4],
@@ -78,7 +90,7 @@ impl AppState {
             rect: Cell::new(rect),
             submenu: Vec::new(),
             over: self.menu_place(),
-            on_pick: Box::new(on_pick),
+            on_pick,
         });
     }
 

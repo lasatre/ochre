@@ -1,5 +1,6 @@
-//! What a person sees of the machines: the switcher over the sidebar and in the composer, the
-//! Environments of the Connections page with their dialogs, and the page of a machine that ended the pairing.
+//! What a person sees of the machines: the menu in the composer that switches, the
+//! Environments of the Connections page with their dialogs, and the page of a machine that ended
+//! the pairing. The sidebar's filter is in `machine_filter.rs`.
 //! Words and structure are T3's (`SavedEnvironmentRows.tsx`, `AddEnvironmentDialog.tsx`,
 //! `RenameEnvironmentDialog.tsx`). Nothing here shows until there is another machine, except the
 //! section in Settings that adds the first.
@@ -103,6 +104,31 @@ pub(crate) fn update_words(name: &str, it_is_older: bool) -> String {
     }
 }
 
+/// What the machine at `place` is called where this computer stands among the others.
+pub(crate) fn called(state: &AppState, place: &Place) -> String {
+    let own = || Some(state.client.here().about()?.label).filter(|label| !label.is_empty());
+    match place {
+        None => own().unwrap_or_else(|| t!("This machine")),
+        Some(_) => state.name_of(place),
+    }
+}
+
+/// How things are with it in a word or two, and whether that is bad.
+pub(crate) fn standing(state: &AppState, place: &Place) -> (String, bool) {
+    match (place, state.at(place)) {
+        (Some(_), Some(on)) => {
+            let status = status(on, &state.name_of(place));
+            (status.words, status.bad)
+        }
+        (Some(_), None) => (String::new(), false),
+        (None, _) => (t!("This machine"), false),
+    }
+}
+
+pub(crate) fn server_icon() -> &'static Icon {
+    kind_icon(Some(MachineKind::Server))
+}
+
 fn kind_icon(kind: Option<MachineKind>) -> &'static Icon {
     let named = |name| lucide_icon(name).unwrap_or(&icons::MONITOR);
     match kind {
@@ -171,31 +197,12 @@ impl AppState {
         self.fleet.as_ref().is_some_and(|f| !f.known.is_empty())
     }
 
-    /// The state of the machine at `place`, in front or not.
-    fn state_of(&self, place: &Place) -> Option<&AppState> {
-        if self.place == *place {
-            return Some(self);
-        }
-        self.fleet.as_ref()?.parked(place)
-    }
-
-    /// This computer and then the others, in the order they were added.
-    fn places(&self) -> Vec<Place> {
-        let known = self.fleet.iter().flat_map(|f| &f.known);
-        std::iter::once(None)
-            .chain(known.map(|m| Some(m.key.clone())))
-            .collect()
-    }
-
-    fn icon_of(&self, place: &Place) -> &'static Icon {
-        let kind = match place {
-            Some(key) => self.fleet.as_ref().and_then(|f| f.machine(key)?.kind),
-            None => self
-                .state_of(place)
-                .and_then(|s| s.client.about()?.kind)
-                .or(Some(MachineKind::Desktop)),
-        };
-        kind_icon(kind)
+    pub(crate) fn icon_of(&self, place: &Place) -> &'static Icon {
+        let says = self.at(place).and_then(|s| s.client.about()?.kind);
+        kind_icon(says.or_else(|| match place {
+            Some(key) => self.fleet.as_ref()?.machine(key)?.kind,
+            None => Some(MachineKind::Desktop),
+        }))
     }
 
     /// Whether the machine in front lets this computer change its settings.
@@ -224,11 +231,11 @@ impl AppState {
         let mut menu = PopupMenu::new();
         for (index, place) in places.iter().enumerate() {
             let name = self.name_of(place);
-            let state = self.state_of(place).filter(|s| s.place.is_some());
+            let state = self.at(place).filter(|s| s.place.is_some());
             let away = state
                 .map(|s| status(s, &name))
                 .filter(|_| state.is_some_and(|s| !s.client.connection().is_connected()));
-            let waiting = self.state_of(place).map_or(0, AppState::waiting_threads);
+            let waiting = self.at(place).map_or(0, AppState::waiting_threads);
             let title = match away {
                 Some(status) => format!("{name} \u{b7} {}", status.words),
                 None if waiting > 0 => format!("{name} \u{b7} {}", waiting_words(waiting)),
@@ -490,7 +497,8 @@ fn dot(color: Color) -> El {
     el().size(7.0, 7.0).radius(3.5).fill(color)
 }
 
-/// The switcher over the sidebar's search: the machine in front, and whether another one waits.
+/// The switcher over the page of a narrow window whose machine has nothing to show: the machine
+/// in front, and whether another one waits.
 pub(crate) fn switcher(state: &AppState, look: &Look) -> Option<El> {
     if !state.has_machines() {
         return None;
@@ -506,7 +514,7 @@ pub(crate) fn switcher(state: &AppState, look: &Look) -> Option<El> {
         .places()
         .iter()
         .filter(|place| **place != state.place)
-        .filter_map(|place| state.state_of(place))
+        .filter_map(|place| state.at(place))
         .map(AppState::waiting_threads)
         .sum();
     let mut help = t!("Showing {name}. Press to switch.", name = name.as_str());
@@ -717,7 +725,7 @@ pub(crate) fn section(state: &AppState, kit: &Kit) -> Option<El> {
                 )
                 .child(
                     text(t!(
-                        "Your other computers with Ochre. This window shows one at a time; the others go on working."
+                        "Your other computers with Ochre. The sidebar lists the threads of all of them."
                     ))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted)
@@ -855,7 +863,7 @@ fn here_row(state: &AppState, kit: &Kit) -> El {
 fn machine_row(state: &AppState, machine: &Machine, kit: &Kit) -> El {
     let place = Some(machine.key.clone());
     let name = machine.shown();
-    let (line, help, retry, ended) = match state.state_of(&place) {
+    let (line, help, retry, ended) = match state.at(&place) {
         Some(on) => {
             let connection = on.client.connection();
             let status = status(on, name);

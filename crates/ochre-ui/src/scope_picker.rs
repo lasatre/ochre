@@ -11,6 +11,8 @@ use rune_kit::{Kit, Placement, popover};
 use crate::app::AppState;
 use crate::icons;
 use crate::layout::tap;
+use crate::machines::Place;
+use crate::owner::Owner;
 use crate::theme::Side;
 use crate::view::{glyph, project_chip};
 
@@ -19,6 +21,8 @@ use crate::view::{glyph, project_chip};
 pub(crate) struct ScopePicker {
     query: TextEdit,
     active: usize,
+    /// The machines are listed at its foot.
+    pub(crate) machines_open: bool,
 }
 
 /// One row of the picker.
@@ -26,7 +30,7 @@ pub(crate) struct ScopePicker {
 enum Entry {
     Add,
     All,
-    Project(ProjectId),
+    Project(Place, ProjectId),
 }
 
 impl AppState {
@@ -44,21 +48,32 @@ impl AppState {
             .collect()
     }
 
-    /// A scope change drops a selection the new list may hide, and starts the list at the top.
-    pub(crate) fn set_scope(&mut self, scope: Vec<ProjectId>) {
-        self.project_scope = scope;
+    /// The projects the whole sidebar is limited to.
+    pub(crate) fn all_scope(&self) -> Vec<(Place, ProjectId)> {
+        let states = crate::sidebar_list::shown(self).into_iter();
+        states
+            .flat_map(|s| s.scope().into_iter().map(|id| (s.place.clone(), id)))
+            .collect()
+    }
+
+    /// A scope change drops a selection the new list may hide.
+    pub(crate) fn scope_to(&mut self, scope: Vec<(Place, ProjectId)>) {
+        self.everywhere(|state| {
+            let own = scope.iter().filter(|(place, _)| *place == state.place);
+            state.project_scope = own.map(|(_, id)| id.clone()).collect();
+        });
         self.clear_selection();
     }
 
-    pub(crate) fn toggle_scope(&mut self, project: &ProjectId) {
-        let mut scope = self.scope();
-        match scope.iter().position(|p| p == project) {
+    pub(crate) fn toggle_scope(&mut self, place: &Place, project: &ProjectId) {
+        let mut scope = self.all_scope();
+        match scope.iter().position(|(on, p)| on == place && p == project) {
             Some(at) => {
                 scope.remove(at);
             }
-            None => scope.push(project.clone()),
+            None => scope.push((place.clone(), project.clone())),
         }
-        self.set_scope(scope);
+        self.scope_to(scope);
     }
 
     fn scope_entries(&self) -> Vec<Entry> {
@@ -72,31 +87,27 @@ impl AppState {
             entries.push(Entry::Add);
             entries.push(Entry::All);
         }
-        entries.extend(
-            crate::projects::pickable(self)
-                .into_iter()
-                .filter(|p| {
-                    query.is_empty()
-                        || ochre_wire::search_fold::fold_search(&p.name).contains(&query)
-                })
-                .map(|p| Entry::Project(p.id.clone())),
-        );
+        for state in crate::sidebar_list::shown(self) {
+            let found = crate::projects::pickable(state).into_iter().filter(|p| {
+                query.is_empty() || ochre_wire::search_fold::fold_search(&p.name).contains(&query)
+            });
+            entries.extend(found.map(|p| Entry::Project(state.place.clone(), p.id.clone())));
+        }
         entries
     }
 
     pub(crate) fn open_scope_picker(&mut self) {
-        let at = self
-            .scope()
-            .first()
-            .and_then(|id| {
-                crate::projects::pickable(self)
-                    .iter()
-                    .position(|p| &p.id == id)
-            })
-            .map_or(1, |i| i + 2);
+        // None is open yet, so these are the entries without a search.
+        let entries = self.scope_entries();
+        let first = self.all_scope().into_iter().next();
+        let at = first
+            .map(|(place, id)| Entry::Project(place, id))
+            .and_then(|entry| entries.iter().position(|e| *e == entry))
+            .unwrap_or(1);
         self.scope_picker = Some(Box::new(ScopePicker {
             query: TextEdit::default(),
             active: at,
+            machines_open: self.machines_filtered(),
         }));
     }
 
@@ -111,12 +122,12 @@ impl AppState {
                 self.open_add_project(tx);
             }
             Entry::All => {
-                self.set_scope(vec![]);
+                self.scope_to(vec![]);
                 self.close_scope_picker();
             }
-            Entry::Project(id) if additive => self.toggle_scope(id),
-            Entry::Project(id) => {
-                self.set_scope(vec![id.clone()]);
+            Entry::Project(place, id) if additive => self.toggle_scope(place, id),
+            Entry::Project(place, id) => {
+                self.scope_to(vec![(place.clone(), id.clone())]);
                 self.close_scope_picker();
             }
         }
@@ -151,36 +162,58 @@ impl AppState {
     }
 }
 
-/// The sidebar button's label: T3's "Projects: A, B".
+/// A project the sidebar is limited to, and the state it is in.
+fn scoped(state: &AppState) -> Vec<(&AppState, &Project)> {
+    let mut out = Vec::new();
+    for (place, id) in state.all_scope() {
+        if let Some(on) = state.at(&place) {
+            out.extend(on.projects.iter().find(|p| p.id == id).map(|p| (on, p)));
+        }
+    }
+    out
+}
+
+/// The sidebar button's label: T3's "Projects: A, B", and the machines when some are left out.
 pub(crate) fn trigger_label(state: &AppState) -> String {
-    let names: Vec<&str> = state
-        .scope()
-        .iter()
-        .filter_map(|id| state.projects.iter().find(|p| &p.id == id))
-        .map(|p| p.name.as_str())
+    let names: Vec<&str> = scoped(state)
+        .into_iter()
+        .map(|(_, p)| p.name.as_str())
         .collect();
-    if names.is_empty() {
+    let projects = if names.is_empty() {
         t!("Projects")
     } else {
         t!("Projects: {projects}", projects = names.join(", "))
+    };
+    if state.machines_filtered() {
+        format!(
+            "{projects} \u{b7} {}",
+            crate::machines::filter::label(state)
+        )
+    } else {
+        projects
     }
 }
 
-/// The button's mark: the project's own icon for one, two overlapping for several.
+/// The button's mark: the project's own icon for one, two overlapping for several. A dot says
+/// that machines are left out.
 pub(crate) fn trigger_icon(state: &AppState, kit: &Kit, side: &Side) -> El {
-    let scoped: Vec<&Project> = state
-        .scope()
-        .iter()
-        .filter_map(|id| state.projects.iter().find(|p| &p.id == id))
-        .collect();
-    match scoped.as_slice() {
+    let icon = match scoped(state).as_slice() {
         [] => glyph(&icons::FOLDER_PLUS, 16.0, side.icon),
-        [one] => project_chip(state, kit, one, 16.0),
-        [a, b, ..] => row()
-            .child(project_chip(state, kit, a, 14.0))
+        [(on, one)] => project_chip(on, kit, one, 16.0),
+        [(on_a, a), (on_b, b), ..] => row()
+            .child(project_chip(on_a, kit, a, 14.0))
             .child(el().w(-4.0))
-            .child(project_chip(state, kit, b, 14.0)),
+            .child(project_chip(on_b, kit, b, 14.0)),
+    };
+    if !state.machines_filtered() {
+        return icon;
     }
+    el().child(icon).child(
+        el().pin(None, Some(-2.0), Some(-2.0), None)
+            .size(6.0, 6.0)
+            .radius(3.0)
+            .fill(kit.c.text_accent),
+    )
 }
 
 pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
@@ -241,7 +274,7 @@ fn body(state: &AppState, picker: &ScopePicker, kit: &Kit) -> El {
             ),
     );
     let entries = state.scope_entries();
-    let chosen = state.scope();
+    let chosen = state.all_scope();
     let mut list = col().w_full();
     if entries.is_empty() {
         list = list.child(
@@ -271,6 +304,11 @@ fn body(state: &AppState, picker: &ScopePicker, kit: &Kit) -> El {
                 .py(8.0)
                 .child(list),
         )
+        .children(crate::machines::filter::section(
+            state,
+            picker.machines_open,
+            kit,
+        ))
 }
 
 fn entry_row(
@@ -278,7 +316,7 @@ fn entry_row(
     kit: &Kit,
     index: usize,
     entry: &Entry,
-    chosen: &[ProjectId],
+    chosen: &[(Place, ProjectId)],
     active: usize,
 ) -> El {
     let (label, selected, leading) = match entry {
@@ -292,13 +330,14 @@ fn entry_row(
             chosen.is_empty(),
             glyph(&icons::FOLDER, 16.0, kit.c.icon_muted),
         ),
-        Entry::Project(id) => {
-            let project = state.projects.iter().find(|p| &p.id == id);
+        Entry::Project(place, id) => {
+            let on = state.at(place).unwrap_or(state);
+            let project = on.projects.iter().find(|p| &p.id == id);
             (
                 project.map(|p| p.name.clone()).unwrap_or_default(),
-                chosen.contains(id),
+                chosen.iter().any(|(at, p)| at == place && p == id),
                 match project {
-                    Some(p) => project_chip(state, kit, p, 16.0),
+                    Some(p) => project_chip(on, kit, p, 16.0),
                     None => el().size(16.0, 16.0),
                 },
             )
@@ -342,43 +381,51 @@ fn entry_row(
                 .shrink()
                 .min_w(0.0),
         );
+    if let Entry::Project(place @ Some(_), _) = entry {
+        let on = t!("On {name}", name = state.name_of(place));
+        r = r.child(el().role("img").label(on.clone()).help(on).child(glyph(
+            state.icon_of(place),
+            14.0,
+            kit.c.icon_muted,
+        )));
+    }
     if selected && !matches!(entry, Entry::Add) {
         r = r.child(glyph(&icons::CHECK, 14.0, kit.c.text_accent));
     }
-    if let Entry::Project(id) = entry {
+    if let Entry::Project(place, id) = entry {
         let id = id.clone();
+        let on = state.at(place).unwrap_or(state);
+        let owner = Owner::of(on);
         let menu = {
-            let pinned = state
+            let pinned = on
                 .projects
                 .iter()
                 .find(|p| p.id == id)
                 .is_some_and(|p| p.pinned_at.is_some());
             PopupMenu::new()
                 .item(if pinned {
-                    PopupItem::new("unpin", t!("Unpin project"))
+                    PopupItem::new("unpin", t!("Unpin project")).enabled(!on.row_away())
                 } else {
-                    PopupItem::new("pin", t!("Pin project"))
+                    PopupItem::new("pin", t!("Pin project")).enabled(!on.row_away())
                 })
                 .item(PopupItem::new("project-settings", t!("Project settings")))
         };
-        r = r.on_secondary_press(
-            move |state: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
-                let id = id.clone();
-                state.show_menu(
-                    tx,
-                    menu.clone(),
-                    press,
-                    move |state: &mut AppState, picked, _tx| match picked {
-                        Some("pin" | "unpin") => state.toggle_project_pin(id.clone()),
-                        Some("project-settings") => {
-                            state.close_scope_picker();
-                            state.open_project_settings(id.clone());
-                        }
-                        _ => {}
-                    },
-                );
-            },
-        );
+        r = r.on_secondary_press(owner.secondary(move |state, press, tx| {
+            let id = id.clone();
+            state.show_menu(
+                tx,
+                menu.clone(),
+                press,
+                move |state: &mut AppState, picked, tx| match picked {
+                    Some("pin" | "unpin") => state.toggle_project_pin(id.clone()),
+                    Some("project-settings") => {
+                        state.tell_window(tx, |state, _| state.close_scope_picker());
+                        state.in_window(tx, |state, _| state.open_project_settings(id));
+                    }
+                    _ => {}
+                },
+            );
+        }));
     }
     r
 }

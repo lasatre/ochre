@@ -418,6 +418,7 @@ impl AppState {
             Reply::Bound(result) => self.issue_bound(result),
             Reply::Linked { identity, result } => {
                 self.issues.linked_pending.remove(&identity);
+                self.rows_seq += 1;
                 if let Ok(d) = result {
                     self.issues.linked.insert(
                         identity,
