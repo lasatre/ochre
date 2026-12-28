@@ -189,8 +189,10 @@ impl AppState {
         onto: Option<ProjectId>,
         tx: &mut Tx,
     ) {
-        tx.focus_when_shown("move-search", false);
-        self.move_dialog(thread, Mode::Project, onto.map(Choice::Project));
+        self.in_window(tx, move |state, tx| {
+            tx.focus_when_shown("move-search", false);
+            state.move_dialog(thread, Mode::Project, onto.map(Choice::Project));
+        });
     }
 
     fn move_dialog(&mut self, thread: ThreadId, mode: Mode, choice: Option<Choice>) {

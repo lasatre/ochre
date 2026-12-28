@@ -190,8 +190,12 @@ mod handlers {
 
     pub async fn bootstrap(ctx: &Ctx, _: Empty) -> Result<Slices, WireError> {
         let policy = ctx.ochre.managed_policy();
-        let (scratch, repositories) =
-            on_facade(ctx, |o| (scratch_of(o.clone()), o.repository_identities())).await?;
+        // A project on a drive that does not answer must not hold the window up.
+        let repositories = on_facade(ctx, |o| o.repository_identities());
+        let repositories = tokio::time::timeout(std::time::Duration::from_secs(1), repositories);
+        let (scratch, repositories) = tokio::join!(on_facade(ctx, scratch_of), repositories);
+        let scratch = scratch?;
+        let repositories = repositories.unwrap_or_else(|_| Ok(Default::default()))?;
         Ok(Slices {
             scratch,
             repositories,

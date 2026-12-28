@@ -39,7 +39,11 @@ enum Goal {
 /// A draft on its way to another machine.
 pub(crate) struct Moving {
     id: u64,
+    /// Where the draft is. Another machine can have one with the same key.
+    from: Place,
     to: Place,
+    /// What that machine is called, also once it is removed.
+    name: String,
     /// The draft, by its key on the machine it leaves.
     key: String,
     goal: Goal,
@@ -292,14 +296,10 @@ impl AppState {
         let Some(key) = self.draft_key().filter(|_| self.may_choose_machine()) else {
             return;
         };
-        let words = crate::commands::serialize(&self.main_composer.edit);
-        if !crate::pasted_secret::references(&words).is_empty() {
-            let here = self.name_of(&self.place);
-            return self.not_moved(t!(
-                "This draft uses a secret that is saved on {name}.",
-                name = here
-            ));
+        if self.draft_has_secret() {
+            return self.secret_stays();
         }
+        let name = self.name_of(place);
         let kind = self.draft_provider;
         let clock = self.clock;
         let Some(there) = self.at_mut(place) else {
@@ -309,7 +309,9 @@ impl AppState {
         self.machines_ui.moves += 1;
         self.machines_ui.moving = Some(Moving {
             id: self.machines_ui.moves,
+            from: self.place.clone(),
             to: place.clone(),
+            name,
             key,
             goal,
             copied: HashMap::new(),
@@ -317,6 +319,19 @@ impl AppState {
             since: clock,
         });
         self.move_tick(tx);
+    }
+
+    fn draft_has_secret(&self) -> bool {
+        let words = crate::commands::serialize(&self.main_composer.edit);
+        !crate::pasted_secret::references(&words).is_empty()
+    }
+
+    fn secret_stays(&mut self) {
+        let here = self.name_of(&self.place);
+        self.not_moved(t!(
+            "This draft uses a secret that is saved on {name}.",
+            name = here
+        ));
     }
 
     fn not_moved(&mut self, why: String) {
@@ -344,7 +359,10 @@ impl AppState {
         let Some(moving) = &self.machines_ui.moving else {
             return false;
         };
-        if self.draft_key().as_ref() != Some(&moving.key) || !self.may_choose_machine() {
+        if self.place != moving.from
+            || self.draft_key().as_ref() != Some(&moving.key)
+            || !self.may_choose_machine()
+        {
             self.machines_ui.moving = None;
             return true;
         }
@@ -352,7 +370,7 @@ impl AppState {
             return false;
         }
         let Some(there) = self.at(&moving.to).filter(|there| there.answers()) else {
-            let name = self.name_of(&moving.to);
+            let name = moving.name.clone();
             self.not_moved(t!("{name} is offline", name = name));
             return true;
         };
@@ -364,9 +382,15 @@ impl AppState {
             || composer.saves_for(&moving.key)
             || composer.reading_skill
             || self.keys.saves_for(&moving.key)
+            || self.voice.owns(&crate::voice_ui::Target::Composer(None))
         {
             tx.wake_after(LOOK);
             return false;
+        }
+        // One that was saved since the move began.
+        if self.draft_has_secret() {
+            self.secret_stays();
+            return true;
         }
         let missing: Vec<Pending> = composer
             .pending

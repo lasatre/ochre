@@ -6802,6 +6802,8 @@ impl AppState {
         } else {
             self.launch_in_background = true;
             self.send_composer_as(false);
+            // It was held back.
+            self.launch_in_background &= self.launching;
         }
     }
 

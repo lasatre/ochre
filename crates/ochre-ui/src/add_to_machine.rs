@@ -241,14 +241,10 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let input = TextInput::new(&adding.folder)
         .label(t!("Folder on {machine}", machine = machine.clone()))
         .width(None)
-        .on_edit(|state: &mut AppState| {
-            &mut state
-                .machines_ui
-                .adding
-                .as_mut()
-                .expect("the dialog is open")
-                .folder
-        })
+        .on_edit(
+            crate::owner::Owner::of(state)
+                .edit(|state| Some(&mut state.machines_ui.adding.as_mut()?.folder)),
+        )
         .on_submit(|state: &mut AppState, _: &mut Tx| state.add_now())
         .build(kit)
         .key("add-machine-folder");

@@ -137,6 +137,27 @@ fn a_file_still_being_saved_follows_to_the_other_machine() {
 }
 
 #[test]
+fn a_move_ends_when_another_machine_with_the_same_project_comes_forward() {
+    let mut w = drafting(&["a", "b"]);
+    w.type_text("read ");
+    *w.here.slow.lock().unwrap() = Some("attachment_put");
+    w.ui.update(|state, _| state.attach_bytes("notes.txt".into(), b"hello".to_vec()));
+    w.settle();
+    pick(&mut w, 1);
+    assert!(w.ui.state.machines_ui.moving.is_some());
+    w.ui.update(|state, tx| {
+        assert!(state.bring_forward(&there(), tx));
+        state.new_thread("p1".into());
+        state.move_tick(tx);
+    });
+    assert_eq!(w.ui.state.draft_key().as_deref(), Some("draft:p1"));
+    assert!(w.ui.state.machines_ui.moving.is_none());
+    let left = w.ui.state.at(&None).unwrap();
+    assert!(left.memory.draft("draft:p1").starts_with("read"));
+    *w.here.slow.lock().unwrap() = None;
+}
+
+#[test]
 fn a_failed_copy_and_a_changed_mind_leave_the_draft_where_it_was() {
     let mut w = drafting(&["a"]);
     w.ui.update(|state, _| state.attach_bytes("notes.txt".into(), b"hello".to_vec()));

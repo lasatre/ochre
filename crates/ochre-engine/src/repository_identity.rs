@@ -35,6 +35,9 @@ fn identity_of(root: &Path) -> Option<RepositoryIdentity> {
 fn of_remote(remote: &str) -> Option<RepositoryIdentity> {
     let url = without_login(remote.trim())?;
     let bare = url.split_once("://").map_or(&*url, |(_, rest)| rest);
+    if of_this_computer(bare) {
+        return None;
+    }
     let deep = bare.trim_end_matches('/').matches('/').count() > usize::from(bare != url);
     let key = match remote_key::parse_remote(&url, false) {
         Some(_) if deep => remote_key::repository_key_from_remote(&url),
@@ -46,7 +49,12 @@ fn of_remote(remote: &str) -> Option<RepositoryIdentity> {
                 .replacen(':', "/", 1)
                 .replace("//", "/");
             let bare = bare.trim_end_matches('/').to_lowercase();
-            bare.strip_suffix(".git").unwrap_or(&bare).to_owned()
+            let key = bare.strip_suffix(".git").unwrap_or(&bare).to_owned();
+            // The path may start in the folder of who signs in.
+            match own_login(remote) {
+                Some(login) => format!("{key}#{}", mark(login)),
+                None => key,
+            }
         }
     };
     let name = remote_key::repository_path_from_remote(Some(&url));
@@ -56,6 +64,33 @@ fn of_remote(remote: &str) -> Option<RepositoryIdentity> {
         name: name.filter(|name| !name.is_empty()),
         url: Some(url),
     })
+}
+
+/// Whether the address leads to the computer it is used on, so that it means another repository on
+/// every one.
+fn of_this_computer(bare: &str) -> bool {
+    let host = bare.strip_prefix("git@").unwrap_or(bare);
+    let host = match host.strip_prefix('[') {
+        Some(host) => host.split(']').next(),
+        None => host.split(['/', ':']).next(),
+    };
+    let host = host.unwrap_or_default().to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") || host == "::1"
+}
+
+/// Who signs in over SSH, when that is not the login all share.
+fn own_login(remote: &str) -> Option<&str> {
+    let (scheme, rest) = remote.trim().split_once("://").unwrap_or(("ssh", remote));
+    let start = rest.split(['/', ':']).next()?;
+    let (login, _) = start.split_once('@')?;
+    (scheme.eq_ignore_ascii_case("ssh") && login != "git").then_some(login)
+}
+
+/// Tells one login from another without saying it.
+fn mark(login: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(login.as_bytes());
+    digest[..6].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The address without who signs in. `git` stays: it is the login every forge gives everybody.
@@ -73,7 +108,15 @@ fn without_login(remote: &str) -> Option<String> {
         let (authority, path) = rest.split_once('/')?;
         let (login, host) = authority.rsplit_once('@').unwrap_or(("", authority));
         let login = if ssh { shared(login) } else { "" };
+        // A password with a slash in it ends here.
+        if path.contains('@') || path.to_ascii_lowercase().contains("%40") {
+            return None;
+        }
         let path = path.split(['?', '#']).next()?;
+        let port = host.rsplit(']').next()?.split_once(':');
+        if port.is_some_and(|(_, port)| !port.bytes().all(|b| b.is_ascii_digit())) {
+            return None;
+        }
         if host.is_empty() || path.trim_matches('/').is_empty() {
             return None;
         }
@@ -121,7 +164,17 @@ mod tests {
                 "{remote}"
             );
         }
-        assert_eq!(key("ada@nas:app.git"), key("ssh://nas/app"));
+        assert_eq!(key("git@nas:app.git"), key("ssh://nas/app"));
+        assert_eq!(key("ada@nas:app.git"), key("ada@nas:app"));
+        assert_ne!(key("ada@nas:app.git"), key("bob@nas:app.git"));
+        for here in [
+            "http://localhost:3000/me/app",
+            "git@localhost:me/app.git",
+            "ssh://git@127.0.0.1:2222/me/app",
+            "http://[::1]:3000/me/app",
+        ] {
+            assert_eq!(key(here), None, "{here}");
+        }
         assert_ne!(
             key("git@github.com:ada/app.git"),
             key("git@github.com:acme/app.git")
@@ -147,6 +200,8 @@ mod tests {
             "ada@github.com:acme/app.git",
             "https://ada:s3/cret@github.com/acme/app.git",
             "https://ada:s3@cret@github.com/acme/app.git",
+            "https://ada:s3/cret?x@github.com/acme/app.git",
+            "https://ada:s3/cret#x%40github.com/acme/app.git",
             "ada@nas:app.git",
             "ssh://ada@nas/app.git",
             "ext::ssh ada@nas s3cret",
