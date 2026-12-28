@@ -3026,6 +3026,9 @@ Traps:
 - **A client that asks for its lists before it listens can lose the answer.** `open_parked` asks itself for both once it listens.
 - **A fake host must not answer each `Subscribe` with a `Hello`**: the client subscribes at every hello.
 
+Projects of one repository are one entry in the project filter also without other machines, as in T3 ("Keep separate" splits them). A remote on
+`localhost` is no shared repository, and an SSH login other than `git` counts for a one-name path.
+
 Not as in T3, with reasons: no "Auto balance" (Ochre has no load figures of the other machines), no map of environments; a machine that is away cannot be chosen for a draft, as nothing could be copied or sent there; "Add to another machine" clones and does not copy the files git ignores, as no host can list or send them yet; the palette's project choice for a draft still lists every checkout, because there it also chooses the machine; a remote is read from the repository's own config, without included files, `insteadOf` or SSH host aliases; thread groups, folders and the order of pinned threads stay within one machine,
 because each host keeps its own; Back and Forward go through the threads of the machine in front; the filter also shows each machine's
 state and adds one, as there is no other place for it in the sidebar; the pull request state of folders is read for the machine in front only; a machine
@@ -3043,12 +3046,12 @@ system `ssh` per machine runs `ochre over-ssh` there (`ochre/src/over_ssh.rs`); 
 - **`supervisor.rs` stays the only one that retries.** `Transport::ready` runs before each attempt and opens the tunnel again. An error
   that needs a person (`ssh::Error::needs_person`) is kept, and no `ssh` starts until `Tunnels::may_ask`, which only a
   press on Retry sets: retries in the background would lock an account, and nothing may ask by itself. A press is good for
-  one attempt and a minute. An `ssh` that may not ask gets no `SSH_ASKPASS` or screen: `BatchMode` does not reach a jump host's.
+  one attempt and a minute. An `ssh` that may not ask gets our `SSH_ASKPASS` too and is ended at its first question: `BatchMode` does not reach a jump host's, which would send empty passwords.
 - **`ssh` asks through Ochre**: `SSH_ASKPASS` is this program, so `answer_ssh` is the first line of both `main`s. A new
   program that opens the window needs it too. Every question ends with `Told::Over`, which is what takes it off the screen.
 - **An `ssh` ends with all it started** (`ochre_os::Family`: a job object, or its process group).
 - **`ochre serve --while-used`** ends after two minutes without a user (`ochre_engine::in_use`) and without
-  `work_in_progress` or `waits_for_later` (a thread armed for its usage limit, an enabled scheduled task). `over-ssh` starts
+  `work_in_progress` or `waits_for_later` (a thread armed for its usage limit or watching a pull request, an enabled scheduled task, a workflow with a trigger or a timer). `over-ssh` starts
   one, and so does `ochre mcp` when the owner it used has ended. A new way to use an owner has to hold an `in_use::User`, or
   it ends under its user. Nothing is ever stopped from the other side.
 - **It has to outlive the connection**: Windows' SSH server ends the connection's job, so it is started outside of it. On
