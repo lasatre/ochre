@@ -279,6 +279,20 @@ fn git_of(config: &str) -> AgentSessionGit {
     }
 }
 
+/// The config of the repository whose checkout `directory` is. `None` when it is none.
+pub(crate) fn repository_config(directory: &Path) -> Option<String> {
+    let dot_git = directory.join(".git");
+    let mut dir = if std::fs::metadata(&dot_git).ok()?.is_dir() {
+        dot_git
+    } else {
+        join_resolved(directory, gitfile_target(&read_small(&dot_git))?)
+    };
+    if is_linked_worktree_dir(&dir) {
+        dir = join_resolved(&dir, read_small(&dir.join("commondir")).trim());
+    }
+    Some(read_small(&dir.join("config")))
+}
+
 fn git_identity(directory: &Path) -> GitIdentity {
     let dot_git = directory.join(".git");
     let Ok(meta) = std::fs::metadata(&dot_git) else {

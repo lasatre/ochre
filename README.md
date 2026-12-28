@@ -214,7 +214,8 @@ threads of all of them, and each one tells you when it needs you.
    box names the computer you are writing to. The projects button beside the search also chooses which computers
    the sidebar lists, and shows which ones are connected.
 4. For a new thread, press the computer's name under the message box (Ctrl+Shift+H) to choose where it runs. What you
-   wrote and attached goes along. The command palette and Ctrl+Tab also go through the threads of all computers.
+   wrote and attached goes along. A project counts as one when its repository has the same remote on both; if the other
+   computer does not have it yet, **Add to another machine** clones it there. The command palette and Ctrl+Tab also go through the threads of all computers.
 
 While a thread of another computer is open, the page, its files and Settings are that computer's. Your theme, keys,
 language, microphone and SnapShots stay this computer's. Files and programs of the other computer do not

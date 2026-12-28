@@ -53,6 +53,7 @@ pub mod reach;
 pub mod reclaim;
 pub mod recording;
 pub mod remote_image;
+mod repository_identity;
 pub mod review_guide;
 pub mod scm_hosts;
 pub mod scm_text;

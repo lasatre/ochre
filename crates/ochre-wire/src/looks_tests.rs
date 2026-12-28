@@ -46,6 +46,8 @@ pub(crate) fn filled() -> Settings {
         screen_reader_announcements: ScreenReaderAnnouncements::Everything,
         screen_reader_window_title: true,
         project_sort_order: ProjectSortOrder::Manual,
+        project_grouping: ProjectGrouping::Separate,
+        project_grouping_overrides: of(json!({ "p1": "repository" })),
         working_shelf: false,
         working_on_top: true,
         merge_method: Some(MergeMethod::Squash),
@@ -205,7 +207,7 @@ pub(crate) fn filled() -> Settings {
 
 /// Every setting that leaves the host for a client without `admin`, by its name on the wire.
 /// Adding one is a decision: it must be no token, command, path, address or typed text.
-const SENT: [&str; 69] = [
+const SENT: [&str; 71] = [
     "color_scheme",
     "light_theme",
     "dark_theme",
@@ -235,6 +237,8 @@ const SENT: [&str; 69] = [
     "language",
     "timestamp_format",
     "project_sort_order",
+    "project_grouping",
+    "project_grouping_overrides",
     "working_shelf",
     "working_on_top",
     "hidden_navigation",

@@ -77,6 +77,10 @@ pub struct Settings {
     pub screen_reader_window_title: bool,
     /// T3's `sidebarProjectSortOrder`.
     pub project_sort_order: ProjectSortOrder,
+    /// T3's `sidebarProjectGroupingMode`, and the projects with a rule of their own, by their id.
+    pub project_grouping: ProjectGrouping,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_grouping_overrides: BTreeMap<String, ProjectGrouping>,
     /// T3's `sidebarWorkingShelfEnabled`.
     pub working_shelf: bool,
     /// The Working section stands above every other one instead of below the active threads.
@@ -690,6 +694,17 @@ pub enum ProjectSortOrder {
     UpdatedAt,
     CreatedAt,
     Manual,
+}
+
+/// T3's `SidebarProjectGroupingMode`: which checkouts of a repository are one project.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectGrouping {
+    #[default]
+    Repository,
+    /// Those of the same folder in it.
+    RepositoryPath,
+    Separate,
 }
 
 /// T3's `ResponseStreamingMode`.
@@ -1361,6 +1376,8 @@ impl Default for Settings {
             screen_reader_announcements: ScreenReaderAnnouncements::Status,
             screen_reader_window_title: false,
             project_sort_order: ProjectSortOrder::UpdatedAt,
+            project_grouping: ProjectGrouping::Repository,
+            project_grouping_overrides: BTreeMap::new(),
             working_shelf: true,
             working_on_top: false,
             merge_method: None,

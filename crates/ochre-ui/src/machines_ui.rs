@@ -36,6 +36,10 @@ pub(crate) struct Ui {
     /// The open draft goes to another machine.
     pub(crate) moving: Option<crate::draft_machine::Moving>,
     pub(crate) moves: u64,
+    /// The lists the sidebar's scope was last made whole for.
+    pub(crate) scoped_at: u64,
+    /// Its project is to be cloned on one.
+    pub(crate) adding: Option<Box<crate::add_to_machine::Adding>>,
 }
 
 #[derive(Default)]
@@ -948,6 +952,7 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     if ui.pair.open {
         pair_dialog(state, &ui.pair, kit, overlays);
     }
+    crate::add_to_machine::dialog(state, kit, overlays);
     if ui.rename.is_some() {
         rename_dialog(ui, kit, overlays);
     }
@@ -956,7 +961,7 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     }
 }
 
-fn footer(kit: &Kit, busy: bool, close: fn(&mut AppState), action: El) -> El {
+pub(crate) fn footer(kit: &Kit, busy: bool, close: fn(&mut AppState), action: El) -> El {
     row()
         .w_full()
         .padding(16.0)
@@ -973,7 +978,7 @@ fn footer(kit: &Kit, busy: bool, close: fn(&mut AppState), action: El) -> El {
         .child(action)
 }
 
-fn field(kit: &Kit, label: String, input: El) -> El {
+pub(crate) fn field(kit: &Kit, label: String, input: El) -> El {
     col()
         .w_full()
         .gap(6.0)

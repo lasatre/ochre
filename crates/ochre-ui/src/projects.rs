@@ -1308,7 +1308,19 @@ pub(crate) fn projects_page(
                     .build(kit)
                     .key("settings-project-archive"),
                 ),
-            ],
+            ]
+            .into_iter()
+            .chain((!scratch).then(|| {
+                row_of(
+                    kit,
+                    &t!("Grouping rule"),
+                    Some(&t!(
+                        "Grouping rule decides how each checkout joins project groups in the sidebar. Changing it can move a checkout to a different project."
+                    )),
+                    crate::project_groups::rule_select(state, kit, project),
+                )
+            }))
+            .collect(),
         ))
         .children((!scratch).then(|| {
             crate::repositories_ui::settings_section(state, kit, project, &section, &row_of)
@@ -1513,16 +1525,20 @@ impl AppState {
             .iter()
             .find(|p| p.id == id)
             .is_some_and(|p| p.pinned_at.is_some());
+        self.pin_project(id, !pinned);
+    }
+
+    pub(crate) fn pin_project(&mut self, id: ProjectId, pin: bool) {
         self.patch_project(
             id,
             ProjectPatch {
-                pinned: Some(!pinned),
+                pinned: Some(pin),
                 ..Default::default()
             },
-            if pinned {
-                t!("Failed to unpin project")
-            } else {
+            if pin {
                 t!("Failed to pin project")
+            } else {
+                t!("Failed to unpin project")
             },
         );
     }

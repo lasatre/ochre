@@ -1118,6 +1118,9 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - New thread, Ctrl+Shift+H, the other computer, with a 20 MB picture attached over a slow link: "Moving to ..." shows, typing goes on, and the picture is there
   afterwards. The same with the network cut half way: the draft stays here with its picture and a notice says why.
 
+- A private repository on A only: new thread, the machine's name, "Add to another machine", over SSH and over HTTPS. B clones with its own
+  login and the draft opens there; without a login on B the dialog shows git's reason. Then choose the project beside the search: threads of A and B are listed.
+
 ## A browser looks like its desktop (branch `feat/browser-looks`)
 
 - Pair a real phone or browser with read rights, one with operate rights and one with full access. Expect the desktop's theme,

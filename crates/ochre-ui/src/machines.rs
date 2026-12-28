@@ -639,6 +639,11 @@ impl AppState {
             apply(self, tx);
             changed = true;
         }
+        let mut lists = self.lists_seq;
+        self.each_parked(|state| lists += state.lists_seq);
+        if std::mem::replace(&mut self.machines_ui.scoped_at, lists) != lists {
+            self.regroup_scope();
+        }
         changed |= self.move_tick(tx);
         changed |= self.own_settings_tick();
         if let Some(place) = wanted {

@@ -2996,6 +2996,10 @@ Decisions:
   computer, and the draft stays where it was until the last one is there. What is typed or attached meanwhile comes along; leaving the draft or a lost
   connection ends the move and changes nothing. Send waits. A choice of model, permissions or workspace goes along only if the person made it, or that
   machine's own defaults would be lost; another model than the one shown is always told.
+- **One repository is one project** (`project_groups.rs`). Each host reads the remotes of its projects from `.git/config` and tells a
+  normalised address, the folder inside the repository and an address to clone (`Slices.repositories`), with every login but `git` taken off. An older host tells nothing, so nothing
+  merges. Rules of single projects are kept by project id, not by path as in T3: they are sent to browsers, and paths are not.
+- **The other machine clones with its own login.** Only the address goes there; a clone that fails for want of one is its message in the dialog.
 - **A message is sent by the state it was written in**, so nothing can move it to another machine afterwards.
 - **An answer goes to who asked.** What rune hands back later (file dialogs, clipboard, `handle.update`) goes through
   `for_here`; `what_the_window_answers_later_goes_to_who_asked` reads the source and fails on a new one that does not.
@@ -3022,7 +3026,7 @@ Traps:
 - **A client that asks for its lists before it listens can lose the answer.** `open_parked` asks itself for both once it listens.
 - **A fake host must not answer each `Subscribe` with a `Hello`**: the client subscribes at every hello.
 
-Not as in T3, with reasons: no "Auto balance" (Ochre has no load figures of the other machines), no map of environments; a machine that is away cannot be chosen for a draft, as nothing could be copied or sent there; one project on two machines is listed twice (step 10); thread groups, folders and the order of pinned threads stay within one machine,
+Not as in T3, with reasons: no "Auto balance" (Ochre has no load figures of the other machines), no map of environments; a machine that is away cannot be chosen for a draft, as nothing could be copied or sent there; "Add to another machine" clones and does not copy the files git ignores, as no host can list or send them yet; the palette's project choice for a draft still lists every checkout, because there it also chooses the machine; a remote is read from the repository's own config, without included files, `insteadOf` or SSH host aliases; thread groups, folders and the order of pinned threads stay within one machine,
 because each host keeps its own; Back and Forward go through the threads of the machine in front; the filter also shows each machine's
 state and adds one, as there is no other place for it in the sidebar; the pull request state of folders is read for the machine in front only; a machine
 is removed rather than switched off, as an idle one costs one connection; no several addresses per machine, SSH set-up or T3 Connect.

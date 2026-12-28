@@ -5682,7 +5682,10 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
         .projects
         .iter()
         .find(|p| p.id == summary.thread.project_id);
-    let only_this = project.is_some_and(|p| state.scope() == [p.id.clone()]);
+    let only_this = project.is_some_and(|p| {
+        let (scope, key) = (state.scope(), state.group_key(state, &p.id));
+        scope.contains(&p.id) && scope.iter().all(|id| state.group_key(state, id) == key)
+    });
     menu = match project {
         Some(_) if only_this => menu.item(PopupItem::new("filter-all", t!("Show all projects"))),
         Some(p) => menu.item(PopupItem::new(

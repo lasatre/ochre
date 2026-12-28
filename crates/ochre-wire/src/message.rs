@@ -505,6 +505,12 @@ pub struct Slices {
     /// once, here), and the project that holds them once it exists.
     #[serde(default)]
     pub scratch: crate::scratch::ScratchState,
+    /// The projects whose repository has a remote; an older host tells nothing of them.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub repositories: std::collections::BTreeMap<
+        ochre_core::ProjectId,
+        crate::repository_identity::RepositoryIdentity,
+    >,
 }
 
 impl Slices {

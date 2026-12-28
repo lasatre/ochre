@@ -174,7 +174,11 @@ async fn new_projects_are_fresh_repositories_and_clones_add_the_clone() {
     let parent = ochre_testdir::tempdir().unwrap();
     let cloned = e
         .ochre
-        .clone_project(&e.repo.to_string_lossy(), &parent.path().to_string_lossy())
+        .clone_project(
+            &e.repo.to_string_lossy(),
+            &parent.path().to_string_lossy(),
+            None,
+        )
         .await
         .unwrap();
     let clone = e
@@ -184,6 +188,29 @@ async fn new_projects_are_fresh_repositories_and_clones_add_the_clone() {
         .find(|p| p.id == cloned)
         .unwrap();
     assert!(Path::new(&clone.root).join("readme.txt").exists());
+
+    // A folder of the repository, and what is no folder in it.
+    std::fs::create_dir_all(e.repo.join("apps/web")).unwrap();
+    std::fs::write(e.repo.join("apps/web/index.html"), "hi").unwrap();
+    git(&e.repo, &["add", "."]);
+    git(&e.repo, &["commit", "-m", "web"]);
+    let all = e.repo.file_name().unwrap().to_string_lossy().into_owned();
+    for (inside, name) in [
+        ("apps/web", "web"),
+        ("gone", &*all),
+        ("../..", &*all),
+        ("apps/../..", &*all),
+    ] {
+        let parent = ochre_testdir::tempdir().unwrap();
+        let (from, to) = (e.repo.to_string_lossy(), parent.path().to_string_lossy());
+        let id = e
+            .ochre
+            .clone_project(&from, &to, Some(inside))
+            .await
+            .unwrap();
+        let made = e.ochre.list_projects().into_iter().find(|p| p.id == id);
+        assert_eq!(made.unwrap().name, name, "{inside}");
+    }
 }
 
 #[tokio::test]

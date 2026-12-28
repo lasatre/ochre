@@ -23,6 +23,8 @@ pub(crate) struct FakeHost {
     pub(crate) names: &'static str,
     /// The method it takes its time with, for as long as it is in here.
     pub(crate) slow: Arc<Mutex<Option<&'static str>>>,
+    /// The method it says no to, for as long as it is in here.
+    pub(crate) refuses: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl FakeHost {
@@ -58,6 +60,8 @@ impl FakeHost {
                 "version": null, "binary": "agent", "message": null, "needs_sign_in": false,
                 "checked_at": 0,
             })),
+            "project_clone" => serde_json::to_value(serde_json::json!({ "project_id": "p9" })),
+            "project_update" => serde_json::to_value(ochre_wire::Empty {}),
             "thread_launch" => serde_json::to_value(serde_json::json!({ "thread_id": "t2" })),
             _ => return None,
         };
@@ -88,7 +92,8 @@ impl FakeHost {
             while self.slow.lock().unwrap().is_some_and(|slow| slow == method) {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
-            let answer = match self.answer(&method, &params) {
+            let refused = self.refuses.lock().unwrap().is_some_and(|no| no == method);
+            let answer = match self.answer(&method, &params).filter(|_| !refused) {
                 Some(answer) => ServerMessage::ok(id, answer),
                 None => ServerMessage::err(id, WireError::new("invalid", "not on this host")),
             };

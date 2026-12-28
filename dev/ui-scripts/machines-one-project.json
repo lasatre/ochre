@@ -1,0 +1,15 @@
+{"events":[
+{"t":0.2,"type":"mark","name":"ready","key":"FAR_KEY","wait_s":30},
+{"t":2.0,"type":"tap","key":"project-scope"},
+{"t":2.8,"type":"mark","name":"picker"},
+{"t":3.1,"type":"tap","key":"scope-row-2"},
+{"t":3.9,"type":"mark","name":"scoped"},
+{"t":4.2,"type":"key","cmd":true,"shift":true,"name":"o"},
+{"t":4.8,"type":"mark","name":"ready","key":"composer-machine","wait_s":30},
+{"t":5.2,"type":"key","cmd":true,"shift":true,"name":"h"},
+{"t":6.0,"type":"mark","name":"choices"},
+{"t":6.3,"type":"key","name":"Escape"},
+{"t":6.8,"type":"key","cmd":true,"name":"k"},
+{"t":7.3,"type":"type","text":"project settings"},
+{"t":9.6,"type":"key","name":"Enter"},
+{"t":10.8,"type":"mark","name":"rule"}]}

@@ -192,6 +192,8 @@ looks! {
         timestamp_format: String = timestamp_format;
 
         project_sort_order: ProjectSortOrder = project_sort_order;
+        project_grouping: ProjectGrouping = project_grouping;
+        project_grouping_overrides: BTreeMap<String, ProjectGrouping> = project_grouping_overrides;
         working_shelf: bool = working_shelf;
         working_on_top: bool = working_on_top;
         hidden_navigation: Vec<String> = hidden_navigation;
@@ -353,6 +355,8 @@ fn every_setting_is_sorted(settings: Settings) {
         screen_reader_announcements: _,
         screen_reader_window_title: _,
         project_sort_order: _,
+        project_grouping: _,
+        project_grouping_overrides: _,
         working_shelf: _,
         working_on_top: _,
         new_worktrees_start_from_origin: _,

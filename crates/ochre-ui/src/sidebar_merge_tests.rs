@@ -426,7 +426,7 @@ fn a_project_with_the_same_id_elsewhere_is_another_one() {
     // The scope is the sidebar's, so it stays as the machines change places.
     w.go(&there());
     assert_eq!(keys(&w), [far("thread-t1"), far("thread-t2")]);
-    w.ui.update(|state, _| state.toggle_scope(&None, &"p1".into()));
+    w.ui.update(|state, _| state.toggle_scope(&[(None, "p1".into())]));
     assert_eq!(keys(&w).len(), 4);
 }
 

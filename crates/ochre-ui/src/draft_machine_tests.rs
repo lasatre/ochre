@@ -293,3 +293,86 @@ fn the_palette_and_recent_threads_go_through_all_machines() {
     });
     assert!(w.ui.state.place.is_some() && w.ui.state.draft_project.is_some());
 }
+
+fn repository(key: &str, path: &str) -> ochre_wire::repository_identity::RepositoryIdentity {
+    ochre_wire::repository_identity::RepositoryIdentity {
+        key: key.into(),
+        path: path.into(),
+        name: Some("Acme/Shop".into()),
+        url: Some("https://git.test/Acme/Shop.git".into()),
+    }
+}
+
+#[test]
+fn the_same_repository_is_the_same_project_whatever_it_is_called() {
+    let (mut here, mut garage) = (shop("Here", &["a"]), shop("There", &["a"]));
+    let key = "git.test/acme/shop";
+    here.slices.repositories = [("p1".into(), repository(key, "till"))].into();
+    let shell = garage.shell.as_mut().unwrap();
+    shell.projects = ["Whole", "Counter", "Shop"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| crate::palette::tests::project(&format!("p{}", i + 1), name))
+        .collect();
+    garage.slices.repositories = [
+        ("p1".into(), repository(key, "")),
+        ("p2".into(), repository(key, "till")),
+        // Of the same name, but a fork.
+        ("p3".into(), repository("git.test/ada/shop", "till")),
+    ]
+    .into();
+    let mut w = two(here, garage);
+    w.ui.update(|state, _| state.new_thread("p1".into()));
+    w.settle();
+    w.click("composer-machine");
+    assert!(!w.shows("Add to another machine"));
+    w.click("menu-item-machine-1");
+    arrives(&mut w);
+    assert_eq!(w.ui.state.draft_project, Some("p2".into()));
+}
+
+#[test]
+fn a_machine_without_the_repository_clones_it_and_the_draft_goes_on_there() {
+    let (mut here, mut garage) = (shop("Here", &["a"]), shop("There", &["a"]));
+    here.slices.repositories = [("p1".into(), repository("git.test/acme/shop", "till"))].into();
+    garage.slices.repositories = [("p1".into(), repository("git.test/ada/shop", ""))].into();
+    let shell = garage.shell.as_mut().unwrap();
+    // What the clone becomes.
+    let made = crate::palette::tests::project("p9", "till");
+    shell.projects.push(made);
+    let mut w = two(here, garage);
+    w.ui.update(|state, _| state.new_thread("p1".into()));
+    w.settle();
+    w.type_text("fix the till");
+    w.click("composer-machine");
+    w.click("menu-item-add-project");
+    assert!(w.shows("Clone to Garage"));
+    assert!(w.shows("https://git.test/Acme/Shop.git"));
+    w.ui.update(|state, _| {
+        let adding = state.machines_ui.adding.as_mut().unwrap();
+        adding.type_folder("/srv/code");
+    });
+    w.settle();
+
+    // The host's reason stays in the dialog, and it can be tried again.
+    *w.garage.refuses.lock().unwrap() = Some("project_clone");
+    w.click("add-machine-clone");
+    w.until("the reason", |s| {
+        s.machines_ui.adding.as_ref().is_some_and(|a| a.failed())
+    });
+    *w.garage.refuses.lock().unwrap() = None;
+    w.settle();
+    w.click("add-machine-clone");
+    arrives(&mut w);
+    assert!(w.ui.state.machines_ui.adding.is_none());
+    assert_eq!(w.typed(), "fix the till");
+    assert_eq!(w.ui.state.draft_project, Some("p9".into()));
+    let asked = w.garage.asked_for("project_clone");
+    assert_eq!(asked[1]["url"], "https://git.test/Acme/Shop.git");
+    assert_eq!(asked[1]["subdirectory"], "till");
+    assert_eq!(
+        asked[1]["parent"].as_str().unwrap().replace('\\', "/"),
+        "/srv/code"
+    );
+    assert!(!w.here.was_asked("project_clone"));
+}

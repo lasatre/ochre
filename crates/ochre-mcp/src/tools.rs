@@ -3014,7 +3014,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                     let parent = args["parent"].as_str().ok_or_else(|| {
                         ToolError("give `destination_path`, or `parent` to clone inside".into())
                     })?;
-                    ochre.clone_project(url, parent).await?
+                    ochre.clone_project(url, parent, None).await?
                 }
             };
             json!({ "project_id": id })

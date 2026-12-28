@@ -4,7 +4,8 @@
 
 use crate::fields::SelectBox as _;
 use ochre_wire::settings::{
-    ConfirmQuit, DiffColorScheme, ProjectSortOrder, ScreenReaderAnnouncements, Settings,
+    ConfirmQuit, DiffColorScheme, ProjectGrouping, ProjectSortOrder, ScreenReaderAnnouncements,
+    Settings,
 };
 use rune::{El, row};
 use rune_kit::Kit;
@@ -111,6 +112,24 @@ pub(crate) fn sidebar_section(state: &AppState, kit: &Kit) -> El {
         &t!("Sidebar"),
         "",
         vec![
+            switch_setting(
+                state,
+                kit,
+                None,
+                &t!("Project grouping"),
+                &jsx!("Combine matching repositories across environments."),
+                &t!("Project grouping"),
+                &t!("Reset project grouping to default"),
+                state.settings.project_grouping != ProjectGrouping::Separate,
+                state.defaults.project_grouping != ProjectGrouping::Separate,
+                |s, on| {
+                    s.project_grouping = if on {
+                        ProjectGrouping::Repository
+                    } else {
+                        ProjectGrouping::Separate
+                    }
+                },
+            ),
             choice_setting(
                 state,
                 kit,

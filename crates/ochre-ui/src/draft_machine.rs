@@ -190,6 +190,9 @@ impl AppState {
                 PopupItem::new(id, name)
             });
         }
+        if !self.add_targets().is_empty() {
+            menu = menu.item(PopupItem::new("add-project", t!("Add to another machine")));
+        }
         menu = menu
             .separator()
             .item(PopupItem::new("add", t!("Add environment")))
@@ -199,6 +202,7 @@ impl AppState {
             menu,
             "composer-machine",
             move |state, picked, tx| match picked {
+                Some("add-project") => state.open_add_to_machine(),
                 Some("add") => state.open_pairing(None, tx),
                 Some("manage") => state.manage_machines(),
                 Some(id) => {
@@ -236,16 +240,40 @@ impl AppState {
         }
     }
 
-    /// The draft's project on another machine: the only one there of the same name.
+    pub(crate) fn has_project_on(&self, there: &AppState) -> bool {
+        self.same_project_on(there).is_some()
+    }
+
+    /// The draft's project on another machine: the same repository, its same folder first. Where
+    /// one of the hosts does not say, the only one there of the same name.
     fn same_project_on(&self, there: &AppState) -> Option<Goal> {
         let id = self.draft_project.as_ref()?;
         if self.is_scratch(id) {
             return there.scratch.available.then_some(Goal::Scratch);
         }
         let name = &self.projects.iter().find(|p| p.id == *id)?.name;
-        let mut same = crate::projects::pickable(there)
-            .into_iter()
-            .filter(|p| p.name.eq_ignore_ascii_case(name));
+        let theirs = crate::projects::pickable(there);
+        let mine = self.repository_of(id);
+        if let Some(mine) = &mine {
+            let key = self.group_key(self, id);
+            let same: Vec<_> = theirs
+                .iter()
+                .filter(|p| self.group_key(there, &p.id) == key)
+                .filter_map(|p| Some((&p.id, there.repository_of(&p.id)?.path)))
+                .collect();
+            let best = same
+                .iter()
+                .find(|(_, path)| path.eq_ignore_ascii_case(&mine.path))
+                .or_else(|| same.iter().find(|(_, path)| path.is_empty()))
+                .or(same.first());
+            if let Some((id, _)) = best {
+                return Some(Goal::Project((*id).clone()));
+            }
+        }
+        let mut same = theirs.into_iter().filter(|p| {
+            p.name.eq_ignore_ascii_case(name)
+                && (mine.is_none() || there.repository_of(&p.id).is_none())
+        });
         let first = same.next()?.id.clone();
         same.next().is_none().then_some(Goal::Project(first))
     }
@@ -347,6 +375,12 @@ impl AppState {
             .cloned()
             .collect();
         if let (true, Goal::Project(project)) = (missing.is_empty(), &moving.goal) {
+            // A project that was just made is told of in a message of its own.
+            let known = there.projects.iter().any(|p| p.id == *project);
+            if !known && !self.in_scratch() && self.clock < moving.since + ASK {
+                tx.wake_after(LOOK);
+                return false;
+            }
             let project = project.clone();
             self.finish_move(&project, tx);
             return true;

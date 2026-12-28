@@ -59,6 +59,7 @@ pub mod read_aloud;
 pub mod reclaim;
 pub mod recording;
 mod replica;
+pub mod repository_identity;
 pub mod request_key;
 pub mod review_guide;
 pub mod scheduled;

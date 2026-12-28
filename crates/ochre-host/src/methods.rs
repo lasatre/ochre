@@ -190,9 +190,11 @@ mod handlers {
 
     pub async fn bootstrap(ctx: &Ctx, _: Empty) -> Result<Slices, WireError> {
         let policy = ctx.ochre.managed_policy();
-        let scratch = on_facade(ctx, scratch_of).await?;
+        let (scratch, repositories) =
+            on_facade(ctx, |o| (scratch_of(o.clone()), o.repository_identities())).await?;
         Ok(Slices {
             scratch,
+            repositories,
             cleanup_report: ctx.ochre.cleanup_report(),
             keybindings: (*ctx.ochre.keybindings()).clone(),
             custom_themes: (*ctx.ochre.custom_themes()).clone(),
@@ -1027,13 +1029,15 @@ mod handlers {
         ctx: &Ctx,
         p: ochre_wire::projects::CloneParams,
     ) -> Result<ochre_wire::projects::Created, WireError> {
+        // Another machine may not know what `~` is here.
+        let parent = ochre_engine::paths::expand_home(p.parent.trim());
         // A clone lands in a folder that may not exist yet (the prompt link's `projects`).
-        if !p.parent.trim().is_empty() {
-            let _ = tokio::fs::create_dir_all(&p.parent).await;
+        if !parent.as_os_str().is_empty() {
+            let _ = tokio::fs::create_dir_all(&parent).await;
         }
         let project_id = ctx
             .ochre
-            .clone_project(&p.url, &p.parent)
+            .clone_project(&p.url, &parent.to_string_lossy(), p.subdirectory.as_deref())
             .await
             .map_err(error)?;
         Ok(ochre_wire::projects::Created { project_id })

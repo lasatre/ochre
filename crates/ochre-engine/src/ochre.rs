@@ -2426,26 +2426,30 @@ impl Ochre {
         self.create_project(name, &dir.to_string_lossy()).await
     }
 
-    /// T3's "Git URL": clones `url` into `parent/<repository name>` and adds it as a project.
-    pub async fn clone_project(&self, url: &str, parent: &str) -> Result<ProjectId, OchreError> {
+    /// T3's "Git URL": clones `url` into `parent/<repository name>` and adds it, or its
+    /// folder `inside`, as a project.
+    pub async fn clone_project(
+        &self,
+        url: &str,
+        parent: &str,
+        inside: Option<&str>,
+    ) -> Result<ProjectId, OchreError> {
         let url = &*ochre_wire::forge_links::clone_url(url);
         // T3's `ghqCloneLayout`: `<host>/<owner>/<repo>` under the folder.
         if self.settings().ghq_clone_layout
             && let Some(layout) = crate::clone_layout::repository_path(url)
         {
             let target = crate::paths::expand_home(parent.trim()).join(layout);
-            return self.clone_project_to(url, &target.to_string_lossy()).await;
+            return self
+                .clone_project_at(url, &target.to_string_lossy(), inside)
+                .await;
         }
         let (url, parent) = (url.to_owned(), std::path::PathBuf::from(parent));
         let dir = tokio::task::spawn_blocking(move || ochre_git::clone_repo(&url, &parent))
             .await
             .map_err(|e| CommandError::Invalid(e.to_string()))?
             .map_err(|e| CommandError::Invalid(e.to_string()))?;
-        let name = dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        self.create_project(&name, &dir.to_string_lossy()).await
+        self.add_clone(&dir, inside).await
     }
 
     /// T3's clone with a destination path: clones `url` into `destination` (new or empty) and
@@ -2455,17 +2459,50 @@ impl Ochre {
         url: &str,
         destination: &str,
     ) -> Result<ProjectId, OchreError> {
+        self.clone_project_at(url, destination, None).await
+    }
+
+    async fn clone_project_at(
+        &self,
+        url: &str,
+        destination: &str,
+        inside: Option<&str>,
+    ) -> Result<ProjectId, OchreError> {
         let target = crate::paths::expand_home(destination.trim());
         let (url, dir) = (ochre_wire::forge_links::clone_url(url), target.clone());
         tokio::task::spawn_blocking(move || ochre_git::clone_into(&url, &dir))
             .await
             .map_err(|e| CommandError::Invalid(e.to_string()))?
             .map_err(|e| CommandError::Invalid(e.to_string()))?;
-        let name = target
+        self.add_clone(&target, inside).await
+    }
+
+    /// The clone may lack the folder: what is there is then the project, as in T3.
+    async fn add_clone(
+        &self,
+        clone: &std::path::Path,
+        inside: Option<&str>,
+    ) -> Result<ProjectId, OchreError> {
+        let within = inside
+            .map(std::path::Path::new)
+            .filter(|path| {
+                path.components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+            })
+            .map(|path| clone.join(path))
+            .filter(|path| {
+                // A link in the repository may lead out of it.
+                let real = std::fs::canonicalize(path).ok();
+                let top = std::fs::canonicalize(clone).ok();
+                path.is_dir()
+                    && matches!((real, top), (Some(real), Some(top)) if real.starts_with(&top))
+            });
+        let root = within.as_deref().unwrap_or(clone);
+        let name = root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.create_project(&name, &target.to_string_lossy()).await
+        self.create_project(&name, &root.to_string_lossy()).await
     }
 
     /// Renames, pins, archives or changes the icon of a project (T3's `project.update`).

@@ -334,6 +334,7 @@ impl AppState {
                 .call::<ochre_wire::method::ProjectClone>(ochre_wire::projects::CloneParams {
                     url,
                     parent: parent.to_string_lossy().into_owned(),
+                    subdirectory: None,
                 })
                 .await
                 .map(|created| created.project_id)

@@ -4,6 +4,8 @@ mod a11y_ui;
 mod access_ui;
 mod acp_ui;
 mod actions;
+#[cfg(not(target_arch = "wasm32"))]
+mod add_to_machine;
 mod annotation;
 mod annotation_card;
 mod antigravity_ui;
@@ -163,6 +165,7 @@ mod pr_watch_ui;
 mod pressure_notice;
 mod proactive_ui;
 mod process_monitor_ui;
+mod project_groups;
 mod projects;
 mod prompt_link_ui;
 mod prompt_suggestion;

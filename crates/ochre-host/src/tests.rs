@@ -1358,6 +1358,42 @@ async fn the_workflows_page_reads_one_view_and_unknown_runs_are_refused() {
 }
 
 #[tokio::test]
+async fn bootstrap_tells_the_repository_of_a_project_and_no_login() {
+    let (_home, ochre) = engine().await;
+    let dir = ochre_testdir::tempdir().unwrap();
+    let app = dir.path().join("mono").join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let git = dir.path().join("mono").join(".git");
+    std::fs::create_dir_all(&git).unwrap();
+    std::fs::write(
+        git.join("config"),
+        "[remote \"origin\"]\n\turl = https://ada:s3cret@git.test/Acme/Mono.git\n",
+    )
+    .unwrap();
+    let id = ochre
+        .create_project("app", &app.to_string_lossy())
+        .await
+        .unwrap();
+    let plain = ochre
+        .create_project("plain", &dir.path().to_string_lossy())
+        .await
+        .unwrap();
+    let (out, _rx) = tokio::sync::mpsc::channel(8);
+    let ctx = Ctx::new(ochre.clone(), Scopes::owner(), None, out);
+    let slices = call(&ctx, "bootstrap", Value::Null).await.unwrap();
+    assert_eq!(
+        slices["repositories"][id.as_str()],
+        json!({
+            "key": "git.test/acme/mono", "path": "app", "name": "Acme/Mono",
+            "url": "https://git.test/Acme/Mono.git",
+        })
+    );
+    assert!(slices["repositories"].get(plain.as_str()).is_none());
+    let told = slices.to_string();
+    assert!(!told.contains("s3cret") && !told.contains("ada:"));
+}
+
+#[tokio::test]
 async fn model_lists_come_with_bootstrap_without_starting_any_probe() {
     let (_home, ochre) = engine().await;
     let ctx = Ctx::new(

@@ -212,6 +212,7 @@ fn looks(slices: &Slices) -> Slices {
         custom_themes: slices.custom_themes.clone(),
         models: slices.models.clone(),
         scratch: slices.scratch.clone(),
+        repositories: slices.repositories.clone(),
         ..Slices::default()
     }
 }

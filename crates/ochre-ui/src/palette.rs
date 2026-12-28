@@ -818,7 +818,7 @@ pub(crate) fn project_rows(state: &AppState, offer_scratch: bool) -> Vec<Row> {
             .bound(state, "chat.newWithoutProject"),
         );
     }
-    rows.extend(projects_elsewhere(state, Target::Project));
+    rows.extend(projects_elsewhere(state, true, Target::Project));
     // Ctrl+1..9 number the rows as shown; the No project row keeps its own shortcut.
     for (index, row) in rows.iter_mut().enumerate().take(9) {
         if matches!(row.target, Target::Project(_)) {
@@ -828,26 +828,39 @@ pub(crate) fn project_rows(state: &AppState, offer_scratch: bool) -> Vec<Row> {
     rows
 }
 
-/// The projects of the other machines that answer, for a new thread there.
-fn projects_elsewhere(state: &AppState, target: impl Fn(ProjectId) -> Target) -> Vec<Row> {
-    let mut rows = Vec::new();
-    let others = machines(state)
+/// The projects of the other machines that answer, for a new thread there. With `once`, not those
+/// that are the same as one listed before: its thread starts in front, and can still run there.
+fn projects_elsewhere(
+    state: &AppState,
+    once: bool,
+    target: impl Fn(ProjectId) -> Target,
+) -> Vec<Row> {
+    let listed = machines(state)
         .into_iter()
-        .skip(1)
-        .filter(|on| on.answers());
-    for on in others {
-        rows.extend(crate::projects::pickable(on).into_iter().map(|project| {
-            row_of(
-                project.name.clone(),
-                Glyph::Project(Box::new(project.clone())),
-                target(project.id.clone()),
-            )
-            .detail(project.root.clone())
-            .keywords(project.root.clone())
-            .of(state, on)
-        }));
-    }
-    rows
+        .filter(|on| on.front || on.answers())
+        .flat_map(|on| {
+            crate::projects::pickable(on)
+                .into_iter()
+                .map(move |p| (on, p))
+        });
+    let shown: Vec<_> = if once {
+        let mut groups = state.grouped(listed);
+        groups.retain(|group| !group[0].0.front);
+        groups.into_iter().map(|group| group[0]).collect()
+    } else {
+        listed.filter(|(on, _)| !on.front).collect()
+    };
+    let row = |(on, project): (&AppState, &Project)| {
+        row_of(
+            project.name.clone(),
+            Glyph::Project(Box::new(project.clone())),
+            target(project.id.clone()),
+        )
+        .detail(project.root.clone())
+        .keywords(project.root.clone())
+        .of(state, on)
+    };
+    shown.into_iter().map(row).collect()
 }
 
 /// T3's `newThreadNoProjectIndex`: where "No project" goes among the new-thread picker's
@@ -885,7 +898,7 @@ fn draft_project_rows(state: &AppState) -> Vec<Row> {
             .of(state, state)
         })
         .collect();
-    rows.extend(projects_elsewhere(state, Target::MoveDraft));
+    rows.extend(projects_elsewhere(state, false, Target::MoveDraft));
     rows.push(
         row_of(
             t!("Add project"),

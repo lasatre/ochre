@@ -1,0 +1,8 @@
+{"events":[
+{"t":0.2,"type":"mark","name":"ready","key":"FAR_KEY","wait_s":30},
+{"t":2.0,"type":"key","cmd":true,"shift":true,"name":"o"},
+{"t":2.6,"type":"mark","name":"ready","key":"composer-machine","wait_s":30},
+{"t":3.0,"type":"key","cmd":true,"shift":true,"name":"h"},
+{"t":3.8,"type":"mark","name":"choices"},
+{"t":4.1,"type":"tap","key":"menu-item-add-project"},
+{"t":5.1,"type":"mark","name":"dialog"}]}

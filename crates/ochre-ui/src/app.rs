@@ -1843,6 +1843,15 @@ impl AppState {
                     }) {
                         self.repository_cache.clear_projects();
                     }
+                    if events.iter().any(|e| {
+                        matches!(
+                            e,
+                            ochre_core::Event::ProjectCreated { .. }
+                                | ochre_core::Event::ProjectUpdated { .. }
+                        )
+                    }) {
+                        self.reread_repositories();
+                    }
                 }
                 _ => {}
             }
@@ -3592,6 +3601,7 @@ impl AppState {
                 .call::<ochre_wire::method::ProjectClone>(ochre_wire::projects::CloneParams {
                     url,
                     parent,
+                    subdirectory: None,
                 })
                 .await
         });
@@ -7111,7 +7121,8 @@ impl AppState {
                 let place = self.place.clone();
                 let project = self.project_of(&thread_id).map(|project| (place, project));
                 self.tell_window(tx, move |state, _| {
-                    state.scope_to(project.into_iter().collect());
+                    let group = project.map(|(place, id)| state.same_projects(&place, &id));
+                    state.scope_to(group.unwrap_or_default());
                 });
             }
             Some("filter-all") => self.tell_window(tx, |state, _| state.scope_to(Vec::new())),
