@@ -57,8 +57,10 @@ ALL = [
     Measure("memory.tools", "Memory of programs the app keeps running, at rest", MB, aside=True),
     Measure("rest.cpu", "At rest, window in front: CPU", "ms per s"),
     Measure("rest.wakeups", "At rest, window in front: wake-ups", "per s"),
+    Measure("rest.tools_cpu", "At rest, window in front: CPU of programs the app started", "ms per s"),
     Measure("hidden.cpu", "At rest, minimized: CPU", "ms per s"),
     Measure("hidden.wakeups", "At rest, minimized: wake-ups", "per s"),
+    Measure("hidden.tools_cpu", "At rest, minimized: CPU of programs the app started", "ms per s"),
     *_agents(1), *_agents(4), *_agents(8),
     Measure("leak.growth", "Memory growth while used without pause", "MB per hour"),
     Measure("size.program", "Size of the installed program", MB),
@@ -177,9 +179,10 @@ def rest(s, note, plan):
 
     def later(trace):
         for name, span in (("rest", front), ("hidden", hidden)):
-            work = trace.work(*span)["app"]
-            note(f"{name}.cpu", work["cpu_ms"] / _s(span))
-            note(f"{name}.wakeups", work["switches"] / _s(span))
+            work = trace.work(*span)
+            note(f"{name}.cpu", work["app"]["cpu_ms"] / _s(span))
+            note(f"{name}.wakeups", work["app"]["switches"] / _s(span))
+            note(f"{name}.tools_cpu", work["helper"]["cpu_ms"] / _s(span))
         memory = trace.memory(*front)
         note("memory.idle", mb(memory["app"]["private"]))
         # No number from Windows is a gap in the measuring, not a failure of the app.

@@ -77,6 +77,8 @@ own spread between runs.
 | Wake-ups at rest, window in front | **93 /s** | 137 /s |
 | Wake-ups at rest, minimized | **86 /s** | 122 /s |
 | GPU memory at rest | **31 MB** | 74 MB |
+| CPU of helper programs at rest, window in front | **0.4 ms/s** | 95 ms/s |
+| CPU of helper programs at rest, minimized | **0 ms/s** | 42 ms/s |
 | CPU of helper programs such as Git, 1 agent | **14 ms/s** | 145 ms/s |
 | CPU of helper programs, 4 agents | **60 ms/s** | 259 ms/s |
 | CPU of helper programs, 8 agents | **94 ms/s** | 400 ms/s |
@@ -105,8 +107,8 @@ with the branch and the changes is loaded again each time and comes late.
 | Size of the installed program | 987 MB | **378 MB** |
 | Size of the data after the first start | 14.6 MB | **13.4 MB** |
 
-**No clear difference:** typing (21 ms in both), typing while an agent writes, opening a file, and CPU
-while minimized.
+**No clear difference:** typing (21 ms in both), typing while an agent writes, opening a file, and the
+app's own CPU while minimized.
 
 "ms/s" is CPU time per second; 1,000 is one core kept busy. What this does not show:
 
