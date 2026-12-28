@@ -4418,6 +4418,16 @@ impl AppState {
             );
             return;
         }
+        let draft = self.draft_key();
+        if draft.is_some_and(|draft| self.cs().saves_for(&draft)) {
+            self.toast(
+                t!("Message not sent"),
+                Some(t!("Send the message once its files are there.")),
+                false,
+                ochre_wire::source_control::Cta::None,
+            );
+            return;
+        }
         if self.workspace_blocks()
             || (self.subject.get_mut().is_none() && self.move_blocks_send(how))
         {
@@ -4425,7 +4435,7 @@ impl AppState {
         }
         // T3: Send while dictating finishes the dictation first, then sends.
         let pane = self.subject_pane();
-        if self.voice_queue_submission(&pane) {
+        if self.voice_queue_submission(&pane, how) {
             return;
         }
         // T3's `/side` and `/btw` beat an open approval or plan follow-up, which would send the

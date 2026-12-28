@@ -124,7 +124,8 @@ pub(crate) struct Approval {
     pub(crate) project: ProjectId,
     pub(crate) project_name: String,
     pub(crate) commands: Vec<LayoutCommandView>,
-    /// The Send that waits for the answer.
+    /// The draft it was asked for, and how that is sent.
+    draft: Option<String>,
     how: SendAs,
 }
 
@@ -577,11 +578,16 @@ impl AppState {
         {
             return false;
         }
+        // A group has a draft of its own in the same project.
+        let draft = self.draft_key();
         self.call_then::<ochre_wire::method::LayoutCommandsRead>(
             ochre_wire::projects::ProjectParams {
                 project_id: project.clone(),
             },
             move |state, found| {
+                if !state.still_open(&draft) {
+                    return;
+                }
                 let pending: Vec<_> = found
                     .map(|found| found.commands)
                     .unwrap_or_default()
@@ -589,7 +595,7 @@ impl AppState {
                     .filter(|c| !c.approved)
                     .collect();
                 if pending.is_empty() {
-                    state.send_approved(&project, how);
+                    state.send_approved(&draft, how);
                     return;
                 }
                 let project_name = state
@@ -602,6 +608,7 @@ impl AppState {
                     project,
                     project_name,
                     commands: pending,
+                    draft,
                     how,
                 });
             },
@@ -609,10 +616,19 @@ impl AppState {
         true
     }
 
-    /// Sends the draft of `project`, unless it is no longer the open one: what is typed now was
-    /// neither sent nor asked about.
-    fn send_approved(&mut self, project: &ProjectId, how: SendAs) {
-        if self.draft_project.as_ref() == Some(project) {
+    /// Whether that draft is still the open one. Another was neither sent nor asked about, so then
+    /// nothing goes and the person is told.
+    fn still_open(&mut self, draft: &Option<String>) -> bool {
+        let open = self.draft_key() == *draft;
+        if !open {
+            let title = t!("Message not sent");
+            self.toast(title, None, false, ochre_wire::source_control::Cta::None);
+        }
+        open
+    }
+
+    fn send_approved(&mut self, draft: &Option<String>, how: SendAs) {
+        if self.still_open(draft) {
             self.send_as(SendAs {
                 asked: Asked::Commands,
                 ..how
@@ -636,7 +652,7 @@ impl AppState {
             },
             false,
             move |state, approved| match approved {
-                Ok(_) => state.send_approved(&approval.project, approval.how),
+                Ok(_) => state.send_approved(&approval.draft, approval.how),
                 Err(error) => state.toast(
                     t!("Could not approve the command"),
                     Some(error),

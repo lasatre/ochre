@@ -562,6 +562,7 @@ impl AppState {
                 };
                 if let Some(sending) = self.balance_mut().and_then(|b| b.sending.as_mut()) {
                     sending.to = Some(to.clone());
+                    sending.since = clock;
                 }
                 self.place_draft(&to, tx);
                 if self.place != to || self.extra.wanted_base.is_some() || !self.send_waits() {

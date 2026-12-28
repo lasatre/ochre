@@ -62,7 +62,11 @@ pub(crate) mod voice_ui {
             false
         }
 
-        pub(crate) fn voice_queue_submission(&mut self, _pane: &Pane) -> bool {
+        pub(crate) fn voice_queue_submission(
+            &mut self,
+            _pane: &Pane,
+            _how: crate::composer::SendAs,
+        ) -> bool {
             false
         }
 

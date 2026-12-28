@@ -23,7 +23,6 @@ use crate::theme::Look;
 #[derive(Default)]
 pub(crate) struct PressureNotice {
     guard: Option<TopicWatch>,
-    seen_seq: u64,
     next_check: f64,
     pressure: Option<Pressure>,
     /// The severe kinds not hidden, as the notice shows them.
@@ -99,11 +98,10 @@ impl AppState {
         if let Some((_, feed)) = self
             .client
             .topic_as::<host_resources::Feed>(host_resources::TOPIC)
-            && feed.pressure_seq != held.seen_seq
-            // The first feed may have none yet; the one that comes next has the same number.
+            // The first feed may have none yet. Its number starts again with the host.
             && let Some(reading) = feed.reading
+            && held.pressure.as_ref() != Some(&reading.pressure)
         {
-            held.seen_seq = feed.pressure_seq;
             held.pressure = Some(reading.pressure);
             changed = true;
         }

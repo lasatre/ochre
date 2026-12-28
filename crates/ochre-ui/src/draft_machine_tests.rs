@@ -137,6 +137,55 @@ fn a_file_still_being_saved_follows_to_the_other_machine() {
 }
 
 #[test]
+fn a_send_that_waits_for_its_commands_sends_no_other_draft_of_the_project() {
+    let mut w = drafting(&["a"]);
+    w.type_text("half a thought");
+    w.ui.update(|state, _| {
+        state.extra.groups.next = Some(ochre_core::ThreadGroup {
+            id: "g".into(),
+            name: "Roof".into(),
+            icon: None,
+        });
+        state.new_thread("p1".into());
+        state.draft_worktree = true;
+    });
+    w.settle();
+    *w.here.slow.lock().unwrap() = Some("layout_commands");
+    w.send("fix the roof");
+    w.ui.update(|state, _| {
+        state.new_thread("p1".into());
+        state.draft_worktree = true;
+    });
+    assert_eq!(w.typed(), "half a thought");
+    *w.here.slow.lock().unwrap() = None;
+    w.until("the notice", |s| !s.toasts.is_empty());
+    w.settle();
+    assert_eq!(said(&w), ["Message not sent"]);
+    assert_eq!(w.typed(), "half a thought");
+    assert!(!w.here.was_asked("thread_launch"));
+}
+
+#[test]
+fn send_waits_for_a_file_and_for_the_branch_a_draft_came_with() {
+    let mut w = drafting(&["a"]);
+    *w.here.slow.lock().unwrap() = Some("attachment_put");
+    w.ui.update(|state, _| state.attach_bytes("notes.txt".into(), b"hello".to_vec()));
+    w.send("read this");
+    assert_eq!(said(&w), ["Message not sent"]);
+    *w.here.slow.lock().unwrap() = None;
+    w.until("the file", |s| !s.main_composer.pending.is_empty());
+
+    w.ui.update(|state, _| {
+        state.toasts.clear();
+        state.draft_worktree = true;
+        state.extra.wanted_base = Some(("p1".into(), "release".into()));
+        state.send_composer();
+    });
+    assert_eq!(said(&w), ["Message not sent"]);
+    assert!(!w.here.was_asked("thread_launch"));
+}
+
+#[test]
 fn a_move_ends_when_another_machine_with_the_same_project_comes_forward() {
     let mut w = drafting(&["a", "b"]);
     w.type_text("read ");

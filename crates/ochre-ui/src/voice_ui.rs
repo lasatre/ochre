@@ -24,7 +24,7 @@ use ochre_wire::voice::Destination;
 use rune::{KeyEvent, Tx};
 
 use crate::app::{AppState, Incoming};
-use crate::composer::Pane;
+use crate::composer::{Pane, SendAs};
 
 /// How many bars the waveform has (T3's `WAVEFORM_BAR_COUNT`).
 pub(crate) const BARS: usize = 24;
@@ -94,6 +94,8 @@ struct Running {
     /// Send was pressed while recording: submit once the transcript has landed (`true`: and
     /// send, for a citation comment).
     submit_after: Option<bool>,
+    /// How a composer's message goes then.
+    how: SendAs,
 }
 
 /// What the app keeps for voice input.
@@ -641,6 +643,7 @@ impl AppState {
             target: target.clone(),
             _guard: guard,
             submit_after: None,
+            how: SendAs::default(),
         });
         self.voice.shown_for = Some(target);
         self.voice.state = State::of(Phase::Preparing);
@@ -707,8 +710,13 @@ impl AppState {
 
     /// Send while a dictation runs: it finishes, then the message goes (T3's `queueSubmission`).
     /// `true` when it took the press.
-    pub(crate) fn voice_queue_submission(&mut self, pane: &Pane) -> bool {
-        self.voice_queue(&Target::Composer(pane.clone()), false)
+    pub(crate) fn voice_queue_submission(&mut self, pane: &Pane, how: SendAs) -> bool {
+        let target = Target::Composer(pane.clone());
+        let queued = self.voice_queue(&target, false);
+        if queued && let Some(running) = &mut self.voice.running {
+            running.how = how;
+        }
+        queued
     }
 
     /// [`Self::voice_queue_submission`] for any field's submit action.
@@ -813,6 +821,7 @@ impl AppState {
             target,
             captured,
             submit_after,
+            how,
             ..
         } = running;
         self.voice.preview = None;
@@ -831,7 +840,7 @@ impl AppState {
                 self.voice.shown_for = None;
                 match (submit_after, &target) {
                     (Some(_), Target::Composer(pane)) => {
-                        self.as_pane(pane, |s| s.send_composer());
+                        self.as_pane(pane, |s| s.send_as(how));
                     }
                     (Some(send), Target::Cite) => self.save_cite_comment(send, tx),
                     (Some(_), Target::Review) => self.submit_review_draft(tx),

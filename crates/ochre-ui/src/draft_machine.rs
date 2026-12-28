@@ -407,7 +407,7 @@ impl AppState {
             return true;
         }
         let Some(moving) = &self.machines_ui.moving else {
-            return false;
+            return self.base_blocks_send();
         };
         let name = self.name_of(&moving.to);
         self.toast(
@@ -417,6 +417,19 @@ impl AppState {
             Cta::None,
         );
         true
+    }
+
+    /// The branch the draft came here with is not looked up yet.
+    fn base_blocks_send(&mut self) -> bool {
+        let wanted = self.extra.wanted_base.as_ref().map(|(project, _)| project);
+        let waits = wanted.is_some()
+            && wanted == self.draft_project.as_ref()
+            && (self.draft_worktree || self.multi_models().is_some());
+        if waits {
+            let why = Some(t!("Loading refs..."));
+            self.toast(t!("Message not sent"), why, false, Cta::None);
+        }
+        waits
     }
 
     /// Takes the move a step further. True when the window has to be drawn.
