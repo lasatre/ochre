@@ -447,6 +447,7 @@ fn page_content(
             .w_full()
             .gap(24.0)
             .children(crate::machines::section(state, kit))
+            .children(crate::machines::balance_settings(state, kit))
             // An agent connects to the Ochre of the computer it runs on.
             .children((!state.platform.paired()).then(|| connect_section(state, kit))),
         "Sharing & access" => crate::access_ui::page(state, kit),
@@ -1893,7 +1894,7 @@ pub(crate) fn menu_select(
 /// [`menu_select`] over options known only at run time.
 pub(crate) fn owned_select(
     kit: &Kit,
-    key: &'static str,
+    key: impl Into<String>,
     label: &str,
     items: Vec<(String, String)>,
     current: String,
@@ -1911,8 +1912,9 @@ pub(crate) fn owned_select(
         .unwrap_or(0);
     let width = (longest as f32 * 7.5 + 44.0).clamp(160.0, 260.0);
     let pick = std::rc::Rc::new(pick);
+    let key = key.into();
     row()
-        .key(key)
+        .key(key.clone())
         .role("button")
         .label(label)
         .focusable(true)
@@ -1927,7 +1929,7 @@ pub(crate) fn owned_select(
             state.show_menu(
                 tx,
                 rune::PopupMenu::picker(items.clone(), &current),
-                key,
+                key.as_str(),
                 move |state: &mut AppState, picked, _| {
                     if let Some(id) = picked {
                         pick(state, id);

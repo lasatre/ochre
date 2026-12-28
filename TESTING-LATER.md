@@ -1118,6 +1118,8 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - New thread, Ctrl+Shift+H, the other computer, with a 20 MB picture attached over a slow link: "Moving to ..." shows, typing goes on, and the picture is there
   afterwards. The same with the network cut half way: the draft stays here with its picture and a notice says why.
 
+- Load balancing on, a project on A and B, and a long build on A: a new thread opens on B, also while you type at once. Start a build on B and send: it runs on the freer one. Attach a
+  file first: it stays where it is. Leave the draft open for minutes: it does not move. With no draft open, B's Ochre uses no CPU for readings.
 - A private repository on A only: new thread, the machine's name, "Add to another machine", over SSH and over HTTPS. B clones with its own
   login and the draft opens there; without a login on B the dialog shows git's reason. Then choose the project beside the search: threads of A and B are listed.
 

@@ -17,6 +17,8 @@ mod archive_page;
 mod assistant_streaming;
 mod attachments;
 mod auth_ui;
+#[cfg(not(target_arch = "wasm32"))]
+mod auto_balance;
 mod background_ui;
 mod background_work_ui;
 mod boring_sidebar;

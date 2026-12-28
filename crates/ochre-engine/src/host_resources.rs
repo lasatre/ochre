@@ -630,11 +630,13 @@ impl HostResources {
         fresh.unwrap_or_else(|| self.sample_now())
     }
 
-    /// The latest reading without taking one.
+    /// The latest reading without taking one. None when nobody watched since: it says nothing of
+    /// now, and a window may choose a machine by it.
     pub fn latest(&self) -> Option<Arc<Reading>> {
         lock(&self.inner.latest)
             .last
             .as_ref()
+            .filter(|(at, _)| at.elapsed() < 3 * SAMPLE_INTERVAL)
             .map(|(_, reading)| reading.clone())
     }
 

@@ -822,7 +822,7 @@ fn show_button(state: &AppState, place: Place, name: &str, kit: &Kit) -> El {
         .key(key)
 }
 
-fn place_slug(place: &Place) -> String {
+pub(crate) fn place_slug(place: &Place) -> String {
     place
         .as_ref()
         .map_or_else(|| "here".to_owned(), MachineKey::to_string)

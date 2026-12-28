@@ -63,6 +63,10 @@ pub(crate) fn section(_: &AppState, _: &Kit) -> Option<El> {
     None
 }
 
+pub(crate) fn balance_settings(_: &AppState, _: &Kit) -> Option<El> {
+    None
+}
+
 pub(crate) fn dialogs(_: &AppState, _: &Kit, _: &mut Vec<El>) {}
 
 pub(crate) fn palette_rows(_: &AppState) -> Vec<Row> {
@@ -183,6 +187,8 @@ impl AppState {
     pub(crate) fn move_blocks_send(&mut self) -> bool {
         false
     }
+
+    pub(crate) fn keep_draft_here(&mut self) {}
 
     pub(crate) fn move_draft_on(&mut self, _: &Place, project: ochre_core::ProjectId, _: &mut Tx) {
         self.move_draft_to_project(project);
