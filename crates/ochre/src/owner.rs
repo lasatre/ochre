@@ -70,14 +70,44 @@ fn config_home(ochre: &Ochre) -> std::path::PathBuf {
     ochre.config().home.clone()
 }
 
-pub async fn serve(port: u16, reach: ochre_engine::reach::Patch) -> anyhow::Result<()> {
+pub async fn serve(
+    port: u16,
+    reach: ochre_engine::reach::Patch,
+    while_used: bool,
+) -> anyhow::Result<()> {
     let (ochre, _lock) = become_owner(port).await?;
     ochre.reach().apply(reach).map_err(anyhow::Error::msg)?;
     let endpoint = std::fs::read_to_string(Endpoint::path(&ochre.config().home))?;
     eprintln!("ochre: serving {endpoint}");
-    let stopped = wait_for_stop().await;
+    let unused = async {
+        match while_used {
+            true => until_unused(&ochre).await,
+            false => std::future::pending().await,
+        }
+    };
+    let stopped = tokio::select! {
+        stopped = wait_for_stop() => stopped,
+        () = unused => Ok(()),
+    };
     ochre.reach().close().await;
     stopped
+}
+
+/// Returns when nobody has used this owner for a while and no agent, command or terminal works in
+/// it: a window that lost its connection has time to come back.
+async fn until_unused(ochre: &Ochre) {
+    const UNUSED: Duration = Duration::from_secs(120);
+    let after = std::env::var("OCHRE_UNUSED_AFTER_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(UNUSED, Duration::from_millis);
+    loop {
+        tokio::time::sleep((after / 4).max(Duration::from_millis(50))).await;
+        if ochre_engine::in_use::idle_for() >= after && ochre.work_in_progress().is_empty() {
+            tracing::info!("nobody uses this Ochre any more");
+            return;
+        }
+    }
 }
 
 /// Ctrl+C, the console or terminal closing, the user logging off, and on Unix SIGTERM: how the
@@ -164,6 +194,15 @@ fn child_log_path() -> anyhow::Result<std::path::PathBuf> {
 
 /// Finds the running owner, or starts `ochre serve` in the background and waits for it.
 pub async fn connect() -> anyhow::Result<Endpoint> {
+    connect_or_start("serve").await
+}
+
+/// [`connect`] where an owner that has to be started ends again when nobody uses it.
+pub async fn connect_while_used() -> anyhow::Result<Endpoint> {
+    connect_or_start("serve --while-used").await
+}
+
+async fn connect_or_start(serve: &str) -> anyhow::Result<Endpoint> {
     if let Some(e) = read_endpoint()
         && alive(&e).await
     {
@@ -182,7 +221,7 @@ pub async fn connect() -> anyhow::Result<Endpoint> {
     let mut cmd = {
         use std::os::windows::process::CommandExt;
         let line = format!(
-            "/d /s /c \"\"{}\" serve >> \"{}\" 2>&1\"",
+            "/d /s /c \"\"{}\" {serve} >> \"{}\" 2>&1\"",
             exe.display(),
             log.display()
         )
@@ -213,7 +252,7 @@ pub async fn connect() -> anyhow::Result<Endpoint> {
             .open(&log)
             .context("opening the owner's log")?;
         let mut cmd = std::process::Command::new(exe);
-        cmd.arg("serve")
+        cmd.args(serve.split(' '))
             .envs(ochre_engine::clean_env::stable_exe_vars())
             .stdout(out.try_clone()?)
             .stderr(out);

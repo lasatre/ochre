@@ -91,6 +91,15 @@ fn request(
     Ok(value)
 }
 
+/// A pairing code for a window that signed in to this computer over SSH.
+pub(crate) fn one_time_code(endpoint: &Endpoint, admin: bool) -> anyhow::Result<String> {
+    let mut scopes = parse_scopes(&[])?;
+    scopes.extend(admin.then_some(Scope::Admin));
+    let body = json!({ "label": null, "scopes": scopes });
+    let made = request(endpoint, "POST", "/api/auth/grants", Some(body))?;
+    Ok(serde_json::from_value::<CreatedGrant>(made)?.secret)
+}
+
 /// The terminal QR for `text`, two rows of modules per line.
 pub fn qr_text(text: &str) -> anyhow::Result<String> {
     use qrcode::render::unicode::Dense1x2;
