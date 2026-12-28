@@ -195,6 +195,28 @@ fn own_processes() -> Option<Vec<Row>> {
 }
 
 impl Ochre {
+    /// Whether something here starts by itself later: a thread that goes on when its usage limit
+    /// resets, or a scheduled task.
+    pub fn waits_for_later(&self) -> bool {
+        // The timer of a limit that reset longer ago has run.
+        let now = crate::provider::now_ms() - 60_000;
+        let resumes = self.read(|s| {
+            s.threads.values().any(|t| {
+                !t.archived
+                    && t.shelf.settled_at.is_none()
+                    && t.usage_limit
+                        .as_ref()
+                        .is_some_and(|l| l.auto_resume && l.reset_at.is_some_and(|at| at > now))
+            })
+        });
+        resumes
+            || self.scheduled_tasks().iter().any(|task| {
+                let listens = matches!(task.schedule, crate::scheduled_tasks::Schedule::Webhook(_))
+                    && self.task_blocked_by_policy(task).is_none();
+                task.enabled && (listens || task.next_run_at.is_some())
+            })
+    }
+
     /// What stops when this process ends: turns, messages that wait for one, what agents left
     /// running, workflow steps, and terminals that run something.
     pub fn work_in_progress(&self) -> Vec<Work> {
