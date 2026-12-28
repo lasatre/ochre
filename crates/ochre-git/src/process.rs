@@ -187,55 +187,61 @@ pub struct RepoInfo {
 
 impl RepoInfo {
     pub fn resolve(workspace: &Path) -> Result<Self, CheckpointError> {
-        let inside = git(
+        // Asked in one go: starting a process is the slow part, on Windows above all. The answers
+        // come one per line in this order. An unborn branch leaves out the last and fails.
+        let facts = git(
             workspace,
-            &os_args(&["rev-parse", "--is-inside-work-tree"]),
+            &os_args(&[
+                "rev-parse",
+                "--is-inside-work-tree",
+                "--show-prefix",
+                "--path-format=absolute",
+                "--git-common-dir",
+                "-q",
+                "--verify",
+                "HEAD",
+            ]),
             &[],
             None,
             true,
         )?;
+        let text = String::from_utf8_lossy(&facts.stdout).into_owned();
+        let mut lines = text.lines();
         // A bare repository has no working tree to checkpoint.
-        if inside.code != 0 || inside.text() != "true" {
+        if lines.next() != Some("true") {
             return Err(crate::refs::no_work_tree(workspace));
         }
-        let prefix = git(
+        let (Some(prefix), Some(common_dir)) = (lines.next(), lines.next()) else {
+            return Err(crate::refs::no_work_tree(workspace));
+        };
+        let sparse = git(
             workspace,
-            &os_args(&["rev-parse", "--show-prefix"]),
+            &os_args(&[
+                "config",
+                "--type=bool",
+                "--get-regexp",
+                r"^core\.sparsecheckout(cone)?$",
+            ]),
             &[],
             None,
-            false,
-        )?
-        .text();
-        let common_dir = PathBuf::from(
-            git(
-                workspace,
-                &os_args(&["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-                &[],
-                None,
-                false,
-            )?
-            .text(),
-        );
-        let head = {
-            let out = git(
-                workspace,
-                &os_args(&["rev-parse", "--verify", "-q", "HEAD"]),
-                &[],
-                None,
-                true,
-            )?;
-            if out.code == 0 {
-                Some(out.text())
-            } else {
-                None
-            }
+            true,
+        )
+        .map(|out| out.text())
+        .unwrap_or_default();
+        // The last value wins, as with `git config --bool <key>`.
+        let is_on = |key: &str| {
+            sparse
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .rfind(|(name, _)| *name == key)
+                .is_some_and(|(_, value)| value == "true")
         };
         Ok(Self {
-            prefix,
-            common_dir,
-            head,
-            sparse_checkout: config_bool(workspace, "core.sparseCheckout"),
-            sparse_cone: config_bool(workspace, "core.sparseCheckoutCone"),
+            prefix: prefix.to_owned(),
+            common_dir: PathBuf::from(common_dir),
+            head: lines.next().map(str::to_owned),
+            sparse_checkout: is_on("core.sparsecheckout"),
+            sparse_cone: is_on("core.sparsecheckoutcone"),
         })
     }
 }

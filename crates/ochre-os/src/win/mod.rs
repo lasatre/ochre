@@ -10,6 +10,7 @@ pub(crate) mod keys;
 pub(crate) mod links;
 pub(crate) mod machine;
 pub(crate) mod network;
+pub mod processes;
 pub(crate) mod seal;
 pub(crate) mod shell;
 pub(crate) mod shortcut_icon;

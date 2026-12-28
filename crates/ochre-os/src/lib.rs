@@ -26,6 +26,8 @@ pub mod speech;
 mod linux;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+pub use win::processes;
 
 /// A window of the test's own to capture (feature `scratch`).
 #[cfg(all(windows, any(test, feature = "scratch")))]

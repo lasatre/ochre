@@ -65,9 +65,13 @@ pub fn primary_remote(cwd: &Path) -> Result<Option<String>> {
 /// The repository's default branch name: the primary remote's `HEAD`, else a `main` or
 /// `master` that exists.
 pub fn default_branch(cwd: &Path) -> Result<Option<String>> {
+    default_branch_with(cwd, primary_remote(cwd)?.as_deref())
+}
+
+fn default_branch_with(cwd: &Path, remote: Option<&str>) -> Result<Option<String>> {
     // What an empty remote will call it, or a branch the remote has since deleted.
     let mut named = None;
-    if let Some(remote) = primary_remote(cwd)? {
+    if let Some(remote) = remote {
         let head = format!("refs/remotes/{remote}/HEAD");
         if let Some(full) = run_ok(cwd, &["symbolic-ref", "--quiet", &head])?
             && let Some(name) = full.strip_prefix(&format!("refs/remotes/{remote}/"))
@@ -167,7 +171,7 @@ pub fn local_status(cwd: &Path) -> Result<LocalStatus> {
         status.upstream = None;
     }
     let mut counts: HashMap<String, (u64, u64)> = HashMap::new();
-    if has_head(cwd)? {
+    if !unborn {
         let out = git(
             cwd,
             &os_args(&["diff", "HEAD", "--numstat", "-z"]),
@@ -206,8 +210,10 @@ pub fn local_status(cwd: &Path) -> Result<LocalStatus> {
     }
     status.files.sort_by(|a, b| a.path.cmp(&b.path));
     status.has_working_tree_changes = !status.files.is_empty();
-    status.has_primary_remote = primary_remote(cwd)?.is_some();
-    status.is_default_ref = match (&status.ref_name, default_branch(cwd)?) {
+    let remote = primary_remote(cwd)?;
+    status.has_primary_remote = remote.is_some();
+    let default = default_branch_with(cwd, remote.as_deref())?;
+    status.is_default_ref = match (&status.ref_name, default) {
         (Some(branch), Some(default)) => *branch == default,
         _ => false,
     };

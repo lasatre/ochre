@@ -36,6 +36,7 @@ pub const AGENT_THREAD_ENV: &str = "OCHRE_THREAD_ID";
 /// T3's `POLL_INTERVAL`.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const LISTENER_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(not(any(windows, target_os = "linux")))]
 const PS_MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 /// `netstat -ano` lists every connection, not just listeners.
 const NETSTAT_MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -153,53 +154,41 @@ pub fn parse_ps_table(raw: &str) -> Table {
     table
 }
 
-/// `Get-CimInstance Win32_Process` rows, `pid|ppid|start ms|name|command line`. WMI answers from
-/// the service, so no process is opened (sysinfo opens every process it reads with
-/// `PROCESS_VM_READ`, which anti-cheat software flags). The job object cannot stand in: a server
-/// started through Python's launcher breaks away from it.
-pub fn parse_cim_table(raw: &str) -> Table {
-    raw.lines()
-        .filter_map(|line| {
-            let mut f = line.trim_end().splitn(5, '|');
-            let pid: u32 = f.next()?.trim().parse().ok()?;
-            let ppid: u32 = f.next()?.trim().parse().ok()?;
-            let start_ms: u64 = f.next()?.trim().parse().unwrap_or(0);
-            let name = f.next()?.to_owned();
-            let command = f.next().unwrap_or("").to_owned();
-            Some((
-                pid,
-                ProcRow {
-                    ppid,
+/// Every process, each with its command line only if it is one of `with_command`. On Windows sysinfo
+/// will not do: it opens every process with `PROCESS_VM_READ`, which anti-cheat software flags. The
+/// job object cannot stand in: a server started through Python's launcher breaks away from it.
+fn read_table(with_command: &HashSet<u32>) -> Option<Table> {
+    #[cfg(windows)]
+    return Some(
+        ochre_os::processes::list()?
+            .into_iter()
+            .map(|p| {
+                let command = with_command
+                    .contains(&p.pid)
+                    .then(|| ochre_os::processes::command_line(p.pid))
+                    .flatten()
+                    .unwrap_or_default();
+                let row = ProcRow {
+                    ppid: p.parent,
                     pgid: 0,
-                    start_ms,
-                    name,
+                    start_ms: p.start_ms,
+                    name: p.name,
                     command,
-                },
-            ))
-        })
-        .collect()
-}
-
-const CIM_SCRIPT: &str = "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate | ForEach-Object { $c = if ($_.CommandLine) { $_.CommandLine -replace '[\r\n|]', ' ' } else { '' }; $t = if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }; '{0}|{1}|{2}|{3}|{4}' -f $_.ProcessId, $_.ParentProcessId, $t, $_.Name, $c }";
-
-fn read_table() -> Option<Table> {
-    if cfg!(windows) {
-        let mut cmd = Command::new(
-            windows_system32("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe"),
-        );
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", CIM_SCRIPT]);
-        let (code, out) = run_capture(cmd, Duration::from_secs(10), PS_MAX_OUTPUT_BYTES)?;
-        return (code == Some(0)).then(|| parse_cim_table(&out));
-    }
+                };
+                (p.pid, row)
+            })
+            .collect(),
+    );
+    // The others list the command lines along with the rest.
+    #[cfg(not(windows))]
+    let _ = with_command;
     #[cfg(target_os = "linux")]
     return Some(crate::proc_net::table());
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     read_ps_table()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn read_ps_table() -> Option<Table> {
     let mut cmd = Command::new("ps");
     cmd.args(["-A", "-ww", "-o", "pid=,ppid=,pgid=,args="]);
@@ -915,7 +904,7 @@ impl PortScanner {
         let unknown = pids.iter().any(|p| !state.attributed.contains_key(p));
         let table = if unknown && !roots.is_empty() {
             drop(state);
-            let table = read_table();
+            let table = read_table(&pids);
             state = lock(&self.inner.state);
             table
         } else {
@@ -1086,7 +1075,7 @@ impl PortScanner {
         if !listed {
             return Err(StopError::NotFound);
         }
-        let Some(table) = read_table() else {
+        let Some(table) = read_table(&HashSet::new()) else {
             return Err(StopError::SignalFailed);
         };
         // It exited after the scan, so there is nothing left to stop.
@@ -1113,7 +1102,7 @@ fn stop_tree(pid: u32) -> Result<(), StopError> {
     cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
     match run_capture(cmd, LISTENER_TIMEOUT, 64 * 1024) {
         Some((Some(0), _)) => Ok(()),
-        _ if read_table().is_some_and(|t| !t.contains_key(&pid)) => Ok(()),
+        _ if read_table(&HashSet::new()).is_some_and(|t| !t.contains_key(&pid)) => Ok(()),
         _ => Err(StopError::SignalFailed),
     }
 }
@@ -1125,7 +1114,7 @@ fn stop_group(table: &Table, group: u32) -> Result<(), StopError> {
     }
     if !signal_group(group, "-TERM") {
         // False when the whole group already exited.
-        return if read_table().is_some_and(|t| t.values().all(|r| r.pgid != group)) {
+        return if read_table(&HashSet::new()).is_some_and(|t| t.values().all(|r| r.pgid != group)) {
             Ok(())
         } else {
             Err(StopError::SignalFailed)
@@ -1139,7 +1128,7 @@ fn stop_group(table: &Table, group: u32) -> Result<(), StopError> {
         .map(|(p, _)| *p)
         .collect();
     let running = || {
-        read_table().is_some_and(|t| {
+        read_table(&HashSet::new()).is_some_and(|t| {
             members
                 .iter()
                 .any(|p| t.get(p).is_some_and(|r| r.pgid == group))
@@ -1602,13 +1591,10 @@ mod tests {
     }
 
     #[test]
-    fn wmi_rows_become_a_table_with_launcher_chains_intact() {
-        let raw = "4|0|0|System|\r\n500|4|1796361267000|pwsh.exe|pwsh -NoLogo\r\n600|500|1796361268000|python.exe|\"C:/WindowsApps/python.exe\" -m http.server 8431\r\n700|600|1796361268000|python.exe|python -m http.server 8431\r\nbad line\r\n";
-        let t = parse_cim_table(raw);
-        assert_eq!(t.len(), 4);
-        assert_eq!(t[&700].ppid, 600);
-        assert_eq!(t[&600].start_ms, 1_796_361_268_000);
-        assert!(t[&700].command.ends_with("http.server 8431"));
+    fn a_server_behind_a_launcher_belongs_to_the_terminal() {
+        let t = parse_ps_table(
+            "500 4 0 pwsh -NoLogo\n600 500 0 python.exe -m http.server 8431\n700 600 0 python -m http.server 8431\n",
+        );
         let roots = [Root {
             pid: 500,
             owner: terminal("t1", "term-1"),
