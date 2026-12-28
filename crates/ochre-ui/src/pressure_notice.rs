@@ -100,9 +100,11 @@ impl AppState {
             .client
             .topic_as::<host_resources::Feed>(host_resources::TOPIC)
             && feed.pressure_seq != held.seen_seq
+            // The first feed may have none yet; the one that comes next has the same number.
+            && let Some(reading) = feed.reading
         {
             held.seen_seq = feed.pressure_seq;
-            held.pressure = feed.reading.map(|r| r.pressure);
+            held.pressure = Some(reading.pressure);
             changed = true;
         }
         // A timed hide ends on its own, so the kinds are re-read every tick.
@@ -309,5 +311,38 @@ mod tests {
         let kinds = ["memory", "cpu", "io"];
         let titled: Vec<bool> = (0..3).map(|i| starts_group(&kinds, i)).collect();
         assert_eq!(titled, [true, true, false]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_first_feed_without_a_reading_does_not_hide_the_one_that_follows() {
+        use ochre_wire::host_resources::{Feed, Level, Pressure, Reading};
+        use ochre_wire::{Push, ServerMessage};
+        let mut w = crate::machines::tests::window();
+        w.go(&crate::machines::tests::there());
+        let says = |reading| {
+            let feed = Feed {
+                seq: 7,
+                pressure_seq: 7,
+                reading,
+            };
+            ServerMessage::Push {
+                push: Push::Topic {
+                    topic: host_resources::TOPIC.into(),
+                    data: serde_json::to_value(feed).expect("a feed"),
+                },
+            }
+        };
+        w.say(says(None));
+        w.settle();
+        assert!(w.ui.state.pressure_notice.shown.is_empty());
+        w.say(says(Some(Reading {
+            snapshot: crate::fake_host::load(0.5),
+            pressure: Pressure {
+                memory: Level::Severe,
+                ..Pressure::default()
+            },
+        })));
+        w.until("the notice", |s| s.pressure_notice.shown == ["memory"]);
     }
 }
