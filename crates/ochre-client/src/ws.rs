@@ -4,6 +4,7 @@
 //! every retry is `crate::supervisor`, shared with the browser; this file is the native side of
 //! its three traits (`tokio-tungstenite`, `ureq`, tokio's clock).
 
+use crate::machines::Line;
 use crate::remote::{self, Address, Remote};
 use crate::supervisor::{Clock, Failure, Frame, Socket, Transport, supervise};
 use crate::{Client, ClientError, ConnectionState, Link};
@@ -116,7 +117,7 @@ pub fn connect_or_own(
         let none = || Failure::Transient("no Ochre is running here".to_owned());
         endpoint().map(Target::from).ok_or_else(none)
     });
-    connect_to(source, runtime, options, takeover)
+    connect_to(source, None, runtime, options, takeover)
 }
 
 /// A client on a paired machine; `remote` is asked at every attempt, so a machine that was paired
@@ -127,15 +128,26 @@ pub fn connect_remote(
     runtime: &tokio::runtime::Handle,
     options: Options,
 ) -> Client {
+    connect_remote_by(remote, None, runtime, options)
+}
+
+/// [`connect_remote`] where `line` leads to a machine that is not reached directly.
+pub(crate) fn connect_remote_by(
+    remote: impl Fn() -> Option<Remote> + Send + Sync + 'static,
+    line: Option<Line>,
+    runtime: &tokio::runtime::Handle,
+    options: Options,
+) -> Client {
     let source: Source = Arc::new(move || {
         let none = || Failure::Refused("this machine has to be paired again".to_owned());
         remote().map(Target::from).ok_or_else(none)
     });
-    connect_to(source, runtime, options, None)
+    connect_to(source, line, runtime, options, None)
 }
 
 fn connect_to(
     source: Source,
+    line: Option<Line>,
     runtime: &tokio::runtime::Handle,
     options: Options,
     takeover: Option<Takeover>,
@@ -156,6 +168,7 @@ fn connect_to(
         }));
     let transport = Native {
         source,
+        line,
         open_timeout: options.open_timeout,
     };
     runtime.spawn(supervise(transport, TokioClock, end, options, takeover));
@@ -240,6 +253,7 @@ impl Clock for TokioClock {
 
 struct Native {
     source: Source,
+    line: Option<Line>,
     open_timeout: Duration,
 }
 
@@ -249,6 +263,13 @@ type Stream =
 impl Transport for Native {
     type Ticket = (Target, String);
     type Socket = Tungstenite;
+
+    async fn ready(&self) -> Result<(), Failure> {
+        match &self.line {
+            Some(line) => line.ready().await.map_err(Failure::Transient),
+            None => Ok(()),
+        }
+    }
 
     /// `POST /api/ws-ticket` with the token, off the runtime's threads.
     async fn ticket(&self) -> Result<Self::Ticket, Failure> {

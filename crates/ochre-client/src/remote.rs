@@ -37,6 +37,14 @@ impl Address {
         })
     }
 
+    pub(crate) fn loopback(port: u16) -> Self {
+        Self {
+            secure: false,
+            host: "127.0.0.1".to_owned(),
+            port,
+        }
+    }
+
     pub(crate) fn http(&self, path: &str) -> String {
         let scheme = if self.secure { "https" } else { "http" };
         format!("{scheme}://{}:{}{path}", self.host, self.port)

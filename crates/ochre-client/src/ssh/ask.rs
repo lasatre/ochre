@@ -1,0 +1,219 @@
+//! What `ssh` wants to know from the person. It cannot ask in a terminal, so it starts the program
+//! in `SSH_ASKPASS` with its question: Ochre again, which hands the question to the window over
+//! loopback and prints the answer. An answer is in no file, no argument and no environment.
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+
+/// Where the window listens and the word that opens it: `<port>:<secret>`.
+const WHERE: &str = "OCHRE_SSH_ASK";
+const LONGEST: u64 = 16 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Whether to trust a computer never seen before.
+    HostKey,
+    /// Of a key on this computer.
+    Passphrase,
+    /// A password or a code for the other computer, which wrote the question itself.
+    Secret,
+}
+
+/// A question of `ssh`. Dropping it, or answering `None`, gives the attempt up.
+#[derive(Debug)]
+pub struct Question {
+    pub kind: Kind,
+    /// The words of `ssh`, or of the other computer.
+    pub text: String,
+    /// The last answer to the same question was wrong.
+    pub again: bool,
+    answer: oneshot::Sender<Option<String>>,
+}
+
+impl Question {
+    /// A question and what waits for its answer.
+    pub fn new(
+        kind: Kind,
+        text: String,
+        again: bool,
+    ) -> (Self, impl Future<Output = Option<String>> + Send) {
+        let (answer, answered) = oneshot::channel();
+        let question = Self {
+            kind,
+            text,
+            again,
+            answer,
+        };
+        (question, async { answered.await.ok().flatten() })
+    }
+
+    /// A [`Kind::HostKey`] is trusted with [`Self::trust`].
+    pub fn answer(self, answer: Option<String>) {
+        let _ = self.answer.send(answer);
+    }
+
+    pub fn trust(self, yes: bool) {
+        self.answer(yes.then(|| "yes".to_owned()));
+    }
+
+    /// Nobody waits for the answer any more.
+    pub fn over(&self) -> bool {
+        self.answer.is_closed()
+    }
+}
+
+/// Shows a question to the person.
+pub type Asker = Arc<dyn Fn(Question) + Send + Sync>;
+
+#[derive(Serialize, Deserialize)]
+struct Asked {
+    secret: String,
+    text: String,
+}
+
+fn kind(text: &str) -> Kind {
+    if text.contains("authenticity of host") && text.contains("(yes/no") {
+        Kind::HostKey
+    } else if text.starts_with("Enter passphrase for ") {
+        Kind::Passphrase
+    } else {
+        Kind::Secret
+    }
+}
+
+/// The text as it may be shown: `ssh` passes on what the other computer wrote.
+fn shown(text: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control() && c != '\n'
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    let text: String = text.chars().filter(|c| !hidden(*c)).take(1500).collect();
+    text.trim().to_owned()
+}
+
+/// Takes the questions of one `ssh`.
+pub(crate) struct Desk {
+    listener: TcpListener,
+    secret: String,
+    /// A question is with the person, who may take their time.
+    pub(crate) waits: AtomicBool,
+}
+
+impl Desk {
+    pub(crate) async fn open() -> io::Result<Self> {
+        Ok(Self {
+            listener: TcpListener::bind("127.0.0.1:0").await?,
+            secret: [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()]
+                .map(|part| part.simple().to_string())
+                .concat(),
+            waits: AtomicBool::new(false),
+        })
+    }
+
+    /// Makes `ssh` ask here through `program`.
+    pub(crate) fn serve_to(
+        &self,
+        ssh: &mut tokio::process::Command,
+        program: &Path,
+    ) -> io::Result<()> {
+        let port = self.listener.local_addr()?.port();
+        ssh.env(WHERE, format!("{port}:{}", self.secret))
+            .env("SSH_ASKPASS", program)
+            .env("SSH_ASKPASS_REQUIRE", "force");
+        // An `ssh` from before 2020 knows only this sign that there is a screen.
+        if std::env::var_os("DISPLAY").is_none() {
+            ssh.env("DISPLAY", "ochre");
+        }
+        Ok(())
+    }
+
+    /// Answers until the person gives up.
+    pub(crate) async fn attend(&self, asker: &Asker) {
+        let mut last = None;
+        loop {
+            let Ok((stream, _)) = self.listener.accept().await else {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            };
+            let limit = Duration::from_secs(5);
+            let Ok(Some((text, stream))) = tokio::time::timeout(limit, self.hear(stream)).await
+            else {
+                continue;
+            };
+            let again = last.as_ref() == Some(&text);
+            last = Some(text.clone());
+            self.waits.store(true, Ordering::Relaxed);
+            let (question, answered) = Question::new(kind(&text), shown(&text), again);
+            asker(question);
+            let answered = answered.await;
+            self.waits.store(false, Ordering::Relaxed);
+            let Some(answer) = answered else { return };
+            let _ = tokio::time::timeout(limit, tell(stream, &answer)).await;
+        }
+    }
+
+    async fn hear(&self, stream: TcpStream) -> Option<(String, TcpStream)> {
+        let mut stream = tokio::io::BufReader::new(stream);
+        let mut line = String::new();
+        let mut limited = (&mut stream).take(LONGEST);
+        limited.read_line(&mut line).await.ok()?;
+        let asked: Asked = serde_json::from_str(&line).ok()?;
+        (asked.secret == self.secret).then(|| (asked.text, stream.into_inner()))
+    }
+}
+
+async fn tell(mut stream: TcpStream, answer: &str) -> io::Result<()> {
+    let line = serde_json::to_string(answer)?;
+    stream.write_all(line.as_bytes()).await?;
+    stream.write_all(b"\n").await
+}
+
+/// The other half: when `ssh` started this process to ask something, does that and returns how
+/// it went. For the first line of `main`.
+pub fn answer_if_asked() -> Option<bool> {
+    let place = std::env::var(WHERE).ok()?;
+    let text = std::env::args_os().nth(1).unwrap_or_default();
+    Some(ask(&place, &text.to_string_lossy()).is_some())
+}
+
+fn ask(place: &str, text: &str) -> Option<()> {
+    let (port, secret) = place.split_once(':')?;
+    let stream = std::net::TcpStream::connect(("127.0.0.1", port.parse().ok()?)).ok()?;
+    let text = text.chars().take(2000).collect();
+    let secret = secret.to_owned();
+    let line = serde_json::to_string(&Asked { secret, text }).ok()?;
+    (&stream).write_all(format!("{line}\n").as_bytes()).ok()?;
+    let mut line = String::new();
+    let mut from = BufReader::new((&stream).take(LONGEST));
+    from.read_line(&mut line).ok()?;
+    let answer: String = serde_json::from_str(&line).ok()?;
+    let mut out = io::stdout();
+    out.write_all(format!("{answer}\n").as_bytes()).ok()?;
+    out.flush().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_is_told_by_its_words_and_shown_without_tricks() {
+        let host = "The authenticity of host 'box (192.0.2.1)' can't be established.\n\
+            ED25519 key fingerprint is SHA256:abc.\n\
+            Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
+        assert_eq!(kind(host), Kind::HostKey);
+        assert_eq!(kind("Enter passphrase for key '/x/id': "), Kind::Passphrase);
+        assert_eq!(kind("me@box's password: "), Kind::Secret);
+        assert_eq!(kind("(me@box) Enter passphrase for x"), Kind::Secret);
+        assert_eq!(shown(" a\u{1b}[2J\u{202e}b\nc\u{7} "), "a[2Jb\nc");
+        assert_eq!(shown(&"x".repeat(9000)).len(), 1500);
+    }
+}

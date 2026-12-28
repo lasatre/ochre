@@ -162,6 +162,7 @@ fn pair_words(error: &PairError, address: &str, name: &str) -> (String, Option<S
             t!("The pairing could not be saved on this computer."),
             Some(error.clone()),
         ),
+        PairError::Ssh(error) => plain(error.to_string()),
     }
 }
 

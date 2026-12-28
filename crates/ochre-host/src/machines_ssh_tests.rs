@@ -1,0 +1,195 @@
+//! A machine over SSH against this host, with a program that stands in for `ssh`.
+
+#![expect(clippy::unwrap_used, reason = "tests")]
+
+use crate::ws_tests::{engine, quick, serve, state_is, with_limit};
+use ochre_client::machines::{Machine, Machines, Me, PairError, Terms};
+use ochre_client::ssh::{Cancel, Error, Programs, Target, Tunnels};
+use ochre_client::{Client, ConnectionState};
+use ochre_engine::Ochre;
+use ochre_wire::{Scope, Scopes, method};
+use serde_json::json;
+use std::path::PathBuf;
+use std::time::Duration;
+
+struct Bench {
+    ochre: Ochre,
+    port: u16,
+    tunnels: Tunnels,
+    machines: Machines,
+    ssh: PathBuf,
+    here: ochre_testdir::TempDir,
+    _there: ochre_testdir::TempDir,
+}
+
+async fn bench() -> Bench {
+    let (there, ochre) = engine().await;
+    let port = serve(&ochre).await;
+    let here = ochre_testdir::tempdir().unwrap();
+    let ssh = here
+        .path()
+        .join(format!("ssh{}", std::env::consts::EXE_SUFFIX));
+    ochre_testdir::copy_program(crate::tests::fake_binary("ochre-fake-ssh"), &ssh).unwrap();
+    let programs = Programs {
+        askpass: ssh.clone(),
+        ssh: ssh.clone(),
+    };
+    let tunnels = Tunnels::new(programs, tokio::runtime::Handle::current());
+    tunnels.ask_through(std::sync::Arc::new(|question| {
+        question.answer(Some("right".to_owned()));
+    }));
+    let bench = Bench {
+        ochre,
+        port,
+        machines: Machines::with_tunnels(&here.path().join("home"), tunnels.clone()),
+        tunnels,
+        ssh,
+        here,
+        _there: there,
+    };
+    bench.leads_there(json!([]));
+    bench
+}
+
+impl Bench {
+    fn plan(&self, mut plan: serde_json::Value) {
+        plan["log"] = json!(self.here.path().join("log"));
+        std::fs::write(self.ssh.with_extension("json"), plan.to_string()).unwrap();
+    }
+
+    /// `ssh` works from now on, once `asks` are answered.
+    fn leads_there(&self, asks: serde_json::Value) {
+        let now = crate::methods::now_ms();
+        let access = self.ochre.access();
+        let made = access.create_grant(now, &Scopes::owner(), None, &Scope::ALL);
+        let drop = self.here.path().join("drop");
+        self.plan(json!({
+            "asks": asks, "port": self.port, "code": made.unwrap().secret, "drop": drop,
+        }));
+    }
+
+    async fn pair(&self, terms: Terms) -> Result<Machine, PairError> {
+        let machines = self.machines.clone();
+        let paired = tokio::task::spawn_blocking(move || {
+            let target = Target::parse("me@box", "").unwrap();
+            let me = Me {
+                home_id: "this-computer".into(),
+                label: None,
+            };
+            machines.pair_over_ssh(&target, &me, &terms, 1, &Cancel::default())
+        });
+        with_limit("pairing", paired).await.unwrap()
+    }
+
+    /// How often `ssh` was started to connect.
+    fn starts(&self) -> usize {
+        let log = std::fs::read_to_string(self.here.path().join("log")).unwrap();
+        log.lines().filter(|line| !line.contains("-G")).count()
+    }
+
+    /// Loses the connection, with what comes next already decided.
+    async fn drop_line(&self, client: &Client) {
+        let drop = self.here.path().join("drop");
+        std::fs::write(&drop, "").unwrap();
+        state_is(client, "lost", |s| !matches!(s, ConnectionState::Connected)).await;
+        std::fs::remove_file(&drop).unwrap();
+    }
+}
+
+async fn live(client: &Client) {
+    state_is(client, "live", |s| matches!(s, ConnectionState::Connected)).await;
+    with_limit("a call", client.call::<method::Ping>(Default::default()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn it_is_paired_comes_back_by_itself_and_ends_with_its_removal() {
+    let bench = bench().await;
+    let machine = bench.pair(Terms::default()).await.unwrap();
+    assert_eq!(machine.address, "ssh://me@box");
+    assert_eq!(machine.home_id, *bench.ochre.reach().home_id());
+    assert_eq!(machine.scopes, [Scope::Read, Scope::Operate, Scope::Files]);
+    assert_eq!(bench.starts(), 1);
+
+    let handle = tokio::runtime::Handle::current();
+    let client = bench.machines.connect(&machine.key, &handle, quick());
+    live(&client).await;
+    // The tunnel of the pairing is the one that is used.
+    assert_eq!(bench.starts(), 1);
+
+    bench.drop_line(&client).await;
+    live(&client).await;
+    assert!(bench.starts() >= 2);
+    assert_eq!(bench.ochre.access().list(2).sessions.len(), 1);
+
+    let again = bench.pair(Terms::default()).await;
+    assert!(matches!(again, Err(PairError::AlreadyAdded(_))));
+
+    let port = bench.machines.remote(&machine.key).unwrap().address.port;
+    let (machines, key) = (bench.machines.clone(), machine.key.clone());
+    let removed = tokio::task::spawn_blocking(move || machines.remove(&key));
+    assert!(with_limit("removing", removed).await.unwrap().unwrap());
+    assert!(bench.ochre.access().list(2).sessions.is_empty());
+    drop(client);
+    let closed = async {
+        while tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    with_limit("the port is closed", closed).await;
+}
+
+#[tokio::test]
+async fn what_needs_the_person_waits_for_the_person() {
+    let bench = bench().await;
+    let machine = bench.pair(Terms::default()).await.unwrap();
+    let handle = tokio::runtime::Handle::current();
+    let client = bench.machines.connect(&machine.key, &handle, quick());
+    live(&client).await;
+
+    bench.leads_there(json!([{"text": "me@box's password: ", "answer": "right"}]));
+    bench.drop_line(&client).await;
+    let told = async {
+        while bench.tunnels.problem(&machine.key) != Some(Error::AsksForSignIn) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    with_limit("the sign-in is missing", told).await;
+    // Many retries later nobody has knocked there again.
+    let starts = bench.starts();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(bench.starts(), starts);
+
+    bench.tunnels.may_ask(&machine.key);
+    client.reconnect();
+    live(&client).await;
+    assert_eq!(bench.tunnels.problem(&machine.key), None);
+}
+
+#[tokio::test]
+async fn another_ochre_behind_the_same_name_gets_no_token() {
+    let bench = bench().await;
+    let machine = bench.pair(Terms::default()).await.unwrap();
+    let handle = tokio::runtime::Handle::current();
+    let client = bench.machines.connect(&machine.key, &handle, quick());
+    live(&client).await;
+
+    let (_other_home, other) = engine().await;
+    bench.plan(json!({"port": serve(&other).await, "code": "x"}));
+    bench.drop_line(&client).await;
+    state_is(
+        &client,
+        "another one",
+        |s| matches!(s, ConnectionState::Reconnecting { error, .. } if error.contains("another Ochre")),
+    )
+    .await;
+    let again = Terms {
+        again: Some(machine.key.clone()),
+        ..Terms::default()
+    };
+    assert_eq!(bench.pair(again).await, Err(PairError::OtherMachine));
+}

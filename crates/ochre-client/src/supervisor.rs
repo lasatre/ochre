@@ -99,6 +99,11 @@ pub trait Socket: MaybeSend {
 pub trait Transport: MaybeSend + MaybeSync {
     type Ticket: MaybeSend;
     type Socket: Socket;
+    /// What has to be there before an attempt, such as a tunnel. It has no time limit of the
+    /// link's: a person may have to answer something.
+    fn ready(&self) -> impl Future<Output = Result<(), Failure>> + MaybeSend {
+        async { Ok(()) }
+    }
     fn ticket(&self) -> impl Future<Output = Result<Self::Ticket, Failure>> + MaybeSend;
     fn connect(
         &self,
@@ -327,6 +332,7 @@ async fn open<T: Transport, C: Clock>(
     clock: &C,
     options: &Options,
 ) -> Result<(T::Socket, ServerMessage), Failure> {
+    transport.ready().await?;
     let ticket = within(clock, options.open_timeout, transport.ticket())
         .await
         .ok_or_else(|| Failure::Transient("minting a ticket timed out".to_owned()))??;
