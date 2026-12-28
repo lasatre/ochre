@@ -27,15 +27,20 @@ type Tell = Arc<dyn Fn() + Send + Sync>;
 
 /// `tell` runs once for every end that is announced, on a thread of its own.
 pub(crate) fn watch(tell: Tell) {
-    if let Ok(bus) = bus::system()
-        && LOGIN.runs(&bus)
-    {
-        let _ = shutdown(bus, tell.clone());
-    }
+    watch_shutdown(tell.clone());
     if let Ok(bus) = bus::session()
         && SESSION.runs(&bus)
     {
         let _ = logout(bus, tell);
+    }
+}
+
+/// [`watch`] for the machine alone.
+pub(crate) fn watch_shutdown(tell: Tell) {
+    if let Ok(bus) = bus::system()
+        && LOGIN.runs(&bus)
+    {
+        let _ = shutdown(bus, tell);
     }
 }
 
