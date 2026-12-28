@@ -12,6 +12,8 @@ permissions:
 env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # The cached speech library may run on another processor than the one that built it.
+  GGML_NATIVE: "OFF"
 jobs:
   lint:
     runs-on: ubuntu-22.04
@@ -25,6 +27,7 @@ jobs:
       - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          env-vars: GGML_NATIVE
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install the libraries the build needs
         run: |
@@ -51,6 +54,7 @@ jobs:
       - run: cmake --version && clang --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          env-vars: GGML_NATIVE
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Tests of the commit actions need an author, as Ochre does.
       - run: git config --global user.name ci && git config --global user.email ci@example.com
