@@ -1092,12 +1092,16 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 
 ## Other machines (branch `feat/machines`; needs two computers)
 - The whole way once: on computer B turn on Tailscale HTTPS and create a pairing link; on A, Settings > Connections > Add environment,
-  paste it. Expect the switcher above the search, B's threads after a switch, and a reply to a message sent there.
+  paste it. Expect B's threads in A's sidebar with a computer icon, and a reply to a message sent there.
 - Work in a thread of B for an hour, switching to A and back: drafts, scroll place, open terminals and the right panel are as you left them.
-- Let an agent on B ask for approval while A is in front: a notification and a dot on the switcher; clicking it opens that thread.
+- Let an agent on B ask for approval while A is in front: a notification that names B, B's row says it waits, and the taskbar counts it; clicking the notification opens that thread.
 - Dictate and take a SnapShot with B in front: text and picture land in B's draft, and B's Settings > Voice shows A's microphones only.
 - Pull B's network cable while a message is being sent: it arrives once, or is back in the message box after 15 seconds.
-- Start A with B off: A opens as fast as before; B shows its last threads and "Offline".
+- Start A with B off: A opens as fast as before; B's last threads are dimmed in the sidebar and their actions do nothing.
+- Settle, snooze, rename and delete a thread of B from its row with A in front: the page does not change, and B's own window shows it.
+- Import the same session on A and B: both rows are there, and each opens and settles its own.
+- Clocks of A and B that differ by minutes: the order of the list follows each computer's own times. Look whether that disturbs.
+- Select threads of A and B with Ctrl and settle them together; then drag a thread of B: it moves only among B's.
 - End A's session on B: A shows "not paired any more", B's threads are gone from A, and "Pair again" brings them back.
 - A Windows window with a Linux host, and the reverse: name, system and kind are right in the list. Try a laptop, a desktop and a
   virtual machine. "Machine name" in Settings changes what the other computer shows; empty brings the computer's own name back.

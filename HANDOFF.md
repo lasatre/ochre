@@ -2961,10 +2961,11 @@ Not there, or different from Windows:
 Seen once and not explained: Ochre still running 15 seconds after Ctrl+C in one end-to-end run; `outage::tests::a_new_owner_is_asked_what_became_of_a_message_it_does_not_remember` and the screen `welcome-terminal@typed` each differed once on a busy computer.
 
 ## Other machines (branch `feat/machines`, 2026-12-25)
-The desktop window shows and controls Ochre on other computers, one at a time (README, "Show your other computers in
+The desktop window shows and controls Ochre on other computers (README, "Show your other computers in
 Ochre's window"). Hosts say which computer they are, the client keeps a list of machines with their tokens
 (`ochre-client/src/machines.rs`), `MachinePlatform` keeps a machine away from this computer, and `ochre-ui/src/machines.rs`
-holds one `AppState` per machine. Pages and dialogs: `machines_ui.rs`. A browser client has none of it (`machines_stub.rs`).
+holds one `AppState` per machine. The sidebar lists the threads of all of them (`sidebar_list.rs`, `owner.rs`,
+`machine_filter.rs`; branch `feat/merged-sidebar`, 2026-12-27). Pages and dialogs: `machines_ui.rs`. A browser client has none of it (`machines_stub.rs`).
 
 Decisions:
 - **The guard is the platform, not the caller.** A paired machine's window gets `MachinePlatform` around this
@@ -2980,9 +2981,17 @@ Decisions:
   (`here()`, `device()`): it reads the device half of the settings there and writes it back there, and only the
   server half goes to the machine. The split is one exhaustive list in `ochre-wire/src/looks.rs`; a new field does not
   compile until it is on one side.
-- **Swapping, not merging.** `bring_forward` swaps the whole `AppState` with a parked one. Element keys keep focus, menus and
+- **The page is swapped, the sidebar is merged.** `bring_forward` swaps the whole `AppState` with a parked one. Element keys keep focus, menus and
   terminals apart; the scroll position is restored by row (`TimelineFollow::go_away`), because the two timelines are the same
-  element and heights of rows not drawn yet are guesses. A parked state is polled, never drawn, and never blocks.
+  element and heights of rows not drawn yet are guesses. A parked state is polled, never blocks,
+  and only its threads are drawn, in the sidebar. The sidebar keeps its identity over a switch, or it would flash.
+- **A row acts on its own machine.** rune gives every handler the state in front, so a row's handlers go through `Owner`,
+  which finds the state of the row's machine and runs there. What that state needs of the window (a dialog, a menu, the page) it asks for with
+  `tell_window`, or `in_window`, which brings it forward first. Two machines can hold equal thread and project ids
+  (the same imported session), so a row's key, the selection, the order and the scope carry the machine; this computer's keys are as before.
+- **The merged order is kept, not made per frame** (`Fleet.list`), and made again when a counter of one of the lists moves
+  (`lists_changed`, `drafts_seq`, `finds_seq`). A new thing the order depends on has to move one of them. Without another machine
+  nothing is kept and the old path runs.
 - **An answer goes to who asked.** What rune hands back later (file dialogs, clipboard, `handle.update`) goes through
   `for_here`; `what_the_window_answers_later_goes_to_who_asked` reads the source and fails on a new one that does not.
 - **A machine that can be away is treated as the browser treats its host** (`host_can_be_away`): a send waits 15 s, leaves
@@ -3008,8 +3017,10 @@ Traps:
 - **A client that asks for its lists before it listens can lose the answer.** `open_parked` asks itself for both once it listens.
 - **A fake host must not answer each `Subscribe` with a `Hello`**: the client subscribes at every hello.
 
-Not as in T3, with reasons: one machine at a time instead of one merged sidebar (step 8 of the plan); no way to start a thread
-on a machine that is not in front, no `composer.host` key and no map of environments, which need the merged list; a machine
+Not as in T3, with reasons: no choice of machine for a new thread, no `composer.host` key and no map of environments (step 9 of the plan);
+one project on two machines is listed twice (step 10); thread groups, folders and the order of pinned threads stay within one machine,
+because each host keeps its own; Back and Forward go through the threads of the machine in front; the filter also shows each machine's
+state and adds one, as there is no other place for it in the sidebar; the pull request state of folders is read for the machine in front only; a machine
 is removed rather than switched off, as an idle one costs one connection; no several addresses per machine, SSH set-up or T3 Connect.
 
 Open: no message is queued for longer than 15 s while a machine is away.
