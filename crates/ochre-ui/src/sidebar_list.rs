@@ -524,7 +524,7 @@ fn finish(part: &mut Part, state: &AppState, kept: bool) {
                 && working.contains(&summary.thread.id);
         if !thread.slim && thread.folder != Some(false) {
             // A row kept over several frames looks for its changes as it is drawn.
-            thread.meta = kept || state.latest_diff(&summary.thread.id).is_some();
+            thread.meta = kept || state.latest_diff_of(summary).is_some();
         }
     }
 }

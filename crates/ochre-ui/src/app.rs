@@ -4985,8 +4985,12 @@ impl AppState {
 
     /// T3's sidebar meta line: what the thread's latest run changed, once loaded.
     pub(crate) fn latest_diff(&self, thread_id: &ThreadId) -> Option<(u64, u64)> {
-        let turn = self.latest_diff_turn(thread_id)?;
-        let key = DiffScope::turn(thread_id.clone(), turn.id.clone()).key();
+        self.latest_diff_of(self.summary_of(thread_id)?)
+    }
+
+    pub(crate) fn latest_diff_of(&self, summary: &ThreadSummary) -> Option<(u64, u64)> {
+        let turn = summary.diff_turn.as_ref()?;
+        let key = DiffScope::turn(summary.thread.id.clone(), turn.id.clone()).key();
         match &self.diffs.get(&key)?.load {
             DiffLoad::Loaded(files) => {
                 let totals = files
