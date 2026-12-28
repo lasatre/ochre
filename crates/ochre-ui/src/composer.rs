@@ -198,6 +198,31 @@ impl Drop for Entered<'_> {
     }
 }
 
+/// What was already asked for a message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Asked {
+    #[default]
+    Nothing,
+    /// The machine it runs on.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(dead_code, reason = "a page has one machine")
+    )]
+    Machine,
+    /// That, and the project's own worktree commands.
+    Commands,
+}
+
+/// How a message is sent. A Send that has to wait for something keeps it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SendAs {
+    /// Queued instead of steered, or the other way round.
+    pub(crate) opposite: bool,
+    /// The draft stays open.
+    pub(crate) in_background: bool,
+    pub(crate) asked: Asked,
+}
+
 impl AppState {
     pub(crate) fn draft_setup(&self) -> DraftSetup {
         DraftSetup {

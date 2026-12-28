@@ -184,9 +184,15 @@ impl AppState {
         false
     }
 
-    pub(crate) fn move_blocks_send(&mut self) -> bool {
+    pub(crate) fn move_blocks_send(&mut self, _: crate::composer::SendAs) -> bool {
         false
     }
+
+    pub(crate) fn cancel_send(&mut self) -> bool {
+        false
+    }
+
+    pub(crate) fn base_is_missing(&mut self, _: &str) {}
 
     pub(crate) fn keep_draft_here(&mut self) {}
 

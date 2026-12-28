@@ -478,8 +478,13 @@ impl AppState {
         let known = self
             .listed_refs()
             .is_some_and(|refs| refs.iter().any(|r| r.name == base));
-        if known && self.draft_base.is_none() && self.draft_project == Some(project) {
+        if self.draft_base.is_some() || self.draft_project != Some(project) {
+            return;
+        }
+        if known {
             self.draft_base = Some(base);
+        } else {
+            self.base_is_missing(&base);
         }
     }
 

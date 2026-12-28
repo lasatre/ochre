@@ -13,13 +13,14 @@ use std::time::Duration;
 use ochre_client::Client;
 use ochre_core::{PermissionMode, ProjectId, ProviderKind};
 use ochre_i18n::t;
+use ochre_wire::models::{ModelInfo, ModelOption};
 use ochre_wire::source_control::Cta;
 use rune::{El, PopupItem, PopupMenu, Tx};
 use rune_kit::Kit;
 
 use crate::app::AppState;
 use crate::attachments::{Pending, attachment};
-use crate::composer::DraftSetup;
+use crate::composer::{Asked, DraftSetup, SendAs};
 use crate::fanout::ModelPick;
 use crate::machines::Place;
 use crate::machines_ui::status;
@@ -51,6 +52,8 @@ pub(crate) struct Moving {
     copied: HashMap<String, String>,
     working: bool,
     since: f64,
+    /// Auto balance chose the machine.
+    by_itself: bool,
 }
 
 struct Copied {
@@ -59,7 +62,7 @@ struct Copied {
 }
 
 /// What the person chose for a draft, and what it showed.
-struct Wanted {
+pub(crate) struct Wanted {
     setup: DraftSetup,
     /// The model by name even where the draft says "the default", which differs by machine.
     slug: Option<String>,
@@ -70,6 +73,43 @@ struct Wanted {
     from_origin: Option<bool>,
     base: Option<String>,
     multi: Vec<ModelPick>,
+    /// It was checked that all of it is there.
+    exact: bool,
+}
+
+/// The options of the model that is `here`, for the same model on another machine: what it starts
+/// with there may differ, so that is spelled out. `None` when it cannot be set the same there.
+fn options_there(
+    here: &ModelInfo,
+    there: &ModelInfo,
+    chosen: &BTreeMap<String, String>,
+) -> Option<BTreeMap<String, String>> {
+    let start = |option: &ModelOption| {
+        let start = option.choices.iter().find(|c| c.is_default);
+        start.map(|c| c.id.clone())
+    };
+    let known = |id: &String| here.options.iter().any(|o| o.id == *id);
+    if !chosen.keys().all(known) {
+        return None;
+    }
+    let mut options = BTreeMap::new();
+    for option in &here.options {
+        let theirs = there.options.iter().find(|o| o.id == option.id);
+        let value = match chosen.get(&option.id) {
+            Some(value) => value.clone(),
+            None => match start(option) {
+                Some(value) if theirs.and_then(start).as_ref() != Some(&value) => value,
+                _ => continue,
+            },
+        };
+        let taken = theirs.is_some_and(|theirs| {
+            theirs.choices.is_empty()
+                || theirs.choices.iter().any(|c| c.id == value)
+                || there.prompt_injected.contains(&value)
+        });
+        taken.then(|| options.insert(option.id.clone(), value))?;
+    }
+    Some(options)
 }
 
 /// Copies `files` from one host to another. Blocks for the transfers.
@@ -138,6 +178,7 @@ pub(crate) fn chip(state: &AppState, kit: &Kit) -> Option<El> {
     let away = state.place.is_some() && !state.client.connection().is_connected();
     let balanced = state.balance_words();
     let words = match &state.machines_ui.moving {
+        _ if state.send_waits() => t!("Sending\u{2026} Esc cancels"),
         Some(moving) => t!("Moving to {name}...", name = state.name_of(&moving.to)),
         None if balanced.is_some() => balanced.clone().unwrap_or_default(),
         None if away => format!("{name} \u{b7} {}", status(state, state, &name).words),
@@ -246,7 +287,7 @@ impl AppState {
         }
         let goal = self.at(place).map(|there| self.same_project_on(there));
         match goal {
-            Some(Some(goal)) => self.start_move(place, goal, tx),
+            Some(Some(goal)) => self.start_move(place, goal, false, tx),
             Some(None) => {
                 self.open_palette_view(crate::palette::View::DraftProject, tx);
                 let name = self.name_of(place);
@@ -302,11 +343,11 @@ impl AppState {
             self.move_draft_to_project(project);
             return self.keep_draft_here();
         }
-        self.start_move(place, Goal::Project(project), tx);
+        self.start_move(place, Goal::Project(project), false, tx);
     }
 
     /// A move that is under way is replaced by the new one.
-    pub(crate) fn start_move(&mut self, place: &Place, goal: Goal, tx: &mut Tx) {
+    pub(crate) fn start_move(&mut self, place: &Place, goal: Goal, by_itself: bool, tx: &mut Tx) {
         let Some(key) = self.draft_key().filter(|_| self.may_choose_machine()) else {
             return;
         };
@@ -331,6 +372,7 @@ impl AppState {
             copied: HashMap::new(),
             working: false,
             since: clock,
+            by_itself,
         });
         self.move_tick(tx);
     }
@@ -354,9 +396,18 @@ impl AppState {
     }
 
     /// Holds Send back while the draft is on its way; true when it did.
-    pub(crate) fn move_blocks_send(&mut self) -> bool {
+    pub(crate) fn move_blocks_send(&mut self, how: SendAs) -> bool {
+        // One that was sent there by hand arrives first.
+        let by_hand = self
+            .machines_ui
+            .moving
+            .as_ref()
+            .is_some_and(|m| !m.by_itself);
+        if !by_hand && how.asked == Asked::Nothing && self.balance_blocks_send(how) {
+            return true;
+        }
         let Some(moving) = &self.machines_ui.moving else {
-            return self.balance_blocks_send();
+            return false;
         };
         let name = self.name_of(&moving.to);
         self.toast(
@@ -383,7 +434,8 @@ impl AppState {
         if moving.working {
             return false;
         }
-        let Some(there) = self.at(&moving.to).filter(|there| there.answers()) else {
+        let to = moving.to.clone();
+        let Some(there) = self.at(&to).filter(|there| there.answers()) else {
             let name = moving.name.clone();
             self.not_moved(t!("{name} is offline", name = name));
             return true;
@@ -406,7 +458,15 @@ impl AppState {
             self.secret_stays();
             return true;
         }
-        let missing: Vec<Pending> = composer
+        if moving.by_itself && !self.balance_lets_go(&to) {
+            self.machines_ui.moving = None;
+            return true;
+        }
+        let (Some(moving), Some(there)) = (&self.machines_ui.moving, self.at(&to)) else {
+            return true;
+        };
+        let missing: Vec<Pending> = self
+            .main_composer
             .pending
             .iter()
             .filter(|p| !moving.copied.contains_key(&p.file))
@@ -456,7 +516,16 @@ impl AppState {
             return;
         };
         let text = renamed(&self.main_composer.draft_text(), &moving.copied);
-        let wanted = self.wanted();
+        let edit = &self.main_composer.edit;
+        let (words, anchor, focus) = (edit.text.clone(), edit.anchor, edit.focus);
+        let wanted = if moving.by_itself {
+            self.at(&moving.to).and_then(|there| self.exactly(there))
+        } else {
+            Some(self.wanted())
+        };
+        let Some(wanted) = wanted else {
+            return;
+        };
         let from = self.place.clone();
         // One that was just made is not in the list yet.
         let scratch = self.in_scratch();
@@ -486,7 +555,12 @@ impl AppState {
             self.main_composer.fill_words_of(&text, &before);
             self.composer_changed();
         }
-        self.draft_arrived(&from, &moving.key);
+        // Someone may be typing in the middle of it.
+        let edit = &mut self.main_composer.edit;
+        if edit.text == words {
+            (edit.anchor, edit.focus) = (anchor, focus);
+        }
+        self.draft_arrived(&from, &moving.key, moving.by_itself);
     }
 
     fn let_go_of_draft(&mut self, key: &str) -> crate::pasted_keys::Kept {
@@ -524,8 +598,44 @@ impl AppState {
             from_origin: changed(setup.from_origin != began.from_origin, setup.from_origin),
             base: self.draft_base.clone(),
             multi: self.main_composer.multi.clone().unwrap_or_default(),
+            exact: false,
             setup,
         }
+    }
+
+    /// All that the draft shows, for a move nobody chose; `None` when `there` lacks some of it.
+    pub(crate) fn exactly(&self, there: &AppState) -> Option<Wanted> {
+        let mut wanted = self.wanted();
+        let fit = |kind, instance: Option<&str>, slug: Option<&str>, options: &BTreeMap<_, _>| {
+            there.offers(kind, instance, slug).then_some(())?;
+            let of = |state: &AppState| {
+                let models = state.client.models_for(kind, instance);
+                let own = |m: &&ModelInfo| slug.map_or(m.default, |slug| m.slug == slug);
+                models.iter().find(own).cloned().unwrap_or_default()
+            };
+            options_there(&of(self), &of(there), options)
+        };
+        let setup = &mut wanted.setup;
+        setup.options = fit(
+            self.draft_provider,
+            setup.instance.as_deref(),
+            wanted.slug.as_deref(),
+            &setup.options,
+        )?;
+        for pick in &mut wanted.multi {
+            let (instance, slug) = (pick.instance.as_deref(), Some(pick.slug.as_str()));
+            pick.options = fit(pick.kind, instance, slug, &pick.options)?;
+        }
+        wanted.exact = true;
+        wanted.model_chosen = true;
+        wanted.permission = setup.permission;
+        wanted.worktree = Some(setup.worktree);
+        wanted.from_origin = Some(setup.from_origin);
+        // Before Send the other machine's own default will do, as it is seen first.
+        if self.send_waits() && (setup.worktree || self.multi_models().is_some()) {
+            wanted.base = self.draft_base_ref();
+        }
+        Some(wanted)
     }
 
     /// The draft's model as its picker shows it.
@@ -594,7 +704,10 @@ impl AppState {
         self.main_composer.multi = (there.len() > 1).then_some(there);
 
         let offered = ochre_wire::providers::capabilities(self.draft_provider).permission_modes;
-        if let Some(mode) = wanted.permission.filter(|mode| offered.contains(mode)) {
+        if let Some(mode) = wanted
+            .permission
+            .filter(|mode| wanted.exact || offered.contains(mode))
+        {
             self.set_permission_mode(mode);
         }
         if let Some(worktree) = wanted.worktree {

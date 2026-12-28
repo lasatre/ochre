@@ -3,11 +3,13 @@
 //! that are connected and have its project.
 //!
 //! A draft moves at three moments only: once it is open and the readings are in, when its machine
-//! went away, and when it is sent. In between it stays, whatever the readings say. It never moves
-//! by itself with files, onto another draft, or while something else of the window is in use. The
-//! machines are asked for their load only while such a draft is open.
+//! went away, and when it is sent. In between it stays, and no machine is asked for its load. It
+//! never moves by itself with files, onto another draft, or while something else of the window is
+//! in use. It takes along all it shows, so a machine that lacks any of it is not chosen.
 
 use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ochre_client::{Client, TopicWatch};
@@ -19,6 +21,7 @@ use rune_kit::Kit;
 use serde::{Deserialize, Serialize};
 
 use crate::app::AppState;
+use crate::composer::{Asked, SendAs};
 use crate::draft_machine::Goal;
 use crate::icons;
 use crate::layout::tap;
@@ -47,6 +50,7 @@ struct Choices {
     by_hand: HashSet<DraftId>,
 }
 
+/// One machine's readings since it is listened to.
 struct Load {
     _watch: TopicWatch,
     since: f64,
@@ -54,14 +58,14 @@ struct Load {
     got: Option<(f64, Snapshot)>,
 }
 
-/// A message that waits for its draft to be where it is sent from.
+/// A message that waits for new readings, then for its draft to be where the most room is.
+#[derive(Clone)]
 struct Sending {
-    to: Place,
+    how: SendAs,
     text: String,
+    to: Option<Place>,
+    /// When the draft came there.
     since: f64,
-    in_background: bool,
-    left: bool,
-    there: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,10 +85,7 @@ pub(crate) struct Balance {
     written: Arc<Mutex<u64>>,
     /// Drafts that have their machine until they are sent.
     placed: HashSet<DraftId>,
-    open: Option<DraftId>,
     loads: HashMap<Place, Load>,
-    /// Where a draft goes that nobody sent there.
-    going: Option<Place>,
     sending: Option<Sending>,
     standing: Option<Standing>,
     next_look: f64,
@@ -159,15 +160,26 @@ impl AppState {
         let files = fleet.platform.clone();
         self.off_thread(
             move || {
-                let kept = files.read(&files.data_dir().join(FILE)).ok();
-                kept.and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                    .unwrap_or_default()
+                let path = files.data_dir().join(FILE);
+                match files.read(&path) {
+                    Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| path),
+                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(Choices::default()),
+                    Err(_) => Err(path),
+                }
             },
-            |state, choices: Choices, _| {
-                if let Some(balance) = state.balance_mut() {
+            |state, read: Result<Choices, PathBuf>, _| match (read, state.balance_mut()) {
+                (Ok(choices), Some(balance)) => {
                     balance.choices = choices;
                     balance.known = true;
                 }
+                // It stays off, or the next change would write over what is in there.
+                (Err(path), _) => state.toast(
+                    t!("Could not read settings"),
+                    Some(path.display().to_string()),
+                    true,
+                    Cta::None,
+                ),
+                _ => {}
             },
         );
     }
@@ -206,7 +218,16 @@ impl AppState {
         self.may_balance()
             && !balance.choices.by_hand.contains(&open)
             && self.draft_worktree_path.is_none()
+            && !self.draft_names_repositories()
             && (balance.placed.contains(&open) || !self.draft_has_files())
+    }
+
+    /// Repositories chosen for its worktree are folders of this machine.
+    fn draft_names_repositories(&self) -> bool {
+        let chosen = |project| self.repos.launch_repositories(project).is_some();
+        self.draft_worktree
+            && (self.draft_project.as_ref().is_some_and(chosen)
+                || self.repos.base_branch_text().is_some())
     }
 
     /// What the machine's chip says of a balanced draft.
@@ -219,23 +240,22 @@ impl AppState {
         })
     }
 
-    /// Whether the open draft can run at `place`, however busy it is there.
+    /// Whether the open draft can run at `place` as it is, however busy it is there.
     fn could_run_on(&self, place: &Place) -> bool {
-        let Some(there) = self.at(place) else {
+        let Some(there) = self.at(place).filter(|there| there.answers()) else {
             return false;
         };
-        let free = *place == self.place
-            || match self.same_project_on(there) {
-                // Two drafts would become one there.
-                Some(Goal::Project(id)) => {
-                    !there.launching && !there.memory.has_draft(&format!("draft:{id}"))
-                }
-                _ => false,
-            };
-        let instance = self.draft_provider_instance.as_deref();
-        free && there.answers()
-            && self.weight_of(place) > 0
-            && there.offers(self.draft_provider, instance, None)
+        if self.weight_of(place) == 0 {
+            return false;
+        }
+        if *place == self.place {
+            let instance = self.draft_provider_instance.as_deref();
+            return self.offers(self.draft_provider, instance, None);
+        }
+        // Two drafts would become one there.
+        let free = matches!(self.same_project_on(there), Some(Goal::Project(id))
+            if !there.launching && !there.memory.has_draft(&format!("draft:{id}")));
+        free && self.exactly(there).is_some()
     }
 
     /// Watches the load of the machines the draft can run on, and of no other.
@@ -291,8 +311,16 @@ impl AppState {
 
     fn most_room(&self, clock: f64) -> Option<Place> {
         let loads = &self.balance()?.loads;
+        let kind = self.draft_provider;
+        // Whether its agent is installed there is still not known.
+        let unsure = |place: &Place| {
+            *place != self.place
+                && !self
+                    .at(place)
+                    .is_some_and(|there| there.provider_status.contains_key(&kind))
+        };
         let mut best: Option<(f64, Place)> = None;
-        for place in self.places() {
+        for place in self.places().into_iter().filter(|p| !unsure(p)) {
             let Some((at, load)) = loads.get(&place).and_then(|load| load.got.as_ref()) else {
                 continue;
             };
@@ -314,14 +342,10 @@ impl AppState {
         !placed || (!self.answers() && !self.draft_has_files())
     }
 
-    /// Nothing is open or going on that a move would close, and the keyboard is in the message,
-    /// where a move puts it.
-    fn may_move_unasked(&self) -> bool {
-        let edit = &self.main_composer.edit;
+    /// Nothing is open that a move or Escape would close.
+    fn nothing_is_open(&self) -> bool {
         let picker = &self.main_composer.picker;
-        edit.focused
-            && !edit.is_composing()
-            && !picker.open
+        !picker.open
             && !picker.permissions_open
             && self.extra.menu.is_none()
             && !self.palette_open
@@ -330,7 +354,29 @@ impl AppState {
             && self.machines_ui.adding.is_none()
             && !self.machines_ui.pair.open
             && self.page_drawn().is_none()
+    }
+
+    /// Nothing else is going on, and the keyboard is in the message, where a move puts it.
+    fn may_move_unasked(&self) -> bool {
+        let edit = &self.main_composer.edit;
+        edit.focused
+            && !edit.is_composing()
+            && self.nothing_is_open()
             && !self.voice.active()
+            && !self.draft_has_files()
+    }
+
+    /// Whether a move that nobody chose still suits, asked right before the draft leaves.
+    pub(crate) fn balance_lets_go(&mut self, to: &Place) -> bool {
+        let fits = self.could_run_on(to);
+        if !self.send_waits() {
+            return fits && self.may_move_unasked();
+        }
+        if !fits && let Some(sending) = self.balance_mut().and_then(|b| b.sending.as_mut()) {
+            // Another one is looked for.
+            sending.to = None;
+        }
+        fits && !self.waiting_message_changed()
     }
 
     /// Looks after the open draft. True when the window has to be drawn.
@@ -338,37 +384,43 @@ impl AppState {
         if self.has_machines() {
             self.read_choices();
         }
-        let open = self.open_draft();
-        self.draft_opened(open);
+        self.forget_drafts();
         let balances = self.balances();
         let Some(balance) = self.balance_mut() else {
             return false;
         };
         if !balances {
             balance.loads.clear();
-            balance.sending = None;
-            return balance.standing.take().is_some();
+            let changed = balance.standing.take().is_some();
+            if self.stop_send() {
+                self.toast(t!("Message not sent"), None, false, Cta::None);
+            }
+            return changed;
         }
-        self.listen(clock);
+        if self.needs_machine() || self.send_waits() {
+            self.listen(clock);
+        } else if let Some(balance) = self.balance_mut() {
+            balance.loads.clear();
+        }
         if self.machines_ui.moving.is_some() {
             return false;
         }
         let mut changed = false;
-        if let Some(sending) = self.balance_mut().and_then(|b| b.sending.take()) {
-            self.send_there(sending, clock, tx);
-            changed = true;
+        if self.send_waits() {
+            changed = self.send_on(clock, tx);
         } else if self.needs_machine()
             && !self.balance_pending(clock)
-            && self.may_move_unasked()
             && let Some(to) = self.most_room(clock)
+            && (to == self.place || self.may_move_unasked())
         {
             self.place_draft(&to, tx);
             changed = true;
         }
-        let pending = self.needs_machine() && self.balance_pending(clock);
+        let needs = self.needs_machine();
+        let pending = needs && self.balance_pending(clock);
         let standing = if pending {
             Standing::Checking
-        } else if self.needs_machine()
+        } else if needs
             && self.most_room(clock).is_none()
             && self
                 .balance()
@@ -381,34 +433,35 @@ impl AppState {
         if let Some(balance) = self.balance_mut() {
             changed |= balance.standing.replace(standing) != Some(standing);
             let soon = pending || balance.sending.is_some();
-            let secs = if soon { 0.1 } else { 1.0 };
-            crate::app::wake_every(clock, &mut balance.next_look, secs, tx);
+            if soon || needs {
+                let secs = if soon { 0.1 } else { 1.0 };
+                crate::app::wake_every(clock, &mut balance.next_look, secs, tx);
+            }
         }
         changed
     }
 
-    /// Another draft is open, or none. What was decided for an empty one is over then.
-    fn draft_opened(&mut self, open: Option<DraftId>) {
-        let Some(balance) = self.balance() else {
+    /// What was decided for a draft is over once it was sent or left empty.
+    fn forget_drafts(&mut self) {
+        let Some(balance) = self.balance().filter(|b| b.known) else {
             return;
         };
-        if balance.open == open {
+        if balance.placed.is_empty() && balance.choices.by_hand.is_empty() {
             return;
         }
-        let over = |id: &DraftId| {
-            Some(id) != open.as_ref() && self.at(&id.0).is_none_or(|s| !s.memory.has_draft(&id.1))
+        let (open, places) = (self.open_draft(), self.places());
+        let over = |id: &&DraftId| {
+            Some(*id) != open.as_ref()
+                && match self.at(&id.0) {
+                    // A launch that fails brings its draft back.
+                    Some(there) => !there.launching && !there.memory.has_draft(&id.1),
+                    None => !places.contains(&id.0),
+                }
         };
-        let placed: Vec<_> = balance
-            .placed
-            .iter()
-            .filter(|id| over(id))
-            .cloned()
-            .collect();
+        let placed: Vec<_> = balance.placed.iter().filter(over).cloned().collect();
         let by_hand = balance.choices.by_hand.iter();
-        let by_hand: Vec<_> = by_hand.filter(|id| over(id)).cloned().collect();
+        let by_hand: Vec<_> = by_hand.filter(over).cloned().collect();
         if let Some(balance) = self.balance_mut() {
-            balance.open = open;
-            balance.next_look = 0.0;
             balance.placed.retain(|id| !placed.contains(id));
         }
         if !by_hand.is_empty() {
@@ -422,29 +475,16 @@ impl AppState {
             if let Some(balance) = self.balance_mut() {
                 balance.placed.extend(open);
             }
-            return;
-        }
-        let Some(goal) = self.at(to).and_then(|there| self.same_project_on(there)) else {
-            return;
-        };
-        let edit = &self.main_composer.edit;
-        let (words, anchor, focus) = (edit.text.clone(), edit.anchor, edit.focus);
-        if let Some(balance) = self.balance_mut() {
-            balance.going = Some(to.clone());
-        }
-        self.start_move(to, goal, tx);
-        // Someone may be typing in the middle of it.
-        let edit = &mut self.main_composer.edit;
-        if self.place == *to && edit.text == words {
-            (edit.anchor, edit.focus) = (anchor, focus);
+        } else if let Some(goal) = self.at(to).and_then(|there| self.same_project_on(there)) {
+            self.start_move(to, goal, true, tx);
         }
     }
 
-    /// The machine is chosen once more as the message is sent. True when Send has to wait or the
-    /// person has to choose.
-    pub(crate) fn balance_blocks_send(&mut self) -> bool {
-        if let Some(sending) = self.balance().and_then(|b| b.sending.as_ref()) {
-            return !sending.there;
+    /// The machine is chosen once more as the message is sent, by new readings. True when Send
+    /// waits for that; it goes on by itself.
+    pub(crate) fn balance_blocks_send(&mut self, how: SendAs) -> bool {
+        if self.send_waits() {
+            return true;
         }
         let text = self.main_composer.draft_text();
         // A dictation ends first, and sends again then.
@@ -455,94 +495,130 @@ impl AppState {
         {
             return false;
         }
-        let clock = self.clock;
-        if self.needs_machine() && self.balance_pending(clock) {
-            self.toast(
-                t!("Checking machine resources"),
-                Some(t!(
-                    "Resource checks are still running. You can choose a machine in the composer."
-                )),
-                false,
-                Cta::None,
-            );
-            return true;
-        }
-        let Some(to) = self.most_room(clock) else {
-            self.toast(
-                t!("Choose a machine to continue"),
-                Some(t!(
-                    "No eligible machine has available resources. Choose a machine in the composer to override."
-                )),
-                false,
-                Cta::None,
-            );
-            return true;
-        };
-        let stays = to == self.place;
-        let open = self.open_draft();
-        let in_background = !stays && std::mem::take(&mut self.launch_in_background);
         if let Some(balance) = self.balance_mut() {
-            if stays {
-                balance.placed.extend(open);
-                return false;
-            }
             balance.next_look = 0.0;
             balance.sending = Some(Sending {
-                to,
+                how,
                 text,
-                since: clock,
-                in_background,
-                left: false,
-                there: false,
+                to: None,
+                since: 0.0,
             });
         }
         (self.wake)();
         true
     }
 
-    fn send_there(&mut self, mut sending: Sending, clock: f64, tx: &mut Tx) {
-        // Words that changed meanwhile were not meant to go out yet.
-        if self.main_composer.draft_text() != sending.text {
-            return;
+    pub(crate) fn send_waits(&self) -> bool {
+        self.balance().is_some_and(|b| b.sending.is_some())
+    }
+
+    fn waiting_message_changed(&self) -> bool {
+        let sending = self.balance().and_then(|b| b.sending.as_ref());
+        sending.is_some_and(|s| s.text != self.main_composer.draft_text()) || self.draft_has_files()
+    }
+
+    /// True when one waited.
+    fn stop_send(&mut self) -> bool {
+        let sending = self.balance_mut().and_then(|b| b.sending.take());
+        sending.is_some()
+    }
+
+    /// Escape, while nothing else is open that it would close.
+    pub(crate) fn cancel_send(&mut self) -> bool {
+        let cancels = self.send_waits() && self.nothing_is_open() && self.stop_send();
+        if cancels {
+            self.machines_ui.moving = None;
         }
-        if !sending.left {
-            sending.left = true;
-            sending.since = clock;
-            self.place_draft(&sending.to, tx);
-            if self.place == sending.to {
-                sending.text = self.main_composer.draft_text();
+        cancels
+    }
+
+    /// Takes the waiting message a step further. True when something changed.
+    fn send_on(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let Some(sending) = self.balance().and_then(|b| b.sending.clone()) else {
+            return false;
+        };
+        if self.waiting_message_changed() {
+            self.stop_send();
+            let why = t!("Your message changed, so it wasn't sent.");
+            self.toast(why, None, false, Cta::None);
+            return true;
+        }
+        match sending.to {
+            None => {
+                if self.balance_pending(clock) {
+                    return false;
+                }
+                let Some(to) = self.most_room(clock) else {
+                    self.stop_send();
+                    self.toast(
+                        t!("Choose a machine to continue"),
+                        Some(t!(
+                            "No eligible machine has available resources. Choose a machine in the composer to override."
+                        )),
+                        false,
+                        Cta::None,
+                    );
+                    return true;
+                };
+                if let Some(sending) = self.balance_mut().and_then(|b| b.sending.as_mut()) {
+                    sending.to = Some(to.clone());
+                }
+                self.place_draft(&to, tx);
+                if self.place != to || self.extra.wanted_base.is_some() || !self.send_waits() {
+                    return true;
+                }
             }
-        } else if self.place != sending.to {
-            // The move said why it failed.
-            return;
-        }
-        let ready = self.place == sending.to
-            && self.extra.wanted_base.is_none()
-            && (!self.draft_worktree || self.listed_refs().is_some());
-        let sends = ready || (sending.to == self.place && clock >= sending.since + PATIENCE);
-        sending.there = sends;
-        self.launch_in_background |= sends && sending.in_background;
-        if let Some(balance) = self.balance_mut() {
-            balance.sending = Some(sending);
-        }
-        if sends {
-            self.send_composer_as(false);
-            if let Some(balance) = self.balance_mut() {
-                balance.sending = None;
+            // The move said why it ended.
+            Some(to) if to != self.place => return self.stop_send(),
+            Some(_) => {
+                if let Some((_, base)) = &self.extra.wanted_base {
+                    if clock < sending.since + PATIENCE {
+                        return false;
+                    }
+                    let base = base.clone();
+                    self.extra.wanted_base = None;
+                    self.base_is_missing(&base);
+                    return true;
+                }
             }
         }
+        self.stop_send();
+        self.send_as(SendAs {
+            asked: Asked::Machine,
+            ..sending.how
+        });
+        true
+    }
+
+    /// The draft came here with a base branch that is not here, or cannot be looked up.
+    pub(crate) fn base_is_missing(&mut self, base: &str) {
+        let name = self.name_of(&self.place);
+        let why = if self.listed_refs().is_some() {
+            t!(
+                "{name} does not have the branch {branch}",
+                name = name,
+                branch = base
+            )
+        } else {
+            t!("Could not read the branches on {name}", name = name)
+        };
+        let unsent = self.stop_send().then(|| t!("Message not sent"));
+        self.toast(why, unsent, true, Cta::None);
     }
 
     /// The draft that was `key` on the machine at `from` is the open one here now.
-    pub(crate) fn draft_arrived(&mut self, from: &Place, key: &str) {
-        let here = self.place.clone();
+    pub(crate) fn draft_arrived(&mut self, from: &Place, key: &str, by_itself: bool) {
         let open = self.open_draft();
+        let (text, clock) = (self.main_composer.draft_text(), self.clock);
         let Some(balance) = self.balance_mut() else {
             return;
         };
         let left = (from.clone(), key.to_owned());
         balance.placed.remove(&left);
-        if balance.going.take() == Some(here) {
+        if let Some(sending) = &mut balance.sending {
+            (sending.text, sending.since) = (text, clock);
+        }
+        if by_itself {
             balance.placed.extend(open);
         } else {
             self.change_choices(|c| {
@@ -557,10 +633,7 @@ impl AppState {
 
     /// Someone chose the machine at `place`: the draft stays there.
     pub(crate) fn placed_by_hand(&mut self, place: &Place) {
-        if let Some(balance) = self.balance_mut() {
-            balance.going = None;
-            balance.sending = None;
-        }
+        self.stop_send();
         if *place == self.place {
             self.keep_draft_here();
         }
@@ -568,6 +641,7 @@ impl AppState {
 
     /// The draft depends on something only this machine has, as a branch.
     pub(crate) fn keep_draft_here(&mut self) {
+        self.stop_send();
         if let Some(open) = self.open_draft() {
             self.change_choices(|c| {
                 c.by_hand.insert(open);
@@ -590,6 +664,7 @@ impl AppState {
         let Some(open) = self.open_draft() else {
             return;
         };
+        self.stop_send();
         self.machines_ui.moving = None;
         self.draft_worktree_path = None;
         if let Some(balance) = self.balance_mut() {

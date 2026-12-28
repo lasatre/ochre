@@ -4,6 +4,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::composer::SendAs;
 use crate::view::now_millis;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -2415,11 +2416,10 @@ impl AppState {
                 Incoming::ThreadLaunched { result, prompt } => {
                     changed = true;
                     self.launching = false;
+                    let in_background = std::mem::take(&mut self.launch_in_background);
                     match result {
-                        Ok(thread_id) if self.launch_in_background => {
-                            // T3's composer.sendBackground: the draft stays open.
-                            self.launch_in_background = false;
-                            let _ = thread_id;
+                        // T3's composer.sendBackground: the draft stays open.
+                        Ok(_) if in_background => {
                             self.error = None;
                             refresh = true;
                         }
@@ -2447,7 +2447,10 @@ impl AppState {
                                 if std::mem::take(&mut self.launch_locally_after_cancel) {
                                     self.draft_worktree = false;
                                     self.draft_worktree_path = None;
-                                    self.send_composer_as(false);
+                                    self.send_as(SendAs {
+                                        in_background,
+                                        ..SendAs::default()
+                                    });
                                 }
                             } else {
                                 self.error = Some(error);
@@ -4396,6 +4399,13 @@ impl AppState {
     }
 
     pub(crate) fn send_composer_as(&mut self, opposite: bool) {
+        self.send_as(SendAs {
+            opposite,
+            ..SendAs::default()
+        });
+    }
+
+    pub(crate) fn send_as(&mut self, how: SendAs) {
         // The person sends and may leave: the moment a page may ask to notify them.
         self.allow_toasts();
         // T3 holds a send while a `:skill-name` is still being read into the draft.
@@ -4408,7 +4418,8 @@ impl AppState {
             );
             return;
         }
-        if self.workspace_blocks() || (self.subject.get_mut().is_none() && self.move_blocks_send())
+        if self.workspace_blocks()
+            || (self.subject.get_mut().is_none() && self.move_blocks_send(how))
         {
             return;
         }
@@ -4485,7 +4496,7 @@ impl AppState {
             return;
         }
         // The project's own worktree commands run only as a person approved their exact text.
-        if self.thread.is_none() && self.ask_layout_approval(opposite) {
+        if self.thread.is_none() && self.ask_layout_approval(how) {
             return;
         }
         if self.send_multi(&typed) {
@@ -4520,7 +4531,7 @@ impl AppState {
             // T3 shows the end again on a send, wherever the reader was.
             let timeline = crate::timeline_follow::timeline_of(&pane);
             self.follow.come_to_end(&timeline);
-            let steer = self.is_running() && self.steers(opposite);
+            let steer = self.is_running() && self.steers(how.opposite);
             let fresh = self.fresh_armed.contains(&thread_id);
             let way = if steer && !fresh && !self.compacts_first() {
                 crate::sent_now::Way::Steer
@@ -4573,7 +4584,8 @@ impl AppState {
             self.cs_mut().fill(&prompt);
             return;
         };
-        if !self.launch_in_background {
+        self.launch_in_background = how.in_background;
+        if !how.in_background {
             let worktree = self.draft_worktree && !self.is_scratch(&project_id);
             let way = crate::sent_now::Way::NewThread { worktree };
             self.show_sent(&prompt, &typed, &pending, way);
@@ -6403,6 +6415,9 @@ impl AppState {
         if self.popup_shown().is_some() {
             return self.popup_key(event, tx);
         }
+        if matches!(event.key, RuneKey::Escape) && self.cancel_send() {
+            return true;
+        }
         // T3's details popover closes on Escape unless a menu opened from it takes the key.
         if matches!(event.key, RuneKey::Escape)
             && self.details_popover
@@ -6800,10 +6815,10 @@ impl AppState {
             self.send_composer_as(false);
             self.start_new_thread(tx);
         } else {
-            self.launch_in_background = true;
-            self.send_composer_as(false);
-            // It was held back.
-            self.launch_in_background &= self.launching;
+            self.send_as(SendAs {
+                in_background: true,
+                ..SendAs::default()
+            });
         }
     }
 

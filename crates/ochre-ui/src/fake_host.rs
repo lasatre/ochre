@@ -25,7 +25,7 @@ pub(crate) struct FakeHost {
     /// The method it takes its time with, for as long as it is in here.
     pub(crate) slow: Arc<Mutex<Option<&'static str>>>,
     /// How busy it says it is; without this it never says.
-    pub(crate) load: Option<Snapshot>,
+    pub(crate) load: Arc<Mutex<Option<Snapshot>>>,
     /// The method it says no to, for as long as it is in here.
     pub(crate) refuses: Arc<Mutex<Option<&'static str>>>,
 }
@@ -79,7 +79,7 @@ impl FakeHost {
             "editor_open" => serde_json::to_value(Opened {
                 editor: "vscode".into(),
             }),
-            "topic_subscribe" | "topic_unsubscribe" if self.load.is_some() => {
+            "topic_subscribe" | "topic_unsubscribe" if self.load.lock().unwrap().is_some() => {
                 serde_json::to_value(ochre_wire::Empty {})
             }
             "send" => serde_json::to_value(serde_json::json!({ "turn_id": "u9" })),
@@ -138,8 +138,9 @@ impl FakeHost {
             if end.outgoing.send(answer).await.is_err() {
                 return;
             }
-            if let Some(load) = self.load.as_ref().filter(|_| watches)
-                && end.outgoing.send(Self::says(load)).await.is_err()
+            let load = self.load.lock().unwrap().clone().filter(|_| watches);
+            if let Some(load) = load
+                && end.outgoing.send(Self::says(&load)).await.is_err()
             {
                 return;
             }

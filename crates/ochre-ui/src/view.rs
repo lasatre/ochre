@@ -5100,6 +5100,10 @@ fn composer_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bo
         state.cs_mut().stash_open = false;
         return true;
     }
+    // The field would take it to drop its focus.
+    if matches!(event.key, Key::Escape) && state.cancel_send() {
+        return true;
+    }
     // T3's paste as plain text: keys in it stay in the draft.
     if matches!(event.key, Key::Command('v'))
         && event.mods.shift

@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::broadcast::TextInput;
+use crate::composer::{Asked, SendAs};
 use crate::dialog::Dialog;
 use ochre_core::{ProjectId, ThreadId, TrackedFolder};
 use ochre_i18n::{jsx, t};
@@ -123,6 +124,8 @@ pub(crate) struct Approval {
     pub(crate) project: ProjectId,
     pub(crate) project_name: String,
     pub(crate) commands: Vec<LayoutCommandView>,
+    /// The Send that waits for the answer.
+    how: SendAs,
 }
 
 /// What a thread's details card knows of its repositories.
@@ -178,8 +181,6 @@ pub(crate) struct RepoUi {
     pub(crate) add: Option<AddFolder>,
     pub(crate) saving: bool,
     pub(crate) approval: Option<Approval>,
-    /// The host looked at the project's commands for the send being made again.
-    pub(crate) layout_checked: bool,
     // The thread details card.
     pub(crate) thread: Option<ThreadData>,
     pub(crate) thread_loading: bool,
@@ -558,8 +559,8 @@ impl AppState {
     ///
     /// The host is asked; this answers whether the send waits for it (true) or goes on at once.
     /// The answer sends again, or opens the dialog.
-    pub(crate) fn ask_layout_approval(&mut self, opposite: bool) -> bool {
-        if std::mem::take(&mut self.repos.layout_checked) {
+    pub(crate) fn ask_layout_approval(&mut self, how: SendAs) -> bool {
+        if how.asked == Asked::Commands {
             return false;
         }
         let Some(project) = self.draft_project.clone() else {
@@ -588,8 +589,7 @@ impl AppState {
                     .filter(|c| !c.approved)
                     .collect();
                 if pending.is_empty() {
-                    state.repos.layout_checked = true;
-                    state.send_composer_as(opposite);
+                    state.send_approved(&project, how);
                     return;
                 }
                 let project_name = state
@@ -602,10 +602,22 @@ impl AppState {
                     project,
                     project_name,
                     commands: pending,
+                    how,
                 });
             },
         );
         true
+    }
+
+    /// Sends the draft of `project`, unless it is no longer the open one: what is typed now was
+    /// neither sent nor asked about.
+    fn send_approved(&mut self, project: &ProjectId, how: SendAs) {
+        if self.draft_project.as_ref() == Some(project) {
+            self.send_as(SendAs {
+                asked: Asked::Commands,
+                ..how
+            });
+        }
     }
 
     pub(crate) fn approve_and_send(&mut self) {
@@ -623,11 +635,8 @@ impl AppState {
                 approvals,
             },
             false,
-            |state, approved| match approved {
-                Ok(_) => {
-                    state.repos.layout_checked = true;
-                    state.send_composer_as(false);
-                }
+            move |state, approved| match approved {
+                Ok(_) => state.send_approved(&approval.project, approval.how),
                 Err(error) => state.toast(
                     t!("Could not approve the command"),
                     Some(error),
