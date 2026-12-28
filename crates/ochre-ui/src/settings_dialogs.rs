@@ -91,6 +91,11 @@ pub(crate) struct Extra {
     /// The next paste joins the tiles only (Ctrl+Shift+V).
     pub(crate) paste_plain: bool,
     pub(crate) removal: Option<crate::inline_attachments::Removal>,
+    /// How the open draft began, before anything was chosen for it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) draft_began: crate::composer::DraftSetup,
+    /// The base chosen for a draft on another machine, used if this one has it too.
+    pub(crate) wanted_base: Option<(ochre_core::ProjectId, String)>,
     /// Where the keyboard was in each thread seen.
     pub(crate) focus_owners: crate::thread_focus::Owners,
     pub(crate) background_work: crate::background_work_ui::BackgroundWorkUi,

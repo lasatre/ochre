@@ -19,6 +19,10 @@ pub(crate) struct FakeHost {
     pub(crate) shell: Option<ShellState>,
     pub(crate) threads: Vec<ThreadView>,
     pub(crate) asked: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+    /// In front of the names it gives the files it is sent.
+    pub(crate) names: &'static str,
+    /// The method it takes its time with, for as long as it is in here.
+    pub(crate) slow: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl FakeHost {
@@ -44,8 +48,17 @@ impl FakeHost {
             "thread_shelve" => serde_json::to_value(ochre_core::Shelf::default()),
             "thread_set_shelf" => serde_json::to_value(ochre_wire::Empty {}),
             "attachment_put" => serde_json::to_value(AttachmentSaved {
-                file: "kept.txt".into(),
+                file: format!("{}kept.txt", self.names),
             }),
+            "asset_get" => serde_json::to_value(serde_json::json!({
+                "name": params["file"], "data": "aGVsbG8=",
+            })),
+            "provider_status" => serde_json::to_value(serde_json::json!({
+                "provider": params["kind"], "enabled": true, "supported": true, "installed": true,
+                "version": null, "binary": "agent", "message": null, "needs_sign_in": false,
+                "checked_at": 0,
+            })),
+            "thread_launch" => serde_json::to_value(serde_json::json!({ "thread_id": "t2" })),
             _ => return None,
         };
         Some(answer.unwrap())
@@ -72,6 +85,9 @@ impl FakeHost {
                     continue;
                 }
             };
+            while self.slow.lock().unwrap().is_some_and(|slow| slow == method) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
             let answer = match self.answer(&method, &params) {
                 Some(answer) => ServerMessage::ok(id, answer),
                 None => ServerMessage::err(id, WireError::new("invalid", "not on this host")),

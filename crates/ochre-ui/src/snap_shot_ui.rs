@@ -769,7 +769,7 @@ fn step_label(label: String, active: bool, kit: &Kit) -> El {
 }
 
 /// The details a snapshot's sidecar file keeps beside its image, read from the host.
-async fn read_snap_source(client: &ochre_client::Client, file: &str) -> Option<Source> {
+pub(crate) async fn read_snap_source(client: &ochre_client::Client, file: &str) -> Option<Source> {
     let asset = client
         .call::<ochre_wire::method::AssetGet>(ochre_wire::workspace::AssetRef::Attachment {
             file: ochre_wire::snapshot::sidecar_name(file),

@@ -415,6 +415,7 @@ impl AppState {
                 self.workspace_menu_open = !self.workspace_menu_open;
                 self.branch_picker = None;
             }
+            "composer.host" => return self.choose_machine(tx),
             "composer.branch" => {
                 if !in_thread {
                     return false;

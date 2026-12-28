@@ -158,5 +158,23 @@ impl AppState {
         self.select_thread(thread, tx);
     }
 
+    pub(crate) fn switch_to(&mut self, _: &Place, _: &mut Tx) {}
+
+    pub(crate) fn answers(&self) -> bool {
+        true
+    }
+
+    pub(crate) fn choose_machine(&mut self, _: &mut Tx) -> bool {
+        false
+    }
+
+    pub(crate) fn move_blocks_send(&mut self) -> bool {
+        false
+    }
+
+    pub(crate) fn move_draft_on(&mut self, _: &Place, project: ochre_core::ProjectId, _: &mut Tx) {
+        self.move_draft_to_project(project);
+    }
+
     pub(crate) fn open_pairing(&mut self, _: Place, _: &mut Tx) {}
 }

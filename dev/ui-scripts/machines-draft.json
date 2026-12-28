@@ -1,0 +1,15 @@
+{"events":[
+{"t":0.2,"type":"mark","name":"ready","key":"FAR_KEY","wait_s":30},
+{"t":2.0,"type":"key","cmd":true,"shift":true,"name":"o"},
+{"t":2.6,"type":"mark","name":"ready","key":"composer-machine","wait_s":30},
+{"t":3.0,"type":"type","text":"Tidy the build script"},
+{"t":5.1,"type":"key","cmd":true,"shift":true,"name":"h"},
+{"t":5.9,"type":"mark","name":"choices"},
+{"t":6.2,"type":"tap","key":"menu-item-machine-1"},
+{"t":7.1,"type":"mark","name":"projects"},
+{"t":7.4,"type":"key","name":"Enter"},
+{"t":7.9,"type":"mark","name":"ready","key":"composer-machine","wait_s":30},
+{"t":10.1,"type":"mark","name":"moved"},
+{"t":10.4,"type":"key","cmd":true,"name":"k"},
+{"t":10.8,"type":"type","text":"regenerated"},
+{"t":12.9,"type":"mark","name":"palette"}]}

@@ -33,6 +33,9 @@ pub(crate) struct Ui {
     remove: Option<MachineKey>,
     /// A removal or a new name is on its way.
     busy: bool,
+    /// The open draft goes to another machine.
+    pub(crate) moving: Option<crate::draft_machine::Moving>,
+    pub(crate) moves: u64,
 }
 
 #[derive(Default)]
@@ -53,14 +56,14 @@ pub(crate) struct Pair {
 }
 
 /// How things are with a machine.
-struct Status {
-    words: String,
-    bad: bool,
+pub(crate) struct Status {
+    pub(crate) words: String,
+    pub(crate) bad: bool,
     /// What the person can do about it.
-    help: Option<String>,
+    pub(crate) help: Option<String>,
 }
 
-fn status(state: &AppState, name: &str) -> Status {
+pub(crate) fn status(state: &AppState, name: &str) -> Status {
     let says = |words, bad, help| Status { words, bad, help };
     match state.client.connection() {
         ConnectionState::Connected => says(t!("Connected"), false, None),
@@ -255,7 +258,7 @@ impl AppState {
             Some(id) => {
                 let index = id.strip_prefix("machine-").and_then(|n| n.parse().ok());
                 if let Some(place) = index.and_then(|n: usize| places.get(n)) {
-                    state.bring_forward(place, tx);
+                    state.switch_to(place, tx);
                 }
             }
             None => {}
@@ -584,29 +587,6 @@ pub(crate) fn switcher(state: &AppState, look: &Look) -> Option<El> {
             .px(crate::sidebar::INSET)
             .pb(4.0)
             .child(button),
-    )
-}
-
-/// T3's "Run on" in the composer's strip: where a new thread will run, or that this one runs on
-/// another machine.
-pub(crate) fn composer_chip(state: &AppState, kit: &Kit) -> Option<El> {
-    if !state.has_machines() || (state.thread.is_some() && state.place.is_none()) {
-        return None;
-    }
-    let name = state.name_of(&state.place);
-    let away = state.place.is_some() && !state.client.connection().is_connected();
-    let words = if away {
-        format!("{name} \u{b7} {}", status(state, &name).words)
-    } else {
-        name.clone()
-    };
-    Some(
-        crate::branches::strip_control(kit, "composer-machine", words, state.icon_of(&state.place))
-            .label(t!("Run on"))
-            .help(t!("Runs on {name}", name = name))
-            .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
-                state.show_machines("composer-machine", tx);
-            }),
     )
 }
 

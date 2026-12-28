@@ -11,6 +11,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::layout::tap;
+use crate::machines::Place;
 use crate::view::{non_empty_title, project_chip};
 use crate::{folders, fuzzy, icons, theme};
 
@@ -127,6 +128,8 @@ pub(crate) struct Row {
     /// When a thread last did something, shown as "5m ago".
     pub(crate) at: Option<ochre_core::Millis>,
     pub(crate) target: Target,
+    /// The machine whose thread or project it is; `None` for the one in front.
+    pub(crate) on: Option<Place>,
     /// A thread found by the words in a message: who wrote it and the text around them.
     pub(crate) found: Option<(ochre_wire::thread_search::Source, String)>,
 }
@@ -145,6 +148,7 @@ pub(crate) fn row_of(title: impl Into<String>, glyph: Glyph, target: Target) -> 
         shortcut: None,
         at: None,
         target,
+        on: None,
         found: None,
     }
 }
@@ -159,10 +163,47 @@ impl Row {
         self
     }
 
+    /// A row of the machine `on` in the palette of `state`: it says so unless that is this
+    /// computer, and is found by that name.
+    fn of(mut self, state: &AppState, on: &AppState) -> Self {
+        if on.place != state.place {
+            self.on = Some(on.place.clone());
+        }
+        if on.place.is_some() {
+            let detail = self.detail.take().unwrap_or_default();
+            self.detail = Some(state.with_machine(&on.place, &detail));
+            self.keywords = format!("{} {}", self.keywords, state.name_of(&on.place));
+        }
+        self
+    }
+
     /// The shortcut bound to `command` right now (T3's `shortcutCommand`).
     fn bound(mut self, state: &AppState, command: &str) -> Self {
         self.shortcut = state.shortcut_label(command);
         self
+    }
+}
+
+/// The states of the window's machines, the one in front first.
+fn machines(state: &AppState) -> Vec<&AppState> {
+    let others = state.places();
+    std::iter::once(state)
+        .chain(
+            others
+                .iter()
+                .filter(|place| **place != state.place)
+                .filter_map(|place| state.at(place)),
+        )
+        .collect()
+}
+
+impl AppState {
+    /// `what`, and which machine it is on unless that is this computer.
+    pub(crate) fn with_machine(&self, place: &Place, what: &str) -> String {
+        match place {
+            Some(_) => format!("{what} \u{b7} {}", self.name_of(place)),
+            None => what.to_owned(),
+        }
     }
 }
 
@@ -581,13 +622,26 @@ fn last_activity(summary: &ochre_wire::ThreadSummary) -> ochre_core::Millis {
 }
 
 fn thread_rows(state: &AppState) -> Vec<Row> {
-    state
-        .threads
+    let on = machines(state);
+    let several = on.len() > 1;
+    let mut rows: Vec<Row> = on
+        .into_iter()
+        .flat_map(|on| threads_of(state, on))
+        .collect();
+    if several {
+        rows.sort_by_key(|row| std::cmp::Reverse(row.at));
+    }
+    rows
+}
+
+fn threads_of(state: &AppState, on: &AppState) -> Vec<Row> {
+    let open = |id: &ThreadId| on.place == state.place && state.selected.as_ref() == Some(id);
+    on.threads
         .iter()
-        .filter(|s| state.selected.as_ref() != Some(&s.thread.id))
+        .filter(|s| !open(&s.thread.id))
         .filter(|s| crate::sidebar::listed(s))
         .filter_map(|summary| {
-            let project = state
+            let project = on
                 .projects
                 .iter()
                 .find(|p| p.id == summary.thread.project_id)?;
@@ -607,7 +661,7 @@ fn thread_rows(state: &AppState) -> Vec<Row> {
                     .map_or("", |w| w.branch.as_str())
             ));
             row.at = Some(last_activity(summary));
-            Some(row)
+            Some(row.of(state, on))
         })
         .collect()
 }
@@ -669,24 +723,32 @@ fn page_rows() -> Vec<Row> {
 /// The threads whose messages hold the words, after the ones the title found (T3's
 /// "Thread search" results in the palette).
 fn message_rows(state: &AppState, query: &str, titled: &[Row]) -> Vec<Row> {
-    state
-        .message_hits(query, &[])
+    machines(state)
+        .into_iter()
+        .flat_map(|on| messages_of(state, on, query, titled))
+        .collect()
+}
+
+fn messages_of(state: &AppState, on: &AppState, query: &str, titled: &[Row]) -> Vec<Row> {
+    let here = on.place == state.place;
+    let place = (!here).then(|| on.place.clone());
+    on.message_hits(query, &[])
         .unwrap_or_default()
         .iter()
         .filter_map(|hit| {
             let snippet = hit.snippet.clone()?;
-            let summary = state
+            let summary = on
                 .threads
                 .iter()
                 .find(|s| s.thread.id == hit.thread_id && crate::sidebar::listed(s))?;
-            if state.selected.as_ref() == Some(&hit.thread_id)
+            if (here && state.selected.as_ref() == Some(&hit.thread_id))
                 || titled
                     .iter()
-                    .any(|r| r.target == Target::Thread(hit.thread_id.clone()))
+                    .any(|r| r.on == place && r.target == Target::Thread(hit.thread_id.clone()))
             {
                 return None;
             }
-            let project = state
+            let project = on
                 .projects
                 .iter()
                 .find(|p| p.id == summary.thread.project_id)?;
@@ -697,7 +759,7 @@ fn message_rows(state: &AppState, query: &str, titled: &[Row]) -> Vec<Row> {
             )
             .detail(project.name.clone());
             row.found = Some((hit.source, snippet));
-            Some(row)
+            Some(row.of(state, on))
         })
         .collect()
 }
@@ -741,6 +803,7 @@ pub(crate) fn project_rows(state: &AppState, offer_scratch: bool) -> Vec<Row> {
             )
             .detail(detail)
             .keywords(project.root.clone())
+            .of(state, state)
         })
         .collect();
     if let Some(at) = no_project_at {
@@ -755,11 +818,34 @@ pub(crate) fn project_rows(state: &AppState, offer_scratch: bool) -> Vec<Row> {
             .bound(state, "chat.newWithoutProject"),
         );
     }
+    rows.extend(projects_elsewhere(state, Target::Project));
     // Ctrl+1..9 number the rows as shown; the No project row keeps its own shortcut.
     for (index, row) in rows.iter_mut().enumerate().take(9) {
         if matches!(row.target, Target::Project(_)) {
             row.shortcut = Some(format!("Ctrl+{}", index + 1));
         }
+    }
+    rows
+}
+
+/// The projects of the other machines that answer, for a new thread there.
+fn projects_elsewhere(state: &AppState, target: impl Fn(ProjectId) -> Target) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let others = machines(state)
+        .into_iter()
+        .skip(1)
+        .filter(|on| on.answers());
+    for on in others {
+        rows.extend(crate::projects::pickable(on).into_iter().map(|project| {
+            row_of(
+                project.name.clone(),
+                Glyph::Project(Box::new(project.clone())),
+                target(project.id.clone()),
+            )
+            .detail(project.root.clone())
+            .keywords(project.root.clone())
+            .of(state, on)
+        }));
     }
     rows
 }
@@ -796,8 +882,10 @@ fn draft_project_rows(state: &AppState) -> Vec<Row> {
                 project.root.clone()
             })
             .keywords(project.root.clone())
+            .of(state, state)
         })
         .collect();
+    rows.extend(projects_elsewhere(state, Target::MoveDraft));
     rows.push(
         row_of(
             t!("Add project"),
@@ -1078,7 +1166,10 @@ fn empty_message(state: &AppState, view: Option<&View>) -> String {
         Some(View::Themes | View::Appearance | View::Sources) => jsx!("No matching actions."),
         Some(View::NewProject) => t!("Type a name for the new repository."),
         Some(View::GitUrl) => t!("Paste the URL of a Git repository."),
-        None if state.message_search_pending(query, &[]) => {
+        None if machines(state)
+            .iter()
+            .any(|on| on.message_search_pending(query, &[])) =>
+        {
             t!("Searching thread messages…")
         }
         _ => jsx!("No matching commands, projects, or threads."),
@@ -1181,7 +1272,7 @@ fn command_panel(state: &AppState, kit: &Kit) -> El {
             state.search_palette_files();
             if state.palette_view.is_empty() {
                 let query = state.palette_query.text.clone();
-                state.find_messages(&query, &[]);
+                state.everywhere(|state| state.find_messages(&query, &[]));
             }
         })
         .on_key(|state: &mut AppState, event: &KeyEvent, tx: &mut Tx| state.palette_key(event, tx))
@@ -1248,11 +1339,19 @@ fn command_panel(state: &AppState, kit: &Kit) -> El {
     )
 }
 
+fn machine_of<'a>(state: &'a AppState, r: &Row) -> &'a AppState {
+    let on = r.on.as_ref().and_then(|place| state.at(place));
+    on.unwrap_or(state)
+}
+
 fn linked_hint(state: &AppState, r: &Row, query: &str) -> Option<(String, String)> {
     let Target::Thread(id) = &r.target else {
         return None;
     };
-    let summary = state.threads.iter().find(|s| &s.thread.id == id)?;
+    let summary = machine_of(state, r)
+        .threads
+        .iter()
+        .find(|s| &s.thread.id == id)?;
     crate::linked_search::hint(query, &summary.thread)
 }
 
@@ -1270,7 +1369,10 @@ fn match_hint(state: &AppState, r: &Row) -> Option<(String, String)> {
     if query.is_empty() || ochre_wire::search_fold::fold_search(&r.title).contains(&query) {
         return None;
     }
-    let summary = state.threads.iter().find(|s| &s.thread.id == id)?;
+    let summary = machine_of(state, r)
+        .threads
+        .iter()
+        .find(|s| &s.thread.id == id)?;
     let branch = summary.thread.worktree.as_ref()?.branch.clone();
     ochre_wire::search_fold::fold_search(&branch)
         .contains(&query)
@@ -1280,7 +1382,7 @@ fn match_hint(state: &AppState, r: &Row) -> Option<(String, String)> {
 fn palette_row(state: &AppState, kit: &Kit, r: &Row, index: usize, active: bool) -> El {
     let leading = match &r.glyph {
         Glyph::Icon(icon) => rune::icon(icon, 16.0).color(kit.c.icon_muted),
-        Glyph::Project(project) => project_chip(state, kit, project, 16.0),
+        Glyph::Project(project) => project_chip(machine_of(state, r), kit, project, 16.0),
         Glyph::Theme(_, _) => rune::icon(&icons::PALETTE, 16.0).color(kit.c.icon_muted),
     };
     let shortcut = r.shortcut.as_ref().filter(|_| !state.touch());
@@ -1536,6 +1638,7 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
             shortcut: None,
             at: None,
             target: Target::LocalFolder,
+            on: None,
             found: None,
         };
         list = list.child(

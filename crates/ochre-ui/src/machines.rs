@@ -25,9 +25,10 @@ use rune::Tx;
 use crate::app::{AppState, Incoming, WithTx};
 use crate::platform::{MachinePlatform, Platform};
 
+pub(crate) use crate::draft_machine::chip as composer_chip;
 pub(crate) use crate::machine_filter as filter;
 pub(crate) use crate::machines_ui::{
-    Ui, blank, composer_chip, dialogs, palette_rows, section, switcher, update_words,
+    Ui, blank, dialogs, palette_rows, section, switcher, update_words,
 };
 
 /// Whose state it is: `None` for this computer's.
@@ -338,6 +339,15 @@ impl AppState {
         true
     }
 
+    /// [`Self::bring_forward`] as a place to go: what it shows is a visit.
+    pub(crate) fn switch_to(&mut self, place: &Place, tx: &mut Tx) {
+        if self.bring_forward(place, tx)
+            && let Some(id) = self.selected.clone()
+        {
+            self.recent.record(&self.place, &id);
+        }
+    }
+
     /// Lets go of what there is once in a window: the keyboard, the microphone, the speakers and
     /// whatever lies over the page for a moment.
     fn leave_window(&mut self, tx: &mut Tx) {
@@ -379,6 +389,7 @@ impl AppState {
         self.bg.visible = front.bg.visible;
         self.system_dark.set(front.system_dark.get());
         std::mem::swap(&mut self.phone, &mut front.phone);
+        std::mem::swap(&mut self.recent, &mut front.recent);
         // The dialogs about machines stay open whichever one is in front.
         std::mem::swap(&mut self.machines_ui, &mut front.machines_ui);
         // Rune has the fonts of the state that was in front.
@@ -628,6 +639,7 @@ impl AppState {
             apply(self, tx);
             changed = true;
         }
+        changed |= self.move_tick(tx);
         changed |= self.own_settings_tick();
         if let Some(place) = wanted {
             changed |= self.bring_forward(&place, tx);

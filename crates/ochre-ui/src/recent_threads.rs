@@ -8,6 +8,7 @@ use rune::{Key, KeyEvent, Tx, col, row, text};
 use rune_kit::Kit;
 
 use crate::app::AppState;
+use crate::machines::Place;
 use crate::view::project_chip;
 
 /// How many threads the list holds at most.
@@ -15,17 +16,20 @@ const LIMIT: usize = 10;
 /// The list shows only after Ctrl has been held this long, so a quick flip never flashes it.
 const SHOW_DELAY: f64 = 0.2;
 
-/// The windows's thread visits, most recent first, and the open switcher.
+/// A thread and the machine it is on: two of them can hold equal ids.
+type Visit = (Place, ThreadId);
+
+/// The window's thread visits on all its machines, most recent first, and the open switcher.
 #[derive(Default)]
 pub(crate) struct Recent {
-    visits: Vec<ThreadId>,
+    visits: Vec<Visit>,
     open: Option<Open>,
     /// Whether the key that last reached the window had Ctrl down.
     pub(crate) ctrl: bool,
 }
 
 struct Open {
-    order: Vec<ThreadId>,
+    order: Vec<Visit>,
     highlight: usize,
     shown: bool,
     /// The first row is not where the window is, so it is a place to go.
@@ -34,9 +38,10 @@ struct Open {
 }
 
 impl Recent {
-    pub(crate) fn record(&mut self, id: &ThreadId) {
-        self.visits.retain(|v| v != id);
-        self.visits.insert(0, id.clone());
+    pub(crate) fn record(&mut self, place: &Place, id: &ThreadId) {
+        let visit = (place.clone(), id.clone());
+        self.visits.retain(|v| *v != visit);
+        self.visits.insert(0, visit);
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -45,8 +50,8 @@ impl Recent {
 
     /// T3's `recentThreadList`: the visits that can still be opened, topped up with the most
     /// recently used threads to `LIMIT`. Also how many came from visits.
-    fn list(&self, openable: &[(ThreadId, i64)]) -> (Vec<ThreadId>, usize) {
-        let mut keys: Vec<ThreadId> = self
+    fn list(&self, openable: &[(Visit, i64)]) -> (Vec<Visit>, usize) {
+        let mut keys: Vec<Visit> = self
             .visits
             .iter()
             .filter(|v| openable.iter().any(|(id, _)| id == *v))
@@ -56,7 +61,7 @@ impl Recent {
         if own >= LIMIT {
             return (keys, own);
         }
-        let mut fill: Vec<&(ThreadId, i64)> = openable.iter().collect();
+        let mut fill: Vec<&(Visit, i64)> = openable.iter().collect();
         fill.sort_by_key(|(_, used)| std::cmp::Reverse(*used));
         for (id, _) in fill {
             if keys.len() >= LIMIT {
@@ -71,7 +76,7 @@ impl Recent {
 }
 
 /// T3's `openSwitcher`: where the highlight starts, or nothing when there is nowhere to go.
-fn start(order: &[ThreadId], backwards: bool, covered: bool, own: usize) -> Option<usize> {
+fn start(order: &[Visit], backwards: bool, covered: bool, own: usize) -> Option<usize> {
     if order.is_empty() || (order.len() == 1 && !covered) {
         return None;
     }
@@ -86,7 +91,7 @@ fn start(order: &[ThreadId], backwards: bool, covered: bool, own: usize) -> Opti
 
 impl Open {
     /// T3's `choose`: the thread at `index`, unless it is the one already showing.
-    fn choose(&self, index: usize) -> Option<ThreadId> {
+    fn choose(&self, index: usize) -> Option<Visit> {
         if index == 0 && !self.covered {
             return None;
         }
@@ -101,23 +106,23 @@ impl AppState {
         if self.palette_open {
             return false;
         }
-        let openable: Vec<(ThreadId, i64)> = self
-            .threads
+        let places = self.places();
+        let openable: Vec<(Visit, i64)> = places
             .iter()
-            .map(|s| {
-                (
-                    s.thread.id.clone(),
-                    s.latest_user_message_at
-                        .unwrap_or(0)
-                        .max(s.thread.created_at),
-                )
+            .filter_map(|place| self.at(place))
+            .flat_map(|state| state.threads.iter().map(move |s| (state, s)))
+            .map(|(state, s)| {
+                let said = s.latest_user_message_at.unwrap_or(0);
+                let visit = (state.place.clone(), s.thread.id.clone());
+                (visit, said.max(s.thread.created_at))
             })
             .collect();
+        let here = self.selected.clone().map(|id| (self.place.clone(), id));
         let (order, own) = self.recent.list(&openable);
         let covered = self.settings_open
             || self.usage_page.open
             || self.draft_project.is_some()
-            || self.selected.as_ref() != order.first();
+            || here.as_ref() != order.first();
         let Some(highlight) = start(&order, backwards, covered, own) else {
             return false;
         };
@@ -129,8 +134,8 @@ impl AppState {
             opened_at: self.clock,
         };
         if !self.recent.ctrl {
-            if let Some(id) = open.choose(open.highlight) {
-                self.select_thread(id, tx);
+            if let Some((place, id)) = open.choose(open.highlight) {
+                self.open_on(&place, id, tx);
             }
             return true;
         }
@@ -216,9 +221,11 @@ impl AppState {
     }
 
     /// A thread archived or deleted while the list was open is not opened.
-    fn recent_open(&mut self, id: Option<ThreadId>, tx: &mut Tx) {
-        if let Some(id) = id.filter(|id| self.threads.iter().any(|s| &s.thread.id == id)) {
-            self.select_thread(id, tx);
+    fn recent_open(&mut self, visit: Option<Visit>, tx: &mut Tx) {
+        let Some((place, id)) = visit else { return };
+        let on = self.at(&place);
+        if on.is_some_and(|state| state.threads.iter().any(|s| s.thread.id == id)) {
+            self.open_on(&place, id, tx);
         }
     }
 
@@ -234,12 +241,15 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<rune::El>)
     };
     let now = crate::view::now_millis();
     let mut list = col().w_full().role("listbox");
-    for (index, id) in open.order.iter().enumerate() {
-        let Some(summary) = state.summary_of(id) else {
+    for (index, (place, id)) in open.order.iter().enumerate() {
+        let Some(on) = state.at(place) else {
+            continue;
+        };
+        let Some(summary) = on.summary_of(id) else {
             continue;
         };
         let current = index == 0 && !open.covered;
-        let project = state
+        let project = on
             .projects
             .iter()
             .find(|p| p.id == summary.thread.project_id);
@@ -264,7 +274,7 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<rune::El>)
         );
         if let Some(project) = project {
             body = body.child(
-                text(project.name.clone())
+                text(state.with_machine(place, &project.name))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted.alpha(0.7 * kit.c.text_muted.a))
                     .truncate(),
@@ -290,7 +300,7 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<rune::El>)
                 .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                     state.recent_choose(index, tx)
                 })
-                .children(project.map(|p| project_chip(state, kit, p, 16.0)))
+                .children(project.map(|p| project_chip(on, kit, p, 16.0)))
                 .child(body),
         );
     }
@@ -348,22 +358,21 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<rune::El>)
 mod tests {
     use super::*;
 
-    fn ids(names: &[&str]) -> Vec<ThreadId> {
-        names.iter().map(|n| ThreadId::from(*n)).collect()
+    fn at(name: &str) -> Visit {
+        (None, ThreadId::from(name))
+    }
+
+    fn ids(names: &[&str]) -> Vec<Visit> {
+        names.iter().map(|n| at(n)).collect()
     }
 
     #[test]
     fn visits_come_first_and_the_rest_fill_by_recent_use() {
         let mut recent = Recent::default();
-        recent.record(&ThreadId::from("a"));
-        recent.record(&ThreadId::from("b"));
-        recent.record(&ThreadId::from("gone"));
-        let openable = [
-            (ThreadId::from("a"), 5),
-            (ThreadId::from("b"), 1),
-            (ThreadId::from("c"), 9),
-            (ThreadId::from("d"), 7),
-        ];
+        recent.record(&None, &"a".into());
+        recent.record(&None, &"b".into());
+        recent.record(&None, &"gone".into());
+        let openable = [(at("a"), 5), (at("b"), 1), (at("c"), 9), (at("d"), 7)];
         let (keys, own) = recent.list(&openable);
         assert_eq!(keys, ids(&["b", "a", "c", "d"]));
         assert_eq!(own, 2);
@@ -392,6 +401,6 @@ mod tests {
             opened_at: 0.0,
         };
         assert_eq!(open.choose(0), None);
-        assert_eq!(open.choose(1), Some(ThreadId::from("before")));
+        assert_eq!(open.choose(1), Some(at("before")));
     }
 }

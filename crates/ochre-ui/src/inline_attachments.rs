@@ -162,6 +162,13 @@ pub(crate) fn insert_chips(edit: &mut TextEdit, range: (usize, usize), files: &[
 }
 
 impl ComposerState {
+    /// Whether a file for this draft is still being saved.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+    pub(crate) fn saves_for(&self, draft: &str) -> bool {
+        let of = |slot: &Slot| slot.draft.as_deref() == Some(draft);
+        self.slots.iter().any(of)
+    }
+
     /// What an attachment is called here: as its chip reads, if the words name it.
     pub(crate) fn name_of(&self, attached: &Pending) -> String {
         let mut chips = self.edit.pills();

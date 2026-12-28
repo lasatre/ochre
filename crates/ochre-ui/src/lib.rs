@@ -55,6 +55,8 @@ mod dialog;
 mod dialogs;
 mod diff_sources;
 mod diff_view;
+#[cfg(not(target_arch = "wasm32"))]
+mod draft_machine;
 mod emoji_aliases;
 mod empty_page;
 #[cfg(test)]

@@ -1115,6 +1115,8 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - Linux: the token file is `-rw-------`, its folder `drwx------`.
 - On a window of another machine: click a link to `http://localhost:3000`, a file path in the terminal, an attachment, "Open in" and an
   MCP sign-in. Nothing opens here except a web address you clicked.
+- New thread, Ctrl+Shift+H, the other computer, with a 20 MB picture attached over a slow link: "Moving to ..." shows, typing goes on, and the picture is there
+  afterwards. The same with the network cut half way: the draft stays here with its picture and a notice says why.
 
 ## A browser looks like its desktop (branch `feat/browser-looks`)
 

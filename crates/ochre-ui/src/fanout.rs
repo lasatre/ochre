@@ -449,7 +449,7 @@ impl AppState {
         }
     }
 
-    fn pick_available(&self, pick: &ModelPick) -> bool {
+    pub(crate) fn pick_usable(&self, pick: &ModelPick) -> bool {
         let enabled = match (pick.kind, pick.instance.as_deref()) {
             (ProviderKind::Acp, Some(id)) => self
                 .settings
@@ -498,7 +498,7 @@ impl AppState {
         let mut targets = Vec::new();
         for resolved in resolve_targets(
             &picks,
-            |p| self.pick_available(p),
+            |p| self.pick_usable(p),
             |p| self.pick_names(p).0,
             &message,
         ) {

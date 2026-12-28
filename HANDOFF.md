@@ -430,8 +430,8 @@ command; `keybindings_ui.rs` is the Settings page; F2 / double-click rename in `
 Palette shortcuts read the live bindings. The binaries link with an 8 MB main stack (debug view
 code overflowed 1 MB). Not ported: the `when` clause's visual condition tree editor (the
 expression is edited as text, with T3's validation and unknown-condition warning), macOS glyph labels and Option
-glyphs, the web-only browser-shortcut notice, and `composer.host` / `composer.cycleHost` (Ochre has one
-host), which can be bound but do nothing. `composerRequiresModifier`, increase/decrease effort,
+glyphs, the web-only browser-shortcut notice, and `composer.cycleHost`, which can be bound but does
+nothing. `composerRequiresModifier`, increase/decrease effort,
 the maximized right panel, `editor.openFavorite`'s menu label and editing a project action's
 shortcut from this page are in: see "Parity batch E".
 
@@ -1754,7 +1754,7 @@ Closes the gaps of batch E of the T3-parity survey. Each item names what was bui
   the prompt body. **`rightPanel.toggleMaximized`**: `Files.maximized` hides the chat column and the panel fills the window beside the sidebar;
   a Maximize / Restore button sits in the panel header with the shortcut in its tooltip; a closed panel opens maximized (`maximize_next` for
   the launcher). It resets with the panel, like the other panel state. **`editor.openFavorite`** shows its shortcut beside the favorite in the
-  Open in menu. Still unbound and doing nothing: `composer.host` / `composer.cycleHost` (one host).
+  Open in menu. Still unbound and doing nothing: `composer.cycleHost`.
 - **Project action shortcuts from the Keybindings page.** A project row is editable (record a key, Save) and has Remove; both write the action's
   `keybinding` through `set_project_scripts`. The action's own dispatch (`action_shortcut`) now matches through the rules' key matcher, so a
   recorded `mod+shift+1` and a typed `!` agree. The `when` of a project row stays "Always" (the action stores a key only).
@@ -1795,7 +1795,7 @@ Closes the gaps of batch E of the T3-parity survey. Each item names what was bui
 - **Floating player and the chat column.** `lane_inset_beside_player` is T3's `chatBeside`: when the player sits right of the column and 640 points
   remain, the column moves left to clear it (`details_lane_inset` takes the player into account beside the details card); otherwise the player
   floats over it and keeps off the composer as before. Position and width after closing stay out of scope (see the preview browser notes).
-- **Leftover reasons.** `composer.host` and `composer.cycleHost` (one host); T3's `isMonospaceFamily` check on font choices (needs font metrics
+- **Leftover reasons.** `composer.cycleHost` (nobody asked for it); T3's `isMonospaceFamily` check on font choices (needs font metrics
   rune does not give).
 
 ## Gaps batch F: providers (branch `gaps/f`, stacked on `gaps/g`, 2026-12-10)
@@ -2992,6 +2992,11 @@ Decisions:
 - **The merged order is kept, not made per frame** (`Fleet.list`), and made again when a counter of one of the lists moves
   (`lists_changed`, `drafts_seq`, `finds_seq`). A new thing the order depends on has to move one of them. Without another machine
   nothing is kept and the old path runs.
+- **A draft moves only when all of it can** (`draft_machine.rs`). A file belongs to the host it was saved on, so it is copied first, through this
+  computer, and the draft stays where it was until the last one is there. What is typed or attached meanwhile comes along; leaving the draft or a lost
+  connection ends the move and changes nothing. Send waits. A choice of model, permissions or workspace goes along only if the person made it, or that
+  machine's own defaults would be lost; another model than the one shown is always told.
+- **A message is sent by the state it was written in**, so nothing can move it to another machine afterwards.
 - **An answer goes to who asked.** What rune hands back later (file dialogs, clipboard, `handle.update`) goes through
   `for_here`; `what_the_window_answers_later_goes_to_who_asked` reads the source and fails on a new one that does not.
 - **A machine that can be away is treated as the browser treats its host** (`host_can_be_away`): a send waits 15 s, leaves
@@ -3017,8 +3022,7 @@ Traps:
 - **A client that asks for its lists before it listens can lose the answer.** `open_parked` asks itself for both once it listens.
 - **A fake host must not answer each `Subscribe` with a `Hello`**: the client subscribes at every hello.
 
-Not as in T3, with reasons: no choice of machine for a new thread, no `composer.host` key and no map of environments (step 9 of the plan);
-one project on two machines is listed twice (step 10); thread groups, folders and the order of pinned threads stay within one machine,
+Not as in T3, with reasons: no "Auto balance" (Ochre has no load figures of the other machines), no map of environments; a machine that is away cannot be chosen for a draft, as nothing could be copied or sent there; one project on two machines is listed twice (step 10); thread groups, folders and the order of pinned threads stay within one machine,
 because each host keeps its own; Back and Forward go through the threads of the machine in front; the filter also shows each machine's
 state and adds one, as there is no other place for it in the sidebar; the pull request state of folders is read for the machine in front only; a machine
 is removed rather than switched off, as an idle one costs one connection; no several addresses per machine, SSH set-up or T3 Connect.

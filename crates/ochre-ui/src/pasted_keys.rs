@@ -86,6 +86,33 @@ fn adding_mut(state: &mut AppState) -> &mut Adding {
     state.keys.adding.as_mut().expect("the dialog is open")
 }
 
+/// The keys that wait beside one draft.
+#[derive(Default)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+pub(crate) struct Kept(Vec<Waiting>);
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+impl PastedKeys {
+    pub(crate) fn saves_for(&self, draft: &str) -> bool {
+        self.saving.contains(draft)
+    }
+
+    /// Takes the keys beside a draft that goes to another machine, which saves them then.
+    pub(crate) fn take(&mut self, draft: &str) -> Kept {
+        self.details = None;
+        self.adding = None;
+        Kept(self.waiting.remove(draft).unwrap_or_default())
+    }
+
+    pub(crate) fn put(&mut self, draft: String, kept: Kept) {
+        for mut key in kept.0 {
+            self.next_id += 1;
+            key.id = self.next_id;
+            self.waiting.entry(draft.clone()).or_default().push(key);
+        }
+    }
+}
+
 impl AppState {
     /// The keys that wait beside the subject composer's draft.
     fn waiting_keys(&self) -> &[Waiting] {

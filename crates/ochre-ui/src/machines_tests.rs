@@ -246,7 +246,7 @@ impl Window {
         wire.outgoing.try_send(message).unwrap();
     }
 
-    fn send(&mut self, text: &str) {
+    pub(crate) fn send(&mut self, text: &str) {
         self.type_text(text);
         self.ui.update(|state, _| state.send_composer());
     }
@@ -586,13 +586,14 @@ fn a_machine_that_ended_the_pairing_shows_nothing_of_it_and_can_be_left() {
 }
 
 #[test]
-fn the_composer_says_where_a_thread_runs_and_switches() {
+fn the_composer_says_where_a_thread_runs() {
     let mut w = window();
+    assert!(w.ui.presented("composer-machine").is_none());
     w.go(&there());
     assert!(w.shows("Runs on Garage"));
+    // A thread stays where it runs.
     w.click("composer-machine");
-    w.click("menu-item-machine-0");
-    assert_eq!(w.ui.state.place, None);
+    assert!(w.ui.state.open_menu().is_none());
 }
 
 #[test]

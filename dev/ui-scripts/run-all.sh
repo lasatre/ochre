@@ -482,7 +482,7 @@ for script in "$here"/*.json; do
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   case "$name" in open-in|open-in-buttons|open-in-settings) continue ;; esac
   # These need a home or a stand-in of their own, below.
-  case "$name" in add-project|start-screen|start-import|start-sessions|forge-azure|forge-forgejo|network-access|palette-views|theme-search|machines-add|machines-switch|machines-away) continue ;; esac
+  case "$name" in add-project|start-screen|start-import|start-sessions|forge-azure|forge-forgejo|network-access|palette-views|theme-search|machines-add|machines-switch|machines-draft|machines-away) continue ;; esac
   # These two run against the second home, below.
   case "$name" in app-menus|terminals|terminal-menu|terminal-io|auth-terminal|welcome-terminal|schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|branch-repositories|nested-repository|actions|broadcast|branch-toolbar|pr-page|pr-page-edit|pr-artifacts|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app|reply-media|viewed-images|file-links|approval|revert|fork|side-chat|queue|shelves|sidebar-drag|plan-ready|prompt-suggestion|question-attachments|attachments|task-rows|subagent-rows|family-approval|thread-menu|diff-turns|thread-switch|recent-threads|stop-key|stream-turn|new-thread|project-add|project-remove|thread-groups|group-drag|folder-drop|move-thread|missing-folder|force-stop|mcp-import|mcp-switch|recent-searches|close-work|close-ended|big-thread|work-log|background-work|scroll-up) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
@@ -745,9 +745,11 @@ if [ "${OCHRE_PARITY:-}" != ws ] && { [ -z "${OCHRE_ONLY:-}" ] || [[ machines-ad
     run_script "$here/machines-add.json" "$run/home8x" "$project8" "$thread8" "$mark"
   done
   machine_pair
-  for mark in $(marks_of machines-switch); do
-    fresh_copy "$run/home8m" "$run/home8x"
-    run_script "$here/machines-switch.json" "$run/home8x" "$project8" "$thread8" "$mark"
+  for name in machines-switch machines-draft; do
+    for mark in $(marks_of $name); do
+      fresh_copy "$run/home8m" "$run/home8x"
+      run_script "$here/$name.json" "$run/home8x" "$project8" "$thread8" "$mark"
+    done
   done
   stop_owner "$run/home7m"
   for mark in $(marks_of machines-away); do

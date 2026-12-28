@@ -51,6 +51,19 @@ impl Picker {
     }
 }
 
+/// What a new thread's draft is set to. Kept as it began too, to tell what the person chose.
+#[derive(Clone, Default, PartialEq)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "machines"))]
+pub(crate) struct DraftSetup {
+    pub(crate) provider: Option<ProviderKind>,
+    pub(crate) instance: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) options: BTreeMap<String, String>,
+    pub(crate) permission: Option<ochre_core::PermissionMode>,
+    pub(crate) worktree: bool,
+    pub(crate) from_origin: bool,
+}
+
 /// Everything one composer owns.
 #[derive(Default)]
 pub(crate) struct ComposerState {
@@ -186,6 +199,18 @@ impl Drop for Entered<'_> {
 }
 
 impl AppState {
+    pub(crate) fn draft_setup(&self) -> DraftSetup {
+        DraftSetup {
+            provider: Some(self.draft_provider),
+            instance: self.draft_provider_instance.clone(),
+            model: self.picker_model_value(),
+            options: self.main_composer.picker.options.clone(),
+            permission: Some(self.permission_mode),
+            worktree: self.draft_worktree,
+            from_origin: self.draft_start_from_origin,
+        }
+    }
+
     /// The side chat being drawn or handled, `None` for the main thread.
     pub(crate) fn subject_pane(&self) -> Pane {
         self.subject.borrow().clone()

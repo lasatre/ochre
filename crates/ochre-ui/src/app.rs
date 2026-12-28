@@ -2412,7 +2412,9 @@ impl AppState {
                             refresh = true;
                         }
                         Ok(thread_id) => {
-                            self.recent.record(&thread_id);
+                            if self.front {
+                                self.recent.record(&self.place, &thread_id);
+                            }
                             self.sent_launched(&thread_id);
                             let files_root = self.files_root();
                             self.selected = Some(thread_id);
@@ -3198,7 +3200,7 @@ impl AppState {
         self.close_utility_page();
         self.keep_multi();
         self.notify_thread_opened(&thread_id);
-        self.recent.record(&thread_id);
+        self.recent.record(&self.place, &thread_id);
         self.selected = Some(thread_id);
         self.main_composer.multi = None;
         self.load_draft();
@@ -3395,6 +3397,8 @@ impl AppState {
                 .options
                 .insert("effort".to_owned(), effort);
         }
+        self.extra.wanted_base = None;
+        self.extra.draft_began = self.draft_setup();
         self.focus_draft();
     }
 
@@ -4391,7 +4395,8 @@ impl AppState {
             );
             return;
         }
-        if self.workspace_blocks() {
+        if self.workspace_blocks() || (self.subject.get_mut().is_none() && self.move_blocks_send())
+        {
             return;
         }
         // T3: Send while dictating finishes the dictation first, then sends.
@@ -6119,12 +6124,13 @@ impl AppState {
         if p_key
             && (event.mods.ctrl || event.mods.cmd)
             && event.mods.shift
-            && let Some(crate::palette::Target::Project(id)) = crate::palette::rows(self)
+            && let Some(row) = crate::palette::rows(self)
                 .into_iter()
                 .nth(self.palette_active)
-                .map(|r| r.target)
+            && let crate::palette::Target::Project(id) = row.target
         {
-            self.toggle_project_pin(id);
+            let place = row.on.unwrap_or_else(|| self.place.clone());
+            self.on_row(&place, tx, |state, _| state.toggle_project_pin(id));
             return true;
         }
         if let Some(n @ 1..=9) = digit.filter(|_| event.mods.ctrl || event.mods.cmd) {
@@ -6175,6 +6181,7 @@ impl AppState {
         else {
             return;
         };
+        let place = row.on.unwrap_or_else(|| self.place.clone());
         match row.target {
             Target::Open(view) => {
                 self.palette_view.push(view);
@@ -6198,7 +6205,7 @@ impl AppState {
             }
             Target::Machine(place) => {
                 self.close_palette(tx);
-                self.bring_forward(&place, tx);
+                self.switch_to(&place, tx);
             }
             Target::AddMachine => {
                 self.close_palette(tx);
@@ -6214,15 +6221,17 @@ impl AppState {
             }
             Target::Thread(thread_id) => {
                 self.close_palette(tx);
-                self.select_thread(thread_id, tx);
+                self.open_on(&place, thread_id, tx);
             }
             Target::Project(project_id) => {
                 self.close_palette(tx);
-                self.new_thread(project_id);
+                self.on_row(&place, tx, |state, tx| {
+                    state.in_window(tx, |state, _| state.new_thread(project_id));
+                });
             }
             Target::MoveDraft(project_id) => {
                 self.close_palette(tx);
-                self.move_draft_to_project(project_id);
+                self.move_draft_on(&place, project_id, tx);
             }
         }
     }

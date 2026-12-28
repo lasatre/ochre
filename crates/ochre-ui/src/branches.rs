@@ -466,7 +466,20 @@ impl AppState {
                     place: Place::default(),
                 },
             });
+            self.take_wanted_base();
             self.record_thread_branch(false);
+        }
+    }
+
+    fn take_wanted_base(&mut self) {
+        let Some((project, base)) = self.extra.wanted_base.take() else {
+            return;
+        };
+        let known = self
+            .listed_refs()
+            .is_some_and(|refs| refs.iter().any(|r| r.name == base));
+        if known && self.draft_base.is_none() && self.draft_project == Some(project) {
+            self.draft_base = Some(base);
         }
     }
 
