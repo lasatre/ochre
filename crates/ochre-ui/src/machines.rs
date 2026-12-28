@@ -377,6 +377,9 @@ impl AppState {
         self.bg.focused = Some(false);
         self.come_to_front(false);
         self.sync_snap_shot_hook();
+        // Its host measures its load for as long as either of these listens.
+        *self.pressure_notice = Default::default();
+        *self.machine_load = Default::default();
     }
 
     /// Takes over from `front` what is the window's and not a machine's.
