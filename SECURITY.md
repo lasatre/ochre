@@ -51,6 +51,25 @@ opened last. The copy is protected as the token is, and it is deleted when the m
 Removing a machine signs this computer out there and deletes the token and everything kept for the machine. When the
 machine cannot be reached, end the session in its own Settings.
 
+### Over SSH
+
+Ochre starts the `ssh` program of this computer, so your keys, agent, config and known hosts apply. Ochre reads the host
+names in `~/.ssh/config` and the files it includes, and no key.
+
+- A new host key is always shown to you first, also when your config would accept it. A changed key is
+  refused. `StrictHostKeyChecking yes` in your config stays in force.
+- Passwords, passphrases and codes are asked in Ochre's window and handed to `ssh` over a loopback connection
+  that needs a one-time secret. They are not stored, logged or put into an argument or the environment. While
+  nobody asked for a connection, `ssh` may not ask either, and a refused sign-in is not repeated.
+- Agent and X11 forwarding, the port forwardings and the local commands of your config are off for this connection.
+- What you type as a host is one argument after `--`. Names that start with `-` or hold spaces, control characters or
+  what a shell reads are refused. The command that runs there is fixed.
+- What the other computer prints is limited in length and shown as plain text. It cannot open a connection to this one.
+
+The tunnel ends at a port on this computer that only this computer can reach. Other programs and users here
+can reach it too, as with `ssh -L`, and need a token to do anything there. Who can sign in over SSH as you can pair:
+that account can read Ochre's data anyway.
+
 Before it is paired, an Ochre you opened to your network tells anyone who asks its name, its
 operating system, a random number that stays the same (so a paired computer knows it again) and whether
 it takes plain HTTP. The name is the computer's own until you change it in Settings.

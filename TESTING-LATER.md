@@ -1112,6 +1112,19 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - On a window of another machine: click a link to `http://localhost:3000`, a file path in the terminal, an attachment, "Open in" and an
   MCP sign-in. Nothing opens here except a web address you clicked.
 
+## A machine over SSH (branch `feat/ssh-machines`; needs a second computer with an SSH server)
+- Windows window to a Linux laptop, Ochre there as an AppImage in `~/Applications`, not running: Add environment > SSH, pick the host.
+  Expect the key question for a new host, then the password if there is no key, then its threads. No console window may flash.
+- The same with Ochre's window open on the laptop: it stays open and shows the same threads; `pgrep -a ochre` lists no second server.
+- Close the window here. Two to three minutes later `pgrep -a ochre` on the laptop lists no `serve --while-used`. Again with an agent at
+  work there: it stays until the agent is done.
+- Sleep and wake either computer, and pull the network for a minute: it connects again without a question when a key signs in. With a
+  password it says "Sign-in needed" and asks only after Retry now.
+- A passphrase from an agent, a hardware key, a second factor, a `ProxyJump`, and an existing `ControlMaster` connection.
+- Reinstall or change the host key: refused, with the line of `known_hosts`.
+- A Windows computer with OpenSSH Server and `cmd` as its shell: found and paired. Does an Ochre it started outlive a dropped connection?
+- A Linux window, a macOS host, fish as login shell. A Windows 10 with its old OpenSSH 8.1: does it ask in the window?
+
 ## A browser looks like its desktop (branch `feat/browser-looks`)
 
 - Pair a real phone or browser with read rights, one with operate rights and one with full access. Expect the desktop's theme,

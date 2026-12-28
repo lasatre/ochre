@@ -210,6 +210,9 @@ others go on working meanwhile, and tell you when they need you.
    HTTPS or a Cloudflare tunnel, as above. Then create a pairing link there and copy it.
 2. On this computer, open Settings > Connections, press **Add environment** and paste the link. Turn on
    **Also manage this computer** if you want to change its settings from here; the link must allow it.
+   If you can sign in to the other computer with SSH, you need no link and no open port: choose **SSH** there and
+   enter its name from your SSH config or `user@host`. Ochre has to be installed on it. If it does not run, it is
+   started, and it ends again when nobody uses it and no agent works.
 3. Switch with the button that is now above the sidebar's search, or with Ctrl+K and the computer's
    name. The switcher and the line under the message box name the computer you are writing to.
 

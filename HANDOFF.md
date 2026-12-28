@@ -3010,7 +3010,31 @@ Traps:
 
 Not as in T3, with reasons: one machine at a time instead of one merged sidebar (step 8 of the plan); no way to start a thread
 on a machine that is not in front, no `composer.host` key and no map of environments, which need the merged list; a machine
-is removed rather than switched off, as an idle one costs one connection; no several addresses per machine, SSH set-up or T3 Connect.
+is removed rather than switched off, as an idle one costs one connection; no several addresses per machine and no T3 Connect.
+
+### Over SSH (branch `feat/ssh-machines`, 2026-12-27)
+A machine can be reached with nothing but SSH (`ochre-client/src/ssh.rs` and `ssh/`, `ochre-ui/src/machines_ssh.rs`). One
+system `ssh` per machine runs `ochre over-ssh` there (`ochre/src/over_ssh.rs`); its stdin and stdout carry a small tunnel
+(`ssh/mux.rs`) between a loopback port of this window and the Ochre there. From there on it is a machine like any other.
+
+- **One `ssh`, not T3's several commands and `-L`**: one sign-in per connection, it works where the server forbids
+  forwarding, nobody else can take the port in between, and an Ochre that restarts there is found again.
+- **The address is `ssh://[user@]host[:port]`**, in the list and sealed with the token. `Machines::remote` turns it into the port
+  the tunnel has now, port 0 without one. The home id says whether it is the right machine.
+- **`supervisor.rs` stays the only one that retries.** `Transport::ready` runs before each attempt and opens the tunnel again. An error
+  that needs a person (`ssh::Error::needs_person`) is kept, and no `ssh` starts until `Tunnels::may_ask`, which only a
+  press on Retry sets: retries in the background would lock an account, and nothing may ask by itself.
+- **`ssh` asks through Ochre**: `SSH_ASKPASS` is this program, so `answer_ssh` is the first line of both `main`s. A new
+  program that opens the window needs it too.
+- **`ochre serve --while-used`** ends after two minutes without a user (`ochre_engine::in_use`) and without
+  `work_in_progress`. Only `over-ssh` starts one. A new way to use an owner has to hold an `in_use::User`, or it ends under
+  its user. Nothing is ever stopped from the other side.
+- **`ssh/find.sh` is all that runs there**, in Base64, because the login shell may be bash, zsh, fish, csh or `cmd`. PowerShell
+  as the default shell of a Windows SSH server is not supported.
+- **Tests use `ochre-fake-ssh`** (`OCHRE_SSH_BIN`), which follows a JSON file. No test reads the real `~/.ssh`.
+
+Not as in T3: nothing is installed there; `known_hosts` gives no suggestions; a password is not kept for the next connection;
+picking a host fills the field and does not connect yet.
 
 Open: no message is queued for longer than 15 s while a machine is away.
 Hovering over a network path in a terminal beside the host still makes the host look at it, as before.
