@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds and packages Ochre for Linux (x86-64) as an AppImage.
 #
-#   packaging/appimage.sh [--skip-build] [--no-web]
+#   packaging/appimage.sh [--skip-build] [--no-web | --web DIR]
 #
 # Writes dist/ochre-<version>-linux-x86_64.AppImage, its .zsync file (what AppImage update tools
 # read) and dist/SHA256SUMS. Inside are the program, the browser client (dev/web-build.sh, in web/
@@ -10,10 +10,12 @@
 #
 # Needs what a normal build needs, plus curl, file, desktop-file-utils, appstream and zsync; the browser
 # client needs the wasm32-unknown-unknown target and the wasm-bindgen CLI of Cargo.lock's version
-# (--no-web packages without it). Honours CARGO_TARGET_DIR; JOBS limits cargo.
+# (--web takes a release build of it made elsewhere, --no-web packages without it). Honours
+# CARGO_TARGET_DIR; JOBS limits cargo.
 set -euo pipefail
 usage() { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"; }
 if [[ ${1-} == -h || ${1-} == --help ]]; then usage; exit; fi
+here=$PWD
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # The two AppImage tools, pinned: their "continuous" builds change under the same address.
@@ -24,10 +26,12 @@ runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 
 build=true
 web=true
+webdir=
 while (($#)); do
     case "$1" in
         --skip-build) build=false ;; # reuse the release builds already there
         --no-web) web=false ;;
+        --web) webdir=$(cd "$here" && realpath "${2:?--web needs a directory}"); shift ;; # a finished dev/web-build.sh folder
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -40,18 +44,18 @@ done
 meta=$(cargo metadata --no-deps --format-version 1)
 version=$(python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="ochre"))' <<<"$meta")
 target=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])' <<<"$meta")
-webout=$target/ochre-web-release
+webout=${webdir:-$target/ochre-web-release}
 jobs=${JOBS:-$(nproc)}
 id=codes.ochre.desktop
 name=ochre-$version-linux-x86_64.AppImage
 mkdir -p dist
 
 # What the browser build lacks is said before the long native build, not after it.
-if $build && $web; then
+if $build && $web && [[ -z $webdir ]]; then
     JOBS=$jobs bash dev/web-build.sh --out "$webout"
 fi
 if $web && [[ $(cat "$webout/version.txt" 2>/dev/null) != "$version" ]]; then
-    die "$webout does not hold a build of version $version (run without --skip-build, or pass --no-web)"
+    die "$webout does not hold a build of version $version (run without --skip-build or --web, or pass --no-web)"
 fi
 if $build; then
     # What the linker finds first: the C++ library to link in, since systems differ in its version,

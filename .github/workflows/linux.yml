@@ -1,5 +1,7 @@
 # Checks the Linux build: formatting, clippy and the tests, on the oldest glibc it supports.
 # Started by hand, or by a v* tag beside the release.
+# The built dependencies are cached. Tags and branches can only read what a run on main saved, so
+# only main saves: start this once on main after the dependencies or the toolchain change.
 name: linux
 on:
   workflow_dispatch:
@@ -7,31 +9,49 @@ on:
     tags: ["v*"]
 permissions:
   contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-22.04
-    timeout-minutes: 150
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       # Pinned: a newer clippy brings new lints, and a release should build as it was tested.
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: clippy, rustfmt
-      # What the build links or generates bindings from. The rest (Vulkan, Wayland, X11, WebKitGTK) is
-      # opened at run time. The runner has CMake, Clang and Git; Mesa's software Vulkan lets a
-      # window be drawn without a screen.
+      - run: cargo fmt --all --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install the libraries the build needs
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends pkg-config libasound2-dev libxkbcommon-dev mesa-vulkan-drivers
-      - run: cmake --version && clang --version
-      # Debug builds of the whole workspace fill the runner's disk otherwise.
-      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
-      - run: cargo fmt --all --check
+          sudo apt-get install -yq --no-install-recommends pkg-config libasound2-dev libxkbcommon-dev
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      # What the build links or generates bindings from. The rest (Vulkan, Wayland, X11, WebKitGTK) is
+      # opened at run time. The runner has CMake, Clang and Git; Mesa's software Vulkan lets a
+      # window be drawn without a screen. Debug builds of the whole workspace fill the runner's disk
+      # unless room is made.
+      - name: Install the libraries the build needs and make room
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc & room=$!
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends pkg-config libasound2-dev libxkbcommon-dev mesa-vulkan-drivers
+          wait "$room"
+      - run: cmake --version && clang --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Tests of the commit actions need an author, as Ochre does.
       - run: git config --global user.name ci && git config --global user.email ci@example.com
       - run: cargo test --workspace --locked --no-fail-fast -- --test-threads=4

@@ -1,7 +1,9 @@
-# On a v* tag: builds the Windows zip and per-user MSI and the Linux AppImage (all with the browser
-# client), then makes one draft release of them with one SHA256SUMS. A person tries the files and publishes it. A tag
-# with a suffix (v0.2.0-beta.1) makes a prerelease.
-# Started by hand it only builds the AppImage, to try it before a release; nothing is published.
+# On a v* tag: builds the browser client once, packages it into the Windows zip and per-user MSI and
+# the Linux AppImage, then makes one draft release of them with one SHA256SUMS. A person tries the
+# files and publishes it. A tag with a suffix (v0.2.0-beta.1) makes a prerelease.
+# Started by hand it builds the same files to try before a release; nothing is published.
+# The built dependencies are cached. Tags and branches can only read what a run on main saved, so
+# only main saves: start this once on main after the dependencies or the toolchain change.
 # Unsigned for now; code signing is a later step.
 name: release
 on:
@@ -11,34 +13,53 @@ on:
 permissions:
   contents: read
 jobs:
-  windows:
-    if: github.event_name == 'push'
-    runs-on: windows-latest
+  web:
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       # Pinned: a newer clippy brings new lints, and a release should build as it was tested.
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: wasm32-unknown-unknown
-      - uses: actions/setup-python@v5
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          python-version: "3.12"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The browser client's glue must come from the CLI of exactly Cargo.lock's version.
+      - name: Install the wasm-bindgen CLI
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          test -n "$version"
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - run: bash dev/web-build.sh --out "$PWD/web-release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: web-release
+          if-no-files-found: error
+          compression-level: 0
+
+  windows:
+    needs: web
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
       # The speech-to-text library builds with CMake and libclang, which the runner image carries;
       # fail here, not an hour in, if it stops doing so.
       - run: cmake --version && clang --version
         shell: bash
-      # The browser client's glue must come from the CLI of exactly Cargo.lock's version.
-      - name: Install the wasm-bindgen CLI
-        shell: bash
-        run: |
-          version=$(tr -d '\r' < Cargo.lock | grep -A1 '^name = "wasm-bindgen"$' | sed -n 's/^version = "\(.*\)"$/\1/p')
-          test -n "$version"
-          cargo install wasm-bindgen-cli --version "$version" --locked
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web-release
       - run: dotnet tool install -g wix --version 5.0.2
-      - run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/package.ps1 -Msi
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/package.ps1 -Msi -Web web-release
       - uses: actions/upload-artifact@v4
         with:
-          name: windows
+          name: release-windows
           path: |
             dist/*.zip
             dist/*.msi
@@ -47,31 +68,32 @@ jobs:
           compression-level: 0
 
   linux:
+    needs: web
     # The oldest runner image there is: the program needs the glibc it was built with, or newer.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.0
-        with:
-          targets: wasm32-unknown-unknown
       - name: Install what the build and the packaging need
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake libclang-dev pkg-config libasound2-dev libxkbcommon-dev \
             file desktop-file-utils appstream zsync
-      - name: Install the wasm-bindgen CLI
-        run: |
-          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
-          test -n "$version"
-          cargo install wasm-bindgen-cli --version "$version" --locked
-      - run: packaging/appimage.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web-release
+      - run: packaging/appimage.sh --web web-release
       # Runs it once as a user without FUSE would.
       - run: |
           app=$(echo dist/ochre-*-linux-x86_64.AppImage)
           "$app" --appimage-extract-and-run --version
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
+          name: release-linux
           path: |
             dist/*.AppImage
             dist/*.AppImage.zsync
@@ -89,6 +111,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: built
+          pattern: release-*
       - name: Join the checksums and check every file against them
         run: |
           mkdir dist

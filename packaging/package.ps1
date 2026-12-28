@@ -1,12 +1,13 @@
 # Builds and packages Ochre for Windows (x64).
 #
 # Usage:
-#   powershell -ExecutionPolicy Bypass -File packaging/package.ps1 [-SkipBuild] [-Msi] [-NoWeb]
+#   powershell -ExecutionPolicy Bypass -File packaging/package.ps1 [-SkipBuild] [-Msi] [-NoWeb] [-Web <folder>]
 #
 # Stages both exes, the browser client (dev/web-build.sh, into web/ beside them), the bundled
 # skill, a README and the license into dist/ochre-<version>-windows-x64/ and zips it.
 # The browser client needs Git Bash, Python 3.11+, the wasm32-unknown-unknown target and the
-# wasm-bindgen CLI of Cargo.lock's version; -NoWeb packages without it. With -Msi it also builds
+# wasm-bindgen CLI of Cargo.lock's version; -Web takes a release build of it made elsewhere, and
+# -NoWeb packages without it. With -Msi it also builds
 # a per-user MSI (needs the WiX v5 CLI: dotnet tool install -g wix --version 5.0.2) and writes
 # dist/SHA256SUMS for the zip and the MSI. Honours CARGO_TARGET_DIR.
 param(
@@ -15,7 +16,9 @@ param(
     # Also build dist/ochre-<version>-windows-x64.msi and dist/SHA256SUMS.
     [switch]$Msi,
     # Package without the browser client.
-    [switch]$NoWeb
+    [switch]$NoWeb,
+    # A finished dev/web-build.sh folder to package instead of building one.
+    [string]$Web
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,14 +36,14 @@ $dist = Join-Path $rustRoot "dist"
 $stage = Join-Path $dist $name
 # cargo's own answer: CARGO_TARGET_DIR or a config file may move it.
 $targetDir = $meta.target_directory
-$webOut = Join-Path $targetDir "ochre-web-release"
+$webOut = if ($Web) { (Resolve-Path $Web).Path } else { Join-Path $targetDir "ochre-web-release" }
 
 # What the browser build lacks is said before the long native build, not after it.
 function Stop-Web([string]$what) {
     Write-Error "cannot build the browser client: $what (or pass -NoWeb to package without it)"
 }
 
-if (-not $NoWeb -and -not $SkipBuild) {
+if (-not $NoWeb -and -not $SkipBuild -and -not $Web) {
     # Git's own bash: a bare `bash` may be WSL's.
     $git = Get-Command git -ErrorAction SilentlyContinue
     if (-not $git) { Stop-Web "git is not on PATH" }
@@ -67,7 +70,7 @@ if (-not $NoWeb -and -not $SkipBuild) {
 if (-not $NoWeb) {
     $stamp = Join-Path $webOut "version.txt"
     if (-not (Test-Path $stamp) -or (Get-Content -Raw $stamp).Trim() -ne $version) {
-        Stop-Web "$webOut does not hold a build of version $version (run without -SkipBuild)"
+        Stop-Web "$webOut does not hold a build of version $version (run without -SkipBuild or -Web)"
     }
 }
 
