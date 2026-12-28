@@ -287,6 +287,7 @@ impl Client {
 
     /// Changes at each hello.
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
     pub(crate) fn watch_hello(&self) -> watch::Receiver<Option<Arc<ServerMessage>>> {
         self.inner.hello.subscribe()
     }
