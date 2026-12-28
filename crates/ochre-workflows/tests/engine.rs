@@ -661,6 +661,7 @@ workflow("morning", { version: 1, payload: Tick, triggers: [daily("09:00", { wee
     );
     h.tick(); // first sight: nothing runs, the clock starts.
     assert!(h.engine.list(&RunFilter::default()).unwrap().is_empty());
+    assert!(h.engine.waits_for_later());
     h.platform.advance(59 * 60_000);
     h.tick();
     assert!(h.engine.list(&RunFilter::default()).unwrap().is_empty());

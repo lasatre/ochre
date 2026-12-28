@@ -89,6 +89,8 @@ struct Connection {
     input: mpsc::UnboundedSender<Option<Vec<u8>>>,
     /// What the other side may still send.
     window: Arc<AtomicUsize>,
+    /// The other side sends nothing more.
+    ended: bool,
     /// What this side may still send.
     credit: Arc<Semaphore>,
     task: AbortHandle,
@@ -157,6 +159,7 @@ impl Mux {
         let connection = Connection {
             input,
             window,
+            ended: false,
             credit,
             task,
         };
@@ -212,6 +215,9 @@ impl Mux {
             Frame::Data(id, bytes) => {
                 if let Some(connection) = self.connections().get(&id) {
                     // Only this one takes from it, so what is there now stays there.
+                    if connection.ended {
+                        return Err(bad("data after the end"));
+                    }
                     if connection.window.load(Ordering::Acquire) < bytes.len() {
                         return Err(bad("more than the window holds"));
                     }
@@ -220,7 +226,10 @@ impl Mux {
                 }
             }
             Frame::End(id) => {
-                if let Some(connection) = self.connections().get(&id) {
+                if let Some(connection) = self.connections().get_mut(&id) {
+                    if std::mem::replace(&mut connection.ended, true) {
+                        return Err(bad("a second end"));
+                    }
                     let _ = connection.input.send(None);
                 }
             }
@@ -319,6 +328,8 @@ mod tests {
         }
         assert!(mux.take(Frame::Data(1, vec![0])).is_err());
         assert!(mux.take(Frame::More(1, 1)).is_err());
+        assert_eq!(mux.take(Frame::End(1)).unwrap(), None);
+        assert!(mux.take(Frame::End(1)).is_err());
         // About a connection nobody knows nothing is said.
         assert_eq!(mux.take(Frame::Data(2, vec![0])).unwrap(), None);
         mux.close();

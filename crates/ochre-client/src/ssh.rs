@@ -122,6 +122,10 @@ fn system_ssh() -> PathBuf {
 struct Machine {
     tunnel: Option<Arc<Tunnel>>,
     problem: Option<Error>,
+    /// Nothing is tried until the person asks for it.
+    rests: bool,
+    /// Whether the last attempt put a question to the person.
+    asked: bool,
     /// When the person last asked for it, and so was there to answer.
     wanted: Option<Instant>,
 }
@@ -236,6 +240,8 @@ impl Tunnels {
             let machine = machines.entry(key.clone()).or_default();
             if answers {
                 machine.wanted = None;
+                machine.problem = None;
+                machine.rests = false;
                 return Ok(());
             }
             machine.tunnel.take_if(|now| Arc::ptr_eq(now, &tunnel));
@@ -243,23 +249,39 @@ impl Tunnels {
         let (problem, may_ask) = {
             let mut machines = self.machines();
             let machine = machines.entry(key.clone()).or_default();
-            (machine.problem.clone(), machine.may_ask())
+            let problem = machine.problem.clone().filter(|_| machine.rests);
+            (problem, machine.may_ask())
         };
-        if let Some(problem) = problem.filter(|p| !may_ask && p.needs_person()) {
+        if let Some(problem) = problem.filter(|_| !may_ask) {
             return Err(problem);
         }
-        let opened = self.open(target, may_ask).await;
+        let (opened, asked) = self.open(target, may_ask).await;
         let mut machines = self.machines();
         let machine = machines.entry(key.clone()).or_default();
         match opened {
             Ok(tunnel) => {
                 machine.tunnel = Some(tunnel);
                 machine.problem = None;
+                machine.rests = false;
                 // Pressed while this went on. It is no leave to ask next time.
                 machine.wanted = None;
                 Ok(())
             }
+            // It was paired again meanwhile.
+            Err(_) if machine.tunnel.as_ref().is_some_and(|t| t.alive()) => Ok(()),
             Err(error) => {
+                if may_ask {
+                    machine.wanted = None;
+                }
+                // They signed in a moment ago and it failed after that. That is what they want to
+                // know, not that it asks again.
+                let before = machine
+                    .problem
+                    .take()
+                    .filter(|_| machine.asked && !may_ask && matches!(error, Error::AsksForSignIn));
+                machine.rests = error.needs_person();
+                machine.asked = asked;
+                let error = before.unwrap_or(error);
                 machine.problem = Some(error.clone());
                 Err(error)
             }
@@ -274,19 +296,45 @@ impl Tunnels {
     ) -> Result<Arc<Tunnel>, Error> {
         self.0.runtime.block_on(async {
             tokio::select! {
-                opened = self.open(target, true) => opened,
+                (opened, _) = self.open(target, true) => opened,
                 () = cancel.wait() => Err(Error::Cancelled),
             }
         })
     }
 
-    pub(crate) fn code_blocking(&self, tunnel: &Tunnel, admin: bool) -> Result<String, Error> {
-        self.0.runtime.block_on(tunnel.code(admin))
+    pub(crate) fn code_blocking(
+        &self,
+        tunnel: &Tunnel,
+        admin: bool,
+        cancel: &Cancel,
+    ) -> Result<String, Error> {
+        self.0.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                () = cancel.wait() => Err(Error::Cancelled),
+                code = tunnel.code(admin) => code,
+            }
+        })
     }
 
-    async fn open(&self, target: &Target, may_ask: bool) -> Result<Arc<Tunnel>, Error> {
+    /// Also answers whether the person was asked something.
+    async fn open(&self, target: &Target, may_ask: bool) -> (Result<Arc<Tunnel>, Error>, bool) {
+        match Desk::open().await {
+            Ok(desk) => {
+                let opened = self.open_at(&desk, target, may_ask).await;
+                (opened, may_ask && desk.asked.load(Ordering::Relaxed))
+            }
+            Err(error) => (Err(here(error)), false),
+        }
+    }
+
+    async fn open_at(
+        &self,
+        desk: &Desk,
+        target: &Target,
+        may_ask: bool,
+    ) -> Result<Arc<Tunnel>, Error> {
         let asker = self.asker().filter(|_| may_ask);
-        let desk = Desk::open().await.map_err(here)?;
         let programs = &self.0.programs;
         let strict = strict(&programs.ssh, target).await?;
 
@@ -296,11 +344,9 @@ impl Tunnels {
             &target.destination(),
             &there(),
         ]);
-        if asker.is_some() {
-            desk.serve_to(&mut ssh, &programs.askpass).map_err(here)?;
-        } else {
-            quiet(&mut ssh);
-        }
+        // Also when nobody may be asked: `BatchMode` does not reach the `ssh` it starts for a jump
+        // host, and one that cannot ask tries empty passwords there.
+        desk.serve_to(&mut ssh, &programs.askpass).map_err(here)?;
         let mut ssh = Ssh::start(&mut ssh)?;
         let child = &mut ssh.child;
         let (Some(input), Some(output), Some(words)) =
@@ -314,14 +360,26 @@ impl Tunnels {
 
         let attend = async {
             match &asker {
-                Some(asker) => desk.attend(asker, &target.to_string()).await,
-                None => std::future::pending().await,
+                Some(asker) => (
+                    Error::Cancelled,
+                    desk.attend(asker, &target.to_string()).await,
+                ),
+                None => match desk.question().await {
+                    (Kind::HostKey, held) => (Error::UnknownKey, held),
+                    (_, held) => (Error::AsksForSignIn, held),
+                },
             }
         };
         let greeting = tokio::select! {
             greeting = greeting(&mut output) => greeting,
-            () = attend => return Err(Error::Cancelled),
-            () = patience(&desk) => {
+            (why, held) = attend => {
+                // In this order: an `ssh` whose question ends first takes that for an empty
+                // answer and sends it.
+                drop(ssh);
+                drop(held);
+                return Err(why);
+            }
+            () = patience(desk) => {
                 return Err(Error::Unreachable("no answer in time".to_owned()));
             }
         };
@@ -376,8 +434,7 @@ fn command(ssh: &Path) -> Command {
     command
 }
 
-/// Keeps an `ssh` that may not ask from asking: `BatchMode` does not reach the one it starts for a
-/// jump host, and the desktop has an `SSH_ASKPASS` of its own.
+/// Keeps an `ssh` that only reads its config from asking.
 fn quiet(ssh: &mut Command) {
     ssh.env("SSH_ASKPASS_REQUIRE", "never");
     for name in ["SSH_ASKPASS", "DISPLAY", "WAYLAND_DISPLAY"] {
@@ -667,6 +724,8 @@ async fn run(
     hears: watch::Sender<()>,
     answered: mpsc::Sender<Vec<u8>>,
 ) {
+    // Gone before the port is: another program could take that, and gets no token.
+    let ending = ending;
     let mux = &ending.0;
     let read = async {
         loop {

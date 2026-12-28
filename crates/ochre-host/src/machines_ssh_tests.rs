@@ -86,6 +86,15 @@ impl Bench {
         log.lines().filter(|line| !line.contains("-G")).count()
     }
 
+    async fn problem_is(&self, machine: &Machine, problem: &Error) {
+        let told = async {
+            while self.tunnels.problem(&machine.key).as_ref() != Some(problem) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        with_limit(&format!("{problem:?}"), told).await;
+    }
+
     /// Loses the connection, with what comes next already decided.
     async fn drop_line(&self, client: &Client) {
         let drop = self.here.path().join("drop");
@@ -166,12 +175,7 @@ async fn what_needs_the_person_waits_for_the_person() {
 
     bench.leads_there(json!([{"text": "me@box's password: ", "answer": "right"}]));
     bench.drop_line(&client).await;
-    let told = async {
-        while bench.tunnels.problem(&machine.key) != Some(Error::AsksForSignIn) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    with_limit("the sign-in is missing", told).await;
+    bench.problem_is(&machine, &Error::AsksForSignIn).await;
     // Many retries later nobody has knocked there again.
     let starts = bench.starts();
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -181,6 +185,72 @@ async fn what_needs_the_person_waits_for_the_person() {
     client.reconnect();
     live(&client).await;
     assert_eq!(bench.tunnels.problem(&machine.key), None);
+}
+
+#[tokio::test]
+async fn a_jump_host_that_asks_is_not_answered_and_not_asked_again() {
+    let bench = bench().await;
+    let machine = bench.pair(Terms::default()).await.unwrap();
+    let handle = tokio::runtime::Handle::current();
+    let client = bench.machines.connect(&machine.key, &handle, quick());
+    live(&client).await;
+
+    let asks = json!([{"text": "me@jump's password: ", "answer": "right"}]);
+    bench.plan(json!({"asks": asks, "jump": true, "says": "it went on", "exit": 255}));
+    let starts = bench.starts();
+    bench.drop_line(&client).await;
+    bench.problem_is(&machine, &Error::AsksForSignIn).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(bench.starts(), starts + 1);
+}
+
+#[tokio::test]
+async fn what_failed_after_the_sign_in_is_what_the_person_is_told() {
+    let bench = bench().await;
+    let machine = bench.pair(Terms::default()).await.unwrap();
+    let handle = tokio::runtime::Handle::current();
+    let client = bench.machines.connect(&machine.key, &handle, quick());
+    live(&client).await;
+
+    let asks = json!([{"text": "me@box's password: ", "answer": "right"}]);
+    let denied = "me@box: Permission denied (password).";
+    let failed = "ochre-ssh:failed no room\n";
+    bench.plan(json!({"asks": asks, "says": denied, "prints": failed, "exit": 1}));
+    bench.drop_line(&client).await;
+    bench.problem_is(&machine, &Error::AsksForSignIn).await;
+    bench.tunnels.may_ask(&machine.key);
+    client.reconnect();
+    let why = Error::NotStarted("no room".to_owned());
+    bench.problem_is(&machine, &why).await;
+    let starts = bench.starts();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(bench.starts() <= starts + 1);
+    assert_eq!(bench.tunnels.problem(&machine.key), Some(why));
+}
+
+#[tokio::test]
+async fn a_pairing_given_up_while_the_code_is_on_its_way_adds_nothing() {
+    let bench = bench().await;
+    bench.plan(json!({"port": bench.port, "late": true}));
+    let cancel = Cancel::default();
+    let (machines, stop) = (bench.machines.clone(), cancel.clone());
+    let pairing = tokio::task::spawn_blocking(move || {
+        let target = Target::parse("me@box", "").unwrap();
+        let me = Me {
+            home_id: "this-computer".into(),
+            label: None,
+        };
+        machines.pair_over_ssh(&target, &me, &Terms::default(), 1, &stop)
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!pairing.is_finished());
+    cancel.cancel();
+    let ended = tokio::time::timeout(Duration::from_secs(5), pairing).await;
+    assert_eq!(
+        ended.unwrap().unwrap(),
+        Err(PairError::Ssh(Error::Cancelled))
+    );
+    assert!(bench.machines.list().unwrap().is_empty());
 }
 
 #[tokio::test]

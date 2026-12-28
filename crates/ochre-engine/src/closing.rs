@@ -196,7 +196,7 @@ fn own_processes() -> Option<Vec<Row>> {
 
 impl Ochre {
     /// Whether something here starts by itself later: a thread that goes on when its usage limit
-    /// resets, or a scheduled task.
+    /// resets or its pull request changes, a scheduled task or a workflow.
     pub fn waits_for_later(&self) -> bool {
         // The timer of a limit that reset longer ago has run.
         let now = crate::provider::now_ms() - 60_000;
@@ -204,12 +204,16 @@ impl Ochre {
             s.threads.values().any(|t| {
                 !t.archived
                     && t.shelf.settled_at.is_none()
-                    && t.usage_limit
-                        .as_ref()
-                        .is_some_and(|l| l.auto_resume && l.reset_at.is_some_and(|at| at > now))
+                    && (t.pull_requests.iter().any(|l| l.watch.is_some())
+                        || t.usage_limit.as_ref().is_some_and(|l| {
+                            l.auto_resume && l.reset_at.is_some_and(|at| at > now)
+                        }))
             })
         });
         resumes
+            || self
+                .workflows()
+                .is_some_and(|e| e.enabled() && e.waits_for_later())
             || self.scheduled_tasks().iter().any(|task| {
                 let listens = matches!(task.schedule, crate::scheduled_tasks::Schedule::Webhook(_))
                     && self.task_blocked_by_policy(task).is_none();

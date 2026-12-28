@@ -465,7 +465,23 @@ impl Machines {
         let (address, environment) = find(&agent, invite, terms.accept_http)?;
         let saved = address.to_string();
         let code = || Ok(invite.code.clone());
-        self.pair_found(&agent, address, environment, saved, me, terms, now, code)
+        let stays = &Cancel::default();
+        let machine = self.pair_found(
+            &agent,
+            address,
+            environment,
+            saved,
+            me,
+            terms,
+            now,
+            code,
+            stays,
+        )?;
+        // It may have been reached over SSH before.
+        if let Some(tunnels) = &self.0.tunnels {
+            tunnels.close(&machine.key);
+        }
+        Ok(machine)
     }
 
     /// Pairs with the machine `ssh` reaches at `target`. Signing in there is what proves that this
@@ -483,15 +499,19 @@ impl Machines {
         let agent = remote::agent(None, PATIENCE);
         let address = Address::loopback(tunnel.port);
         let environment = remote::environment(&agent, &address).map_err(silent)?;
-        let code = || {
-            // The last moment to turn back.
-            if cancel.cancelled() {
-                return Err(ssh::Error::Cancelled.into());
-            }
-            Ok(tunnels.code_blocking(&tunnel, terms.admin)?)
-        };
+        let code = || Ok(tunnels.code_blocking(&tunnel, terms.admin, cancel)?);
         let saved = target.address();
-        let machine = self.pair_found(&agent, address, environment, saved, me, terms, now, code)?;
+        let machine = self.pair_found(
+            &agent,
+            address,
+            environment,
+            saved,
+            me,
+            terms,
+            now,
+            code,
+            cancel,
+        )?;
         tunnels.keep(&machine.key, tunnel);
         Ok(machine)
     }
@@ -510,6 +530,7 @@ impl Machines {
         terms: &Terms,
         now: i64,
         code: impl FnOnce() -> Result<String, PairError>,
+        cancel: &Cancel,
     ) -> Result<Machine, PairError> {
         let known = self.list().map_err(not_saved)?;
         let before = self.expected(&environment, me, terms, &known)?;
@@ -548,7 +569,11 @@ impl Machines {
                 old
             }
         });
-        if let Err(error) = self.keep(&machine, &remote) {
+        let kept = match cancel.cancelled() {
+            true => Err(ssh::Error::Cancelled.into()),
+            false => self.keep(&machine, &remote),
+        };
+        if let Err(error) = kept {
             // A session nobody holds the token of would stay in the machine's list.
             leave(&remote);
             return Err(error);

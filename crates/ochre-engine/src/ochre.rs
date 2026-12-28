@@ -2434,6 +2434,8 @@ impl Ochre {
         parent: &str,
         inside: Option<&str>,
     ) -> Result<ProjectId, OchreError> {
+        // It goes on when the window that asked for it is gone.
+        let _used = crate::in_use::enter();
         let url = &*ochre_wire::forge_links::clone_url(url);
         // T3's `ghqCloneLayout`: `<host>/<owner>/<repo>` under the folder.
         if self.settings().ghq_clone_layout
@@ -2468,6 +2470,7 @@ impl Ochre {
         destination: &str,
         inside: Option<&str>,
     ) -> Result<ProjectId, OchreError> {
+        let _used = crate::in_use::enter();
         let target = crate::paths::expand_home(destination.trim());
         let (url, dir) = (ochre_wire::forge_links::clone_url(url), target.clone());
         tokio::task::spawn_blocking(move || ochre_git::clone_into(&url, &dir))

@@ -5,7 +5,7 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -122,6 +122,8 @@ pub(crate) struct Desk {
     secret: String,
     /// How many questions are with the person, who may take their time.
     pub(crate) waits: Arc<AtomicUsize>,
+    /// Whether there was a question at all.
+    pub(crate) asked: AtomicBool,
 }
 
 impl Desk {
@@ -132,6 +134,7 @@ impl Desk {
                 .map(|part| part.simple().to_string())
                 .concat(),
             waits: Arc::default(),
+            asked: AtomicBool::new(false),
         })
     }
 
@@ -152,34 +155,24 @@ impl Desk {
         Ok(())
     }
 
-    /// Answers until the person gives up.
-    pub(crate) async fn attend(&self, asker: &Asker, target: &str) {
+    /// Answers until the person gives up. `ssh` waits for that answer until what this returns is
+    /// dropped.
+    pub(crate) async fn attend(&self, asker: &Asker, target: &str) -> TcpStream {
         let mut last = None;
         // Side by side: `ssh` can go on to the next one while a key waits to be touched.
         let mut open = tokio::task::JoinSet::new();
         loop {
             let accepted = tokio::select! {
                 accepted = self.listener.accept() => accepted,
-                Some(goes_on) = open.join_next() => match goes_on {
-                    Ok(false) => return,
+                Some(given_up) = open.join_next() => match given_up {
+                    Ok(Some(held)) => return held,
                     _ => continue,
                 },
             };
-            let Ok((stream, _)) = accepted else {
-                tokio::time::sleep(Duration::from_millis(100)).await;
+            let Some((kind, text, stream)) = self.asked(accepted).await else {
                 continue;
             };
-            let heard = tokio::time::timeout(LIMIT, self.hear(stream)).await;
-            let Ok(Some((asked, stream))) = heard else {
-                continue;
-            };
-            let text = asked.text;
-            let kind = if asked.touch {
-                Kind::Touch
-            } else {
-                kind(&text)
-            };
-            let again = !asked.touch && last.as_ref() == Some(&text);
+            let again = kind != Kind::Touch && last.as_ref() == Some(&text);
             let (question, answered) = Question::new(target.to_owned(), kind, shown(&text), again);
             last = Some(text);
             self.waits.fetch_add(1, Ordering::Relaxed);
@@ -191,6 +184,35 @@ impl Desk {
             asker(Told::Asks(question));
             open.spawn(answer(answered, stream, with_person));
         }
+    }
+
+    /// Waits for a question nobody will answer. `ssh` waits too, until what comes with it is
+    /// dropped.
+    pub(crate) async fn question(&self) -> (Kind, TcpStream) {
+        loop {
+            let accepted = self.listener.accept().await;
+            if let Some((kind, _, stream)) = self.asked(accepted).await {
+                return (kind, stream);
+            }
+        }
+    }
+
+    async fn asked(
+        &self,
+        accepted: io::Result<(TcpStream, std::net::SocketAddr)>,
+    ) -> Option<(Kind, String, TcpStream)> {
+        let Ok((stream, _)) = accepted else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            return None;
+        };
+        let heard = tokio::time::timeout(LIMIT, self.hear(stream)).await;
+        let (asked, stream) = heard.ok()??;
+        self.asked.store(true, Ordering::Relaxed);
+        let kind = match asked.touch {
+            true => Kind::Touch,
+            false => kind(&asked.text),
+        };
+        Some((kind, asked.text, stream))
     }
 
     async fn hear(&self, stream: TcpStream) -> Option<(Asked, TcpStream)> {
@@ -217,21 +239,23 @@ impl Drop for WithPerson {
     }
 }
 
-/// Hands the answer on. Whether the person goes on with it.
+/// Hands the answer on. When the person gives up, that is what `ssh` still waits at.
 async fn answer(
     answered: impl Future<Output = Option<String>>,
     mut stream: TcpStream,
     with_person: WithPerson,
-) -> bool {
+) -> Option<TcpStream> {
     let answer = tokio::select! {
         answer = answered => answer,
         // It says nothing more: `ssh` ended the program that asks.
-        _ = stream.read_u8() => return true,
+        _ = stream.read_u8() => return None,
     };
     drop(with_person);
-    let Some(answer) = answer else { return false };
+    let Some(answer) = answer else {
+        return Some(stream);
+    };
     let _ = tokio::time::timeout(LIMIT, tell(stream, &answer)).await;
-    true
+    None
 }
 
 async fn tell(mut stream: TcpStream, answer: &str) -> io::Result<()> {

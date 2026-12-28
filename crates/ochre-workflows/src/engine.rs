@@ -458,6 +458,31 @@ impl Engine {
             .collect()
     }
 
+    /// Whether something starts or goes on by itself later: a trigger, a run that waits for a time
+    /// or a pull request.
+    pub fn waits_for_later(&self) -> bool {
+        let core = &self.core;
+        let triggers = {
+            let defs = core.defs.lock().unwrap_or_else(|e| e.into_inner());
+            defs.all().iter().any(|(_, meta)| !meta.triggers.is_empty())
+        };
+        let resumes = || {
+            let paused = "status = 'paused' AND held = 0 AND resume_at IS NOT NULL";
+            core.db.runs_where(paused, &[]).is_ok_and(|r| !r.is_empty())
+        };
+        let waits = || {
+            let open = "status = 'open' AND kind IN ('sleep','wait','ask')";
+            let entries = core.db.entries_where(open, &[]).unwrap_or_default();
+            entries.iter().any(|e| {
+                (e.resume_at.is_some()
+                    || e.timeout_at.is_some()
+                    || e.spec["watch"]["kind"] == "pullRequest")
+                    && matches!(core.db.run(&e.run_id), Ok(Some(run)) if !run.is_ended())
+            })
+        };
+        triggers || resumes() || waits()
+    }
+
     pub fn list(&self, filter: &RunFilter) -> Result<Vec<Run>, String> {
         self.core.list_runs(filter)
     }

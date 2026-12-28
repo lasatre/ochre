@@ -5,7 +5,7 @@
 //! - `strict`: what `-G` says of `StrictHostKeyChecking`;
 //! - `asks`: questions put through `SSH_ASKPASS`, each with the `answer` that is right. A wrong
 //!   one is asked again, three times at most, then this ends as `ssh` does. With `BatchMode` it
-//!   ends at once;
+//!   ends at once, unless `jump` is true: the `ssh` to a jump host asks all the same;
 //! - `touch`: words for a security key, shown through `SSH_ASKPASS` until the `asks` are answered;
 //! - `helper`: a port that a program this starts connects to for as long as it lives, as the `ssh`
 //!   to a jump host would;
@@ -13,7 +13,8 @@
 //! - `exit`: ends with this code instead of leading anywhere;
 //! - `run`: a program and its arguments to run instead of the command, such as a real
 //!   `ochre over-ssh`, with `env` added to its environment;
-//! - `port`: leads to the Ochre at this port, whose pairing code is `code`;
+//! - `port`: leads to the Ochre at this port, whose pairing code is `code`, or never comes when
+//!   `late` is true;
 //! - `drop`: a file; the connection is lost when it is there.
 
 use std::io::{self, Write as _};
@@ -26,6 +27,7 @@ const HELPER: &str = "OCHRE_FAKE_SSH_HELPER";
 struct There {
     port: u16,
     code: Option<String>,
+    late: bool,
 }
 
 impl ochre_client::ssh::far::Host for There {
@@ -34,6 +36,9 @@ impl ochre_client::ssh::far::Host for There {
     }
 
     async fn code(&self, _: bool) -> Result<String, String> {
+        if self.late {
+            std::future::pending::<()>().await;
+        }
         self.code.clone().ok_or_else(|| "no code".to_owned())
     }
 }
@@ -136,7 +141,10 @@ fn main() -> ExitCode {
         helper(port);
     }
     let touched = plan["touch"].as_str().and_then(touch);
-    let let_in = asks(&plan, args.iter().any(|arg| arg == "BatchMode=yes"));
+    let let_in = asks(
+        &plan,
+        plan["jump"] != true && args.iter().any(|arg| arg == "BatchMode=yes"),
+    );
     if let Some(mut touched) = touched {
         let _ = touched.kill();
         let _ = touched.wait();
@@ -178,6 +186,7 @@ fn main() -> ExitCode {
             .and_then(|port| port.try_into().ok())
             .unwrap_or(0),
         code: plan["code"].as_str().map(str::to_owned),
+        late: plan["late"] == true,
     };
     if let Some(file) = plan["drop"].as_str().map(str::to_owned) {
         std::thread::spawn(move || {
