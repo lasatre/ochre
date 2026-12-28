@@ -1,5 +1,5 @@
 //! The host's sockets (roadmap 7.5). The host router (`/rpc`, `/api/auth/*`, `/pair`) always
-//! listens on `127.0.0.1:<host port>`, where Tailscale Serve and a Cloudflare tunnel point; MCP
+//! listens on `127.0.0.1:<host port>`, where Tailscale Serve, a Cloudflare tunnel and `ochre over-ssh` lead; MCP
 //! and the hooks stay on the owner's own loopback port and are never served here. With Network
 //! access on it also listens on the machine's private addresses (or the one the user chose),
 //! one socket per address, the same port.

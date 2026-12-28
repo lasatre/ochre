@@ -134,7 +134,7 @@ pub(crate) fn chip(state: &AppState, kit: &Kit) -> Option<El> {
     let away = state.place.is_some() && !state.client.connection().is_connected();
     let words = match &state.machines_ui.moving {
         Some(moving) => t!("Moving to {name}...", name = state.name_of(&moving.to)),
-        None if away => format!("{name} \u{b7} {}", status(state, &name).words),
+        None if away => format!("{name} \u{b7} {}", status(state, state, &name).words),
         None => name.clone(),
     };
     let chip =
@@ -182,7 +182,7 @@ impl AppState {
             menu = menu.item(if *place == self.place {
                 PopupItem::new(id, name).checked(true)
             } else if !there.answers() {
-                let about = status(there, &name).words;
+                let about = status(self, there, &name).words;
                 PopupItem::new(id, format!("{name} \u{b7} {about}")).enabled(false)
             } else if self.same_project_on(there).is_none() {
                 PopupItem::new(id, format!("{name} \u{b7} {}", t!("Choose a project")))

@@ -210,6 +210,11 @@ threads of all of them, and each one tells you when it needs you.
    HTTPS or a Cloudflare tunnel, as above. Then create a pairing link there and copy it.
 2. On this computer, open Settings > Connections, press **Add environment** and paste the link. Turn on
    **Also manage this computer** if you want to change its settings from here; the link must allow it.
+   If you can sign in to the other computer with SSH, you need no link and no open port: choose **SSH** there and
+   enter its name from your SSH config or `user@host`. Ochre has to be installed on it. If it does not run, it is
+   started, and it ends again when nobody uses it, no agent works, no thread waits for its usage limit to reset and no
+   scheduled task is on. If the other computer runs Linux and ends your programs when you log out (`KillUserProcesses=yes`), run
+   `loginctl enable-linger` there once, or agents stop when the connection does.
 3. Open one of its threads in the sidebar. A small computer icon marks them, and the line under the message
    box names the computer you are writing to. The projects button beside the search also chooses which computers
    the sidebar lists, and shows which ones are connected.

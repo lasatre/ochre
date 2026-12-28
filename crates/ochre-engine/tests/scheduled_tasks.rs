@@ -132,7 +132,9 @@ async fn a_restart_during_the_first_run_keeps_its_thread() {
     }
     // A task that opens a thread for every run is bound to none.
     let e = env().await;
+    assert!(!e.ochre.waits_for_later());
     let task = e.task("hello", hourly(), ThreadMode::NewThread);
+    assert!(e.ochre.waits_for_later());
     let thread = e.ochre.run_scheduled_task_now(&task.id).await.unwrap();
     e.ochre.wait(&thread.unwrap(), WAIT).await.unwrap();
     let (_copy, again) = e

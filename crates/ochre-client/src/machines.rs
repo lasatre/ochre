@@ -18,6 +18,7 @@ use ochre_wire::{PairParams, PairedSession, Scope};
 use serde::{Deserialize, Serialize};
 
 use crate::remote::{self, Address, Environment, Remote};
+use crate::ssh::{self, Cancel, Target, Tunnels};
 use crate::{Client, ws};
 
 /// How long the machine has for each answer.
@@ -82,6 +83,11 @@ impl Machine {
             None => &self.label,
         }
     }
+
+    /// Whom to call for a machine that is reached over SSH.
+    pub fn ssh(&self) -> Option<Target> {
+        Target::from_address(&self.address)
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -101,25 +107,27 @@ struct Secret {
 }
 
 impl Secret {
-    fn of(remote: &Remote) -> Self {
+    /// `address` is where the machine is saved to be, which `remote` has for the moment only when
+    /// a tunnel leads there.
+    fn of(remote: &Remote, address: &str) -> Self {
         let base64 = base64::engine::general_purpose::STANDARD;
         Self {
             token: remote.token.clone(),
-            address: remote.address.to_string(),
+            address: address.to_owned(),
             home_id: remote.home_id.clone(),
             accept_http: remote.accept_http,
             authority: remote.authority.as_ref().map(|der| base64.encode(der)),
         }
     }
 
-    fn remote(self) -> Option<Remote> {
+    fn remote(self, address: Option<Address>) -> Option<Remote> {
         let base64 = base64::engine::general_purpose::STANDARD;
         let authority = match self.authority {
             Some(text) => Some(Arc::from(base64.decode(text).ok()?)),
             None => None,
         };
         Some(Remote {
-            address: Address::parse(&self.address)?,
+            address: address.or_else(|| Address::parse(&self.address))?,
             token: self.token,
             home_id: self.home_id,
             accept_http: self.accept_http,
@@ -241,6 +249,8 @@ pub enum PairError {
     Refused(String),
     #[error("the machine could not be saved: {0}")]
     NotSaved(String),
+    #[error(transparent)]
+    Ssh(#[from] ssh::Error),
 }
 
 /// Why a machine of the list cannot be used until it is paired again.
@@ -248,21 +258,69 @@ pub enum PairError {
 #[error("this machine has to be paired again")]
 pub struct PairAgain;
 
+/// What leads to a machine that is reached over SSH, for as long as its client lives.
+pub(crate) struct Line {
+    machines: Machines,
+    key: MachineKey,
+}
+
+impl Line {
+    pub(crate) async fn ready(&self) -> Result<(), String> {
+        // Without a usable token there is nothing to go there for.
+        let Ok(secret) = self.machines.secret(&self.key) else {
+            return Ok(());
+        };
+        match (
+            Target::from_address(&secret.address),
+            &self.machines.0.tunnels,
+        ) {
+            (Some(target), Some(tunnels)) => {
+                let ready = tunnels.ready(&self.key, &target).await;
+                ready.map_err(|e| e.to_string())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        if let Some(tunnels) = &self.machines.0.tunnels {
+            tunnels.close(&self.key);
+        }
+    }
+}
+
 /// The list of one home, shared by whoever asks.
 #[derive(Clone)]
 pub struct Machines(Arc<Inner>);
 
 struct Inner {
     home: PathBuf,
+    tunnels: Option<Tunnels>,
     changing: Mutex<()>,
 }
 
 impl Machines {
     pub fn of(home: &Path) -> Self {
+        Self::new(home, None)
+    }
+
+    /// [`Self::of`] that can also reach machines over SSH.
+    pub fn with_tunnels(home: &Path, tunnels: Tunnels) -> Self {
+        Self::new(home, Some(tunnels))
+    }
+
+    fn new(home: &Path, tunnels: Option<Tunnels>) -> Self {
         Self(Arc::new(Inner {
             home: home.to_path_buf(),
+            tunnels,
             changing: Mutex::new(()),
         }))
+    }
+
+    pub fn tunnels(&self) -> Option<&Tunnels> {
+        self.0.tunnels.as_ref()
     }
 
     fn file(&self) -> PathBuf {
@@ -338,8 +396,19 @@ impl Machines {
         })
     }
 
-    /// Where the machine is and the token for it.
+    /// Where the machine is and the token for it. One that is reached over SSH is at the port its
+    /// tunnel has now.
     pub fn remote(&self, key: &MachineKey) -> Result<Remote, PairAgain> {
+        let secret = self.secret(key)?;
+        let through = Target::from_address(&secret.address).map(|_| {
+            let tunnels = self.0.tunnels.as_ref();
+            // Nothing answers at port 0, as while a machine is off.
+            Address::loopback(tunnels.and_then(|t| t.port(key)).unwrap_or(0))
+        });
+        secret.remote(through).ok_or(PairAgain)
+    }
+
+    fn secret(&self, key: &MachineKey) -> Result<Secret, PairAgain> {
         let machine = self
             .list()
             .ok()
@@ -352,11 +421,13 @@ impl Machines {
         if secret.address != machine.address || secret.home_id != machine.home_id {
             return Err(PairAgain);
         }
-        secret.remote().ok_or(PairAgain)
+        Ok(secret)
     }
 
-    fn keep_token(&self, key: &MachineKey, remote: &Remote) -> io::Result<()> {
-        let secret = serde_json::to_vec(&Secret::of(remote)).map_err(io::Error::other)?;
+    fn keep_token(&self, machine: &Machine, remote: &Remote) -> io::Result<()> {
+        let key = &machine.key;
+        let secret =
+            serde_json::to_vec(&Secret::of(remote, &machine.address)).map_err(io::Error::other)?;
         let sealed = ochre_os::private::seal(&secret, &purpose(key))?;
         let file = self.token_file(key);
         if let Some(folder) = file.parent() {
@@ -374,8 +445,12 @@ impl Machines {
         runtime: &tokio::runtime::Handle,
         options: ws::Options,
     ) -> Client {
+        let line = self.0.tunnels.is_some().then(|| Line {
+            machines: self.clone(),
+            key: key.clone(),
+        });
         let (machines, key) = (self.clone(), key.clone());
-        ws::connect_remote(move || machines.remote(&key).ok(), runtime, options)
+        ws::connect_remote_by(move || machines.remote(&key).ok(), line, runtime, options)
     }
 
     /// Trades the code for a token of this computer's own, after making sure whom it goes to.
@@ -388,10 +463,58 @@ impl Machines {
     ) -> Result<Machine, PairError> {
         let agent = remote::agent(terms.authority.as_deref(), PATIENCE);
         let (address, environment) = find(&agent, invite, terms.accept_http)?;
+        let saved = address.to_string();
+        let code = || Ok(invite.code.clone());
+        self.pair_found(&agent, address, environment, saved, me, terms, now, code)
+    }
+
+    /// Pairs with the machine `ssh` reaches at `target`. Signing in there is what proves that this
+    /// user may: the code comes the same way. The tunnel stays for the client that follows.
+    pub fn pair_over_ssh(
+        &self,
+        target: &Target,
+        me: &Me,
+        terms: &Terms,
+        now: i64,
+        cancel: &Cancel,
+    ) -> Result<Machine, PairError> {
+        let tunnels = self.0.tunnels.as_ref().ok_or(ssh::Error::NoSsh)?;
+        let tunnel = tunnels.open_blocking(target, cancel)?;
+        let agent = remote::agent(None, PATIENCE);
+        let address = Address::loopback(tunnel.port);
+        let environment = remote::environment(&agent, &address).map_err(silent)?;
+        let code = || {
+            // The last moment to turn back.
+            if cancel.cancelled() {
+                return Err(ssh::Error::Cancelled.into());
+            }
+            Ok(tunnels.code_blocking(&tunnel, terms.admin)?)
+        };
+        let saved = target.address();
+        let machine = self.pair_found(&agent, address, environment, saved, me, terms, now, code)?;
+        tunnels.keep(&machine.key, tunnel);
+        Ok(machine)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the rest of the two ways to pair"
+    )]
+    fn pair_found(
+        &self,
+        agent: &ureq::Agent,
+        address: Address,
+        environment: Environment,
+        saved: String,
+        me: &Me,
+        terms: &Terms,
+        now: i64,
+        code: impl FnOnce() -> Result<String, PairError>,
+    ) -> Result<Machine, PairError> {
         let known = self.list().map_err(not_saved)?;
         let before = self.expected(&environment, me, terms, &known)?;
 
-        let session = exchange(&agent, &address, invite, me, terms.admin)?;
+        let session = exchange(agent, &address, &code()?, me, terms.admin)?;
         let key = before
             .as_ref()
             .map_or_else(|| MachineKey(uuid::Uuid::new_v4()), |m| m.key.clone());
@@ -406,7 +529,7 @@ impl Machines {
             key,
             label: String::new(),
             name: before.as_ref().and_then(|m| m.name.clone()),
-            address: remote.address.to_string(),
+            address: saved,
             home_id: environment.home_id,
             os: String::new(),
             kind: before.as_ref().and_then(|m| m.kind),
@@ -414,7 +537,17 @@ impl Machines {
             last_seen: now,
         };
         machine.describe(&environment.label, &environment.os);
-        let replaced = before.and_then(|m| self.remote(&m.key).ok());
+        let replaced = before.and_then(|m| self.remote(&m.key).ok()).map(|old| {
+            // Its own way may be gone, and it is the same Ochre at the end of this one.
+            if machine.ssh().is_some() || old.address.port == 0 {
+                Remote {
+                    token: old.token,
+                    ..remote.clone()
+                }
+            } else {
+                old
+            }
+        });
         if let Err(error) = self.keep(&machine, &remote) {
             // A session nobody holds the token of would stay in the machine's list.
             leave(&remote);
@@ -459,7 +592,7 @@ impl Machines {
             {
                 return Err(PairError::AlreadyAdded(Box::new(other.clone())));
             }
-            self.keep_token(&machine.key, remote).map_err(not_saved)?;
+            self.keep_token(machine, remote).map_err(not_saved)?;
             match machines.iter_mut().find(|m| m.key == machine.key) {
                 Some(entry) => *entry = machine.clone(),
                 None => machines.push(machine.clone()),
@@ -479,6 +612,9 @@ impl Machines {
     /// ended the session; when it did not, it is to be revoked there.
     pub fn remove(&self, key: &MachineKey) -> io::Result<bool> {
         let signed_out = self.remote(key).is_ok_and(|remote| leave(&remote));
+        if let Some(tunnels) = &self.0.tunnels {
+            tunnels.close(key);
+        }
         // Off the list first and all under one lock: a copy being written looks there.
         let _changing = self.lock();
         gone(std::fs::remove_file(self.token_file(key)))?;
@@ -548,27 +684,31 @@ fn find(
         }
         asked => (address.clone(), asked),
     };
-    let environment = answer.map_err(|silence| match silence {
-        remote::Silence::NoAnswer(why) => PairError::Unreachable(why),
-        remote::Silence::NotOchre(_) => PairError::NotOchre,
-    })?;
+    let environment = answer.map_err(silent)?;
     if address.is_exposed() && !environment.allow_insecure {
         return Err(PairError::HttpNotAllowed);
     }
     Ok((address, environment))
 }
 
+fn silent(silence: remote::Silence) -> PairError {
+    match silence {
+        remote::Silence::NoAnswer(why) => PairError::Unreachable(why),
+        remote::Silence::NotOchre(_) => PairError::NotOchre,
+    }
+}
+
 fn exchange(
     agent: &ureq::Agent,
     address: &Address,
-    invite: &Invite,
+    code: &str,
     me: &Me,
     admin: bool,
 ) -> Result<PairedSession, PairError> {
     let mut scopes = vec![Scope::Read, Scope::Operate, Scope::Files];
     scopes.extend(admin.then_some(Scope::Admin));
     let params = PairParams {
-        secret: invite.code.clone(),
+        secret: code.to_owned(),
         label: me.label.as_deref().and_then(shown_name),
         scopes: Some(scopes),
     };

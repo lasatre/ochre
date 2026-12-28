@@ -1580,7 +1580,10 @@ impl AppState {
         crate::page::listen_for_drops(self.sender.clone(), wake.clone());
         self.probe_start();
         #[cfg(not(target_arch = "wasm32"))]
-        self.read_machines(|_, _| {});
+        {
+            self.answer_ssh_here();
+            self.read_machines(|_, _| {});
+        }
         // The thread the window opens on: later ones are asked about when they are picked.
         self.sync_refs(false);
         #[cfg(target_arch = "wasm32")]

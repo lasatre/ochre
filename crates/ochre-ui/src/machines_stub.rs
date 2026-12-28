@@ -74,6 +74,10 @@ pub(crate) fn blank(_: &AppState, _: &Kit) -> El {
 }
 
 impl AppState {
+    pub(crate) fn try_again(&self) {
+        self.client.reconnect();
+    }
+
     pub(crate) fn machine_blank(&self) -> bool {
         false
     }

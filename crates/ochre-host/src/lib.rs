@@ -51,7 +51,7 @@ pub(crate) struct Host {
 }
 
 /// The routes to merge into the owner's server, which listens on this machine's loopback for its
-/// window, CLI and agents; nothing may forward to it (see [`network_router`]). The server must be started with
+/// window, CLI and agents; nothing may forward to it, `ochre over-ssh` included (see [`network_router`]). The server must be started with
 /// `into_make_service_with_connect_info::<SocketAddr>()` so pairing can see the peer.
 pub fn router(ochre: Ochre, token: String) -> Router {
     router_with_web(ochre, token, None)
@@ -93,6 +93,8 @@ fn build(ochre: Ochre, owner_token: Option<Arc<str>>, web: Option<std::path::Pat
 
 #[cfg(test)]
 mod auth_tests;
+#[cfg(test)]
+mod machines_ssh_tests;
 #[cfg(test)]
 mod machines_tests;
 #[cfg(test)]

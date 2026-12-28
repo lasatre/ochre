@@ -20,6 +20,8 @@ use ochre_engine::Ochre;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use tracing::Instrument;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -371,6 +373,38 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+async fn used(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let user = ochre_engine::in_use::enter();
+    let response = next.run(request).await;
+    response.map(|body| axum::body::Body::new(Used { body, _user: user }))
+}
+
+/// An answer that is a stream is in use until it ends.
+struct Used {
+    body: axum::body::Body,
+    _user: ochre_engine::in_use::User,
+}
+
+impl http_body::Body for Used {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        Pin::new(&mut self.body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.body.size_hint()
+    }
+}
+
 /// Serves MCP on 127.0.0.1 (`port` 0 picks one) and writes the endpoint file. The token is kept
 /// across restarts so configured agents keep working.
 pub async fn serve(ochre: Ochre, port: u16) -> std::io::Result<Endpoint> {
@@ -421,7 +455,8 @@ pub async fn serve_on_with(
             ochre,
             token: token.clone(),
         })
-        .merge(extra(&token));
+        .merge(extra(&token))
+        .layer(axum::middleware::from_fn(used));
     tokio::spawn(async move {
         if let Err(e) = axum::serve(
             listener,

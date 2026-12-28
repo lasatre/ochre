@@ -39,7 +39,13 @@ enum Cmd {
         /// The folder `dev/web-build.sh` made: serve the browser client from it at `/`.
         #[arg(long)]
         web_dir: Option<std::path::PathBuf>,
+        /// End when nobody has used this server for two minutes and nothing works in it.
+        #[arg(long, hide = true)]
+        while_used: bool,
     },
+    /// The end of a tunnel from a window on another computer, which starts this through `ssh`.
+    #[command(name = ochre_client::ssh::far::COMMAND, hide = true)]
+    OverSsh,
     /// MCP over stdio, for agents that launch a command (OpenClaw, Claude Code, Codex). With a
     /// subcommand: print the running server's MCP URL.
     Mcp {
@@ -1270,6 +1276,9 @@ fn open_link(link: String) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    if let Some(answered) = ochre::answer_ssh() {
+        return answered;
+    }
     #[cfg(target_os = "linux")]
     if ochre::started_as_app() {
         return ochre::app_main();
@@ -1305,6 +1314,7 @@ fn main() -> ExitCode {
             tailscale_serve,
             tailscale_serve_port,
             web_dir,
+            while_used,
         }) => {
             if let Some(dir) = web_dir {
                 let _ = owner::WEB_DIR.set(dir);
@@ -1317,8 +1327,17 @@ fn main() -> ExitCode {
                     tailscale_port: tailscale_serve_port,
                     ..Default::default()
                 },
+                while_used,
             ))
             .map(|_| ExitCode::SUCCESS)
+        }
+        Some(Cmd::OverSsh) => {
+            let ended = rt.block_on(ochre::over_ssh::run());
+            if let Err(error) = &ended {
+                eprintln!("ochre: {error:#}");
+            }
+            // Its input may still be open, and a read that waits would hold the end up.
+            std::process::exit(i32::from(ended.is_err()));
         }
         Some(Cmd::Mcp { cmd: None }) => rt
             .block_on(owner::stdio_bridge())
@@ -1486,7 +1505,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         async move {
             ochre_mcp::client::call_tool(&endpoint, name, args)
                 .await
-                .map_err(|e| anyhow::anyhow!(e.0))
+                .map_err(|e| anyhow::anyhow!(e.message))
         }
     };
     let (value, wait) = match cmd {
@@ -2773,7 +2792,8 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         | Cmd::Auth(_)
         | Cmd::Scheme(_)
         | Cmd::Service(_)
-        | Cmd::ServiceLauncher { .. } => {
+        | Cmd::ServiceLauncher { .. }
+        | Cmd::OverSsh => {
             unreachable!("handled in main")
         }
     };

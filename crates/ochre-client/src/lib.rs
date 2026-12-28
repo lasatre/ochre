@@ -16,6 +16,8 @@ mod preview;
 #[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
 pub mod remote;
 mod spawner;
+#[cfg(all(feature = "ws", not(target_arch = "wasm32")))]
+pub mod ssh;
 pub mod supervisor;
 mod terminals;
 mod threads;

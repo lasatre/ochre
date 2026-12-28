@@ -1121,6 +1121,24 @@ The choice of handler, verb and argument is tested with made-up registries; no r
 - A private repository on A only: new thread, the machine's name, "Add to another machine", over SSH and over HTTPS. B clones with its own
   login and the draft opens there; without a login on B the dialog shows git's reason. Then choose the project beside the search: threads of A and B are listed.
 
+## A machine over SSH (branch `feat/ssh-machines`; needs a second computer with an SSH server)
+- Windows window to a Linux laptop, Ochre there as an AppImage in `~/Applications`, not running: Add environment > SSH, pick the host.
+  Expect the key question for a new host, then the password if there is no key, then its threads. No console window may flash.
+- The same with Ochre's window open on the laptop: it stays open and shows the same threads; `pgrep -a ochre` lists no second server.
+- Close the window here. Two to three minutes later `pgrep -a ochre` on the laptop lists no `serve --while-used`. Again with an agent at
+  work there: it stays until the agent is done.
+- Sleep and wake either computer, and pull the network for a minute: it connects again without a question when a key signs in. With a
+  password it says "Sign-in needed" and asks only after Retry now.
+- A passphrase from an agent, a hardware key, a second factor, a `ProxyJump`, and an existing `ControlMaster` connection.
+- Reinstall or change the host key: refused, with the line of `known_hosts`.
+- A Windows computer with OpenSSH Server and `cmd` as its shell: found and paired. An Ochre it started, with an agent at
+  work, goes on after the window here is closed (`tasklist` there), and ends some minutes after the agent is done.
+- A Linux host: start Ochre over SSH, then log in and out at its GNOME screen: it goes on. With `KillUserProcesses=yes` and
+  `loginctl enable-linger`, `systemctl --user list-units --type=scope` shows it, and it outlives the connection.
+- A hardware key: the touch notice comes, goes away after the touch, and Cancel gives up. A PIN before it is asked for.
+- Pull the network while `ssh` waits for a jump host: a minute later no `ssh` is left here.
+- A Linux window, a macOS host, fish as login shell. A Windows 10 with its old OpenSSH 8.1: does it ask in the window?
+
 ## A browser looks like its desktop (branch `feat/browser-looks`)
 
 - Pair a real phone or browser with read rights, one with operate rights and one with full access. Expect the desktop's theme,

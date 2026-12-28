@@ -111,7 +111,7 @@ fn away_note(state: &AppState, kit: &Kit) -> Option<El> {
         .variant(ButtonVariant::Outline)
         .on_press(move |state: &mut AppState| match state.page() {
             Some(page) if reload => page.reload(),
-            _ => state.client.reconnect(),
+            _ => state.try_again(),
         })
         .build(kit)
         .key("connection-reconnect");
@@ -211,7 +211,7 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
                     .variant(ButtonVariant::Outline)
                     .on_press(move |state: &mut AppState| match state.page() {
                         Some(page) if reload => page.reload(),
-                        _ => state.client.reconnect(),
+                        _ => state.try_again(),
                     })
                     .build(kit)
                     .key("connection-reconnect")

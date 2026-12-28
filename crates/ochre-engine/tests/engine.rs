@@ -396,7 +396,9 @@ async fn context_is_tracked_and_a_usage_limit_resumes_at_reset() {
     let limit = t.usage_limit.expect("the limit is recorded");
     assert_eq!(limit.label, "5-hour");
     assert!(limit.reset_at.is_some());
+    assert!(!e.ochre.waits_for_later());
     e.ochre.set_auto_resume(&thread, true).await.unwrap();
+    assert!(e.ochre.waits_for_later());
     for _ in 0..200 {
         if e.last_text(&thread)
             .starts_with("echo: Continue where you left off.")

@@ -103,7 +103,7 @@ pub(crate) struct Fleet {
     /// What this computer's settings, keys and themes were read from last.
     own: Arc<ochre_wire::Slices>,
     /// For work about the machines themselves, whose answers are for the state in front.
-    sender: Sender<WithTx>,
+    pub(crate) sender: Sender<WithTx>,
     inbox: Receiver<WithTx>,
     /// The merged sidebar, as long as no list in it changed.
     pub(crate) list: RefCell<crate::sidebar_list::Kept>,

@@ -7,6 +7,7 @@ pub mod desktop_entry;
 #[cfg(all(target_os = "linux", feature = "ui"))]
 pub mod instance;
 pub mod network_cli;
+pub mod over_ssh;
 pub mod owner;
 pub mod policy_cli;
 pub mod scheme;
@@ -86,7 +87,7 @@ pub async fn forward_link(url: &str) -> Result<bool, String> {
         serde_json::json!({ "url": url }),
     )
     .await
-    .map_err(|e| e.0)?;
+    .map_err(|e| e.message)?;
     #[cfg(all(target_os = "linux", feature = "ui"))]
     let _ = tokio::task::spawn_blocking(|| instance::raise(&ochre_engine::paths::home())).await;
     Ok(true)
@@ -141,8 +142,17 @@ async fn forward_when_up(link: &str) -> anyhow::Result<()> {
     }
 }
 
+/// When `ssh` started this program to ask the person something ([`ochre_client::ssh`]): passes that
+/// on to the window and says how the process ends.
+pub fn answer_ssh() -> Option<ExitCode> {
+    ochre_client::ssh::answer_if_asked().map(|answered| ExitCode::from(u8::from(!answered)))
+}
+
 /// What `ochre-app` does: the window, started from a desktop rather than a terminal.
 pub fn app_main() -> ExitCode {
+    if let Some(answered) = answer_ssh() {
+        return answered;
+    }
     ochre_engine::compat_layer::keep_detectors_from_children();
     ochre_engine::clean_env::adopt();
     let link = link_arg();
@@ -334,7 +344,9 @@ fn other_machines(
     home: &std::path::Path,
     handle: &tokio::runtime::Handle,
 ) -> ochre_ui::OtherMachines {
-    let list = ochre_client::machines::Machines::of(home);
+    let programs = ochre_client::ssh::Programs::from_env();
+    let tunnels = ochre_client::ssh::Tunnels::new(programs, handle.clone());
+    let list = ochre_client::machines::Machines::with_tunnels(home, tunnels);
     ochre_ui::OtherMachines::new(list, handle.clone())
 }
 

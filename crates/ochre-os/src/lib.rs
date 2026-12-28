@@ -10,6 +10,7 @@ pub mod chord;
 pub mod clean_env;
 pub mod compat_layer;
 pub mod editors;
+mod family;
 pub mod file_manager;
 pub mod host_power;
 pub mod keys;
@@ -209,11 +210,21 @@ pub const APP_ID: &str = "codes.ochre.desktop";
 /// taken for it.
 pub const ENTRY_MARK: &str = "X-Ochre-Written=true";
 
+pub use family::Family;
+
 /// `tell` runs, on a thread of its own, when the desktop session or the machine is about to end.
 /// Linux only: Windows tells the window or the console.
 pub fn watch_session_end(tell: impl Fn() + Send + Sync + 'static) {
     #[cfg(target_os = "linux")]
     linux::session_end::watch(std::sync::Arc::new(tell));
+    #[cfg(not(target_os = "linux"))]
+    drop(tell);
+}
+
+/// The machine's half of [`watch_session_end`], for what goes on after a logout.
+pub fn watch_shutdown(tell: impl Fn() + Send + Sync + 'static) {
+    #[cfg(target_os = "linux")]
+    linux::session_end::watch_shutdown(std::sync::Arc::new(tell));
     #[cfg(not(target_os = "linux"))]
     drop(tell);
 }

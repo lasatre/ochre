@@ -3029,7 +3029,39 @@ Traps:
 Not as in T3, with reasons: no "Auto balance" (Ochre has no load figures of the other machines), no map of environments; a machine that is away cannot be chosen for a draft, as nothing could be copied or sent there; "Add to another machine" clones and does not copy the files git ignores, as no host can list or send them yet; the palette's project choice for a draft still lists every checkout, because there it also chooses the machine; a remote is read from the repository's own config, without included files, `insteadOf` or SSH host aliases; thread groups, folders and the order of pinned threads stay within one machine,
 because each host keeps its own; Back and Forward go through the threads of the machine in front; the filter also shows each machine's
 state and adds one, as there is no other place for it in the sidebar; the pull request state of folders is read for the machine in front only; a machine
-is removed rather than switched off, as an idle one costs one connection; no several addresses per machine, SSH set-up or T3 Connect.
+is removed rather than switched off, as an idle one costs one connection; no several addresses per machine and no T3 Connect.
+
+### Over SSH (branch `feat/ssh-machines`, 2026-12-27)
+A machine can be reached with nothing but SSH (`ochre-client/src/ssh.rs` and `ssh/`, `ochre-ui/src/machines_ssh.rs`). One
+system `ssh` per machine runs `ochre over-ssh` there (`ochre/src/over_ssh.rs`); its stdin and stdout carry a small tunnel
+(`ssh/mux.rs`) between a loopback port of this window and the Ochre there. From there on it is a machine like any other.
+
+- **One `ssh`, not T3's several commands and `-L`**: one sign-in per connection, it works where the server forbids
+  forwarding, nobody else can take the port in between, and an Ochre that restarts there is found again.
+- **The address is `ssh://[user@]host[:port]`**, in the list and sealed with the token. `Machines::remote` turns it into the port
+  the tunnel has now, port 0 without one. The home id says whether it is the right machine.
+- **`supervisor.rs` stays the only one that retries.** `Transport::ready` runs before each attempt and opens the tunnel again. An error
+  that needs a person (`ssh::Error::needs_person`) is kept, and no `ssh` starts until `Tunnels::may_ask`, which only a
+  press on Retry sets: retries in the background would lock an account, and nothing may ask by itself. A press is good for
+  one attempt and a minute. An `ssh` that may not ask gets no `SSH_ASKPASS` or screen: `BatchMode` does not reach a jump host's.
+- **`ssh` asks through Ochre**: `SSH_ASKPASS` is this program, so `answer_ssh` is the first line of both `main`s. A new
+  program that opens the window needs it too. Every question ends with `Told::Over`, which is what takes it off the screen.
+- **An `ssh` ends with all it started** (`ochre_os::Family`: a job object, or its process group).
+- **`ochre serve --while-used`** ends after two minutes without a user (`ochre_engine::in_use`) and without
+  `work_in_progress` or `waits_for_later` (a thread armed for its usage limit, an enabled scheduled task). `over-ssh` starts
+  one, and so does `ochre mcp` when the owner it used has ended. A new way to use an owner has to hold an `in_use::User`, or
+  it ends under its user. Nothing is ever stopped from the other side.
+- **It has to outlive the connection**: Windows' SSH server ends the connection's job, so it is started outside of it. On
+  Linux it goes into a systemd scope only where the user lingers: without that, the user's systemd ends its scopes
+  at the last logout, while a plain process stays unless `KillUserProcesses` is on. It heeds logind's shutdown but no
+  desktop's logout.
+- **The tunnel leads to the host port** (`network_router`), as Tailscale and Cloudflare do, never to the owner's own.
+- **`ssh/find.sh` is all that runs there**, in Base64, because the login shell may be bash, zsh, fish, csh or `cmd`. PowerShell
+  as the default shell of a Windows SSH server is not supported.
+- **Tests use `ochre-fake-ssh`** (`OCHRE_SSH_BIN`), which follows a JSON file. No test reads the real `~/.ssh`.
+
+Not as in T3: nothing is installed there; `known_hosts` gives no suggestions; a password is not kept for the next connection;
+picking a host fills the field and does not connect yet.
 
 Open: no message is queued for longer than 15 s while a machine is away.
 Hovering over a network path in a terminal beside the host still makes the host look at it, as before.
