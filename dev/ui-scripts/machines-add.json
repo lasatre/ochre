@@ -14,5 +14,5 @@
 {"t":6.8,"paste":"PAIR_LINK"},
 {"t":7.4,"type":"mark","name":"filled"},
 {"t":7.7,"type":"tap","key":"machine-pair"},
-{"t":8.2,"type":"mark","name":"ready","key":"machine-switcher","wait_s":30},
+{"t":8.2,"type":"mark","name":"ready","key":"machine-row-here","wait_s":30},
 {"t":10.5,"type":"mark","name":"added"}]}

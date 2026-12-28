@@ -350,7 +350,7 @@ run_script() {
   name="$(basename "$script" .json)"; tag="$name${mark:+@$mark}${tag_suffix:-}"
   # OCHRE_ONLY=<regex> runs only the scripts whose name matches (for iterating on one).
   if [ -n "${OCHRE_ONLY:-}" ] && ! [[ "$name" =~ $OCHRE_ONLY ]]; then return; fi
-  sed "s/THREAD_KEY/thread-$thread/g; s/FOLD_ITEM/${fold_item:-none}/g; s/THOUGHT_ITEM/${thought_item:-none}/g; s/OUTPUT_ITEM/${output_item:-none}/g; s|BACKGROUND_FILE|$background_file|g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g; s|PICK_DIR|$(dirname "${files_dir:-none}")/pick|g; s/TASK_ITEM/${task_item:-none}/g; s/SUB_ITEM/${sub_item:-none}/g; s|PAIR_ADDRESS|${pair_address:-none}|g; s|PAIR_LINK|${pair_link:-none}|g" "$script" > "$run/out/$name.json"
+  sed "s/THREAD_KEY/thread-$thread/g; s/FOLD_ITEM/${fold_item:-none}/g; s/THOUGHT_ITEM/${thought_item:-none}/g; s/OUTPUT_ITEM/${output_item:-none}/g; s|BACKGROUND_FILE|$background_file|g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g; s/FORK_KEY/${fork_key:-none}/g; s/PLAN8_KEY/thread-${plan8:-none}/g; s|FILES_DIR|${files_dir:-none}|g; s|PICK_DIR|$(dirname "${files_dir:-none}")/pick|g; s/TASK_ITEM/${task_item:-none}/g; s/SUB_ITEM/${sub_item:-none}/g; s/FAR_KEY/${far_key:-none}/g; s|PAIR_ADDRESS|${pair_address:-none}|g; s|PAIR_LINK|${pair_link:-none}|g" "$script" > "$run/out/$name.json"
   # Wait for the host's answers (git state) where the baseline shows them, not for the clock.
   python3 -I "$here/seed/await_keys.py" "$run/out/$name.json" "$baseline/$tag.tree.json" "$mark"
   # The scripts that send and then look at the timeline wait for the empty changed-files row.
@@ -463,10 +463,13 @@ machine_pair() {
   named_copy "$home8" "$run/home8m" Workbench; new_pair_link
   sed "s|PAIR_ADDRESS|$pair_address|g; s|PAIR_LINK|$pair_link|g" "$here/machines-add.json" > "$run/out/pair-once.json"
   OCHRE_HOME="$(winpath "$run/home8m")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/pair-once.json")" --tree "$(winpath "$run/out/pair-once.tree.json")" --size 1280x800 >/dev/null 2>"$run/out/pair-once.err"
+  # A row of that machine's thread is named after both.
+  far_key="thread-$thread7@$(grep -oE '"key": *"[0-9a-f-]{36}"' "$run/home8m/machines.json" | grep -oE '[0-9a-f-]{36}' | head -1)"
+  sed "s/FAR_KEY/$far_key/g" "$here/machines-switch.json" > "$run/out/pair-again.json"
   # Its threads are read and kept a moment after they came, for when it is away.
   for _ in 1 2 3; do
     ls "$run"/home8m/machines/*/offline/*.bin >/dev/null 2>&1 && break
-    OCHRE_HOME="$(winpath "$run/home8m")" env "${iso[@]}" "$exe" ui --script "$(winpath "$here/machines-switch.json")" --tree "$(winpath "$run/out/pair-once.tree.json")" --size 1280x800 >/dev/null 2>"$run/out/pair-once.err"
+    OCHRE_HOME="$(winpath "$run/home8m")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/pair-again.json")" --tree "$(winpath "$run/out/pair-once.tree.json")" --size 1280x800 >/dev/null 2>"$run/out/pair-once.err"
   done
   ls "$run"/home8m/machines/*/offline/*.bin >/dev/null 2>&1 || { echo "FAIL  the homes were not paired ($(tail -1 "$run/out/pair-once.err"))"; fail=1; }
 }
