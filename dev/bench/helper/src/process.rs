@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 use std::mem::{offset_of, size_of};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
 use windows::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
@@ -12,7 +14,7 @@ use windows::Win32::System::Threading::{
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::System::WindowsProgramming::{
-    SYSTEM_PROCESS_INFORMATION, SYSTEM_THREAD_INFORMATION,
+    QueryProcessCycleTime, SYSTEM_PROCESS_INFORMATION, SYSTEM_THREAD_INFORMATION,
 };
 use windows::core::PWSTR;
 
@@ -22,6 +24,7 @@ pub struct Row {
     pub pid: u32,
     pub parent: u32,
     pub created: i64,
+    /// From processor cycles, not from Windows' CPU times: see [`units`].
     pub cpu: i64,
     pub private: u64,
     pub name: String,
@@ -35,6 +38,7 @@ pub struct Scanner {
 
 impl Scanner {
     pub fn new() -> Self {
+        units(0); // measured here, before anything is timed
         Self {
             buffer: vec![0; 1 << 17],
         }
@@ -79,7 +83,7 @@ impl Scanner {
                     pid: p.UniqueProcessId.0 as usize as u32,
                     parent: p.Reserved2 as usize as u32,
                     created: *times,
-                    cpu: *times.add(1) + *times.add(2),
+                    cpu: units(*times.sub(1).cast::<u64>()),
                     private: p.PagefileUsage as u64,
                     name: unicode(&p.ImageName),
                     threads: (0..p.NumberOfThreads as usize)
@@ -125,11 +129,31 @@ impl Drop for Held {
     }
 }
 
+/// Processor cycles as 100 ns of CPU time.
+///
+/// Windows' own CPU times grow by a whole clock tick (15.6 ms) for whatever runs when the clock
+/// ticks. A program at rest is woken by timers, so just then: 0.5 ms of work reads as 15.6 ms, or as
+/// nothing. The cycle count grows only while the program runs.
+fn units(cycles: u64) -> i64 {
+    static RATE: OnceLock<f64> = OnceLock::new();
+    let rate = RATE.get_or_init(|| {
+        // SAFETY: reads a counter every x86-64 processor has.
+        let stamp = || unsafe { std::arch::x86_64::_rdtsc() };
+        let (begin, first) = (Instant::now(), stamp());
+        std::thread::sleep(Duration::from_millis(200));
+        let cycles = stamp() - first;
+        cycles as f64 / (begin.elapsed().as_secs_f64() * 1e7)
+    });
+    (cycles as f64 / rate) as i64
+}
+
 /// Creation, exit (0 while it runs) and CPU time, in 100 ns units.
 pub struct Times {
     pub created: i64,
     pub exited: i64,
     pub cpu: i64,
+    /// CPU time as Windows counts it, to compare with the job's.
+    pub ticks: i64,
 }
 
 impl Held {
@@ -146,10 +170,14 @@ impl Held {
         let [created, exited, kernel, user] = &mut t;
         // SAFETY: four out pointers to live structures.
         unsafe { GetProcessTimes(self.0, created, exited, kernel, user) }.ok()?;
+        let mut cycles = 0;
+        // SAFETY: writes one u64.
+        unsafe { QueryProcessCycleTime(self.0, &mut cycles) }.ok()?;
         Some(Times {
             created: ft(t[0]),
             exited: ft(t[1]),
-            cpu: ft(t[2]) + ft(t[3]),
+            cpu: units(cycles),
+            ticks: ft(t[2]) + ft(t[3]),
         })
     }
 

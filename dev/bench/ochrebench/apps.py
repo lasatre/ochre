@@ -39,6 +39,10 @@ def folder_size(folder):
     return sum(f.stat().st_size for f in Path(folder).rglob("*") if f.is_file())
 
 
+# Tiles of 16 pixels that change at once when a panel, a file or the settings appear.
+OPENED = 200
+
+
 class App:
     busy_limit = 10 * (os.cpu_count() or 1)  # 10 % of the whole CPU, in percent of one core
     quiet = False  # name busy programs on the console, never in a file
@@ -214,10 +218,13 @@ class Session:
             raise Failed(f"control not found: {name}")
         return self.map[name]
 
-    def _timed(self, action, rect=None):
+    def _timed(self, action, rect=None, at_least=0):
         t, answer = self.window.watch(action, rect)
         if answer.done is None:
             raise Failed(answer.why)
+        # A row that only lights up under the pointer has not opened anything.
+        if self.window.screen().first_change(t, rect, tolerance=at_least) is None:
+            raise Failed("too little of the window changed")
         return answer.done - t
 
     def open(self, name):
@@ -242,8 +249,8 @@ class Session:
             w.watch(lambda: w.click(self._place("panel")))
             if name == "file":
                 w.watch(lambda: w.click(self._place("files")))
-            return self._timed(lambda: w.click(target))
-        return self._timed(lambda: w.click(self._place(name)))
+            return self._timed(lambda: w.click(target), at_least=OPENED)
+        return self._timed(lambda: w.click(self._place(name)), at_least=OPENED)
 
     def conversation(self):
         """How long the thread opened last took until its conversation stood still."""

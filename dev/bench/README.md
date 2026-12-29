@@ -44,6 +44,9 @@ The folder then holds `report.md`, `report.html`, `summary.json`, `results.jsonl
 | At rest | CPU time and context switches ("wake-ups") per second with nothing happening. |
 | Agents writing | 1, 4 or 8 `claude` programs get scripted answers at a fixed pace. CPU and memory are the app's alone. |
 
+CPU time is counted in processor cycles. Windows' own CPU times charge a whole clock tick (15.6 ms) to whatever runs
+when the clock ticks, which is just when timers wake a program at rest.
+
 "Of the app" is the program itself with its browser and server processes. Tools it starts (git, shells), the
 agents, and what agents start are counted apart by parent chain and program path; `ochrebench/groups.py` has the
 rules. The agents' part must come out equal for both apps. If not, the report says so.

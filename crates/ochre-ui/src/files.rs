@@ -146,6 +146,8 @@ pub(crate) struct Files {
     pub(crate) views: HashMap<String, FileView>,
     /// The workspace tree; a node's data says git ignores it (a folder git ignores is one row).
     pub(crate) tree: Option<TreeModel<FileNode<Ignored>>>,
+    /// When the last key went to the tree, to tell it from a click.
+    pub(crate) tree_key: Option<rune::time::Instant>,
     pub(crate) tree_query: TextEdit,
     pub(crate) add_menu: bool,
     /// The Browser entry's profile list is open.
@@ -672,6 +674,13 @@ impl AppState {
                 .collect::<Vec<_>>();
             Incoming::FilesFound { query, entries }
         });
+    }
+
+    fn open_tree_file(&mut self, id: &str) {
+        let node = self.files.tree.as_ref().and_then(|tree| tree.get(id));
+        if node.is_some_and(|n| !n.dir && !n.data.is_some_and(|d| d.folder)) {
+            self.open_file(id, None);
+        }
     }
 
     /// T3's `openFile`: a tab for the file, at `line` when given.
@@ -1601,18 +1610,18 @@ fn tree_view(state: &AppState, kit: &Kit) -> El {
         .on_menu(|state: &mut AppState, id: &str, press, tx: &mut Tx| {
             state.tree_menu(id, press, tx)
         })
-        .on_open(|state: &mut AppState, id: &str, _tx: &mut Tx| {
-            let is_file = state
-                .files
-                .tree
-                .as_ref()
-                .and_then(|t| t.get(id))
-                .is_some_and(|n| !n.dir && !n.data.is_some_and(|d| d.folder));
-            if is_file {
-                state.open_file(id, None);
+        .on_open(|state: &mut AppState, id: &str, _tx: &mut Tx| state.open_tree_file(id))
+        // One click opens a file, as in T3; the arrow keys only move through the list.
+        .on_select(|state: &mut AppState, id: &str, tx: &mut Tx| {
+            if tx.input_time().is_none() || state.files.tree_key != tx.input_time() {
+                state.open_tree_file(id);
             }
         })
         .build(state, kit)
+        .on_key_preview(|state: &mut AppState, _, tx: &mut Tx| {
+            state.files.tree_key = tx.input_time();
+            false
+        })
         .grow(1.0)
         .min_h(0.0),
     }

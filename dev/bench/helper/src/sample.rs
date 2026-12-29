@@ -248,9 +248,10 @@ impl Sampler {
                 }
                 let code = k.held.take().and_then(|h| h.code());
                 let exact = times.is_some();
-                let (exited, cpu) = times.map_or((k.created, k.cpu), |t| (t.exited, t.cpu));
+                let (exited, cpu, ticks) =
+                    times.map_or((k.created, k.cpu, k.cpu), |t| (t.exited, t.cpu, t.ticks));
                 k.exited = Some(exited);
-                self.known_cpu += cpu;
+                self.known_cpu += ticks;
                 ended.push((*pid, k.created, exited, cpu, k.switches.total, exact, code));
             }
         }
@@ -649,7 +650,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .values()
         .flatten()
         .filter(|k| k.exited.is_none())
-        .filter_map(|k| Some(k.held.as_ref()?.times()?.cpu))
+        .filter_map(|k| Some(k.held.as_ref()?.times()?.ticks))
         .sum();
     // SAFETY: our own job.
     let _ = unsafe { TerminateJobObject(job.handle, 1) };
