@@ -3,13 +3,14 @@
 //! request text generation reads (`apps/server/src/vcs/GitVcsDriverCore.ts`,
 //! `apps/server/src/git/GitManager.ts`). Errors carry T3's user-facing wording.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Mutex, OnceLock};
 
 pub use crate::commit::{commit, commit_context, message_body};
 use crate::facts;
@@ -133,6 +134,12 @@ pub(crate) fn ref_exists(cwd: &Path, full: &str) -> Result<bool> {
     Ok(run_ok(cwd, &["show-ref", "--verify", "--quiet", full])?.is_some())
 }
 
+/// The folders whose last status had no change to a tracked file.
+fn clean() -> &'static Mutex<HashSet<PathBuf>> {
+    static CLEAN: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    CLEAN.get_or_init(Mutex::default)
+}
+
 /// T3's local status, from `git status --porcelain=2 --branch -z` and line counts.
 pub fn local_status(cwd: &Path) -> Result<LocalStatus> {
     local_status_and_default(cwd).map(|(status, _)| status)
@@ -161,12 +168,14 @@ pub fn local_status_and_default(cwd: &Path) -> Result<(LocalStatus, Option<Strin
         let default = default_branch_with(cwd, remote.as_deref())?;
         Ok((remote.is_some(), default))
     };
-    let (out, numstat, branches) = std::thread::scope(|scope| {
-        let numstat = scope.spawn(numstat);
+    let was_clean = clean().lock().expect("clean folders").contains(cwd);
+    let (out, counted, branches) = std::thread::scope(|scope| {
+        // Without changes there is nothing to count, so a folder that had none waits for the status.
+        let numstat = (!was_clean).then(|| scope.spawn(numstat));
         let branches = scope.spawn(branches);
         (
             status(),
-            crate::diff::joined(numstat),
+            numstat.map(crate::diff::joined),
             crate::diff::joined(branches),
         )
     });
@@ -218,8 +227,17 @@ pub fn local_status_and_default(cwd: &Path) -> Result<(LocalStatus, Option<Strin
         status.upstream = None;
     }
     let mut counts: HashMap<String, (u64, u64)> = HashMap::new();
-    if !unborn {
-        let text = String::from_utf8_lossy(&numstat?.stdout).into_owned();
+    if paths.is_empty() {
+        clean()
+            .lock()
+            .expect("clean folders")
+            .insert(cwd.to_owned());
+    } else {
+        clean().lock().expect("clean folders").remove(cwd);
+    }
+    if !unborn && !paths.is_empty() {
+        let counted = counted.unwrap_or_else(numstat)?;
+        let text = String::from_utf8_lossy(&counted.stdout).into_owned();
         let mut parts = text.split('\0');
         while let Some(head) = parts.next() {
             let mut cols = head.splitn(3, '\t');
@@ -277,7 +295,6 @@ pub fn ahead_of(cwd: &Path, base: &str) -> Result<Option<u64>> {
 /// `<remote>/HEAD` that exists (T3 #45725). It is another round trip, so at most every five
 /// minutes, and not where Git's own setting keeps the old one.
 fn refresh_remote_head(cwd: &Path, remote: &str) -> Result<()> {
-    use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
     const EVERY: Duration = Duration::from_secs(5 * 60);
     static ASKED: OnceLock<Mutex<HashMap<(String, String), Instant>>> = OnceLock::new();
