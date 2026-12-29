@@ -621,14 +621,7 @@ fn has_commit(repo: &Path, ref_name: &str) -> Result<bool, CheckpointError> {
 }
 
 fn ref_exists(repo: &Path, full_ref: &str) -> Result<bool, CheckpointError> {
-    let out = git(
-        repo,
-        &os_args(&["show-ref", "--verify", "-q", full_ref]),
-        &[],
-        None,
-        true,
-    )?;
-    Ok(out.code == 0)
+    crate::vcs::ref_exists(repo, full_ref).map_err(|e| CheckpointError::Project(e.0))
 }
 
 fn local_branches(repo: &Path) -> Result<Vec<String>, CheckpointError> {
@@ -663,6 +656,9 @@ fn has_ref_named(repo: &Path, ref_name: &str) -> Result<bool, CheckpointError> {
 }
 
 fn repository_root(repo: &Path) -> Result<PathBuf, CheckpointError> {
+    if let Some(facts) = crate::facts::of(repo) {
+        return Ok(facts.top_level.clone());
+    }
     let out = git(
         repo,
         &os_args(&["rev-parse", "--show-toplevel"]),
@@ -687,45 +683,23 @@ fn subfolder_is_tracked(repo: &Path) -> Result<bool, CheckpointError> {
 
 /// The first configured remote, preferring `origin`, as T3's primary-remote resolution does.
 fn primary_remote_name(repo: &Path) -> Result<Option<String>, CheckpointError> {
-    let out = git(repo, &os_args(&["remote"]), &[], None, false)?;
-    let names: Vec<String> = out
-        .text()
-        .lines()
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect();
-    Ok(names
-        .iter()
-        .find(|name| name.as_str() == "origin")
-        .cloned()
-        .or_else(|| names.first().cloned()))
+    crate::vcs::primary_remote(repo).map_err(|e| CheckpointError::Project(e.0))
 }
 
 /// The branch `refs/remotes/<remote>/HEAD` points at, `None` when the remote records no
-/// default. Unlike `symbolic-ref`, `rev-parse --verify` fails when the branch is gone.
+/// default or its branch is gone.
 fn resolve_default_branch_name(
     repo: &Path,
     remote: &str,
 ) -> Result<Option<String>, CheckpointError> {
     let head_ref = format!("refs/remotes/{remote}/HEAD");
-    let out = git(
-        repo,
-        &os_args(&[
-            "rev-parse",
-            "--verify",
-            "-q",
-            "--symbolic-full-name",
-            &head_ref,
-        ]),
-        &[],
-        None,
-        true,
-    )?;
-    if out.code != 0 {
+    let head = crate::vcs::symbolic_ref(repo, &head_ref)
+        .map_err(|e| CheckpointError::Project(e.0))?
+        .unwrap_or_default();
+    if head.is_empty() || !ref_exists(repo, &head)? {
         return Ok(None);
     }
     let prefix = format!("refs/remotes/{remote}/");
-    let head = out.text();
     let branch = head.strip_prefix(&prefix);
     Ok(branch
         .filter(|name| !name.is_empty() && *name != "HEAD")
@@ -928,10 +902,9 @@ pub fn list_refs(cwd: &Path) -> Result<Vec<GitRef>, WorktreeError> {
         None => None,
     }
     .or_else(|| {
-        let locals = local_branches(cwd).ok()?;
         CONVENTIONAL_DEFAULT_BRANCHES
             .iter()
-            .find(|b| locals.iter().any(|l| l == *b))
+            .find(|b| ref_exists(cwd, &format!("refs/heads/{b}")).unwrap_or(false))
             .map(|b| (*b).to_owned())
     });
     let mut refs: Vec<GitRef> = Vec::new();
@@ -972,7 +945,13 @@ pub fn list_refs(cwd: &Path) -> Result<Vec<GitRef>, WorktreeError> {
         });
     }
     // A detached worktree that is rebasing or bisecting a branch still holds it (T3 #58009).
-    for info in list_worktrees(cwd).unwrap_or_default() {
+    let alone = crate::facts::of(cwd).is_some_and(|f| !f.has_worktrees());
+    let worktrees = if alone {
+        Vec::new()
+    } else {
+        list_worktrees(cwd).unwrap_or_default()
+    };
+    for info in worktrees {
         if !info.detached || info.prunable || info.bare {
             continue;
         }

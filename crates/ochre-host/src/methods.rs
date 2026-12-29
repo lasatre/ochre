@@ -3582,6 +3582,17 @@ async fn pump(
     out: mpsc::Sender<ServerMessage>,
     admin: bool,
 ) {
+    // These are measured every few seconds, so there is nothing to see more often.
+    let measured = [
+        ochre_wire::host_resources::TOPIC,
+        ochre_wire::port_scanner::TOPIC,
+    ]
+    .contains(&topic.as_str());
+    let step = if measured {
+        std::time::Duration::from_secs(1)
+    } else {
+        TOPIC_TICK
+    };
     let mut sent = None;
     loop {
         let version = (source.version)();
@@ -3599,7 +3610,7 @@ async fn pump(
                 return;
             }
         }
-        tokio::time::sleep(TOPIC_TICK).await;
+        ochre_engine::beat::next(step).await;
     }
 }
 

@@ -22,7 +22,32 @@ const DIRECTORY: &str = "ochre-checkpoint-indexes";
 const IDLE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 const MAX_INDEXES: usize = 32;
 /// The settings that decide which blob a file becomes.
-const CONVERSION_CONFIG: &str = "^(core\\.(autocrlf|eol|filemode|symlinks|ignorecase|precomposeunicode|checkstat|trustctime|ignorestat|attributesfile|checkroundtripencoding)|filter\\..*)$";
+const CONVERSION_CORE: &str = "autocrlf|eol|filemode|symlinks|ignorecase|precomposeunicode|checkstat|trustctime|ignorestat|attributesfile|checkroundtripencoding";
+
+/// The settings [`CONVERSION_CORE`] and every filter's, as `git config --null` prints them.
+fn conversion_config(workspace: &Path) -> Result<Vec<u8>, CheckpointError> {
+    let Some(facts) = crate::facts::of(workspace) else {
+        let pattern = format!(r"^(core\.({CONVERSION_CORE})|filter\..*)$");
+        let query = os_args(&["config", "--null", "--get-regexp", &pattern]);
+        return Ok(git(workspace, &query, &[], None, true)?.stdout);
+    };
+    let decides = |key: &str| {
+        key.starts_with("filter.")
+            || key
+                .strip_prefix("core.")
+                .is_some_and(|name| CONVERSION_CORE.split('|').any(|n| n == name))
+    };
+    let mut out = String::new();
+    for (key, value) in facts.settings().filter(|(key, _)| decides(key)) {
+        out.push_str(key);
+        if let Some(value) = value {
+            out.push('\n');
+            out.push_str(value);
+        }
+        out.push('\0');
+    }
+    Ok(out.into_bytes())
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Meta {
@@ -40,6 +65,23 @@ pub(crate) struct KeptIndex {
     fingerprint: String,
 }
 
+/// A kept index that was made to hold a seed.
+pub(crate) struct Claimed {
+    /// The tree it was kept with.
+    pub(crate) tree: String,
+    blobs: Vec<String>,
+    /// The kept index's file, where the claimed one is a plain copy of it.
+    kept: Option<PathBuf>,
+}
+
+impl Claimed {
+    /// The tree `index` stands for, where staging found nothing to change in it.
+    pub(crate) fn unchanged_tree(&self, index: &TempIndex) -> Option<&str> {
+        let kept = fs::read(self.kept.as_ref()?).ok()?;
+        (fs::read(index.path()).ok()? == kept).then_some(self.tree.as_str())
+    }
+}
+
 impl KeptIndex {
     pub(crate) fn locate(workspace: &Path, info: &RepoInfo) -> Result<Self, CheckpointError> {
         let name = workspace.to_string_lossy().into_owned();
@@ -55,9 +97,9 @@ impl KeptIndex {
         })
     }
 
-    /// Copies the kept index to `index` and makes it hold what `read-tree <seed>` would. Returns
-    /// the tree it was kept with, or `None` when it has to be rebuilt.
-    pub(crate) fn claim(&self, seed: &str, index: &TempIndex) -> Option<String> {
+    /// Copies the kept index to `index` and makes it hold what `read-tree <seed>` would. `None`
+    /// when it has to be rebuilt.
+    pub(crate) fn claim(&self, seed: &str, index: &TempIndex) -> Option<Claimed> {
         let meta: Meta =
             serde_json::from_slice(&fs::read(self.directory.join("meta.json")).ok()?).ok()?;
         if meta.workspace != self.workspace || meta.fingerprint != self.fingerprint {
@@ -68,11 +110,53 @@ impl KeptIndex {
         let written = fs::metadata(&kept).and_then(|m| m.modified()).ok()?;
         fs::copy(&kept, index.path()).ok()?;
         set_modified(index.path(), written).ok()?;
-        self.reseed(&meta.tree, seed, index, written)?;
-        Some(meta.tree)
+        let (blobs, as_kept) = self.reseed(&meta.tree, seed, index, written)?;
+        Some(Claimed {
+            tree: meta.tree,
+            blobs,
+            kept: as_kept.then_some(kept),
+        })
     }
 
-    fn reseed(&self, tree: &str, seed: &str, index: &TempIndex, written: SystemTime) -> Option<()> {
+    /// Whether the objects a claimed index counts on are there: one whose checkpoint was deleted
+    /// may have been collected since.
+    pub(crate) fn has_objects(&self, claimed: &Claimed) -> bool {
+        let mut ask: String = claimed.blobs.iter().map(|b| format!("{b}\n")).collect();
+        ask.push_str(&claimed.tree);
+        ask.push('\n');
+        let check = os_args(&["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
+        let local = [("GIT_NO_LAZY_FETCH", OsString::from("1"))];
+        let asked = git(
+            &self.top_level,
+            &check,
+            &local,
+            Some(ask.into_bytes()),
+            false,
+        );
+        let Ok(out) = asked.map(|out| out.text()) else {
+            return false;
+        };
+        let present: HashSet<&str> = out
+            .lines()
+            .filter_map(|line| line.trim_end().strip_suffix(" blob"))
+            .collect();
+        let tree = format!("{} tree", claimed.tree);
+        out.lines().any(|line| line.trim_end() == tree)
+            && claimed.blobs.iter().all(|b| present.contains(b.as_str()))
+    }
+
+    /// The blobs `index` now counts on, and whether it is still the kept one, byte for byte.
+    fn reseed(
+        &self,
+        tree: &str,
+        seed: &str,
+        index: &TempIndex,
+        written: SystemTime,
+    ) -> Option<(Vec<String>, bool)> {
+        static DIFFS: crate::facts::Lasting = crate::facts::Lasting::new();
+        if tree == seed {
+            return Some((Vec::new(), true));
+        }
         let run =
             |args: Vec<OsString>,
              env: &[(&'static str, OsString)],
@@ -80,10 +164,10 @@ impl KeptIndex {
              any: bool| { git(&self.top_level, &args, env, stdin, any).ok() };
         let mut diff = os_args(&["diff-tree", "-r", "-z", "--raw"]);
         diff.extend(os_args(&["--no-abbrev", "--no-renames", tree, seed]));
-        let diff = run(diff, &[], None, false)?;
+        let diff = DIFFS.ask(&self.top_level, &diff).ok()?;
         // Records are ":<old mode> <new mode> <old oid> <new oid> <status> NUL <path> NUL". A name
         // that is not text cannot be handed back to Git from here.
-        let listed = String::from_utf8(diff.stdout).ok()?;
+        let listed = std::str::from_utf8(&diff).ok()?;
         let mut fields = listed.split('\0');
         let (mut drop, mut reset) = (Vec::new(), Vec::new());
         let mut untracked = Vec::new();
@@ -127,22 +211,8 @@ impl KeptIndex {
             }
         }
 
-        if !kept.is_empty() {
-            // A blob whose checkpoint was deleted may have been collected since.
-            let ask: String = kept.iter().map(|oid| format!("{oid}\n")).collect();
-            let check = os_args(&["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
-            let local = [("GIT_NO_LAZY_FETCH", OsString::from("1"))];
-            let out = run(check, &local, Some(ask.into_bytes()), false)?.text();
-            let present: HashSet<&str> = out
-                .lines()
-                .filter_map(|line| line.trim_end().strip_suffix(" blob"))
-                .collect();
-            if !kept.iter().all(|oid| present.contains(oid)) {
-                return None;
-            }
-        }
-
-        if !drop.is_empty() || !reset.is_empty() {
+        let as_kept = drop.is_empty() && reset.is_empty();
+        if !as_kept {
             // What leaves goes first: a folder may have become a file of its name.
             let mut lines: String = drop
                 .iter()
@@ -154,12 +224,15 @@ impl KeptIndex {
             run(update, &index.env(), Some(lines.into_bytes()), false)?;
             set_modified(index.path(), written).ok()?;
         }
-        Some(())
+        Some((kept.into_iter().map(str::to_owned).collect(), as_kept))
     }
 
     /// Whether a `.gitattributes` differs between the trees: Git converts a file it does not read
     /// again by the rules of its last reading.
     pub(crate) fn attributes_changed(&self, before: &str, now: &str) -> bool {
+        if before == now {
+            return false;
+        }
         let mut diff = os_args(&["diff-tree", "-r", "--name-only", "--no-renames", before]);
         diff.extend(os_args(&[now, "--", ":(top,glob)**/.gitattributes"]));
         git(&self.top_level, &diff, &[], None, false).map_or(true, |out| !out.stdout.is_empty())
@@ -238,8 +311,13 @@ fn fill_from_users(workspace: &Path, seed: &str, index: &TempIndex) -> Option<()
         all.extend(os_args(args));
         git(workspace, &all, &index.env(), stdin, false).ok()
     };
-    let find = os_args(&["rev-parse", "--path-format=absolute", "--git-path", "index"]);
-    let users = PathBuf::from(git(workspace, &find, &[], None, false).ok()?.text());
+    let users = match crate::facts::of(workspace) {
+        Some(facts) => facts.git_dir.join("index"),
+        None => {
+            let find = os_args(&["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+            git(workspace, &find, &[], None, false).ok()?.text().into()
+        }
+    };
     let written = fs::metadata(&users).and_then(|m| m.modified()).ok()?;
     fs::copy(&users, index.path()).ok()?;
     run(&["read-tree", "--reset", seed], None)?;
@@ -316,11 +394,9 @@ fn list(folder: &Path) -> HashMap<OsString, bool> {
 /// conversion settings, and the attribute files above the folder or outside the work tree.
 fn fingerprint(workspace: &Path, info: &RepoInfo) -> Result<String, CheckpointError> {
     let top_level = &info.top_level;
-    let query = os_args(&["config", "--null", "--get-regexp", CONVERSION_CONFIG]);
-    let config = git(workspace, &query, &[], None, true)?;
+    let config = conversion_config(workspace)?;
     // Only a set path needs Git to expand it.
     let is_named = config
-        .stdout
         .split(|b| *b == 0)
         .any(|entry| entry.starts_with(b"core.attributesfile"));
     let named = if is_named {
@@ -349,7 +425,7 @@ fn fingerprint(workspace: &Path, info: &RepoInfo) -> Result<String, CheckpointEr
         folder.push(part);
         files.push(folder.join(".gitattributes"));
     }
-    let mut print = String::from_utf8_lossy(&config.stdout).into_owned();
+    let mut print = String::from_utf8_lossy(&config).into_owned();
     for file in files {
         let signature = fs::metadata(&file)
             .ok()

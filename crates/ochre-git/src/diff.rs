@@ -1,7 +1,9 @@
 //! Diffs between checkpoints, and between a checkpoint and the current working tree.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::capture::{Checkpoint, ensure_cone_sparse, snapshot_tree};
 use crate::error::CheckpointError;
@@ -27,14 +29,62 @@ pub fn diff_with(
     to: Option<&Checkpoint>,
     ignore_whitespace: bool,
 ) -> Result<Vec<FileDiff>, CheckpointError> {
+    if let Some(files) =
+        to.and_then(|to| recent(&asked(workspace, &from.tree, &to.tree, ignore_whitespace)))
+    {
+        return Ok(files);
+    }
     let info = RepoInfo::resolve(workspace)?;
     ensure_cone_sparse(&info)?;
-    let from_tree = verify_tree(workspace, &from.tree)?;
-    let to_tree = match to {
-        Some(checkpoint) => verify_tree(workspace, &checkpoint.tree)?,
-        None => snapshot_tree(workspace, &info, Some(&from_tree))?,
+    let (from_tree, to_tree) = match to {
+        Some(to) => std::thread::scope(|scope| {
+            let to = scope.spawn(|| verify_tree(workspace, &to.tree));
+            let from = verify_tree(workspace, &from.tree);
+            Ok::<_, CheckpointError>((from?, joined(to)?))
+        })?,
+        None => {
+            let from = verify_tree(workspace, &from.tree)?;
+            let to = snapshot_tree(workspace, &info, Some(&from))?;
+            (from, to)
+        }
     };
     diff_trees(workspace, &from_tree, &to_tree, ignore_whitespace)
+}
+
+/// The folder, both trees, and whether whitespace is ignored.
+type Asked = (PathBuf, String, String, bool);
+type Answered = (Asked, Instant, Vec<FileDiff>);
+
+/// Short, since attributes and settings can change how the same trees compare. The end of a turn
+/// asks for the same two trees a few times in a row.
+const RECENT: Duration = Duration::from_secs(5);
+const RECENT_BYTES: usize = 512 * 1024;
+const RECENT_MAX: usize = 8;
+
+fn asked(workspace: &Path, from: &str, to: &str, ignore_whitespace: bool) -> Asked {
+    let folder = workspace.to_path_buf();
+    (folder, from.to_owned(), to.to_owned(), ignore_whitespace)
+}
+
+fn answered() -> std::sync::MutexGuard<'static, Vec<Answered>> {
+    static ANSWERED: Mutex<Vec<Answered>> = Mutex::new(Vec::new());
+    let mut all = ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(_, at, _)| at.elapsed() < RECENT);
+    all
+}
+
+fn recent(key: &Asked) -> Option<Vec<FileDiff>> {
+    let all = answered();
+    let (_, _, files) = all.iter().find(|(asked, ..)| asked == key)?;
+    Some(files.clone())
+}
+
+fn remember(key: Asked, files: &[FileDiff]) {
+    let bytes: usize = files.iter().map(|f| f.patch.len()).sum();
+    let mut all = answered();
+    if bytes <= RECENT_BYTES && all.len() < RECENT_MAX {
+        all.push((key, Instant::now(), files.to_vec()));
+    }
 }
 
 /// The files that differ between two tree objects.
@@ -44,6 +94,10 @@ pub(crate) fn diff_trees(
     to_tree: &str,
     ignore_whitespace: bool,
 ) -> Result<Vec<FileDiff>, CheckpointError> {
+    let key = asked(workspace, from_tree, to_tree, ignore_whitespace);
+    if let Some(files) = recent(&key) {
+        return Ok(files);
+    }
     let mut common = os_args(&[
         "--no-color",
         "--no-ext-diff",
@@ -131,6 +185,7 @@ pub(crate) fn diff_trees(
         });
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
+    remember(key, &files);
     Ok(files)
 }
 

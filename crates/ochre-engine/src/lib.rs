@@ -6,6 +6,7 @@ mod agent_mcp;
 mod auto_pull;
 pub mod automation;
 pub mod background;
+pub mod beat;
 pub mod browser_profile;
 #[cfg(target_os = "linux")]
 mod cgroup;

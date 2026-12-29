@@ -18,6 +18,66 @@ use crate::error::CheckpointError;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(windows)]
+static CONSOLE_IS_SHARED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says that this process has a console without a window, which Git may use too: one of its own
+/// takes Windows longer to make than most answers take Git.
+#[cfg(windows)]
+pub fn share_console() {
+    CONSOLE_IS_SHARED.store(true, Ordering::Relaxed);
+}
+
+/// `git`, past the small program that Git for Windows puts on the PATH: it only sets what is set
+/// here and starts the real one, which doubles the time of a short command.
+#[cfg(windows)]
+pub(crate) fn git_command() -> Command {
+    use std::sync::Mutex;
+    type Real = (PathBuf, OsString);
+    static FOUND: Mutex<Option<(OsString, Option<Real>)>> = Mutex::new(None);
+
+    fn find(path: &std::ffi::OsStr) -> Option<Real> {
+        let first = std::env::split_paths(path).find(|dir| dir.join("git.exe").is_file())?;
+        let name = first.file_name()?.to_string_lossy().to_ascii_lowercase();
+        if name != "cmd" && name != "bin" {
+            return None;
+        }
+        let (root, bin) = (first.parent()?, r"mingw64\bin");
+        let real = root.join(bin).join("git.exe");
+        if !real.is_file() || !root.join(r"usr\bin").is_dir() {
+            return None;
+        }
+        let dirs = [root.join(bin), root.join(r"usr\bin")];
+        let all = dirs.into_iter().chain(std::env::split_paths(path));
+        Some((real, std::env::join_paths(all).ok()?))
+    }
+
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    if found
+        .as_ref()
+        .is_none_or(|(of, real)| *of != path || real.as_ref().is_some_and(|(p, _)| !p.is_file()))
+    {
+        *found = Some((path.clone(), find(&path)));
+    }
+    let Some((_, Some((real, path)))) = found.as_ref() else {
+        return Command::new("git");
+    };
+    let mut command = Command::new(real);
+    command.env("PATH", path);
+    for (name, value) in [("MSYSTEM", "MINGW64"), ("PLINK_PROTOCOL", "ssh")] {
+        if std::env::var_os(name).is_none() {
+            command.env(name, value);
+        }
+    }
+    command
+}
+
+#[cfg(not(windows))]
+pub(crate) fn git_command() -> Command {
+    Command::new("git")
+}
+
 /// Git plumbing variables that must never leak from the host into our commands: they would redirect
 /// commands at another repository, index or object store.
 pub(crate) const STRIPPED_ENV: &[&str] = &[
@@ -76,7 +136,7 @@ pub fn git(
     stdin: Option<Vec<u8>>,
     allow_non_zero: bool,
 ) -> Result<GitOutput, CheckpointError> {
-    let mut command = Command::new("git");
+    let mut command = git_command();
     command.current_dir(cwd);
     command.arg("-c").arg("core.quotepath=off");
     #[cfg(windows)]
@@ -96,7 +156,9 @@ pub fn git(
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
     #[cfg(windows)]
-    command.creation_flags(CREATE_NO_WINDOW);
+    if !CONSOLE_IS_SHARED.load(Ordering::Relaxed) {
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
 
     let operation = args
         .iter()
@@ -188,6 +250,19 @@ pub struct RepoInfo {
 
 impl RepoInfo {
     pub fn resolve(workspace: &Path) -> Result<Self, CheckpointError> {
+        if let Some(facts) = crate::facts::of(workspace)
+            && let Some(head) = facts.head_commit()
+        {
+            let is_on = |key: &str| facts.is_on(key).unwrap_or(false);
+            return Ok(Self {
+                prefix: facts.prefix.clone(),
+                common_dir: facts.common_dir.clone(),
+                top_level: facts.top_level.clone(),
+                head,
+                sparse_checkout: is_on("core.sparsecheckout"),
+                sparse_cone: is_on("core.sparsecheckoutcone"),
+            });
+        }
         // Asked in one go: starting a process is the slow part, on Windows above all. The answers
         // come one per line in this order. An unborn branch leaves out the last and fails.
         let facts = || {
@@ -263,9 +338,11 @@ pub(crate) fn config_bool(workspace: &Path, key: &str) -> bool {
 
 /// Configs every scratch-index command needs: the temp index must never hook into the fsmonitor or
 /// share the user's split index, `ignorestat` would let `add` trust stat data it must not, and
-/// `safecrlf=true` refuses to stage LF files under CRLF conversion.
+/// `safecrlf=true` refuses to stage LF files under CRLF conversion. What they write is flushed as
+/// in [`durable_write_args`]: once for all files, where Git by itself does it for each.
 pub fn index_config_args() -> Vec<OsString> {
-    os_args(&[
+    let mut args = durable_write_args();
+    args.extend(os_args(&[
         "-c",
         "core.fsmonitor=false",
         "-c",
@@ -274,7 +351,8 @@ pub fn index_config_args() -> Vec<OsString> {
         "core.ignorestat=false",
         "-c",
         "core.safecrlf=false",
-    ])
+    ]));
+    args
 }
 
 /// Ref and object writes are flushed like the original's: batched on Windows and macOS.

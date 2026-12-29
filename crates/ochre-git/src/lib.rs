@@ -36,6 +36,7 @@ pub mod cleanup;
 mod commit;
 mod diff;
 mod error;
+mod facts;
 mod kept_index;
 mod process;
 mod projects;
@@ -50,6 +51,8 @@ mod worktrees;
 pub use capture::{Checkpoint, capture, capture_unless};
 pub use diff::{FileDiff, FileStatus, diff, diff_with};
 pub use error::{CheckpointError, WorktreeError};
+#[cfg(windows)]
+pub use process::share_console;
 pub use projects::{clone_into, clone_repo, init_repo, repo_name_from_url};
 pub use refs::{delete_refs, has_local_commit, head_commit, is_repo, no_work_tree, work_tree_root};
 pub use restore::restore;

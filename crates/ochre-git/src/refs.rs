@@ -72,8 +72,11 @@ pub fn resolve_commit(workspace: &Path, ref_name: &str) -> Result<String, Checkp
 /// The checked out submodules inside `workspace`, whose checkpoints are refs of their own.
 pub(crate) fn submodules(workspace: &Path) -> Result<Vec<PathBuf>, CheckpointError> {
     let run = |args: &[&str]| git(workspace, &crate::process::os_args(args), &[], None, true);
-    let top = run(&["rev-parse", "--show-toplevel"])?.text();
-    if !Path::new(&top).join(".gitmodules").exists() {
+    let top = match crate::facts::of(workspace) {
+        Some(facts) => facts.top_level.clone(),
+        None => run(&["rev-parse", "--show-toplevel"])?.text().into(),
+    };
+    if !top.join(".gitmodules").exists() {
         return Ok(Vec::new());
     }
     // `$displaypath` is relative to the workspace: `../` is a submodule outside it.
@@ -121,6 +124,9 @@ pub fn delete_refs(workspace: &Path, prefix: &str) -> Result<(), CheckpointError
 /// True when `path` sits inside a repository's working tree (a bare repository has none). An
 /// unusable `git` install also reads as false, so callers can treat it as "nothing to checkpoint".
 pub fn is_repo(path: &Path) -> bool {
+    if crate::facts::of(path).is_some() {
+        return true;
+    }
     git(
         path,
         &crate::process::os_args(&["rev-parse", "--is-inside-work-tree"]),

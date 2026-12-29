@@ -9,8 +9,9 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::diff::joined;
 use crate::error::CheckpointError;
-use crate::kept_index::KeptIndex;
+use crate::kept_index::{Claimed, KeptIndex};
 use crate::process::{
     RepoInfo, TempIndex, durable_write_args, git, identity_env, index_config_args, os_args,
     workspace_is_ignored,
@@ -113,18 +114,31 @@ pub(crate) fn snapshot(
 ) -> Result<(String, bool), CheckpointError> {
     let ignored = workspace_is_ignored(workspace, info)?;
     let Some(seed) = seed.filter(|_| !info.sparse_checkout && !ignored) else {
-        return Ok((rebuilt_tree(workspace, info, seed, ignored)?.1, false));
+        let forced = ignored_entries(workspace, &[], &[])?;
+        let (_, tree) = rebuilt_tree(workspace, info, seed, &forced, ignored)?;
+        return Ok((tree, false));
     };
     let kept = KeptIndex::locate(workspace, info)?;
     let index = scratch_index(info)?;
-    let reused = kept.claim(seed, &index).and_then(|before| {
-        let tree = staged_tree(workspace, info, &index, ignored, true).ok()?;
-        (!kept.attributes_changed(&before, &tree)).then_some((index, tree))
+    // What does not depend on each other runs side by side, most of the time being Git's start.
+    let (claimed, forced) = std::thread::scope(|scope| {
+        let forced = scope.spawn(|| ignored_entries(workspace, &[], &[]));
+        (kept.claim(seed, &index), joined(forced))
+    });
+    let forced = forced?;
+    let reused = claimed.and_then(|claimed| {
+        let (whole, tree) = std::thread::scope(|scope| {
+            let whole = scope.spawn(|| kept.has_objects(&claimed));
+            let tree = staged_tree(workspace, info, &index, &forced, ignored, Some(&claimed));
+            (joined(whole), tree)
+        });
+        let tree = tree.ok().filter(|_| whole)?;
+        (!kept.attributes_changed(&claimed.tree, &tree)).then_some((index, tree))
     });
     let fast = reused.is_some();
     let (index, tree) = match reused {
         Some(reused) => reused,
-        None => rebuilt_tree(workspace, info, Some(seed), ignored)?,
+        None => rebuilt_tree(workspace, info, Some(seed), &forced, ignored)?,
     };
     kept.save(&index, &tree);
     Ok((tree, fast))
@@ -141,6 +155,7 @@ fn rebuilt_tree(
     workspace: &Path,
     info: &RepoInfo,
     seed: Option<&str>,
+    forced: &HashMap<String, String>,
     ignored: bool,
 ) -> Result<(TempIndex, String), CheckpointError> {
     let index = scratch_index(info)?;
@@ -159,29 +174,34 @@ fn rebuilt_tree(
         read_tree.push(OsString::from(seed));
         git(workspace, &read_tree, &index.env(), None, false)?;
     }
-    let tree = staged_tree(workspace, info, &index, ignored, false)?;
+    let tree = staged_tree(workspace, info, &index, forced, ignored, None)?;
     Ok((index, tree))
 }
 
-/// Stages the working tree into `index` and writes it as a tree. A `kept` index is not staged a
+/// Stages the working tree into `index` and writes it as a tree. A `claimed` index is not staged a
 /// second time without what Git refused: it would keep old versions of files Git cannot read.
+/// `forced` are the [`ignored_entries`] of the user's index.
 fn staged_tree(
     workspace: &Path,
     info: &RepoInfo,
     index: &TempIndex,
+    forced: &HashMap<String, String>,
     ignored: bool,
-    kept: bool,
+    claimed: Option<&Claimed>,
 ) -> Result<String, CheckpointError> {
     let (index_env, index_args) = (index.env(), index_config_args());
-    seed_forced_additions(workspace, &index_env, &index_args)?;
+    seed_forced_additions(workspace, forced, &index_env, &index_args)?;
     stage_working_tree(
         workspace,
         &index_env,
         &index_args,
         ignored,
         info.sparse_checkout,
-        kept,
+        claimed.is_some(),
     )?;
+    if let Some(tree) = claimed.and_then(|claimed| claimed.unchanged_tree(index)) {
+        return Ok(tree.to_owned());
+    }
     let mut write_tree = index_args;
     write_tree.push(OsString::from("write-tree"));
     let tree = git(workspace, &write_tree, &index_env, None, false)?.text();
@@ -199,10 +219,10 @@ fn staged_tree(
 /// checkpoint doesn't have (T3 #60876). Staging afterwards records their content on disk.
 fn seed_forced_additions(
     workspace: &Path,
+    forced: &HashMap<String, String>,
     index_env: &[(&'static str, OsString)],
     index_args: &[OsString],
 ) -> Result<(), CheckpointError> {
-    let forced = ignored_entries(workspace, &[], &[])?;
     if forced.is_empty() {
         return Ok(());
     }

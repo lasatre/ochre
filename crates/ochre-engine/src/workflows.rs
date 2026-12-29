@@ -885,7 +885,7 @@ impl Ochre {
                 let e = engine.clone();
                 let _ = tokio::task::spawn_blocking(move || e.tick()).await;
                 tokio::select! {
-                    () = tokio::time::sleep(TICK) => {}
+                    () = crate::beat::next(TICK) => {}
                     () = ochre.inner.settings_changed.notified() => {}
                 }
             }

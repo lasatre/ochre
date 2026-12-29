@@ -7,9 +7,8 @@
 //! timestamps, so tests use a fake clock and never hold a real machine awake. [`run`] feeds it
 //! from the engine's updates and settings.
 //!
-//! Windows runs T3's PowerShell hold script (`SetThreadExecutionState`, system required, no
-//! display flag) instead of a native call: the workspace forbids `unsafe`, and the script
-//! needs none and is the exact mechanism T3 ships.
+//! Windows is asked directly. Elsewhere, and from inside WSL, a process of its own holds the
+//! machine awake, as T3's does.
 
 use crate::{Ochre, Update};
 use ochre_core::Event;
@@ -65,25 +64,17 @@ pub struct InhibitorCommand {
     pub stdin_pipe: bool,
 }
 
-pub fn inhibitor_command(
-    platform: Platform,
-    pid: u32,
-    is_wsl: bool,
-    powershell: PathBuf,
-) -> Option<InhibitorCommand> {
-    let powershell_args = |tail: String| {
-        vec![
-            "-NoProfile".to_owned(),
-            "-NonInteractive".to_owned(),
-            "-Command".to_owned(),
-            format!("{WINDOWS_HOLD_SCRIPT}; {tail}"),
-        ]
-    };
+pub fn inhibitor_command(platform: Platform, pid: u32, is_wsl: bool) -> Option<InhibitorCommand> {
     // logind inside the WSL VM cannot block Windows sleep.
     if is_wsl {
         return Some(InhibitorCommand {
             program: "powershell.exe".into(),
-            args: powershell_args("[void][Console]::In.ReadToEnd()".to_owned()),
+            args: vec![
+                "-NoProfile".to_owned(),
+                "-NonInteractive".to_owned(),
+                "-Command".to_owned(),
+                format!("{WINDOWS_HOLD_SCRIPT}; [void][Console]::In.ReadToEnd()"),
+            ],
             stdin_pipe: true,
         });
     }
@@ -112,21 +103,8 @@ pub fn inhibitor_command(
             ],
             stdin_pipe: false,
         }),
-        Platform::Windows => Some(InhibitorCommand {
-            program: powershell,
-            args: powershell_args(format!("Wait-Process -Id {pid}")),
-            stdin_pipe: false,
-        }),
-        Platform::Other => None,
+        Platform::Windows | Platform::Other => None,
     }
-}
-
-fn windows_powershell() -> PathBuf {
-    let root = std::env::var_os("SystemRoot")
-        .or_else(|| std::env::var_os("windir"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
 }
 
 fn running_in_wsl() -> bool {
@@ -147,6 +125,57 @@ pub trait Inhibitor {
     fn engage(&mut self) -> Result<(), String>;
     fn release(&mut self);
     fn poll(&mut self) -> Poll;
+    /// Whether a hold can end by itself, so that it has to be looked at.
+    fn can_end(&self) -> bool {
+        true
+    }
+}
+
+impl<I: Inhibitor + ?Sized> Inhibitor for Box<I> {
+    fn engage(&mut self) -> Result<(), String> {
+        (**self).engage()
+    }
+    fn release(&mut self) {
+        (**self).release();
+    }
+    fn poll(&mut self) -> Poll {
+        (**self).poll()
+    }
+    fn can_end(&self) -> bool {
+        (**self).can_end()
+    }
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct WindowsInhibitor(Option<ochre_os::awake::Awake>);
+
+#[cfg(windows)]
+impl Inhibitor for WindowsInhibitor {
+    fn engage(&mut self) -> Result<(), String> {
+        self.0 = Some(ochre_os::awake::Awake::hold("Agents are working")?);
+        Ok(())
+    }
+    fn release(&mut self) {
+        self.0 = None;
+    }
+    fn poll(&mut self) -> Poll {
+        Poll::Running {
+            held: self.0.is_some(),
+        }
+    }
+    fn can_end(&self) -> bool {
+        false
+    }
+}
+
+fn inhibitor() -> Option<Box<dyn Inhibitor + Send>> {
+    #[cfg(windows)]
+    if Platform::current() == Platform::Windows {
+        return Some(Box::new(WindowsInhibitor::default()));
+    }
+    let spec = inhibitor_command(Platform::current(), std::process::id(), running_in_wsl())?;
+    Some(Box::new(ProcessInhibitor::new(spec)))
 }
 
 /// Exponential from 5 s, capped at 10 min; `failures` counts from 1.
@@ -266,7 +295,7 @@ impl<I: Inhibitor> KeepAwake<I> {
             .into_iter()
             .flatten()
             .min();
-        if self.engaged {
+        if self.engaged && self.inhibitor.can_end() {
             let poll = now + POLL;
             at = Some(at.map_or(poll, |a| a.min(poll)));
         }
@@ -446,17 +475,12 @@ impl Ochre {
 }
 
 async fn run(ochre: Ochre) {
-    let Some(spec) = inhibitor_command(
-        Platform::current(),
-        std::process::id(),
-        running_in_wsl(),
-        windows_powershell(),
-    ) else {
+    let Some(inhibitor) = inhibitor() else {
         return;
     };
     let mut rx = ochre.subscribe();
     let origin = Instant::now();
-    let mut keep = KeepAwake::new(ProcessInhibitor::new(spec));
+    let mut keep = KeepAwake::new(inhibitor);
     let mut is_busy = busy(&ochre);
     loop {
         let now = origin.elapsed();
@@ -547,8 +571,8 @@ mod tests {
     #[test]
     fn a_released_hold_leaves_no_process() {
         use ochre_terminal::procs;
-        let mut spec = inhibitor_command(Platform::Linux, std::process::id(), false, "".into())
-            .expect("a command");
+        let mut spec =
+            inhibitor_command(Platform::Linux, std::process::id(), false).expect("a command");
         // In place of systemd-inhibit, which needs logind: skips its own options and runs the rest.
         let script = r#"while [ "${1#--}" != "$1" ]; do shift; done; "$@" & wait"#;
         let mut args = vec!["-c".to_owned(), script.to_owned(), "inhibit".to_owned()];
@@ -704,16 +728,10 @@ mod tests {
 
     #[test]
     fn commands_match_t3() {
-        let ps = PathBuf::from("ps.exe");
-        let win = inhibitor_command(Platform::Windows, 42, false, ps.clone()).expect("windows");
-        assert_eq!(win.program, ps);
-        assert!(win.args[3].contains("2147483649"));
-        assert!(win.args[3].ends_with("Wait-Process -Id 42"));
-        assert!(!win.stdin_pipe);
-        let mac = inhibitor_command(Platform::MacOs, 42, false, ps.clone()).expect("mac");
+        let mac = inhibitor_command(Platform::MacOs, 42, false).expect("mac");
         assert_eq!(mac.args[1], r#"echo && exec caffeinate -i -w "$0""#);
         assert_eq!(mac.args[2], "42");
-        let linux = inhibitor_command(Platform::Linux, 42, false, ps.clone()).expect("linux");
+        let linux = inhibitor_command(Platform::Linux, 42, false).expect("linux");
         assert_eq!(linux.program, PathBuf::from("systemd-inhibit"));
         assert_eq!(
             linux.args[..4],
@@ -724,9 +742,10 @@ mod tests {
                 "--mode=block"
             ]
         );
-        let wsl = inhibitor_command(Platform::Linux, 42, true, ps.clone()).expect("wsl");
+        let wsl = inhibitor_command(Platform::Linux, 42, true).expect("wsl");
         assert_eq!(wsl.program, PathBuf::from("powershell.exe"));
+        assert!(wsl.args[3].contains("2147483649"));
         assert!(wsl.stdin_pipe && wsl.args[3].ends_with("[Console]::In.ReadToEnd()"));
-        assert_eq!(inhibitor_command(Platform::Other, 42, false, ps), None);
+        assert_eq!(inhibitor_command(Platform::Other, 42, false), None);
     }
 }

@@ -27,7 +27,7 @@ mod linux;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::processes;
+pub use win::{awake, console, listeners, processes};
 
 /// A window of the test's own to capture (feature `scratch`).
 #[cfg(all(windows, any(test, feature = "scratch")))]

@@ -30,6 +30,10 @@ pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
         }
         bail!("another Ochre already owns {}", config.home.display());
     }
+    #[cfg(windows)]
+    if ochre_os::console::share() {
+        ochre_git::share_console();
+    }
     let (shell_changed, shell_changes) = tokio::sync::watch::channel(());
     ochre_engine::shell_env::start(&config.home, move || {
         let _ = shell_changed.send(());

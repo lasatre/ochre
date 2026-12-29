@@ -9,12 +9,13 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 pub use crate::commit::{commit, commit_context, message_body};
+use crate::facts;
 pub use ochre_wire::git::{ChangedFile, LocalStatus, PullOutcome};
 
-use crate::process::{STRIPPED_ENV, git, git_config_write, os_args};
+use crate::process::{STRIPPED_ENV, git, git_command, git_config_write, os_args};
 use crate::worktrees::sanitize_branch_fragment;
 
 /// A source control failure, worded for the user as T3 words it.
@@ -42,9 +43,20 @@ pub(crate) fn run_ok(cwd: &Path, args: &[&str]) -> Result<Option<String>> {
 
 /// The current branch, `None` when HEAD is detached or unborn-and-detached.
 pub fn current_branch(cwd: &Path) -> Result<Option<String>> {
-    // Not `--short`, which says `heads/main` when a tag has the branch's name.
-    Ok(run_ok(cwd, &["symbolic-ref", "--quiet", "HEAD"])?
+    Ok(symbolic_ref(cwd, "HEAD")?
         .and_then(|full| full.strip_prefix("refs/heads/").map(str::to_owned)))
+}
+
+/// The ref that `name` stands for, `None` when it is missing or a commit.
+pub(crate) fn symbolic_ref(cwd: &Path, name: &str) -> Result<Option<String>> {
+    if let Some(found) = facts::of(cwd).and_then(|f| f.read_ref(name)) {
+        return Ok(match found {
+            Some(facts::Ref::Symbolic(full)) => Some(full),
+            _ => None,
+        });
+    }
+    // Not `--short`, which says `heads/main` when a tag has the branch's name.
+    run_ok(cwd, &["symbolic-ref", "--quiet", name])
 }
 
 pub(crate) fn has_head(cwd: &Path) -> Result<bool> {
@@ -53,13 +65,21 @@ pub(crate) fn has_head(cwd: &Path) -> Result<bool> {
 
 /// The first remote, preferring `origin` (T3's primary remote).
 pub fn primary_remote(cwd: &Path) -> Result<Option<String>> {
+    let mut names = remotes(cwd)?;
+    let at = names.iter().position(|n| n == "origin").unwrap_or(0);
+    Ok((at < names.len()).then(|| names.swap_remove(at)))
+}
+
+fn remotes(cwd: &Path) -> Result<Vec<String>> {
+    if let Some(names) = facts::of(cwd).and_then(|f| f.remotes()) {
+        return Ok(names);
+    }
     let text = run(cwd, &["remote"])?;
-    let names: Vec<&str> = text.lines().filter(|n| !n.is_empty()).collect();
-    Ok(names
-        .iter()
-        .find(|n| **n == "origin")
-        .or(names.first())
-        .map(|n| (*n).to_owned()))
+    Ok(text
+        .lines()
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The repository's default branch name: the primary remote's `HEAD`, else a `main` or
@@ -73,7 +93,7 @@ fn default_branch_with(cwd: &Path, remote: Option<&str>) -> Result<Option<String
     let mut named = None;
     if let Some(remote) = remote {
         let head = format!("refs/remotes/{remote}/HEAD");
-        if let Some(full) = run_ok(cwd, &["symbolic-ref", "--quiet", &head])?
+        if let Some(full) = symbolic_ref(cwd, &head)?
             && let Some(name) = full.strip_prefix(&format!("refs/remotes/{remote}/"))
         {
             if ref_exists(cwd, &full)? {
@@ -98,15 +118,18 @@ fn default_branch_with(cwd: &Path, remote: Option<&str>) -> Result<Option<String
 /// `team/fork/fix`, a branch below `refs/remotes`, as its remote and its name there. A remote's
 /// name may hold a slash, so the longest that fits is the one.
 pub(crate) fn split_remote_branch(cwd: &Path, name: &str) -> Result<Option<(String, String)>> {
-    let remotes = run(cwd, &["remote"])?;
+    let remotes = remotes(cwd)?;
     Ok(remotes
-        .lines()
+        .iter()
         .filter_map(|r| Some((r, name.strip_prefix(r)?.strip_prefix('/')?)))
         .min_by_key(|(_, branch)| branch.len())
         .map(|(r, branch)| (r.to_owned(), branch.to_owned())))
 }
 
-fn ref_exists(cwd: &Path, full: &str) -> Result<bool> {
+pub(crate) fn ref_exists(cwd: &Path, full: &str) -> Result<bool> {
+    if let Some(found) = facts::of(cwd).and_then(|f| f.read_ref(full)) {
+        return Ok(found.is_some());
+    }
     Ok(run_ok(cwd, &["show-ref", "--verify", "--quiet", full])?.is_some())
 }
 
@@ -310,7 +333,7 @@ pub fn fetch_upstream(cwd: &Path) -> Result<()> {
         return Ok(());
     };
     let key = format!("branch.{branch}.remote");
-    let Some(remote) = run_ok(cwd, &["config", "--get", &key])?.filter(|r| r != ".") else {
+    let Some(remote) = config(cwd, &key)?.filter(|r| r != ".") else {
         return Ok(());
     };
     let fetched = git(
@@ -437,7 +460,7 @@ pub(crate) fn run_traced(
         std::process::id(),
         uuid_like()
     ));
-    let mut command = Command::new("git");
+    let mut command = git_command();
     command.current_dir(cwd).arg("-c").arg("core.quotepath=off");
     #[cfg(windows)]
     command.arg("-c").arg("core.longpaths=true");
@@ -579,6 +602,10 @@ pub enum PushOutcome {
 }
 
 fn config(cwd: &Path, key: &str) -> Result<Option<String>> {
+    if let Some(facts) = facts::of(cwd) {
+        let value = facts.value(key).map(str::trim).filter(|v| !v.is_empty());
+        return Ok(value.map(str::to_owned));
+    }
     Ok(run_ok(cwd, &["config", "--get", key])?.filter(|v| !v.is_empty()))
 }
 

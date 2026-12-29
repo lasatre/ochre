@@ -640,7 +640,7 @@ impl Ochre {
         let watcher = ochre.clone();
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                crate::beat::next(std::time::Duration::from_secs(1)).await;
                 let _ = watcher.keybindings();
             }
         });

@@ -1235,7 +1235,7 @@ impl Ochre {
             loop {
                 ochre.run_due_tasks().await;
                 crate::scheduled_webhooks::dispatch_pending(&ochre).await;
-                tokio::time::sleep(TICK).await;
+                crate::beat::next(TICK).await;
             }
         });
         let ochre = self.clone();

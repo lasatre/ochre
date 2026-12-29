@@ -227,24 +227,25 @@ pub fn status(env: &ForgeEnv, cwd: &Path, remote: bool) -> VcsStatus {
     status
 }
 
+fn fetch_is_due(cwd: &Path) -> bool {
+    fetched()
+        .lock()
+        .expect("fetch times")
+        .get(cwd)
+        .is_none_or(|at| at.elapsed() >= Duration::from_secs(15))
+}
+
 fn read_status(env: &ForgeEnv, cwd: &Path, remote: bool) -> VcsStatus {
     // Git's files in place spare asking Git first; the read below tells if it cannot use them.
     if ochre_git::stamp::stamp(cwd).is_none() && !ochre_git::is_repo(cwd) {
         return VcsStatus::default();
     }
-    if remote {
-        let due = fetched()
+    if remote && fetch_is_due(cwd) {
+        fetched()
             .lock()
             .expect("fetch times")
-            .get(cwd)
-            .is_none_or(|at| at.elapsed() >= Duration::from_secs(15));
-        if due {
-            fetched()
-                .lock()
-                .expect("fetch times")
-                .insert(cwd.to_owned(), Instant::now());
-            let _ = vcs::fetch_upstream(cwd);
-        }
+            .insert(cwd.to_owned(), Instant::now());
+        let _ = vcs::fetch_upstream(cwd);
     }
     let Ok((local, default)) = vcs::local_status_and_default(cwd) else {
         return VcsStatus {
@@ -751,12 +752,13 @@ impl Ochre {
             let (then, status) = last.get(&cwd)?;
             let due = remote
                 && status.local.has_primary_remote
-                && status.local.ref_name.as_ref().is_some_and(|branch| {
-                    let cache = pr_cache().lock().expect("pr cache");
-                    !cache
-                        .get(&(cwd.clone(), branch.clone()))
-                        .is_some_and(is_fresh)
-                });
+                && (fetch_is_due(&cwd)
+                    || status.local.ref_name.as_ref().is_some_and(|branch| {
+                        let cache = pr_cache().lock().expect("pr cache");
+                        !cache
+                            .get(&(cwd.clone(), branch.clone()))
+                            .is_some_and(is_fresh)
+                    }));
             (*then == now && !due).then(|| status.clone())
         })
         .await

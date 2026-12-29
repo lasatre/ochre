@@ -284,6 +284,13 @@ fn automatic_base(cwd: &Path, branch: &str) -> Result<Option<Base>, CheckpointEr
 }
 
 fn upstream(cwd: &Path, branch: &str) -> Result<Option<Base>, CheckpointError> {
+    if crate::facts::of(cwd).is_some_and(|f| {
+        ["remote", "merge"]
+            .iter()
+            .any(|name| f.value(&format!("branch.{branch}.{name}")).is_none())
+    }) {
+        return Ok(None);
+    }
     let probe = format!("{branch}@{{upstream}}");
     let out = git(
         cwd,
@@ -307,41 +314,20 @@ fn current_branch(cwd: &Path) -> Result<Option<String>, CheckpointError> {
 }
 
 fn primary_remote(cwd: &Path) -> Result<Option<String>, CheckpointError> {
-    let out = git(cwd, &os_args(&["remote"]), &[], None, false)?;
-    let text = out.text();
-    let names: Vec<&str> = text.lines().filter(|n| !n.is_empty()).collect();
-    Ok(names
-        .iter()
-        .find(|n| **n == "origin")
-        .or(names.first())
-        .map(|n| (*n).to_owned()))
+    crate::vcs::primary_remote(cwd).map_err(|e| CheckpointError::Project(e.0))
 }
 
 fn remote_default_branch(cwd: &Path, remote: &str) -> Result<Option<String>, CheckpointError> {
     let head = format!("refs/remotes/{remote}/HEAD");
-    let out = git(
-        cwd,
-        &os_args(&["symbolic-ref", "--quiet", &head]),
-        &[],
-        None,
-        true,
-    )?;
+    let full = crate::vcs::symbolic_ref(cwd, &head).map_err(|e| CheckpointError::Project(e.0))?;
     let prefix = format!("refs/remotes/{remote}/");
-    Ok((out.code == 0)
-        .then(|| out.text())
+    Ok(full
         .and_then(|full| full.strip_prefix(&prefix).map(str::to_owned))
         .filter(|b| !b.is_empty()))
 }
 
 fn ref_exists(cwd: &Path, full: &str) -> Result<bool, CheckpointError> {
-    let out = git(
-        cwd,
-        &os_args(&["show-ref", "--verify", "--quiet", full]),
-        &[],
-        None,
-        true,
-    )?;
-    Ok(out.code == 0)
+    crate::vcs::ref_exists(cwd, full).map_err(|e| CheckpointError::Project(e.0))
 }
 
 fn resolve_commit(cwd: &Path, sha: &str) -> Result<String, CheckpointError> {
@@ -384,15 +370,11 @@ fn first_parent(cwd: &Path, commit: &str) -> Result<Option<String>, CheckpointEr
 }
 
 fn tree_of(cwd: &Path, commit: &str) -> Result<String, CheckpointError> {
+    static TREES: crate::facts::Lasting = crate::facts::Lasting::new();
     let probe = format!("{commit}^{{tree}}");
-    let out = git(
-        cwd,
-        &os_args(&["rev-parse", "--verify", "--quiet", &probe]),
-        &[],
-        None,
-        false,
-    )?;
-    Ok(out.text())
+    let args = os_args(&["rev-parse", "--verify", "--quiet", &probe]);
+    let tree = TREES.ask(cwd, &args)?;
+    Ok(String::from_utf8_lossy(&tree).trim().to_owned())
 }
 
 /// The empty tree in this repository's hash, which git knows without storing it.

@@ -616,7 +616,8 @@ impl AppState {
             self.git.loading = false;
             self.git.status = Some(status);
             if std::mem::take(&mut self.git.remote_due) {
-                self.refresh_git(true);
+                // What was just read stands where there is no remote to ask.
+                self.read_git(true, true);
             }
         }
     }

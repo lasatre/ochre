@@ -232,6 +232,12 @@ impl TraceSink {
                 loop {
                     {
                         let guard = worker.buffer.lock().unwrap_or_else(|e| e.into_inner());
+                        let guard = worker
+                            .wake
+                            .wait_while(guard, |b| {
+                                b.records.is_empty() && !worker.stop.load(Ordering::Relaxed)
+                            })
+                            .unwrap_or_else(|e| e.into_inner());
                         let (guard, _) = worker
                             .wake
                             .wait_timeout_while(guard, window, |b| {
@@ -262,7 +268,7 @@ impl TraceSink {
         }
         buffer.bytes += line.len();
         buffer.records.push(line);
-        if buffer.records.len() >= FLUSH_BUFFER_THRESHOLD {
+        if buffer.records.len() == 1 || buffer.records.len() >= FLUSH_BUFFER_THRESHOLD {
             self.shared.wake.notify_one();
         }
     }
@@ -283,7 +289,11 @@ impl TraceSink {
 
     /// Stops the writer thread after a final flush.
     pub fn shutdown(&self) {
-        self.shared.stop.store(true, Ordering::Relaxed);
+        {
+            // The writer looks at this while it holds the buffer, and then waits without an end.
+            let _buffer = self.shared.buffer.lock().unwrap_or_else(|e| e.into_inner());
+            self.shared.stop.store(true, Ordering::Relaxed);
+        }
         self.shared.wake.notify_one();
         if let Some(thread) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = thread.join();

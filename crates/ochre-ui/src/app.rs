@@ -1067,7 +1067,8 @@ pub(crate) struct AppState {
 /// such ticks keep a quiet window polling many times a second.
 pub(crate) fn wake_every(clock: f64, next: &mut f64, secs: f64, tx: &mut Tx) {
     if clock >= *next {
-        *next = clock + secs;
+        // On whole steps, so that everything that looks every second does so at once.
+        *next = ((clock / secs).floor() + 1.0) * secs;
     }
     tx.wake_at(*next);
 }

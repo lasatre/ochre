@@ -38,9 +38,7 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const LISTENER_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(not(any(windows, target_os = "linux")))]
 const PS_MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
-/// `netstat -ano` lists every connection, not just listeners.
-const NETSTAT_MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 const LSOF_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const WEB_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const WEB_PROBE_CACHE_TTL: Duration = Duration::from_secs(15);
@@ -281,33 +279,6 @@ fn valid_port(text: &str) -> Option<u16> {
     (port > 0 && port < 65536).then_some(port as u16)
 }
 
-/// T3's `parseWindowsTcpListenerLine` over `netstat -ano`: a foreign port of `:0` marks a
-/// listening socket whatever the Windows language.
-pub fn parse_netstat(raw: &str) -> Vec<Listener> {
-    raw.lines()
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            if fields.len() < 4 || !fields[0].eq_ignore_ascii_case("TCP") {
-                return None;
-            }
-            if !fields[2].ends_with(":0") {
-                return None;
-            }
-            let (host, port) = fields[1].rsplit_once(':')?;
-            if host.is_empty() || (!LOCAL_HOST_TOKENS.contains(&host) && host != "::") {
-                return None;
-            }
-            let port = valid_port(port)?;
-            let pid = fields.last()?.parse::<u32>().ok().filter(|p| *p > 0);
-            Some(Listener {
-                port,
-                pid,
-                name: None,
-            })
-        })
-        .collect()
-}
-
 /// T3's `parseLsofOutput` input, `lsof -iTCP -sTCP:LISTEN -P -n -F pcn`.
 pub fn parse_lsof(raw: &str) -> Vec<Listener> {
     let mut out = Vec::new();
@@ -356,29 +327,23 @@ fn windows_system32(exe: &str) -> std::path::PathBuf {
 /// Windows gives none at all: a partial list could hide another process sharing a port across
 /// IPv4 and IPv6.
 fn read_listeners() -> Option<Vec<Listener>> {
-    if cfg!(windows) {
-        let netstat = |protocol: &str| {
-            let mut cmd = Command::new(windows_system32("netstat.exe"));
-            cmd.args(["-ano", "-p", protocol]);
-            run_capture(cmd, LISTENER_TIMEOUT, NETSTAT_MAX_OUTPUT_BYTES)
-        };
-        let (tcp4, tcp6) = std::thread::scope(|s| {
-            let six = s.spawn(|| netstat("tcpv6"));
-            (netstat("tcp"), six.join().ok().flatten())
-        });
-        let (tcp4, tcp6) = (tcp4?, tcp6?);
-        if tcp4.0 != Some(0) || tcp6.0 != Some(0) {
-            return None;
-        }
-        return Some(parse_netstat(&format!("{}\n{}", tcp4.1, tcp6.1)));
-    }
+    #[cfg(windows)]
+    return ochre_os::listeners::local().map(|all| {
+        all.into_iter()
+            .map(|l| Listener {
+                port: l.port,
+                pid: Some(l.pid).filter(|pid| *pid > 0),
+                name: None,
+            })
+            .collect()
+    });
     #[cfg(target_os = "linux")]
     return crate::proc_net::listeners();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     read_lsof()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn read_lsof() -> Option<Vec<Listener>> {
     let mut cmd = Command::new("lsof");
     cmd.args(["-iTCP", "-sTCP:LISTEN", "-P", "-n", "-F", "pcn"]);
@@ -1214,27 +1179,6 @@ mod tests {
             name: name.into(),
             command: command.into(),
         }
-    }
-
-    /// `netstat -ano -p tcp` and `-p tcpv6` as Windows prints them (CRLF), including a German
-    /// header: the foreign port, not the word LISTENING, marks a listener.
-    const NETSTAT_V4: &str = "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State           PID\r\n  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       2028\r\n  TCP    0.0.0.0:3000           0.0.0.0:0              ABHÖREN         7001\r\n  TCP    127.0.0.1:5173         0.0.0.0:0              LISTENING       7002\r\n  TCP    192.168.1.20:8080      0.0.0.0:0              LISTENING       7003\r\n  TCP    127.0.0.1:5173         127.0.0.1:50422        ESTABLISHED     7002\r\n  TCP    127.0.0.1:60000        127.0.0.1:5173         ESTABLISHED     9000\r\n";
-    const NETSTAT_V6: &str = "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State           PID\r\n  TCP    [::]:3000              [::]:0                 LISTENING       7001\r\n  TCP    [::1]:8000             [::]:0                 LISTENING       7004\r\n  TCP    [fe80::1%12]:9000      [::]:0                 LISTENING       7005\r\n";
-
-    #[test]
-    fn netstat_listeners_come_from_the_foreign_port_and_loopback_hosts() {
-        let listeners = parse_netstat(&format!("{NETSTAT_V4}\n{NETSTAT_V6}"));
-        let seen: Vec<(u16, Option<u32>)> = listeners.iter().map(|l| (l.port, l.pid)).collect();
-        assert_eq!(
-            seen,
-            [
-                (135, Some(2028)),
-                (3000, Some(7001)),
-                (5173, Some(7002)),
-                (3000, Some(7001)),
-                (8000, Some(7004))
-            ]
-        );
     }
 
     #[test]
