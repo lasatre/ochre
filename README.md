@@ -69,7 +69,7 @@ own spread between runs.
 | GPU memory at rest | **31 MB** | 74 MB |
 | Wake-ups at rest, window in front | **92 /s** | 100 /s |
 | Wake-ups at rest, minimized | **85 /s** | 97 /s |
-| CPU of helper programs at rest, window in front | **0.4 ms/s** | 1.3 ms/s |
+| CPU of helper programs at rest, window in front | **0.4 ms/s** | 1.1 ms/s |
 
 A window with nothing in it, made with the same UI library, takes as much GPU memory as all of Ochre.
 
@@ -115,7 +115,8 @@ the window in front, and the CPU of helper programs while minimized (almost none
 - The scrolling test reached the top of the thread in Ochre, where nothing can move. That moment is left
   out for both apps; an earlier version of this page counted it against Ochre. The tool no longer goes
   that far.
-- The build measured was commit 2a6b0698, one small speed change before beta 4.
+- The build measured was commit 2a6b0698, one small speed change before beta 4. Only the CPU of helper
+  programs at rest was measured again with beta 4 itself, in three runs of Ochre alone.
 - Growth of memory over hours, answer quality, features, phones, Linux and macOS were not compared.
 - Ochre's own developers measured this. The tool is in [dev/bench](dev/bench/README.md), so you can
   check it on your PC.
