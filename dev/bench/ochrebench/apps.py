@@ -275,13 +275,17 @@ class Session:
         except Failed:
             pass  # it is open already, so nothing changes
         w._fold()
-        begin = time.perf_counter()
-        while (passed := time.perf_counter() - begin) < seconds:
-            # Up for the first half, down again for the second; one notch every 1/30 s.
-            w.do("wheel", x=round(x + width / 2), y=round(y + height / 2), delta=120 if passed < seconds / 2 else -120)
+        begin, steps = time.perf_counter(), round(seconds * 30)
+        for step in range(steps):
+            # Up, half way back, up again and all the way down; one notch every 1/30 s. Going up for
+            # half the time in one go reaches the top of the thread, where nothing can move.
+            part = step / steps
+            up = part < 0.3 or 0.45 <= part < 0.65
+            w.do("wheel", x=round(x + width / 2), y=round(y + height / 2), delta=120 if up else -120)
             time.sleep(1 / 30)
         # Near the end the thread is back at its bottom and has nothing left to scroll.
-        seen = w.screen().cadence(begin * 1000, (begin + seconds * 0.95) * 1000, (x, y, width, height))
+        end = begin + (time.perf_counter() - begin) * 0.95
+        seen = w.screen().cadence(begin * 1000, end * 1000, (x, y, width, height))
         if not seen:
             raise Failed("the thread did not scroll")
         return seen

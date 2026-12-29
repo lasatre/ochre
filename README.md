@@ -70,11 +70,8 @@ own spread between runs.
 | Wake-ups at rest, window in front | **92 /s** | 100 /s |
 | Wake-ups at rest, minimized | **85 /s** | 97 /s |
 | CPU of helper programs at rest, window in front | **0.4 ms/s** | 1.3 ms/s |
-| Scroll a long thread, pictures per second | **99.3** | 98.7 |
-| Scroll a long thread, longest wait for a picture | **40 ms** | 60 ms |
 
-The longest wait while scrolling comes when the wheel changes direction. Both apps draw about 99 of the
-screen's 100 pictures per second.
+A window with nothing in it, made with the same UI library, takes as much GPU memory as all of Ochre.
 
 **Where Ochre is better:**
 
@@ -105,8 +102,9 @@ screen's 100 pictures per second.
 | Size of the installed program | 987 MB | **378 MB** |
 | Size of the data after the first start | 14.6 MB | **13.5 MB** |
 
-**No clear difference:** typing (20 ms in both), typing while an agent writes, the app's own CPU at rest
-with the window in front, and the CPU of helper programs while minimized (almost none in both).
+**No clear difference:** scrolling a long thread (99.2 of the screen's 100 pictures per second, longest
+wait 40 ms, in both), typing (20 ms in both), typing while an agent writes, the app's own CPU at rest with
+the window in front, and the CPU of helper programs while minimized (almost none in both).
 
 "ms/s" is CPU time per second; 1,000 is one core kept busy. What this does not show:
 
@@ -114,6 +112,9 @@ with the window in front, and the CPU of helper programs while minimized (almost
   was open and mostly idle the whole time.
 - The agents themselves used less CPU under Ochre although they got the same text: 14 % less with one,
   32 % less with 4 and 8. Why is not known yet, so read "everything together" with care.
+- The scrolling test reached the top of the thread in Ochre, where nothing can move. That moment is left
+  out for both apps; an earlier version of this page counted it against Ochre. The tool no longer goes
+  that far.
 - The build measured was commit 2a6b0698, one small speed change before beta 4.
 - Growth of memory over hours, answer quality, features, phones, Linux and macOS were not compared.
 - Ochre's own developers measured this. The tool is in [dev/bench](dev/bench/README.md), so you can
