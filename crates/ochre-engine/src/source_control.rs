@@ -228,7 +228,8 @@ pub fn status(env: &ForgeEnv, cwd: &Path, remote: bool) -> VcsStatus {
 }
 
 fn read_status(env: &ForgeEnv, cwd: &Path, remote: bool) -> VcsStatus {
-    if !ochre_git::is_repo(cwd) {
+    // Git's files in place spare asking Git first; the read below tells if it cannot use them.
+    if ochre_git::stamp::stamp(cwd).is_none() && !ochre_git::is_repo(cwd) {
         return VcsStatus::default();
     }
     if remote {
@@ -245,13 +246,12 @@ fn read_status(env: &ForgeEnv, cwd: &Path, remote: bool) -> VcsStatus {
             let _ = vcs::fetch_upstream(cwd);
         }
     }
-    let Ok(local) = vcs::local_status(cwd) else {
+    let Ok((local, default)) = vcs::local_status_and_default(cwd) else {
         return VcsStatus {
-            is_repo: true,
+            is_repo: ochre_git::is_repo(cwd),
             ..Default::default()
         };
     };
-    let default = vcs::default_branch(cwd).ok().flatten();
     let ahead_of_default = match (&local.ref_name, &default) {
         (Some(b), Some(d)) if b != d => {
             let remote_base = vcs::primary_remote(cwd)

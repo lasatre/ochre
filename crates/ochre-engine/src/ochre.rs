@@ -5433,7 +5433,8 @@ impl Ochre {
         let cwd = self
             .git_folder(Some(thread_id), None)
             .unwrap_or_else(|| cwd.into());
-        if !ochre_git::is_repo(&cwd) {
+        // Where Git's files are in place, what follows says itself if Git cannot use them.
+        if ochre_git::stamp::stamp(&cwd).is_none() && !ochre_git::is_repo(&cwd) {
             let why = match ochre_git::no_work_tree(&cwd) {
                 ochre_git::CheckpointError::NotARepository(_) => {
                     "Turn diffs are unavailable because this project is not a git repository."

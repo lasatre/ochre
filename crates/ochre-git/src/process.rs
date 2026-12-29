@@ -190,9 +190,8 @@ impl RepoInfo {
     pub fn resolve(workspace: &Path) -> Result<Self, CheckpointError> {
         // Asked in one go: starting a process is the slow part, on Windows above all. The answers
         // come one per line in this order. An unborn branch leaves out the last and fails.
-        let facts = git(
-            workspace,
-            &os_args(&[
+        let facts = || {
+            let args = os_args(&[
                 "rev-parse",
                 "--is-inside-work-tree",
                 "--show-prefix",
@@ -202,11 +201,24 @@ impl RepoInfo {
                 "-q",
                 "--verify",
                 "HEAD",
-            ]),
-            &[],
-            None,
-            true,
-        )?;
+            ]);
+            git(workspace, &args, &[], None, true)
+        };
+        let sparse = || {
+            let args = os_args(&[
+                "config",
+                "--type=bool",
+                "--get-regexp",
+                r"^core\.sparsecheckout(cone)?$",
+            ]);
+            git(workspace, &args, &[], None, true)
+        };
+        let (facts, sparse) = std::thread::scope(|scope| {
+            let sparse = scope.spawn(sparse);
+            (facts(), crate::diff::joined(sparse))
+        });
+        let facts = facts?;
+        let sparse = sparse.map(|out| out.text()).unwrap_or_default();
         let text = String::from_utf8_lossy(&facts.stdout).into_owned();
         let mut lines = text.lines();
         // A bare repository has no working tree to checkpoint.
@@ -218,20 +230,6 @@ impl RepoInfo {
         else {
             return Err(crate::refs::no_work_tree(workspace));
         };
-        let sparse = git(
-            workspace,
-            &os_args(&[
-                "config",
-                "--type=bool",
-                "--get-regexp",
-                r"^core\.sparsecheckout(cone)?$",
-            ]),
-            &[],
-            None,
-            true,
-        )
-        .map(|out| out.text())
-        .unwrap_or_default();
         // The last value wins, as with `git config --bool <key>`.
         let is_on = |key: &str| {
             sparse

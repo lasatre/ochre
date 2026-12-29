@@ -112,19 +112,43 @@ fn ref_exists(cwd: &Path, full: &str) -> Result<bool> {
 
 /// T3's local status, from `git status --porcelain=2 --branch -z` and line counts.
 pub fn local_status(cwd: &Path) -> Result<LocalStatus> {
-    let out = git(
-        cwd,
-        &os_args(&[
+    local_status_and_default(cwd).map(|(status, _)| status)
+}
+
+/// [`local_status`], and the [`default_branch`] it was compared with.
+pub fn local_status_and_default(cwd: &Path) -> Result<(LocalStatus, Option<String>)> {
+    let status = || {
+        let args = os_args(&[
             "status",
             "--porcelain=2",
             "--branch",
             "-z",
             "--untracked-files=all",
-        ]),
-        &[],
-        None,
-        false,
-    )?;
+        ]);
+        git(cwd, &args, &[], None, false)
+    };
+    // Empty on an unborn branch. It leaves the index to the status beside it.
+    let numstat = || {
+        let args = os_args(&["diff", "HEAD", "--numstat", "-z"]);
+        let env = [("GIT_OPTIONAL_LOCKS", "0".into())];
+        git(cwd, &args, &env, None, true)
+    };
+    let branches = || -> Result<(bool, Option<String>)> {
+        let remote = primary_remote(cwd)?;
+        let default = default_branch_with(cwd, remote.as_deref())?;
+        Ok((remote.is_some(), default))
+    };
+    let (out, numstat, branches) = std::thread::scope(|scope| {
+        let numstat = scope.spawn(numstat);
+        let branches = scope.spawn(branches);
+        (
+            status(),
+            crate::diff::joined(numstat),
+            crate::diff::joined(branches),
+        )
+    });
+    let out = out?;
+    let (has_primary_remote, default) = branches?;
     let raw = String::from_utf8_lossy(&out.stdout).into_owned();
     let mut status = LocalStatus::default();
     let mut paths: Vec<String> = Vec::new();
@@ -172,14 +196,7 @@ pub fn local_status(cwd: &Path) -> Result<LocalStatus> {
     }
     let mut counts: HashMap<String, (u64, u64)> = HashMap::new();
     if !unborn {
-        let out = git(
-            cwd,
-            &os_args(&["diff", "HEAD", "--numstat", "-z"]),
-            &[],
-            None,
-            true,
-        )?;
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let text = String::from_utf8_lossy(&numstat?.stdout).into_owned();
         let mut parts = text.split('\0');
         while let Some(head) = parts.next() {
             let mut cols = head.splitn(3, '\t');
@@ -210,14 +227,9 @@ pub fn local_status(cwd: &Path) -> Result<LocalStatus> {
     }
     status.files.sort_by(|a, b| a.path.cmp(&b.path));
     status.has_working_tree_changes = !status.files.is_empty();
-    let remote = primary_remote(cwd)?;
-    status.has_primary_remote = remote.is_some();
-    let default = default_branch_with(cwd, remote.as_deref())?;
-    status.is_default_ref = match (&status.ref_name, default) {
-        (Some(branch), Some(default)) => *branch == default,
-        _ => false,
-    };
-    Ok(status)
+    status.has_primary_remote = has_primary_remote;
+    status.is_default_ref = status.ref_name.is_some() && status.ref_name == default;
+    Ok((status, default))
 }
 
 /// Lines of a new file (none for a binary or unreadable one).
