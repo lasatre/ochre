@@ -17,6 +17,7 @@
 //! reading a process's own environment opens nothing there. Once a listener is attributed, the answer is kept while it keeps listening,
 //! so a server that outlives its shell or agent stays attributed.
 
+use crate::feeds::Changed;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -742,6 +743,7 @@ struct Inner {
     thread: std::sync::Once,
     /// Set while a stop waits, so the poll thread does not scan under it.
     stopping: AtomicBool,
+    changed: Changed,
 }
 
 /// Keeps the scanner polling every 3 s while held.
@@ -789,8 +791,14 @@ impl PortScanner {
                 discovery,
                 thread: std::sync::Once::new(),
                 stopping: AtomicBool::new(false),
+                changed: Changed::default(),
             }),
         }
+    }
+
+    /// Told after each change of the list.
+    pub fn changed(&self) -> Changed {
+        self.inner.changed.clone()
     }
 
     /// Polls every 3 s until the guard is dropped (T3: only while a client retains it).
@@ -1006,6 +1014,7 @@ impl PortScanner {
         if *state.latest != servers {
             state.latest = Arc::new(servers);
             state.seq += 1;
+            self.inner.changed.notify_waiters();
         }
     }
 
@@ -1155,6 +1164,7 @@ fn run(weak: Weak<Inner>, shared: Arc<Shared>) {
             if !state.latest.is_empty() {
                 state.latest = Arc::new(Vec::new());
                 state.seq += 1;
+                scanner.inner.changed.notify_waiters();
             }
         }
     }

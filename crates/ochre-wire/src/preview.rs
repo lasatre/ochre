@@ -4,8 +4,8 @@
 //! owns the web views; this is what agents and the CLI can read and drive.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use ochre_core::ThreadId;
 use serde::{Deserialize, Serialize};
@@ -1263,6 +1263,7 @@ pub struct PreviewRegistry {
     tabs: Mutex<Vec<PreviewTab>>,
     sequence: AtomicU64,
     revision: AtomicU64,
+    changed: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 fn now_ms() -> i64 {
@@ -1288,6 +1289,15 @@ impl PreviewRegistry {
 
     fn bump(&self) {
         self.revision.fetch_add(1, Ordering::Relaxed);
+        if let Some(changed) = self.changed.get() {
+            changed();
+        }
+    }
+
+    /// Runs `changed` after each new revision, with the tabs perhaps still locked. Only the first
+    /// call counts.
+    pub fn on_change(&self, changed: impl Fn() + Send + Sync + 'static) {
+        self.changed.set(Box::new(changed)).unwrap_or_default();
     }
 
     /// Tells watchers something about the tabs changed that the registry does not hold (a

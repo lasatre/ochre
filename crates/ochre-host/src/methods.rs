@@ -3582,22 +3582,18 @@ async fn pump(
     out: mpsc::Sender<ServerMessage>,
     admin: bool,
 ) {
-    // These are measured every few seconds, so there is nothing to see more often.
-    let measured = [
-        ochre_wire::host_resources::TOPIC,
-        ochre_wire::port_scanner::TOPIC,
-    ]
-    .contains(&topic.as_str());
-    let step = if measured {
-        std::time::Duration::from_secs(1)
-    } else {
-        TOPIC_TICK
-    };
-    let mut sent = None;
+    let (mut sent, mut last) = (None, tokio::time::Instant::now());
     loop {
+        // Listening before the version is read, so that no change falls between the two.
+        let changed = source.changed.as_ref().map(|c| c.notified());
+        let mut changed = std::pin::pin!(changed);
+        if let Some(changed) = changed.as_mut().as_pin_mut() {
+            changed.enable();
+        }
         let version = (source.version)();
         if sent != Some(version) {
             sent = Some(version);
+            last = tokio::time::Instant::now();
             let mut data = (source.read)();
             if !admin {
                 crate::redact::topic(&topic, &mut data);
@@ -3610,7 +3606,14 @@ async fn pump(
                 return;
             }
         }
-        ochre_engine::beat::next(step).await;
+        match changed.as_pin_mut() {
+            Some(changed) => {
+                changed.await;
+                // The first change goes out at once, and many in a row together.
+                tokio::time::sleep_until(last + TOPIC_TICK).await;
+            }
+            None => ochre_engine::beat::next(TOPIC_TICK).await,
+        }
     }
 }
 

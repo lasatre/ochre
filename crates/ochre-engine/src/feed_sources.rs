@@ -37,6 +37,7 @@ impl Ochre {
             process_monitor::TOPIC,
             move || hold(&on, Some(Box::new(starts.subscribe()))),
             move || hold(&off, None),
+            None,
             move || {
                 let health = monitor.health();
                 hashed((monitor.seq(), health.status.word(), health.restarts))
@@ -65,6 +66,7 @@ impl Ochre {
                 hold(&on, Some(Box::new(starts.subscribe())));
             },
             move || hold(&off, None),
+            Some(host.changed()),
             move || hashed((host.seq(), host.pressure_seq())),
             move || {
                 json(&host_resources::Feed {
@@ -83,6 +85,7 @@ impl Ochre {
             port_scanner::TOPIC,
             move || hold(&on, Some(Box::new(starts.retain()))),
             move || hold(&off, None),
+            Some(scanner.changed()),
             move || scanner.seq(),
             move || {
                 json(&port_scanner::Feed {
@@ -92,11 +95,15 @@ impl Ochre {
             },
         );
 
+        let changed = crate::feeds::Changed::default();
+        let tell = changed.clone();
+        self.inner.preview.on_change(move || tell.notify_waiters());
         let (versioned, read) = (Arc::downgrade(&self.inner), Arc::downgrade(&self.inner));
         feeds.register_source(
             ochre_wire::preview::TOPIC,
             || {},
             || {},
+            Some(changed),
             move || {
                 versioned
                     .upgrade()

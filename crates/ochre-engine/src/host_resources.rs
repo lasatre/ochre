@@ -10,6 +10,7 @@
 //! use the load average while the CPUs are nearly all busy; Windows has no PSI or load average,
 //! so T3 grades only disk there, and so does this.
 
+use crate::feeds::Changed;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -527,6 +528,7 @@ struct Inner {
     dirs: Mutex<Vec<PathBuf>>,
     /// The latest reading and how many different ones have been taken.
     latest: Mutex<Latest>,
+    changed: Changed,
     thread: std::sync::Once,
 }
 
@@ -576,6 +578,7 @@ impl HostResources {
                 sampler: Mutex::new(Sampler::new()),
                 dirs: Mutex::new(vec![]),
                 latest: Mutex::new(Latest::default()),
+                changed: Changed::default(),
                 thread: std::sync::Once::new(),
             }),
         }
@@ -605,6 +608,11 @@ impl HostResources {
         }
     }
 
+    /// Told after each reading that differs from the one before.
+    pub fn changed(&self) -> Changed {
+        self.inner.changed.clone()
+    }
+
     /// Takes a reading now. Blocks for about 200 ms, so call it off the UI thread.
     pub fn sample_now(&self) -> Arc<Reading> {
         let dirs = lock(&self.inner.dirs).clone();
@@ -617,6 +625,9 @@ impl HostResources {
         latest.seq += u64::from(changed);
         latest.pressure_seq += u64::from(pressure_changed);
         latest.last = Some((Instant::now(), reading.clone()));
+        if changed || pressure_changed {
+            self.inner.changed.notify_waiters();
+        }
         reading
     }
 

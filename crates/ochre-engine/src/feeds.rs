@@ -5,6 +5,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+/// Told by a topic's owner after each new version.
+pub type Changed = Arc<tokio::sync::Notify>;
+
 type Hook = Arc<dyn Fn() + Send + Sync>;
 
 struct Topic {
@@ -15,9 +18,11 @@ struct Topic {
 }
 
 /// What a topic says while watched: `version` is cheap and moves when `read` would answer
-/// something new, so a pump asks `read` only then.
+/// something new, so a pump asks `read` only then. One without `changed` has to be asked again and
+/// again.
 #[derive(Clone)]
 pub struct Source {
+    pub changed: Option<Changed>,
     pub version: Arc<dyn Fn() -> u64 + Send + Sync>,
     pub read: Arc<dyn Fn() -> serde_json::Value + Send + Sync>,
 }
@@ -54,10 +59,12 @@ impl Feeds {
         topic: &str,
         start: impl Fn() + Send + Sync + 'static,
         stop: impl Fn() + Send + Sync + 'static,
+        changed: Option<Changed>,
         version: impl Fn() -> u64 + Send + Sync + 'static,
         read: impl Fn() -> serde_json::Value + Send + Sync + 'static,
     ) {
         let source = Source {
+            changed,
             version: Arc::new(version),
             read: Arc::new(read),
         };
