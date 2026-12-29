@@ -56,74 +56,66 @@ telemetry. [HANDOFF.md](HANDOFF.md) records the gaps.
 
 ## Measured against T3 Code
 
-Ochre 0.1.0-beta.3 against T3 Code 0.1.19-nightly.20261228.6911, on Windows 11 with a Ryzen 7 7800X3D,
-a GeForce RTX 3070 and 64 GB of memory. Both apps opened the same made-up projects and got the same
-clicks and keys. The agents were the real Claude Code CLI talking to a scripted local server, so no
-model was involved. The numbers are medians. A difference counts only if it is larger than the app's
-own spread between runs.
+Ochre at commit 2a6b0698 (after beta 3) against T3 Code 0.1.19-nightly.20261228.6911, on Windows 11 with
+a Ryzen 7 7800X3D, a GeForce RTX 3070 and 64 GB of memory. Both apps opened the same made-up projects
+and got the same clicks and keys. The agents were the real Claude Code CLI talking to a scripted local
+server, so no model was involved. The numbers are medians. A difference counts only if it is larger than
+the app's own spread between runs.
 
 **Where Ochre is worse:**
 
 | | T3 Code | Ochre |
 | --- | ---: | ---: |
-| Open a short thread until the whole window is still, first visit | **132 ms** | 295 ms |
-| The same, second visit | **76 ms** | 306 ms |
-| Open a long thread until the whole window is still, first visit | **117 ms** | 307 ms |
-| The same, second visit | **74 ms** | 300 ms |
-| Open a diff of 40 files | **243 ms** | 581 ms |
-| Scroll a long thread, pictures per second | **99.3** | 98.7 |
-| Scroll a long thread, longest wait for a picture | **40 ms** | 70 ms |
-| CPU at rest, window in front | **3.5 ms/s** | 9.7 ms/s |
-| Wake-ups at rest, window in front | **93 /s** | 137 /s |
-| Wake-ups at rest, minimized | **86 /s** | 122 /s |
 | GPU memory at rest | **31 MB** | 74 MB |
-| CPU of helper programs at rest, window in front | **0.4 ms/s** | 95 ms/s |
-| CPU of helper programs at rest, minimized | **0 ms/s** | 42 ms/s |
-| CPU of helper programs such as Git, 1 agent | **14 ms/s** | 145 ms/s |
-| CPU of helper programs, 4 agents | **60 ms/s** | 259 ms/s |
-| CPU of helper programs, 8 agents | **94 ms/s** | 400 ms/s |
+| Wake-ups at rest, window in front | **92 /s** | 100 /s |
+| Wake-ups at rest, minimized | **85 /s** | 97 /s |
+| CPU of helper programs at rest, window in front | **0.4 ms/s** | 1.3 ms/s |
+| Scroll a long thread, pictures per second (beta 3) | **99.3** | 98.7 |
+| Scroll a long thread, longest wait for a picture (beta 3) | **40 ms** | 70 ms |
 
-The longest wait while scrolling comes when the wheel changes direction. In 2 of 11 runs T3 Code stood
-still for half a second instead; Ochre never did.
-
-When a thread is opened, its conversation is there sooner than in T3 Code (next table), but the card
-with the branch and the changes is loaded again each time and comes late.
+Scrolling was not measured again: its numbers are from beta 3. The longest wait comes when the wheel
+changes direction. In 2 of 11 runs T3 Code stood still for half a second instead; Ochre never did.
 
 **Where Ochre is better:**
 
 | | T3 Code | Ochre |
 | --- | ---: | ---: |
-| Start until the window shows a picture | 615 ms | **443 ms** |
-| Start until the thread list is still | 1,947 ms | **443 ms** |
-| Start until the whole window is still | 2,415 ms | **646 ms** |
-| Open a short thread until its conversation is still, first visit | 125 ms | **44 ms** |
+| Start until the window shows a picture | 717 ms | **463 ms** |
+| Start until the thread list is still | 2,082 ms | **463 ms** |
+| Start until the whole window is still | 2,501 ms | **534 ms** |
+| Open a short thread until its conversation is still, first visit | 126 ms | **43 ms** |
+| The same, second visit | 74 ms | **42 ms** |
+| Open a short thread until the whole window is still, first visit | 131 ms | **62 ms** |
+| The same, second visit | 75 ms | **52 ms** |
+| Open a long thread until its conversation is still, first visit | 108 ms | **50 ms** |
 | The same, second visit | 75 ms | **44 ms** |
-| Open a long thread until its conversation is still, first visit | 117 ms | **56 ms** |
-| The same, second visit | 74 ms | **40 ms** |
-| Open the settings | 384 ms | **164 ms** |
-| Search the threads | 57 ms | **47 ms** |
-| Memory at rest | 704 MB | **193 MB** |
-| Memory after opening every thread in view | 802 MB | **230 MB** |
-| Memory with 1, 4 and 8 agents | 851, 946, 1,074 MB | **222, 232, 241 MB** |
-| CPU of the app with 1, 4 and 8 agents | 261, 358, 426 ms/s | **61, 80, 96 ms/s** |
-| CPU of everything together with 1, 4 and 8 agents | 296, 517, 719 ms/s | **225, 411, 633 ms/s** |
+| Open a long thread until the whole window is still, first visit | 108 ms | **60 ms** |
+| The same, second visit | 75 ms | **54 ms** |
+| Open a diff of 40 files | 255 ms | **140 ms** |
+| Open a file | 202 ms | **35 ms** |
+| Open the settings | 384 ms | **170 ms** |
+| Search the threads | 64 ms | **46 ms** |
+| Memory at rest | 705 MB | **190 MB** |
+| Memory after opening every thread in view | 764 MB | **227 MB** |
+| Memory with 1, 4 and 8 agents | 871, 955, 1,083 MB | **221, 232, 240 MB** |
+| CPU of the app, minimized | 2.5 ms/s | **0.9 ms/s** |
+| CPU of the app with 1, 4 and 8 agents | 257, 349, 412 ms/s | **47, 66, 86 ms/s** |
+| CPU of helper programs such as Git, with 1, 4 and 8 agents | 14, 59, 91 ms/s | **7, 21, 35 ms/s** |
+| CPU of everything together with 1, 4 and 8 agents | 292, 510, 690 ms/s | **72, 157, 248 ms/s** |
 | Size of the installed program | 987 MB | **378 MB** |
-| Size of the data after the first start | 14.6 MB | **13.4 MB** |
+| Size of the data after the first start | 14.6 MB | **13.5 MB** |
 
-**No clear difference:** typing (21 ms in both), typing while an agent writes, and the app's own CPU
-while minimized.
-
-**Corrected:** this section first called opening a file equal. That was wrong. In beta 3 a file opens
-with a double click and the tool clicked once, so for Ochre it timed only the row lighting up. The CPU
-numbers were counted in Windows' clock ticks, which is rough for a program at rest. Both are fixed after
-beta 3 and will be measured again.
+**No clear difference:** typing (20 ms in both), typing while an agent writes, the app's own CPU at rest
+with the window in front, and the CPU of helper programs while minimized (almost none in both).
 
 "ms/s" is CPU time per second; 1,000 is one core kept busy. What this does not show:
 
 - It is one PC and one run of each version. T3 Code was unpacked, not installed. Another copy of Ochre
   was open and mostly idle the whole time.
-- With 4 and 8 agents, the agents themselves used less CPU under Ochre although they did the same work.
-  Why is not known yet, so read "everything together" with care.
+- The agents themselves used less CPU under Ochre although they got the same text: 14 % less with one,
+  32 % less with 4 and 8. Why is not known yet, so read "everything together" with care.
+- Beta 3, the newest release, is slower than this: it took 581 ms for the diff and about 300 ms to open
+  any thread, and needs a double click to open a file.
 - Growth of memory over hours, answer quality, features, phones, Linux and macOS were not compared.
 - Ochre's own developers measured this. The tool is in [dev/bench](dev/bench/README.md), so you can
   check it on your PC.
