@@ -58,4 +58,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Tests of the commit actions need an author, as Ochre does.
       - run: git config --global user.name ci && git config --global user.email ci@example.com
+      # The first start of the runner's browser reads it from a cold disk, which took over 30 s once.
+      - run: time timeout 180 google-chrome --headless --disable-gpu --dump-dom about:blank || true
       - run: cargo test --workspace --locked --no-fail-fast -- --test-threads=4
