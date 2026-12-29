@@ -92,7 +92,7 @@ def one_start(app, block, plan, number):
     return lines, trace.problems(*session.whole)
 
 
-def run(apps, plan, results, say=print, pause=20, only=None):
+def run(apps, plan, results, say=print, pause=20, only=None, screen_on=lambda: True):
     """Runs everything of `plan` that `results` does not have yet."""
     blocks = [b for b in plan.blocks if not only or b.name in only]
     total = sum(b.rounds for b in blocks) * len(ORDER)
@@ -108,6 +108,8 @@ def run(apps, plan, results, say=print, pause=20, only=None):
                     say(f"[{at}/{total}] {block.name}, round {round_ + 1} of {block.rounds}: {app.title}")
                     try:
                         lines, problems = one_start(app, block, plan, f"{round_}-{position}-{attempt}")
+                        if not screen_on():
+                            raise Busy("the screen was off")
                         break
                     except Busy as e:
                         say(f"  thrown away: {e}")

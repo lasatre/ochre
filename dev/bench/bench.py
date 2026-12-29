@@ -11,7 +11,7 @@ import winreg
 from datetime import date
 from pathlib import Path
 
-from ochrebench import apps, drive, guard, helper, isolate, measures, report, runner, seed
+from ochrebench import apps, display, drive, guard, helper, isolate, measures, report, runner, seed
 
 PROGRAMS = Path(os.path.expanduser("~")) / "AppData/Local/Programs"
 
@@ -188,12 +188,13 @@ def measure(o):
     plan = measures.plan(o.plan)
     warn(o, plan.seconds() / 60 + 3)
     # The screen must stay on and the PC awake, for as long as this process lives.
-    ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)
+    if not display.keep_on():
+        raise SystemExit("The screen is off and did not switch on. Move the mouse and start the same command again.")
     apis = {}
     try:
         out, both, apis, results = set_up(o)
         results.head(versions={a.name: a.version for a in both}, pc=pc(), plan=plan.name, size=o.size, number=o.number, hz=both[0].map["hz"], real_input=o.real_input)
-        runner.run(both, plan, results, say=say, only=o.only)
+        runner.run(both, plan, results, say=say, only=o.only, screen_on=display.is_on)
     finally:
         finish(apis)
     report.write(out)
