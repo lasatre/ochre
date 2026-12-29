@@ -70,11 +70,11 @@ own spread between runs.
 | Wake-ups at rest, window in front | **92 /s** | 100 /s |
 | Wake-ups at rest, minimized | **85 /s** | 97 /s |
 | CPU of helper programs at rest, window in front | **0.4 ms/s** | 1.3 ms/s |
-| Scroll a long thread, pictures per second (beta 3) | **99.3** | 98.7 |
-| Scroll a long thread, longest wait for a picture (beta 3) | **40 ms** | 70 ms |
+| Scroll a long thread, pictures per second | **99.3** | 98.7 |
+| Scroll a long thread, longest wait for a picture | **40 ms** | 60 ms |
 
-Scrolling was not measured again: its numbers are from beta 3. The longest wait comes when the wheel
-changes direction. In 2 of 11 runs T3 Code stood still for half a second instead; Ochre never did.
+The longest wait while scrolling comes when the wheel changes direction. Both apps draw about 99 of the
+screen's 100 pictures per second.
 
 **Where Ochre is better:**
 
