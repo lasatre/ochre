@@ -110,8 +110,13 @@ with the branch and the changes is loaded again each time and comes late.
 | Size of the installed program | 987 MB | **378 MB** |
 | Size of the data after the first start | 14.6 MB | **13.4 MB** |
 
-**No clear difference:** typing (21 ms in both), typing while an agent writes, opening a file, and the
-app's own CPU while minimized.
+**No clear difference:** typing (21 ms in both), typing while an agent writes, and the app's own CPU
+while minimized.
+
+**Corrected:** this section first called opening a file equal. That was wrong. In beta 3 a file opens
+with a double click and the tool clicked once, so for Ochre it timed only the row lighting up. The CPU
+numbers were counted in Windows' clock ticks, which is rough for a program at rest. Both are fixed after
+beta 3 and will be measured again.
 
 "ms/s" is CPU time per second; 1,000 is one core kept busy. What this does not show:
 
