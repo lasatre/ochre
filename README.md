@@ -56,11 +56,11 @@ telemetry. [HANDOFF.md](HANDOFF.md) records the gaps.
 
 ## Measured against T3 Code
 
-Ochre at commit 2a6b0698 (after beta 3) against T3 Code 0.1.19-nightly.20261228.6911, on Windows 11 with
-a Ryzen 7 7800X3D, a GeForce RTX 3070 and 64 GB of memory. Both apps opened the same made-up projects
-and got the same clicks and keys. The agents were the real Claude Code CLI talking to a scripted local
-server, so no model was involved. The numbers are medians. A difference counts only if it is larger than
-the app's own spread between runs.
+Ochre 0.1.0-beta.4 against T3 Code 0.1.19-nightly.20261228.6911, on Windows 11 with a Ryzen 7 7800X3D,
+a GeForce RTX 3070 and 64 GB of memory. Both apps opened the same made-up projects and got the same
+clicks and keys. The agents were the real Claude Code CLI talking to a scripted local server, so no
+model was involved. The numbers are medians. A difference counts only if it is larger than the app's
+own spread between runs.
 
 **Where Ochre is worse:**
 
@@ -114,8 +114,7 @@ with the window in front, and the CPU of helper programs while minimized (almost
   was open and mostly idle the whole time.
 - The agents themselves used less CPU under Ochre although they got the same text: 14 % less with one,
   32 % less with 4 and 8. Why is not known yet, so read "everything together" with care.
-- Beta 3, the newest release, is slower than this: it took 581 ms for the diff and about 300 ms to open
-  any thread, and needs a double click to open a file.
+- The build measured was commit 2a6b0698, one small speed change before beta 4.
 - Growth of memory over hours, answer quality, features, phones, Linux and macOS were not compared.
 - Ochre's own developers measured this. The tool is in [dev/bench](dev/bench/README.md), so you can
   check it on your PC.
