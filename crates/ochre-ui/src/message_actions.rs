@@ -412,7 +412,59 @@ fn user_markdown(body: &str, refs: &[crate::view::InlineRef]) -> (String, Vec<(u
         at = reference.range.end;
     }
     out.push_str(&body[at..]);
+    let tags = html_starts(&out);
+    let mut escapes = Vec::with_capacity(tags.len());
+    for tag in &tags {
+        // Where that is in the body: what was added before it does not count.
+        let mut before = 0;
+        for (at, len) in &added {
+            if at + before < *tag {
+                before += len;
+            }
+        }
+        escapes.push((tag - before, 1));
+    }
+    for tag in tags.iter().rev() {
+        out.insert(*tag, '\\');
+    }
+    added.extend(escapes);
+    added.sort_by_key(|(at, _)| *at);
     (out, added)
+}
+
+/// Where a `<` would start HTML, which is not drawn: a person's message shows it as it was typed
+/// (T3's `parseRawHtml={false}`). In order.
+fn html_starts(source: &str) -> Vec<usize> {
+    use pulldown_cmark::{Event, Options, Parser};
+    let options =
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    let mut starts: Vec<usize> = Vec::new();
+    // Text after an escaped tag is read anew, and may hold more. A block is many lines, so each
+    // round takes every line that starts with a tag; the bound is for hostile input.
+    let mut escaped = source.to_owned();
+    for _ in 0..32 {
+        let mut found: Vec<usize> = Vec::new();
+        for (event, range) in Parser::new_ext(&escaped, options).into_offset_iter() {
+            if matches!(event, Event::Html(_) | Event::InlineHtml(_))
+                && let Some(i) = escaped[range.clone()].find('<')
+            {
+                found.push(range.start + i);
+            }
+        }
+        if found.is_empty() {
+            break;
+        }
+        for position in found.into_iter().rev() {
+            escaped.insert(position, '\\');
+            let index = starts.partition_point(|s| *s < position);
+            for later in &mut starts[index..] {
+                *later += 1;
+            }
+            starts.insert(index, position);
+        }
+    }
+    // From places in the escaped text to places in the source.
+    starts.iter().enumerate().map(|(i, s)| s - i).collect()
 }
 
 impl AppState {
@@ -867,6 +919,53 @@ mod tests {
         );
         let (source, _) = user_markdown(&body, &refs);
         assert!(source.contains("[image\\.png (2)]("), "{source}");
+    }
+
+    #[test]
+    fn what_looks_like_html_in_a_message_is_shown_as_typed() {
+        let shown = |body: &str| {
+            let (source, added) = user_markdown(body, &[]);
+            let mut text = String::new();
+            for event in pulldown_cmark::Parser::new(&source) {
+                use pulldown_cmark::Event;
+                match event {
+                    Event::Text(t) | Event::Code(t) => text.push_str(&t),
+                    Event::SoftBreak | Event::HardBreak => text.push('\n'),
+                    Event::Html(t) | Event::InlineHtml(t) => panic!("{body:?} lost {t:?}"),
+                    _ => {}
+                }
+            }
+            // Every position of the body is found again in the source.
+            for (i, c) in body.char_indices() {
+                let shift: usize = added
+                    .iter()
+                    .filter(|(at, _)| *at <= i)
+                    .map(|(_, n)| n)
+                    .sum();
+                assert!(
+                    source[i + shift..].starts_with(c),
+                    "{body:?} at {i}: {source:?}"
+                );
+            }
+            text
+        };
+        for body in [
+            "<hello>",
+            "<some words>",
+            "<b>bold</b> and <i>more</i>",
+            "before <tag> after",
+            "<div>\n<p>one</p>\n</div>",
+            "<!-- a remark -->",
+            "a < b and c > d",
+            "\u{e9}t\u{e9} <ok> \u{e9}",
+        ] {
+            assert_eq!(shown(body), body);
+        }
+        // Code and links stay what they are.
+        let kept = "`<b>` and <https://example.com>";
+        assert_eq!(user_markdown(kept, &[]).0, kept);
+        let (source, _) = user_markdown("```\n<b>\n```", &[]);
+        assert_eq!(source, "```\n<b>\n```");
     }
 
     #[test]
