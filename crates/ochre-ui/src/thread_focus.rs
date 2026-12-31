@@ -104,6 +104,31 @@ impl AppState {
         tx.focused().is_none() && self.chat_uncovered() && !self.launching
     }
 
+    /// Puts text in what the message box edits: the draft, or the answer to a question unless
+    /// that only takes its options.
+    fn insert_in_box(&mut self, text: &str) -> bool {
+        let Some(key) = self.question_target() else {
+            self.main_composer.edit.insert(text);
+            self.composer_changed();
+            return true;
+        };
+        if self.answer_is_choice() {
+            return false;
+        }
+        self.question_answers.entry(key).or_default().insert(text);
+        true
+    }
+
+    /// The question in the message box only takes its options.
+    fn answer_is_choice(&self) -> bool {
+        self.answering().is_some_and(|request| match &request.kind {
+            ochre_core::RequestKind::Questions { questions } => questions
+                .get(self.question_step(request))
+                .is_some_and(|q| q.min_selections.is_some()),
+            _ => false,
+        })
+    }
+
     /// A printable key with nothing focused goes to the composer.
     pub(crate) fn type_to_focus(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let Key::Text(typed) = &event.key else {
@@ -120,8 +145,9 @@ impl AppState {
         {
             return false;
         }
-        self.main_composer.edit.insert(typed);
-        self.composer_changed();
+        if !self.insert_in_box(typed) {
+            return false;
+        }
         tx.focus("composer", false);
         true
     }
@@ -135,8 +161,9 @@ impl AppState {
             if content.text().is_empty() {
                 return;
             }
-            self.main_composer.edit.insert(content.text());
-            self.composer_changed();
+            if !self.insert_in_box(content.text()) {
+                return;
+            }
         }
         tx.focus("composer", false);
     }

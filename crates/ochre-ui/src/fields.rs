@@ -176,7 +176,6 @@ macro_rules! field {
                 on_change(f: impl Fn(&mut crate::app::AppState, &mut Tx) + 'static);
                 on_key(f: impl Fn(&mut crate::app::AppState, &KeyEvent, &mut Tx) -> bool + 'static);
                 on_focus_change(f: impl Fn(&mut crate::app::AppState, bool, &mut Tx) + 'static);
-                on_input_paste(f: impl Fn(&mut crate::app::AppState, &rune::ClipboardContent, &mut Tx) -> bool + 'static);
             }
 
             /// No box: what is around it draws one, or T3 shows the text bare.
@@ -253,6 +252,7 @@ impl TextInput {
 
 impl TextArea {
     forward! {
+            on_input_paste(f: impl Fn(&mut crate::app::AppState, &rune::ClipboardContent, &mut Tx) -> bool + 'static);
         auto_grow(min_rows: usize, max_rows: usize);
         description(text: impl Into<String>);
         scroll_bar(on: bool);

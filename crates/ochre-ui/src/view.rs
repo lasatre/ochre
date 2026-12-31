@@ -3894,9 +3894,6 @@ fn render_subagent(item: &Item, state: &AppState, kit: &Kit) -> El {
         )
 }
 
-/// The agent's questions, one step at a time (T3's `ComposerPendingUserInputPanel`): the
-/// header with "2/3", the question, its options (radio or checkbox, digit keys 1-9), an answer
-/// of one's own, and Previous / Next question / Submit answer.
 /// A question's header when it names a topic: providers with none send "Question" or
 /// "Question 2", which is not one.
 fn question_topic(header: &str) -> Option<&str> {
@@ -3911,26 +3908,22 @@ fn question_topic(header: &str) -> Option<&str> {
     (!topic.is_empty() && !generic).then_some(topic)
 }
 
+/// The agent's questions, one step at a time (T3's `ComposerPendingUserInputPanel`): the
+/// header with "2/3", the question and its options (radio or checkbox, digit keys 1-9). The
+/// answer of one's own and the buttons are in the message box ([`answer_box`]).
 pub(crate) fn render_questions(
     request: &Request,
     questions: &[ochre_core::Question],
     state: &AppState,
     kit: &Kit,
-    pane: &Pane,
 ) -> El {
     let count = questions.len();
-    let step = state
-        .question_step
-        .get(&request.id)
-        .copied()
-        .unwrap_or(0)
-        .min(count.saturating_sub(1));
+    let step = state.question_step(request);
     let Some(q) = questions.get(step) else {
         return el();
     };
     let folded = state.question_folded.contains(&request.id);
     let last = step + 1 == count;
-    let texts: Vec<String> = questions.iter().map(|q| q.question.clone()).collect();
     let fold_id = request.id.clone();
     let deny_id = request.id.clone();
     let mut header = row()
@@ -4123,58 +4116,95 @@ pub(crate) fn render_questions(
         }
         card = card.child(line);
     }
-    let edit_key = key.clone();
+    card
+}
+
+/// The message box while a question waits: as in T3 it takes the answer, and the draft is back
+/// once the question is answered.
+fn answer_box(request: &Request, state: &AppState, kit: &Kit, pane: &Pane) -> El {
+    let RequestKind::Questions { questions } = &request.kind else {
+        return el();
+    };
+    let step = state.question_step(request);
+    let Some(q) = questions.get(step) else {
+        return el();
+    };
+    let last = step + 1 == questions.len();
+    let texts: Vec<String> = questions.iter().map(|q| q.question.clone()).collect();
+    let key = AppState::answer_key(&request.id, &q.question);
     let blank = rune::TextEdit::default();
     let edit = state.question_answers.get(&key).unwrap_or(&blank);
-    let (submit_id, submit_texts) = (request.id.clone(), texts.clone());
-    let paste_pane = pane.clone();
+    // Text does not stand in where a form needs a number of its options.
+    let choice_only = q.min_selections.is_some();
+    let (edit_key, strip_key) = (key.clone(), key.clone());
+    let (paste_pane, key_pane, attach_pane) = (pane.clone(), pane.clone(), pane.clone());
+    let focus_pane = pane.clone();
+    let input = TextArea::new(edit)
+        .label(t!("Answer"))
+        .placeholder(if choice_only {
+            t!("Choose an option above")
+        } else if q.options.is_empty() {
+            t!("Type your answer")
+        } else {
+            t!("Type your own answer, or leave this blank to use the selected option")
+        })
+        .plain()
+        .width(None)
+        .auto_grow(2, 8)
+        .scroll_bar(true)
+        .disabled(choice_only)
+        .on_edit(move |state: &mut AppState| {
+            state.question_answers.entry(edit_key.clone()).or_default()
+        })
+        .on_focus_change(move |state: &mut AppState, focused, _| {
+            if focused && focus_pane.is_none() {
+                state.note_focus(crate::thread_focus::Owner::Composer);
+            }
+        })
+        .on_input_paste(move |state: &mut AppState, content, tx: &mut Tx| {
+            state.as_pane(&paste_pane, |state| {
+                state.paste_keys(content, true, tx) || state.composer_paste(content)
+            })
+        })
+        .on_key(move |state: &mut AppState, event, _| {
+            if !matches!(event.key, Key::Enter) || event.mods.shift {
+                return false;
+            }
+            state.as_pane(&key_pane, |state| {
+                let modified = event.mods.ctrl || event.mods.cmd;
+                if !modified && state.answer_needs_modifier() {
+                    return false;
+                }
+                state.advance_answer();
+                true
+            })
+        })
+        .build(&crate::theme::prompt_kit(
+            kit,
+            &state.settings.appearance.typography,
+        ))
+        .key(state.ckey("composer"));
     let files = state.question_pending(&key);
-    let strip_key = key.clone();
-    if let Some(strip) = crate::attachments::strip_of(state, kit, files, "answer-", move |file| {
+    let strip = crate::attachments::strip_of(state, kit, files, "answer-", move |file| {
         let key = strip_key.clone();
         Box::new(move |state: &mut AppState| {
             if let Some(list) = state.question_files.get_mut(&key) {
                 list.retain(|x| x.file != file);
             }
         })
-    }) {
-        card = card.child(strip);
-    }
-    // Text does not stand in where a form needs a number of its options.
-    if q.min_selections.is_none() {
-        card = card.child(
-            TextInput::new(edit)
-                .label(t!("Answer"))
-                .placeholder(if q.options.is_empty() {
-                    t!("Type your answer")
-                } else {
-                    t!("Type your own answer, or leave this blank to use the selected option")
-                })
-                .width(None)
-                .on_edit(move |state: &mut AppState| {
-                    state.question_answers.entry(edit_key.clone()).or_default()
-                })
-                .on_submit(move |state: &mut AppState, _| {
-                    state.advance_question(submit_id.clone(), submit_texts.clone())
-                })
-                .on_input_paste(move |state: &mut AppState, content, tx: &mut Tx| {
-                    state.as_pane(&paste_pane, |state| {
-                        state.paste_keys(content, true, tx) || state.composer_paste(content)
-                    })
-                })
-                .build(kit)
-                .key(format!("answer-{key}")),
-        );
-    }
+    });
     let answered = state.answered(&request.id, &q.question);
     let complete = texts.iter().all(|t| state.answered(&request.id, t));
-    let attach_pane = pane.clone();
-    let mut buttons = row().w_full().gap(8.0).center_y().child(
-        icon_action_tx(&icons::PAPERCLIP, t!("Attach files"), kit, move |_, tx| {
-            crate::composer_extras::pick_files(&attach_pane, tx);
-        })
-        .key(format!("answer-attach-{}", request.id)),
-    );
+    let mut buttons = row().w_full().h(32.0).gap(8.0).center_y();
+    if !choice_only {
+        buttons = buttons.child(
+            icon_action_tx(&icons::PAPERCLIP, t!("Attach files"), kit, move |_, tx| {
+                crate::composer_extras::pick_files(&attach_pane, tx);
+            })
+            .key(state.ckey("attach-files")),
+        );
+    }
+    buttons = buttons.children(crate::pasted_keys::secure_button(state, kit, pane));
     buttons = buttons.child(el().grow(1.0));
     if step > 0 {
         let back_id = request.id.clone();
@@ -4190,7 +4220,6 @@ pub(crate) fn render_questions(
             .key("question-previous"),
         );
     }
-    let next_id = request.id.clone();
     buttons = buttons.child(
         Button::new(if !last {
             t!("Next question")
@@ -4206,13 +4235,33 @@ pub(crate) fn render_questions(
         } else {
             !answered
         })
-        .on_press(move |state: &mut AppState| {
-            state.advance_question(next_id.clone(), texts.clone())
-        })
+        .on_press(act(pane, |state: &mut AppState| state.advance_answer()))
         .build(kit)
         .key("question-next"),
     );
-    card.child(buttons)
+    if state.is_running() {
+        buttons = buttons.child(stop_button(state, kit, pane));
+    }
+    composer_frame(state, kit)
+        .children(strip)
+        .child(input)
+        .children(crate::pasted_keys::chips(state, kit, pane))
+        .child(buttons)
+}
+
+/// The box around the message field.
+fn composer_frame(state: &AppState, kit: &Kit) -> El {
+    col()
+        .w_full()
+        .px(10.0)
+        .pt(8.0)
+        .pb(8.0)
+        .gap(4.0)
+        .radius(12.0)
+        // T3 blurs what scrolls behind its composer. Nothing does here, and any blur on
+        // screen has every frame draw the whole window.
+        .fill(crate::theme::glass_fill(kit.c.layer_01, state))
+        .border(1.0, kit.c.border_base)
 }
 
 pub(crate) fn render_approval(request: &Request, expanded: bool, offline: bool, kit: &Kit) -> El {
@@ -4679,11 +4728,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     }
     if let Some(thread) = state.view() {
         // As T3, one question panel at a time: the first open questions request.
-        let first_questions = thread
-            .requests
-            .iter()
-            .find(|r| r.decision.is_none() && matches!(r.kind, RequestKind::Questions { .. }))
-            .map(|r| r.id.clone());
+        let first_questions = state.answering().map(|r| r.id.clone());
         for request in thread.requests.iter().filter(|request| {
             request.decision.is_none()
                 && (!matches!(request.kind, RequestKind::Questions { .. })
@@ -4692,7 +4737,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             let key = format!("approval-details-{}", request.id);
             panel = panel.child(match &request.kind {
                 RequestKind::Questions { questions } => {
-                    render_questions(request, questions, state, kit, pane)
+                    render_questions(request, questions, state, kit)
                 }
                 RequestKind::ToolApproval { .. } => {
                     render_approval(request, state.expanded.contains(&key), state.offline(), kit)
@@ -4884,6 +4929,51 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 ),
         );
     }
+    panel = panel.child(match state.answering() {
+        Some(request) => answer_box(request, state, kit, pane),
+        None => message_box(state, kit, pane, plan.is_some()),
+    });
+    if embedded {
+        // The side pane has no branch toolbar and sits in the panel's own gutter.
+        return col().w_full().px(12.0).pt(4.0).pb(12.0).child(panel);
+    }
+    if state.compact() {
+        // Typing needs the room the branch and workspace pickers take.
+        let layout = state.phone.layout.get();
+        let typing = layout.keyboard;
+        // Cards over the field scroll when the keyboard leaves them no room; the field stays.
+        let room =
+            layout.height - layout.insets[0] - layout.insets[2] - crate::compact::bar_height();
+        return col()
+            .key("compact-composer")
+            .w_full()
+            .max_h(room.max(120.0))
+            .scroll(ScrollSpec::stick_bottom())
+            .px(8.0)
+            .pt(4.0)
+            .pb(8.0)
+            .child(
+                panel.children(
+                    (!typing)
+                        .then(|| crate::branches::strip(state, kit))
+                        .flatten(),
+                ),
+            );
+    }
+    let panel = panel.children(crate::branches::strip(state, kit));
+    col()
+        .w_full()
+        .items_center()
+        .px(16.0)
+        .pl(lane_pad(state, 16.0))
+        .pr(lane_pad(state, 16.0) + state.details_lane_inset(chat_width(state)))
+        .pt(4.0)
+        .pb(16.0)
+        .child(panel)
+}
+
+/// The message box itself: the draft, what is attached to it, and its buttons.
+fn message_box(state: &AppState, kit: &Kit, pane: &Pane, plan: bool) -> El {
     let (edit_pane, change_pane, paste_pane, press_pane, key_pane, focus_pane) = (
         pane.clone(),
         pane.clone(),
@@ -4895,7 +4985,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     // T3's suggested next prompt: the placeholder, with a Tab key cap that takes it.
     let suggestion = state
         .offered_suggestion()
-        .filter(|_| plan.is_none() && state.any_provider_enabled() && state.has_subject());
+        .filter(|_| !plan && state.any_provider_enabled() && state.has_subject());
     let suggestion_chip = suggestion.is_some().then(|| {
         let tab_pane = pane.clone();
         row()
@@ -4918,7 +5008,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             } else {
                 t!("Send a message to decline and redirect the agent")
             }
-        } else if plan.is_some() {
+        } else if plan {
             t!("Add feedback to refine the plan, or leave this blank to implement it")
         } else if !state.any_provider_enabled() {
             t!("Enable a provider in Settings to send a message")
@@ -4942,7 +5032,10 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             state.as_pane(&press_pane, |state| state.press_chip(id, press, tx))
         })
         .on_change(move |state: &mut AppState, _| {
-            state.as_pane(&change_pane, |state| state.composer_changed())
+            state.as_pane(&change_pane, |state| {
+                state.note_typing();
+                state.composer_changed()
+            })
         })
         .on_focus_change(move |state: &mut AppState, focused, _| {
             if focused && focus_pane.is_none() {
@@ -5034,61 +5127,12 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             .children(crate::voice_pill::mic_button(state, kit, &voice_target)),
     }
     .child(primary_composer_action(state, kit, pane));
-    panel = panel.child(
-        col()
-            .w_full()
-            .px(10.0)
-            .pt(8.0)
-            .pb(8.0)
-            .gap(4.0)
-            .radius(12.0)
-            // T3 blurs what scrolls behind its composer. Nothing does here, and any blur on
-            // screen has every frame draw the whole window.
-            .fill(crate::theme::glass_fill(kit.c.layer_01, state))
-            .border(1.0, kit.c.border_base)
-            .children(crate::attachments::strip(state, kit, pane))
-            .child(input)
-            .children(crate::voice_pill::preview_box(state, kit, &voice_target))
-            .children(crate::pasted_keys::chips(state, kit, pane))
-            .child(footer),
-    );
-    if embedded {
-        // The side pane has no branch toolbar and sits in the panel's own gutter.
-        return col().w_full().px(12.0).pt(4.0).pb(12.0).child(panel);
-    }
-    if state.compact() {
-        // Typing needs the room the branch and workspace pickers take.
-        let layout = state.phone.layout.get();
-        let typing = layout.keyboard;
-        // Cards over the field scroll when the keyboard leaves them no room; the field stays.
-        let room =
-            layout.height - layout.insets[0] - layout.insets[2] - crate::compact::bar_height();
-        return col()
-            .key("compact-composer")
-            .w_full()
-            .max_h(room.max(120.0))
-            .scroll(ScrollSpec::stick_bottom())
-            .px(8.0)
-            .pt(4.0)
-            .pb(8.0)
-            .child(
-                panel.children(
-                    (!typing)
-                        .then(|| crate::branches::strip(state, kit))
-                        .flatten(),
-                ),
-            );
-    }
-    let panel = panel.children(crate::branches::strip(state, kit));
-    col()
-        .w_full()
-        .items_center()
-        .px(16.0)
-        .pl(lane_pad(state, 16.0))
-        .pr(lane_pad(state, 16.0) + state.details_lane_inset(chat_width(state)))
-        .pt(4.0)
-        .pb(16.0)
-        .child(panel)
+    composer_frame(state, kit)
+        .children(crate::attachments::strip(state, kit, pane))
+        .child(input)
+        .children(crate::voice_pill::preview_box(state, kit, &voice_target))
+        .children(crate::pasted_keys::chips(state, kit, pane))
+        .child(footer)
 }
 
 /// The composer's own keys: the command menu, Esc, the composer commands, history and send.
@@ -5356,6 +5400,40 @@ fn stash_menu(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         )
 }
 
+fn stop_button(state: &AppState, kit: &Kit, pane: &Pane) -> El {
+    // T3: the pending Stop reads "Stopping" and cannot be pressed twice.
+    let stopping = state.is_stopping();
+    let help = if stopping {
+        t!("Stopping\u{2026}")
+    } else {
+        match state.shortcut_label("thread.stop") {
+            Some(shortcut) => t!("Interrupt ({shortcut})", shortcut = shortcut),
+            None => t!("Interrupt", context = "verb, stops the running agent"),
+        }
+    };
+    let button = el()
+        .role("button")
+        .label(if stopping {
+            t!("Stopping")
+        } else {
+            t!("Stop generation")
+        })
+        .help(help)
+        .size(tap(32.0), tap(32.0))
+        .center()
+        .radius(tap(32.0) / 2.0)
+        .fill(kit.c.danger.fg)
+        .key(state.ckey("composer-stop"))
+        .child(glyph(&icons::STOP, 12.0, Color::WHITE));
+    if stopping {
+        button.opacity(0.64).inert()
+    } else {
+        button
+            .focusable(true)
+            .on_press(act(pane, |state: &mut AppState| state.interrupt()))
+    }
+}
+
 fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     let round = |label: String, icon: &'static Icon, help: String| {
         el().role("button")
@@ -5420,37 +5498,7 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             .on_press(act(pane, |state: &mut AppState| state.resume_thread()));
     }
     if state.is_running() {
-        // T3: the pending Stop reads "Stopping" and cannot be pressed twice.
-        let stopping = state.is_stopping();
-        let help = if stopping {
-            t!("Stopping\u{2026}")
-        } else {
-            match state.shortcut_label("thread.stop") {
-                Some(shortcut) => t!("Interrupt ({shortcut})", shortcut = shortcut),
-                None => t!("Interrupt", context = "verb, stops the running agent"),
-            }
-        };
-        let button = el()
-            .role("button")
-            .label(if stopping {
-                t!("Stopping")
-            } else {
-                t!("Stop generation")
-            })
-            .help(help)
-            .size(tap(32.0), tap(32.0))
-            .center()
-            .radius(tap(32.0) / 2.0)
-            .fill(kit.c.danger.fg)
-            .key(state.ckey("composer-stop"))
-            .child(glyph(&icons::STOP, 12.0, Color::WHITE));
-        return if stopping {
-            button.opacity(0.64).inert()
-        } else {
-            button
-                .focusable(true)
-                .on_press(act(pane, |state: &mut AppState| state.interrupt()))
-        };
+        return stop_button(state, kit, pane);
     }
     if state.ready_plan().is_some() {
         // T3's plan follow-up: Refine sends feedback, Implement (empty composer) builds it.

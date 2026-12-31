@@ -1062,6 +1062,9 @@ pub(crate) struct AppState {
     pub(crate) palette_error: Option<String>,
 }
 
+/// T3's `COMPOSER_TYPING_IDLE_MS`.
+const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// Wakes the poll once per `secs` from a stored deadline. A tick that asks for "`secs` from
 /// now" on every poll piles up wakes, since each wake causes a poll that asks again, and two
 /// such ticks keep a quiet window polling many times a second.
@@ -1748,6 +1751,7 @@ impl AppState {
         self.closing_tick(clock, tx);
         changed |= self.proactive_tick(tx);
         changed |= self.timeline_follow_tick(tx);
+        changed |= self.question_wait_tick(tx);
         changed |= self.stream_filter_tick(tx);
         changed |= self.broadcast_tick();
         changed |= self.players_tick(clock, tx);
@@ -4244,21 +4248,117 @@ impl AppState {
     }
 
     /// The answer key of the open question that takes attachments: T3 swaps the composer's
-    /// attach target to the question being answered, unless its panel is folded.
+    /// attach target to the question being answered.
     pub(crate) fn question_target(&self) -> Option<String> {
-        let thread = self.view()?;
-        let request = thread.requests.iter().find(|r| {
-            r.decision.is_none() && matches!(r.kind, ochre_core::RequestKind::Questions { .. })
-        })?;
+        let request = self.answering()?;
         let ochre_core::RequestKind::Questions { questions } = &request.kind else {
             return None;
         };
-        if self.question_folded.contains(&request.id) {
+        let q = questions.get(self.question_step(request))?;
+        Some(Self::answer_key(&request.id, &q.question))
+    }
+
+    /// The question the message box takes the answer of. One that arrives while a message is
+    /// being typed waits for a pause (T3's `useComposerTypingGuard`), so that the rest of the
+    /// message does not land in the answer.
+    pub(crate) fn answering(&self) -> Option<&ochre_core::Request> {
+        let request = self.view()?.requests.iter().find(|r| {
+            r.decision.is_none() && matches!(r.kind, ochre_core::RequestKind::Questions { .. })
+        })?;
+        self.typing_left().is_none().then_some(request)
+    }
+
+    /// The step of a questions request that is shown.
+    pub(crate) fn question_step(&self, request: &ochre_core::Request) -> usize {
+        let ochre_core::RequestKind::Questions { questions } = &request.kind else {
+            return 0;
+        };
+        let step = self.question_step.get(&request.id).copied().unwrap_or(0);
+        step.min(questions.len().saturating_sub(1))
+    }
+
+    /// The person typed in the message box.
+    pub(crate) fn note_typing(&mut self) {
+        let thread = self.subject_id();
+        self.cs_mut().typed = thread.map(|t| (t, ochre_core::time::Instant::now()));
+    }
+
+    /// How long a question still waits for the message being typed.
+    fn typing_left(&self) -> Option<std::time::Duration> {
+        let (thread, at) = self.cs().typed.as_ref()?;
+        if self.subject_id().as_ref() != Some(thread) || self.cs().edit.text.trim().is_empty() {
             return None;
         }
-        let step = self.question_step.get(&request.id).copied().unwrap_or(0);
-        let q = questions.get(step.min(questions.len().saturating_sub(1)))?;
-        Some(Self::answer_key(&request.id, &q.question))
+        TYPING_PAUSE
+            .checked_sub(at.elapsed())
+            .filter(|left| !left.is_zero())
+    }
+
+    /// The keyboard follows from the draft to the answer, to the next one and back.
+    fn move_box_focus(&mut self) -> bool {
+        let now = self.question_target();
+        if self.cs().answer_shown == now {
+            return false;
+        }
+        let was = std::mem::replace(&mut self.cs_mut().answer_shown, now.clone());
+        let left = match was {
+            Some(key) => self.question_answers.get_mut(&key),
+            None => Some(&mut self.cs_mut().edit),
+        };
+        // An answer that was sent is gone, and with it whether it had the keyboard.
+        let focused = left.map(|edit| std::mem::take(&mut edit.focused));
+        let edit = match now {
+            Some(key) => self.question_answers.entry(key).or_default(),
+            None => &mut self.cs_mut().edit,
+        };
+        edit.focused |= focused.unwrap_or(false);
+        true
+    }
+
+    /// Shows a question that waited for a pause in the typing.
+    pub(crate) fn question_wait_tick(&mut self, tx: &mut Tx) -> bool {
+        let panes: Vec<_> = std::iter::once(None)
+            .chain(self.side_views().map(|(id, _)| Some(id.clone())))
+            .collect();
+        let mut changed = false;
+        for pane in panes {
+            changed |= self.as_pane(&pane, |state| state.move_box_focus());
+            changed |= self.as_pane(&pane, |state| {
+                if state.cs().typed.is_none() {
+                    return false;
+                }
+                if let Some(left) = state.typing_left() {
+                    if state.question_open() {
+                        tx.wake_at(state.clock + left.as_secs_f64() + 0.01);
+                    }
+                    return false;
+                }
+                state.cs_mut().typed = None;
+                state.question_open()
+            });
+        }
+        changed
+    }
+
+    /// Next question or Submit answer for the question in the message box.
+    pub(crate) fn advance_answer(&mut self) {
+        let Some(request) = self.answering() else {
+            return;
+        };
+        let ochre_core::RequestKind::Questions { questions } = &request.kind else {
+            return;
+        };
+        let texts = questions.iter().map(|q| q.question.clone()).collect();
+        self.advance_question(request.id.clone(), texts);
+    }
+
+    /// Enter alone adds a line to the answer, as the send shortcut is set.
+    pub(crate) fn answer_needs_modifier(&self) -> bool {
+        let text = self
+            .question_target()
+            .and_then(|key| self.question_answers.get(&key))
+            .map_or("", |edit| edit.text.as_str());
+        self.settings.send_shortcut.requires_modifier(text)
     }
 
     /// The thread waits for an answer to a question, folded or not.
@@ -4412,6 +4512,10 @@ impl AppState {
     pub(crate) fn send_as(&mut self, how: SendAs) {
         // The person sends and may leave: the moment a page may ask to notify them.
         self.allow_toasts();
+        // The message box holds the answer to a question.
+        if self.answering().is_some() {
+            return self.advance_answer();
+        }
         // T3 holds a send while a `:skill-name` is still being read into the draft.
         if self.cs().reading_skill {
             self.toast(
@@ -5008,6 +5112,14 @@ impl AppState {
                 name = gone.name.as_str()
             ));
         }
+        // The keyboard is the draft's again, which the answer going away would lose.
+        let shown = self
+            .question_target()
+            .and_then(|key| self.question_answers.get(&key));
+        if shown.is_some_and(|edit| edit.focused) {
+            self.cs_mut().edit.focused = true;
+        }
+        self.cs_mut().answer_shown = None;
         let prefix = format!("{request_id}\u{1f}");
         self.question_answers.retain(|k, _| !k.starts_with(&prefix));
         self.question_picks.retain(|k, _| !k.starts_with(&prefix));

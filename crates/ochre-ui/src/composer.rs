@@ -103,6 +103,10 @@ pub(crate) struct ComposerState {
     pub(crate) editing_queued: Option<(ochre_core::TurnId, String)>,
     /// A `:skill-name` whose instructions the host is reading; Send waits for them.
     pub(crate) reading_skill: bool,
+    /// The answer the message box showed last; `None` is the draft.
+    pub(crate) answer_shown: Option<String>,
+    /// When the person last typed here, and in which thread.
+    pub(crate) typed: Option<(ThreadId, ochre_core::time::Instant)>,
 }
 
 impl ComposerState {
